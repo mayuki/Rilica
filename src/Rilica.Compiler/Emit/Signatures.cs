@@ -9,12 +9,16 @@ internal sealed class SigType
     private readonly byte _code;
     private readonly EntityHandle _type;
     private readonly SigType? _element;
+    private readonly SigType[]? _arguments;
+    private readonly int _index;
 
-    private SigType(byte code, EntityHandle type = default, SigType? element = null)
+    private SigType(byte code, EntityHandle type = default, SigType? element = null, SigType[]? arguments = null, int index = 0)
     {
         _code = code;
         _type = type;
         _element = element;
+        _arguments = arguments;
+        _index = index;
     }
 
     public static readonly SigType Void = new(0x01);
@@ -37,12 +41,35 @@ internal sealed class SigType
 
     public static SigType ByRef(SigType element) => new(0x10, element: element);
 
+    /// <summary>An array of one dimension that starts at 0 (<c>T[]</c>).</summary>
+    public static SigType Array(SigType element) => new(0x1D, element: element);
+
+    /// <summary>A class that is a generic type with its arguments (<c>Func&lt;long, int&gt;</c>).</summary>
+    public static SigType Generic(EntityHandle definition, params SigType[] arguments) => new(0x15, definition, arguments: arguments);
+
+    /// <summary>The n-th type parameter of the generic type a member belongs to, in the member's own signature.</summary>
+    public static SigType TypeParameter(int index) => new(0x13, index: index);
+
     public void Write(List<byte> signature)
     {
         signature.Add(_code);
         if (_code is 0x11 or 0x12)
         {
             Signature.WriteCompressed(signature, CodedIndex.TypeDefOrRefOrSpec(_type));
+        }
+        else if (_code == 0x15)
+        {
+            signature.Add(0x12);
+            Signature.WriteCompressed(signature, CodedIndex.TypeDefOrRefOrSpec(_type));
+            Signature.WriteCompressed(signature, _arguments!.Length);
+            foreach (var argument in _arguments)
+            {
+                argument.Write(signature);
+            }
+        }
+        else if (_code == 0x13)
+        {
+            Signature.WriteCompressed(signature, _index);
         }
         else if (_element is not null)
         {
@@ -65,6 +92,14 @@ internal static class Signature
             parameter.Write(signature);
         }
 
+        return [.. signature];
+    }
+
+    /// <summary>The signature of a type specification: a type that only a signature can name.</summary>
+    public static byte[] Type(SigType type)
+    {
+        var signature = new List<byte>(8);
+        type.Write(signature);
         return [.. signature];
     }
 

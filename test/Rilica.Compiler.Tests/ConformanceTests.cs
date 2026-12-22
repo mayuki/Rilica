@@ -93,6 +93,42 @@ public class ConformanceTests
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// Compiled for Rulidot's host and started as that host starts a program, a program does what it does on
+    /// Rilica's own runtime: the code is the same, and what is around it is the host's.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramsAndStateModes))]
+    public void RunsTheSameOnRulidotsHost(string program, StateMode mode)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = RulidotProgram.Build(File.ReadAllText(path), new RulidotProgram.Options
+        {
+            ClangOptions = ["-O2"],
+            Compile = options => options.StateMode = mode,
+        });
+
+        var instance = compiled.Instantiate(new Dictionary<(string, string), Delegate> { [("env", "emit")] = new Action<long>(ConformanceHost.emit) });
+        Assert.Equal(mode == StateMode.Instance, instance.State is not null);
+        ConformanceHost.Take();
+        instance.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string, StateMode> ProgramsAndStateModes()
+    {
+        var data = new TheoryData<string, StateMode>();
+        foreach (string program in ProgramNames())
+        {
+            data.Add(program, StateMode.Static);
+            data.Add(program, StateMode.Instance);
+        }
+
+        return data;
+    }
+
     public static TheoryData<string> ProgramNames() =>
         [.. Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Select(static file => Path.GetFileName(file)!).Order(StringComparer.Ordinal)];
 

@@ -18,8 +18,28 @@ public enum StateMode
     Instance,
 }
 
+/// <summary>The host that starts the assembly: what the compiler adds around the program's functions is what that host asks for.</summary>
+public enum HostKind
+{
+    /// <summary>A host of Rilica's own runtime: <c>Module.Initialize</c>, <c>Imports</c>, <c>Exports</c>.</summary>
+    Rilica,
+
+    /// <summary>
+    /// Rulidot's host, which starts an assembly of the shape that its own compiler of WebAssembly writes:
+    /// <c>Wasm.State</c>, <c>Wasm.F0</c>..., <c>Wasm.Binding</c>, and the program's description as a resource
+    /// (<see cref="Rulidot.RulidotOptions"/>).
+    /// </summary>
+    Rulidot,
+}
+
 public sealed class CompilerOptions
 {
+    /// <summary>The host the assembly is for.</summary>
+    public HostKind Host { get; set; }
+
+    /// <summary>What an assembly for Rulidot's host is made with; required for <see cref="HostKind.Rulidot"/>.</summary>
+    public Rulidot.RulidotOptions? Rulidot { get; set; }
+
     /// <summary>The name of the assembly that is written.</summary>
     public string AssemblyName { get; set; } = "Rilica.Generated";
 

@@ -55,7 +55,7 @@ internal sealed partial class FunctionCompiler
                 return;
 
             case "trap" or "debugtrap" or "ubsantrap":
-                EmitThrow("Unreachable");
+                EmitUnreachable();
                 return;
 
             case "stacksave":
@@ -220,13 +220,13 @@ internal sealed partial class FunctionCompiler
                 EmitAddress(arguments[0]);
                 EmitValue(arguments[1]);
                 EmitValue(arguments[2]);
-                _il.EmitToken(ILOpCode.Call, _module.Ops("AtomicWait32", SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int64), 3, 1);
+                _il.EmitToken(ILOpCode.Call, _module.AtomicWait32Token, 3, 1);
                 break;
 
             case "wasm.memory.atomic.notify":
                 EmitAddress(arguments[0]);
                 EmitValue(arguments[1]);
-                _il.EmitToken(ILOpCode.Call, _module.Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32), 2, 1);
+                _il.EmitToken(ILOpCode.Call, _module.AtomicNotifyToken, 2, 1);
                 break;
 
             case "fmuladd":

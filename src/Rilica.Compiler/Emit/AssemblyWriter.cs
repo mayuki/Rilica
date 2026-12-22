@@ -28,8 +28,8 @@ internal sealed class FieldDef
     public required FieldAttributes Attributes { get; init; }
     public required byte[] Signature { get; init; }
 
-    /// <summary>The value of a literal field.</summary>
-    public object? Constant { get; init; }
+    /// <summary>The value of a literal field. It may be set until the assembly is written.</summary>
+    public object? Constant { get; set; }
 
     /// <summary>The bytes of a field whose content is part of the image (a field with an RVA).</summary>
     public byte[]? Data { get; init; }
@@ -71,6 +71,8 @@ internal sealed class AssemblyWriter
     private readonly Dictionary<(EntityHandle, string, string), TypeReferenceHandle> _typeReferences = [];
     private readonly Dictionary<(EntityHandle, string, string), MemberReferenceHandle> _memberReferences = [];
     private readonly Dictionary<string, int> _standaloneSignatures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TypeSpecificationHandle> _typeSpecifications = new(StringComparer.Ordinal);
+    private readonly List<(string Name, byte[] Content)> _resources = [];
     private readonly Dictionary<string, int> _userStrings = new(StringComparer.Ordinal);
     private bool _handlesAssigned;
     private int _nextMethodRow;
@@ -120,6 +122,25 @@ internal sealed class AssemblyWriter
             return MetadataTokens.GetToken(handle);
         }
     }
+
+    /// <summary>A type that only a signature can name (a generic type with its arguments), for a token or a member's parent.</summary>
+    public TypeSpecificationHandle GetTypeSpecification(SigType type)
+    {
+        lock (_lock)
+        {
+            byte[] signature = Signature.Type(type);
+            string key = Convert.ToHexString(signature);
+            if (!_typeSpecifications.TryGetValue(key, out var handle))
+            {
+                _typeSpecifications[key] = handle = _metadata.AddTypeSpecification(_metadata.GetOrAddBlob(signature));
+            }
+
+            return handle;
+        }
+    }
+
+    /// <summary>Adds a resource that the assembly's file holds (a manifest resource), public and by its name.</summary>
+    public void AddResource(string name, byte[] content) => _resources.Add((name, content));
 
     /// <summary>The token of a signature that stands alone: that of a <c>calli</c>, or of a method's locals.</summary>
     public int GetStandaloneSignature(byte[] signature)
@@ -291,12 +312,24 @@ internal sealed class AssemblyWriter
             }
         }
 
+        // The resources lie one after another, each its length in four bytes and its bytes, at offsets of 8
+        BlobBuilder? resources = null;
+        foreach (var (name, content) in _resources)
+        {
+            resources ??= new BlobBuilder();
+            resources.Align(8);
+            _metadata.AddManifestResource(ManifestResourceAttributes.Public, _metadata.GetOrAddString(name), default, (uint)resources.Count);
+            resources.WriteInt32(content.Length);
+            resources.WriteBytes(content);
+        }
+
         var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll | Characteristics.LargeAddressAware);
         var builder = new ManagedPEBuilder(
             header,
             new MetadataRootBuilder(_metadata),
             code,
             mappedFieldData: mappedData,
+            managedResources: resources,
             flags: CorFlags.ILOnly,
             deterministicIdProvider: static content =>
             {

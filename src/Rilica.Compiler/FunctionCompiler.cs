@@ -624,6 +624,13 @@ internal sealed partial class FunctionCompiler
         _il.EmitToken(ILOpCode.Call, _module.Ops(name, _module.Sig(returns), signature), parameters.Length, returns == CilType.Void ? 0 : 1);
     }
 
+    /// <summary>Throws the exception of code that is reached and should not be.</summary>
+    private void EmitUnreachable()
+    {
+        _il.EmitToken(ILOpCode.Call, _module.UnreachableToken, 0, 1);
+        _il.Emit(ILOpCode.Throw);
+    }
+
     /// <summary>Throws the exception that a helper of the runtime makes of the arguments on the stack.</summary>
     private void EmitThrow(string helper, params SigType[] parameters)
     {
@@ -698,7 +705,7 @@ internal sealed partial class FunctionCompiler
                 EmitReturn(instruction);
                 break;
             case Opcode.Unreachable:
-                EmitThrow("Unreachable");
+                EmitUnreachable();
                 break;
 
             case Opcode.Store:
@@ -1099,7 +1106,7 @@ internal sealed partial class FunctionCompiler
             _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
         }
 
-        EmitThrow("Unreachable");
+        EmitUnreachable();
         EmitEdgeStubs(block, stubs);
     }
 }

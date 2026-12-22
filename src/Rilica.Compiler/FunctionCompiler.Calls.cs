@@ -106,8 +106,13 @@ internal sealed partial class FunctionCompiler
         _il.LoadLocal(_indexLocal);
         EmitLoadState(table);
         _il.LoadConstant(_module.TableSize);
-        _il.LoadConstant(typeId);
-        EmitThrow("IndirectCallTrap", SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
+        if (_module.IndirectCallTrapTakesType)
+        {
+            _il.LoadConstant(typeId);
+        }
+
+        _il.EmitToken(ILOpCode.Call, _module.IndirectCallTrapToken, _module.IndirectCallTrapTakesType ? 4 : 3, 1);
+        _il.Emit(ILOpCode.Throw);
 
         _il.MarkLabel(ok);
         _il.Emit(ILOpCode.Ldind_i);

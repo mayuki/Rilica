@@ -2,6 +2,7 @@ using System.CommandLine;
 using Microsoft.Extensions.Logging;
 using Rilica.Cli;
 using Rilica.Compiler;
+using Rilica.Compiler.Rulidot;
 
 // The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
 if (args.Length > 0 && args[0] == "ld")
@@ -28,15 +29,21 @@ var exportAll = new Option<bool>("--export-all") { Description = "Make every fun
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
-var stateMode = new Option<string?>("--state") { Description = "static (default): the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory" };
+var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
 var atomics = new Option<bool>("--atomics") { Description = "Several threads run the program at once: atomic operations are compiled as such" };
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB)" };
+var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount)" };
+var host = new Option<string?>("--host") { Description = "rilica (default): an assembly for a host of Rilica's runtime; rulidot: one that Rulidot's host starts (with --rulidot-runtime)" };
+var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
+var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards" };
+var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize, verbose,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
+    maxMemory, host, rulidotRuntime, providers, customSections, verbose,
 };
 compile.SetAction(result =>
 {
@@ -93,6 +100,7 @@ compile.SetAction(result =>
     request.StackSize = result.GetValue(stackSize);
     request.Exports.AddRange(result.GetValue(exports) ?? []);
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
+    request.MaxMemory = result.GetValue(maxMemory) ?? request.MaxMemory;
 
     string outputPath = result.GetRequiredValue(output);
     var options = new CompilerOptions
@@ -103,10 +111,14 @@ compile.SetAction(result =>
     };
     switch (result.GetValue(stateMode))
     {
-        case null or "static":
+        case "static":
             break;
         case "instance":
             options.StateMode = StateMode.Instance;
+            break;
+        case null:
+            // A memory that is shared is one that several instances of the program run on
+            options.StateMode = request.SharedMemory ? StateMode.Instance : StateMode.Static;
             break;
         default:
             Console.Error.WriteLine("rilica: error: --state takes static or instance");
@@ -126,6 +138,57 @@ compile.SetAction(result =>
         options.ImportBindings[binding[..equals]] = new ImportBinding(binding[(comma + 1)..].Trim(), binding[(equals + 1)..comma].Trim());
     }
 
+    switch (result.GetValue(host))
+    {
+        case null or "rilica":
+            break;
+        case "rulidot":
+            try
+            {
+                if (result.GetValue(rulidotRuntime) is not { } runtimePath)
+                {
+                    Console.Error.WriteLine("rilica: error: --host rulidot takes the runtime the assembly is for (--rulidot-runtime Rulidot.Runtime.dll)");
+                    return 2;
+                }
+
+                options.Host = HostKind.Rulidot;
+                options.Rulidot = new RulidotOptions { Runtime = RulidotRuntime.Read(File.ReadAllBytes(runtimePath), runtimePath) };
+                foreach (string provider in result.GetValue(providers) ?? [])
+                {
+                    var found = ImportProvider.ReadAll(File.ReadAllBytes(provider), provider);
+                    if (found.Count == 0)
+                    {
+                        Console.Error.WriteLine($"rilica: error: {provider} names no provider of an import module (the assembly metadata {ImportProvider.MetadataKey})");
+                        return 1;
+                    }
+
+                    options.Rulidot.Providers.AddRange(found);
+                }
+
+                foreach (string section in result.GetValue(customSections) ?? [])
+                {
+                    int equals = section.IndexOf('=');
+                    if (equals <= 0)
+                    {
+                        Console.Error.WriteLine($"rilica: error: --custom-section takes NAME=FILE, not '{section}'");
+                        return 2;
+                    }
+
+                    options.Rulidot.CustomSections.Add(new CustomSection(section[..equals], File.ReadAllBytes(section[(equals + 1)..])));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+            {
+                Console.Error.WriteLine($"rilica: error: {e.Message}");
+                return 1;
+            }
+
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --host takes rilica or rulidot");
+            return 2;
+    }
+
     return CompileCommand.Run(request, options, outputPath, logger);
 });
 root.Add(compile);
@@ -139,5 +202,55 @@ nm.SetAction(result =>
     return 0;
 });
 root.Add(nm);
+
+// ---- section ----
+var sectionModule = new Argument<string>("module") { Description = "A WebAssembly module" };
+var sectionName = new Argument<string?>("name") { Description = "The custom section's name (without one, the names of all are listed)", Arity = ArgumentArity.ZeroOrOne };
+var sectionOutput = new Option<string?>("--output", "-o") { Description = "The file to write the section's content to (default: standard output)" };
+var section = new Command("section", "Write a custom section of a WebAssembly module: what a kernel file carries beside the kernel (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)")
+{
+    sectionModule, sectionName, sectionOutput,
+};
+section.SetAction(result =>
+{
+    string path = result.GetRequiredValue(sectionModule);
+    try
+    {
+        byte[] module = File.ReadAllBytes(path);
+        if (result.GetValue(sectionName) is not { } name)
+        {
+            foreach (string custom in Rilica.Wasm.WasmSections.CustomNames(module))
+            {
+                Console.WriteLine(custom);
+            }
+
+            return 0;
+        }
+
+        if (Rilica.Wasm.WasmSections.FindCustom(module, name) is not { } content)
+        {
+            Console.Error.WriteLine($"rilica: error: {path} has no custom section '{name}'");
+            return 1;
+        }
+
+        if (result.GetValue(sectionOutput) is { } file)
+        {
+            File.WriteAllBytes(file, content);
+        }
+        else
+        {
+            using var output = Console.OpenStandardOutput();
+            output.Write(content);
+        }
+
+        return 0;
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or Rilica.Wasm.WasmObjectException)
+    {
+        Console.Error.WriteLine($"rilica: error: {path}: {e.Message}");
+        return 1;
+    }
+});
+root.Add(section);
 
 return root.Parse(args).Invoke();

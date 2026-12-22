@@ -35,7 +35,7 @@ internal sealed record RegisterGlobal(string Name, CilType Type, FieldDef Field)
 /// <item><c>Module</c>: <c>Initialize</c>, which the host calls with a memory before anything else.</item>
 /// </list>
 /// </remarks>
-internal sealed class ModuleCompiler
+internal sealed partial class ModuleCompiler
 {
     private static readonly ActivitySource s_activity = new("Rilica.Compiler");
 
@@ -47,6 +47,8 @@ internal sealed class ModuleCompiler
     private readonly Dictionary<ImportedFunction, int> _importTokens = [];
     private readonly Dictionary<string, RegisterGlobal> _registerGlobals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _typeIds = new(StringComparer.Ordinal);
+    private readonly List<FunctionSignature> _types = [];
+    private readonly List<RegisterGlobal> _registerGlobalOrder = [];
     private readonly Lock _lock = new();
     private readonly List<(TypeDef Class, List<(DefinedFunction Target, MethodDef Method)> Functions)> _classes = [];
     private TypeDef _state = null!;
@@ -58,7 +60,7 @@ internal sealed class ModuleCompiler
         Program = program;
         Options = options;
         _logger = logger;
-        _namespace = options.Namespace ?? options.AssemblyName;
+        _namespace = options.Host == HostKind.Rulidot ? RulidotNamespace : options.Namespace ?? options.AssemblyName;
         Writer = new AssemblyWriter(options.AssemblyName, options.AssemblyVersion);
         _systemRuntime = Writer.AddAssemblyReference(
             "System.Runtime", new Version(10, 0, 0, 0), [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]);
@@ -70,6 +72,31 @@ internal sealed class ModuleCompiler
         OpsType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "Ops");
         MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
+
+        // What stops a program and what makes a thread wait are the host's: its other code catches the one and
+        // wakes the other
+        var exception = SigType.Class(ExceptionType);
+        if (options.Host == HostKind.Rulidot)
+        {
+            var rulidot = options.Rulidot ?? throw new CompileException("an assembly for Rulidot's host is made with the runtime it is for (CompilerOptions.Rulidot)");
+            _rulidotRuntime = Writer.AddAssemblyReference(rulidot.Runtime.AssemblyName, rulidot.Runtime.Version);
+            var wasmOps = Writer.GetTypeReference(_rulidotRuntime, RulidotExecution, "WasmOps");
+            var address = SigType.Pointer(SigType.UInt8);
+            UnreachableToken = Writer.GetMemberReference(wasmOps, "Unreachable", Signature.Method(exception, []));
+            IndirectCallTrapToken = Writer.GetMemberReference(
+                wasmOps, "IndirectCallTrap64", Signature.Method(exception, [SigType.Int64, SigType.NativeInt, SigType.Int32]));
+            AtomicWait32Token = Writer.GetMemberReference(
+                wasmOps, "AtomicWait32", Signature.Method(SigType.Int32, [address, SigType.Int32, SigType.Int64]));
+            AtomicNotifyToken = Writer.GetMemberReference(wasmOps, "AtomicNotify", Signature.Method(SigType.Int32, [address, SigType.Int32]));
+        }
+        else
+        {
+            UnreachableToken = Ops("Unreachable", exception);
+            IndirectCallTrapToken = Ops("IndirectCallTrap", exception, SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
+            IndirectCallTrapTakesType = true;
+            AtomicWait32Token = Ops("AtomicWait32", SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int64);
+            AtomicNotifyToken = Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32);
+        }
     }
 
     public LinkedProgram Program { get; }
@@ -82,6 +109,23 @@ internal sealed class ModuleCompiler
     public TypeReferenceHandle OpsType { get; }
     public TypeReferenceHandle MemoryType { get; }
     public TypeReferenceHandle TableType { get; }
+
+    /// <summary>The method that makes the exception of code that is reached and should not be.</summary>
+    public int UnreachableToken { get; }
+
+    /// <summary>
+    /// The method that makes the exception of a call through a pointer that names no function of the type called:
+    /// of the pointer, the table's address and its size, and of the type's number where
+    /// <see cref="IndirectCallTrapTakesType"/>.
+    /// </summary>
+    public int IndirectCallTrapToken { get; }
+
+    public bool IndirectCallTrapTakesType { get; }
+
+    /// <summary>The methods that wait on a word of the memory, and wake those that wait.</summary>
+    public int AtomicWait32Token { get; }
+
+    public int AtomicNotifyToken { get; }
 
     public FieldDef MemoryField { get; private set; } = null!;
     public FieldDef MaskField { get; private set; } = null!;
@@ -164,6 +208,7 @@ internal sealed class ModuleCompiler
             if (!_typeIds.TryGetValue(signature.Key, out int id))
             {
                 _typeIds[signature.Key] = id = _typeIds.Count;
+                _types.Add(signature);
             }
 
             return id;
@@ -184,39 +229,57 @@ internal sealed class ModuleCompiler
 
     // ---- Compilation ----
 
+    private const TypeAttributes StaticClass =
+        TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
+
     public void Compile(Stream output)
     {
         using var activity = s_activity.StartActivity("Compile");
-        var timer = Stopwatch.StartNew();
+        if (Options.Host == HostKind.Rulidot)
+        {
+            CompileForRulidot(output);
+        }
+        else
+        {
+            CompileForRilica(output);
+        }
+    }
 
-        const TypeAttributes StaticClass =
-            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
-
+    /// <summary>Declares the class of the program's state, with its constructor where the state is an object.</summary>
+    private MethodDef? DefineState()
+    {
         _state = Writer.DefineType(
             _namespace,
             "State",
             HasStateArgument ? TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit : StaticClass,
             ObjectType);
-        MethodDef? stateConstructor = null;
-        if (HasStateArgument)
+        if (!HasStateArgument)
         {
-            stateConstructor = new MethodDef
-            {
-                Name = ".ctor",
-                Attributes = MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
-                Signature = Signature.Method(SigType.Void, [], hasThis: true),
-            };
-            _state.Methods.Add(stateConstructor);
+            return null;
         }
 
-        MemoryField = AddStateField("Memory", SigType.NativeInt);
-        MaskField = AddStateField("MemoryMask", SigType.Int64);
-        MemorySizeField = AddStateField("MemorySize", SigType.Int64);
-        TableField = AddStateField("Table", SigType.NativeInt);
-        FunctionsField = AddStateField("Functions", SigType.Class(TableType));
-        ScanRegisterGlobals();
+        var constructor = new MethodDef
+        {
+            Name = ".ctor",
+            Attributes = MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+            Signature = Signature.Method(SigType.Void, [], hasThis: true),
+        };
+        _state.Methods.Add(constructor);
+        return constructor;
+    }
 
-        // The functions: every definition that the program's symbols resolve to, in the order of the link
+    private void EmitStateConstructor(MethodDef constructor)
+    {
+        var il = new ILBuilder();
+        il.LoadArgument(0);
+        il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(ObjectType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 1, 0);
+        il.Emit(ILOpCode.Ret);
+        constructor.Body = il.Assemble();
+    }
+
+    /// <summary>The functions the program defines: every definition that its symbols resolve to, in the order of the link.</summary>
+    private List<DefinedFunction> DefinedFunctions()
+    {
         var functions = new List<DefinedFunction>();
         var seen = new HashSet<Function>();
         foreach (var source in Program.Modules)
@@ -230,28 +293,95 @@ internal sealed class ModuleCompiler
             }
         }
 
-        var names = new HashSet<string>(StringComparer.Ordinal) { "__fill" };
+        return functions;
+    }
+
+    /// <summary>
+    /// Declares a method for every function, so many to a class. Two modules may each have a function of one name
+    /// that is local to them: the first has the name, and one after it the name with its number.
+    /// </summary>
+    /// <param name="names">The names that are taken already.</param>
+    /// <param name="firstNumber">The number of the first function: after those of whatever is numbered before them.</param>
+    private void DeclareFunctions(List<DefinedFunction> functions, HashSet<string> names, int firstNumber)
+    {
         for (int i = 0; i < functions.Count; i++)
         {
-            if (i % Options.FunctionsPerClass == 0)
-            {
-                _classes.Add((Writer.DefineType(_namespace, "F" + _classes.Count, StaticClass, ObjectType), []));
-            }
-
             var target = functions[i];
-
-            // Two modules may each have a function of one name that is local to them
-            string name = names.Add(target.Name) ? target.Name : $"{target.Name}#{i}";
-            var method = new MethodDef
-            {
-                Name = name,
-                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = MethodSignature(CilTypes.Lower(target.Type)),
-            };
-            _classes[^1].Class.Methods.Add(method);
+            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), CilTypes.Lower(target.Type));
             _classes[^1].Functions.Add((target, method));
             _methods[target.Function] = method;
         }
+    }
+
+    private static string UniqueName(HashSet<string> names, string name, int number)
+    {
+        if (!names.Add(name))
+        {
+            name = $"{name}#{number}";
+            names.Add(name);
+        }
+
+        return name;
+    }
+
+    /// <summary>Declares the method of the function at a position among the program's, in the class that position is in.</summary>
+    private MethodDef DeclareFunction(int position, string name, FunctionSignature signature)
+    {
+        if (position % Options.FunctionsPerClass == 0)
+        {
+            _classes.Add((Writer.DefineType(_namespace, "F" + _classes.Count, StaticClass, ObjectType), []));
+        }
+
+        var method = new MethodDef
+        {
+            Name = name,
+            Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            Signature = MethodSignature(signature),
+        };
+        _classes[^1].Class.Methods.Add(method);
+        return method;
+    }
+
+    /// <summary>Compiles every function's body, and returns how many there were and how many bytes of CIL they are.</summary>
+    private (int Functions, long CodeBytes) CompileBodies()
+    {
+        int compiled = 0;
+        long codeBytes = 0;
+        foreach (var (_, classFunctions) in _classes)
+        {
+            foreach (var (target, method) in classFunctions)
+            {
+                try
+                {
+                    var compiler = new FunctionCompiler(this, target.Function);
+                    compiler.Compile(method);
+                }
+                catch (CompileException e)
+                {
+                    throw new CompileException($"{target.Function.Parent.Name}: function '{target.Name}': {e.Message}");
+                }
+
+                compiled++;
+                codeBytes += method.Body!.Code.Length;
+            }
+        }
+
+        return (compiled, codeBytes);
+    }
+
+    private void CompileForRilica(Stream output)
+    {
+        var timer = Stopwatch.StartNew();
+        var stateConstructor = DefineState();
+
+        MemoryField = AddStateField("Memory", SigType.NativeInt);
+        MaskField = AddStateField("MemoryMask", SigType.Int64);
+        MemorySizeField = AddStateField("MemorySize", SigType.Int64);
+        TableField = AddStateField("Table", SigType.NativeInt);
+        FunctionsField = AddStateField("Functions", SigType.Class(TableType));
+        ScanRegisterGlobals();
+
+        DeclareFunctions(DefinedFunctions(), new HashSet<string>(StringComparer.Ordinal) { "__fill" }, firstNumber: 0);
 
         var fills = new List<MethodDef>();
         foreach (var (type, _) in _classes)
@@ -323,28 +453,7 @@ internal sealed class ModuleCompiler
         Writer.AssignHandles();
         PrepareImportTokens();
 
-        // The bodies
-        int compiled = 0;
-        long codeBytes = 0;
-        foreach (var (_, classFunctions) in _classes)
-        {
-            foreach (var (target, method) in classFunctions)
-            {
-                try
-                {
-                    var compiler = new FunctionCompiler(this, target.Function);
-                    compiler.Compile(method);
-                }
-                catch (CompileException e)
-                {
-                    throw new CompileException($"{target.Function.Parent.Name}: function '{target.Name}': {e.Message}");
-                }
-
-                compiled++;
-                codeBytes += method.Body!.Code.Length;
-            }
-        }
-
+        var (compiled, codeBytes) = CompileBodies();
         for (int i = 0; i < _classes.Count; i++)
         {
             EmitFill(fills[i], _classes[i].Functions.Select(f => ((FunctionTarget)f.Target, f.Method.Token)));
@@ -355,11 +464,7 @@ internal sealed class ModuleCompiler
         EmitExports(exportMethods);
         if (stateConstructor is not null)
         {
-            var il = new ILBuilder();
-            il.LoadArgument(0);
-            il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(ObjectType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 1, 0);
-            il.Emit(ILOpCode.Ret);
-            stateConstructor.Body = il.Assemble();
+            EmitStateConstructor(stateConstructor);
         }
 
         EmitInitialize(initialize, fills, importsFill, imageField, image.Length, stateConstructor, loadImage: true);
@@ -386,7 +491,7 @@ internal sealed class ModuleCompiler
         return field;
     }
 
-    private static FieldDef Literal(string name, SigType type, object value) => new()
+    private static FieldDef Literal(string name, SigType type, object? value) => new()
     {
         Name = name,
         Attributes = FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault,
@@ -412,7 +517,11 @@ internal sealed class ModuleCompiler
                 return;
             }
 
-            _registerGlobals[name] = new RegisterGlobal(name, type, AddStateField(name, Sig(type)));
+            // (Rulidot's host knows a global by its number)
+            string field = Options.Host == HostKind.Rulidot ? $"G{_registerGlobalOrder.Count}" : name;
+            var global = new RegisterGlobal(name, type, AddStateField(field, Sig(type)));
+            _registerGlobals[name] = global;
+            _registerGlobalOrder.Add(global);
         }
 
         // The stack pointer is the compiler's own: every frame is made with it
