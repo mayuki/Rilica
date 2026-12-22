@@ -28,6 +28,15 @@ public sealed class CompilerOptions
     /// </summary>
     public Dictionary<string, ImportBinding> ImportBindings { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Whether a value that is used once is computed where it is used and kept on the evaluation stack. Off, every
+    /// value has a local: for looking into the compiler, not for use.
+    /// </summary>
+    public bool KeepValuesOnStack { get; set; } = true;
+
+    /// <summary>Whether values whose lifetimes do not overlap share a local. Off, every value has its own.</summary>
+    public bool ShareLocals { get; set; } = true;
+
     /// <summary>The number of functions a generated class holds.</summary>
     public int FunctionsPerClass { get; set; } = 2048;
 

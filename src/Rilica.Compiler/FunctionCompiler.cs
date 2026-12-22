@@ -91,7 +91,11 @@ internal sealed partial class FunctionCompiler
             _il.MarkLabel(_labels[block.Index]);
             foreach (var instruction in block.Instructions)
             {
-                EmitInstruction(instruction);
+                // A value kept on the stack is emitted where it is used
+                if (!_inlined[instruction.Id] && !IsDead(instruction))
+                {
+                    EmitInstruction(instruction);
+                }
             }
         }
 
@@ -157,6 +161,7 @@ internal sealed partial class FunctionCompiler
         }
 
         _frameSize = AlignUp(offset, 16);
+        PlaceValues();
 
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept
@@ -174,6 +179,34 @@ internal sealed partial class FunctionCompiler
                     _needsEntryStack = true;
                 }
             }
+        }
+    }
+
+    private void PlaceValues()
+    {
+        if (_module.Options.KeepValuesOnStack)
+        {
+            PlaceOnStack();
+        }
+        else
+        {
+            // Every value is evaluated where its instruction is
+            _inlined = new bool[_uses.Length];
+            _position = new int[_uses.Length];
+            _evaluatedAt = new int[_uses.Length];
+            int position = 0;
+            foreach (var block in _function.Blocks)
+            {
+                foreach (var instruction in block.Instructions)
+                {
+                    _position[instruction.Id] = _evaluatedAt[instruction.Id] = position++;
+                }
+            }
+        }
+
+        if (_module.Options.ShareLocals)
+        {
+            AssignLocals();
         }
     }
 
@@ -223,6 +256,12 @@ internal sealed partial class FunctionCompiler
     /// <summary>Stores the value on the stack as an instruction's result, or drops it when nothing uses it.</summary>
     private void StoreResult(Instruction instruction)
     {
+        if (_inlined[instruction.Id])
+        {
+            // It is an operand of what is being emitted, and is left on the stack for it
+            return;
+        }
+
         if (IsUsed(instruction))
         {
             _il.StoreLocal(SlotsOf(instruction)[0]);
@@ -329,6 +368,10 @@ internal sealed partial class FunctionCompiler
                     _il.Emit(ILOpCode.Add);
                 }
 
+                break;
+
+            case Instruction instruction when _inlined[instruction.Id]:
+                EmitInstruction(instruction);
                 break;
 
             case Instruction instruction:
@@ -818,8 +861,8 @@ internal sealed partial class FunctionCompiler
             var slots = SlotsOf(phi);
             for (int leaf = 0; leaf < slots.Length; leaf++)
             {
-                // A phi that keeps its own value needs no copy
-                if (source == phi)
+                // A phi that keeps its own value needs no copy, and neither does a value that shares the phi's local
+                if (source == phi || (source is Instruction held && _slots.TryGetValue(held, out int[]? heldSlots) && heldSlots[leaf] == slots[leaf]))
                 {
                     continue;
                 }
@@ -833,14 +876,24 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        // When a source is itself assigned by one of these copies, every source is read before any target is written
+        // When a copy writes a local that a later copy reads (a phi that is the value of another, or two values that
+        // share a local), every source is read before any target is written
         bool interferes = false;
-        foreach (var (source, sourceLeaf, _) in copies)
+        for (int later = 1; later < copies.Count && !interferes; later++)
         {
-            if (source is PhiInst other && other.Parent == to)
+            if (copies[later].Source is not Instruction source || !_slots.TryGetValue(source, out int[]? slots))
             {
-                int slot = SlotsOf(other)[sourceLeaf];
-                interferes |= copies.Exists(c => c.Target == slot);
+                continue;
+            }
+
+            int read = slots[copies[later].SourceLeaf];
+            for (int earlier = 0; earlier < later; earlier++)
+            {
+                if (copies[earlier].Target == read)
+                {
+                    interferes = true;
+                    break;
+                }
             }
         }
 

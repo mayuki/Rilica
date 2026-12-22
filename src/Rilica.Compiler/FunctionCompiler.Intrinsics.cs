@@ -287,6 +287,8 @@ internal sealed partial class FunctionCompiler
         var length = call.Operands[2];
         if (length is ConstantInt { IsZero: true })
         {
+            EmitDiscarded(call.Operands[0]);
+            EmitDiscarded(call.Operands[1]);
             return;
         }
 
@@ -310,6 +312,8 @@ internal sealed partial class FunctionCompiler
         var length = call.Operands[2];
         if (length is ConstantInt { IsZero: true })
         {
+            EmitDiscarded(call.Operands[0]);
+            EmitDiscarded(call.Operands[1]);
             return;
         }
 

@@ -234,6 +234,12 @@ internal sealed partial class FunctionCompiler
 
         if (!calleeType.IsVarArg)
         {
+            // An argument the callee does not take is still computed, where computing it is part of the program
+            for (int i = fixedCount; i < call.Operands.Length; i++)
+            {
+                EmitDiscarded(call.Operands[i]);
+            }
+
             return;
         }
 
@@ -323,7 +329,18 @@ internal sealed partial class FunctionCompiler
         }
         else
         {
+            EmitDiscarded(value);
             EmitDefault(target);
+        }
+    }
+
+    /// <summary>Evaluates a value that is kept on the stack and that nothing takes, for what evaluating it does.</summary>
+    private void EmitDiscarded(Value value)
+    {
+        if (IsInlined(value))
+        {
+            EmitValue(value);
+            _il.Emit(ILOpCode.Pop);
         }
     }
 
