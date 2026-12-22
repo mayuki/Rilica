@@ -70,6 +70,16 @@ internal sealed class TaskSwitcher(Action<long, long> retFromFork)
         _exited.Set();
     }
 
+    /// <summary><c>wasm_stack_drop</c>: a task will not run on its stack again, and its thread ends.</summary>
+    public void Drop(long task)
+    {
+        if (_tasks.Remove(task, out var dropped))
+        {
+            dropped.IsDropped = true;
+            dropped.Wake.Release();
+        }
+    }
+
     /// <summary><c>wasm_switch_to</c>: called on the thread of <paramref name="previous"/>.</summary>
     public long SwitchTo(long previous, long next, int nextIsNew, int previousIsDead)
     {

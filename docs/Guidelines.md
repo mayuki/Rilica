@@ -5,18 +5,24 @@ The projects are in `src` and `test` under the repository root.
 	- .gitignore
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
-	- eng: scripts for building and for Kbuild
+	- eng
+		- kbuild: the tools a kernel's build runs for Rilica
+		- kernel: the script that builds a kernel
 	- docs
+	- samples
+		- KernelBoot: a host that boots a compiled kernel
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
+		- Rilica.Wasm: reads the objects an assembler makes of files of assembly
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
 		- Rilica.Cli: the `rilica` command
 	- test
 		- Rilica.*.Tests
-		- Rilica.TestSupport: what the tests share (clang, the conformance harness)
+		- Rilica.TestSupport: what the tests share (clang, a compiled program)
+		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
 
 ## Project rules
 - Keep the tree in a state where it always builds, runs and can be checked
@@ -36,11 +42,16 @@ The projects are in `src` and `test` under the repository root.
   docs
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
-- [design.md](design.md) says how the toolkit is built and why;
-  [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
+- [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
+  kernel is built with it and what was measured; [kernel-direct-cil.md](kernel-direct-cil.md) is
+  the study it started from
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)
+  - A change of the compiler is a C program in `Programs` first: the conformance tests run each
+    natively and through Rilica, and compare
+  - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
+    ([kernel.md](kernel.md)): it is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
 - Always confirm that the build and the tests pass after a change
   - This may be skipped for docs-only changes

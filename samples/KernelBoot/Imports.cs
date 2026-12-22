@@ -235,6 +235,16 @@ internal static class UnkernelImports
         destination[length] = 0;
     }
 
+    // The kernel for several CPUs asks how many there are: one, here. (Each further CPU would be another instance
+    // of the kernel's code on the same memory, which this host does not make.)
+    public static int wasm_cpu_count() => 1;
+
+    public static int wasm_cpu_start(int cpu, long idle) => NoDevice;
+
+    public static long wasm_init_flag() => 0;
+
+    public static void wasm_stack_drop(long task) => Hosts.Tasks.Drop(task);
+
     public static int wasm_driver_console_size() => 0;
 
     public static long wasm_driver_net_init(long mac) => NoDevice;
