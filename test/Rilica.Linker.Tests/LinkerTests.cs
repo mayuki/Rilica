@@ -235,4 +235,27 @@ public class LinkerTests
         Assert.Equal("banner", address.Name);
         Assert.Equal(Address(program, "banner"), address.Address);
     }
+
+    [Fact]
+    public void ASharedMemoryHasAWordThatGuardsItsInitialization()
+    {
+        const string Source = "char text[] = \"abcde\"; long zeros[4];";
+        var options = new LinkOptions { SharedMemory = true, MaxMemory = 1L << 32 };
+        options.ExportsIfDefined.Add(Linker.InitFlagSymbol);
+        var shared = Link(options, Source);
+
+        // After everything the layout placed, where nothing of the program is, and aligned as a word is
+        long flag = Address(shared, Linker.InitFlagSymbol);
+        Assert.True(shared.SharedMemory);
+        Assert.Equal(0, flag % 4);
+        Assert.True(flag >= Address(shared, "zeros") + 32);
+        Assert.Equal(flag + 4, shared.MemoryEnd);
+        Assert.Equal(flag, Assert.Single(shared.AddressExports).Address);
+        Assert.Equal(1L << 32, shared.MaxMemory);
+
+        var alone = Link(new LinkOptions(), Source);
+        Assert.False(alone.SharedMemory);
+        Assert.False(alone.TryGetSymbolAddress(Linker.InitFlagSymbol, out _));
+        Assert.Null(alone.MaxMemory);
+    }
 }

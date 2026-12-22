@@ -94,6 +94,12 @@ public sealed class LinkedProgram
     /// <summary>The first address after everything the layout placed.</summary>
     public long MemoryEnd { get; internal set; }
 
+    /// <summary>Whether several instances of the program run on one memory (<see cref="LinkOptions.SharedMemory"/>).</summary>
+    public bool SharedMemory { get; internal set; }
+
+    /// <summary>The most memory the program may be given, in bytes; null: any amount.</summary>
+    public long? MaxMemory { get; internal set; }
+
     /// <summary>The address of a variable's definition.</summary>
     public long AddressOf(GlobalVariable definition) =>
         _addresses.TryGetValue(definition, out long address)

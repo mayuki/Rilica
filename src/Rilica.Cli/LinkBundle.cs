@@ -38,6 +38,11 @@ internal static class LinkBundle
             manifest.Append("shared-memory\n");
         }
 
+        if (request.MaxMemory is { } most)
+        {
+            manifest.Append("max-memory ").Append(most).Append('\n');
+        }
+
         if (request.ExportAll)
         {
             manifest.Append("export-all\n");
@@ -116,6 +121,9 @@ internal static class LinkBundle
             {
                 case "shared-memory":
                     request.SharedMemory = true;
+                    break;
+                case "max-memory":
+                    request.MaxMemory = long.Parse(rest, System.Globalization.CultureInfo.InvariantCulture);
                     break;
                 case "export-all":
                     request.ExportAll = true;

@@ -23,10 +23,13 @@ internal sealed class LinkRequest
     /// <summary>The program's memory is shared by several threads (wasm-ld's <c>--shared-memory</c>).</summary>
     public bool SharedMemory { get; set; }
 
+    /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>).</summary>
+    public long? MaxMemory { get; set; }
+
     /// <summary>Links the inputs.</summary>
     public LinkedProgram Link(ILogger logger)
     {
-        var options = new LinkOptions { ExportAllFunctions = ExportAll };
+        var options = new LinkOptions { ExportAllFunctions = ExportAll, SharedMemory = SharedMemory, MaxMemory = MaxMemory };
         if (Script is not null)
         {
             options.Script = ScriptParser.Parse(Script, ScriptName);

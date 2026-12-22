@@ -88,6 +88,10 @@ public sealed class LdCommandTests : IDisposable
         Assert.Equal(["missing"], request.ExportsIfDefined);
         Assert.Contains("0x20000", request.Script);
 
+        // What the link said of the memory is kept for whoever describes the program to its host
+        Assert.Equal(17179869184, request.MaxMemory);
+        Assert.False(request.SharedMemory);
+
         // The bundle alone is enough to compile from
         File.Delete(first);
         File.Delete(second);
@@ -110,5 +114,27 @@ public sealed class LdCommandTests : IDisposable
         {
             context.Unload();
         }
+    }
+
+    [Fact]
+    public void KeepsThatALinkIsOfASharedMemory()
+    {
+        string bundle = At("vmlinux");
+        Assert.Equal(0, LdCommand.Run(
+        [
+            "-mwasm64", "--shared-memory", "--export-if-defined=__wasm_init_memory_flag", "--max-memory=4294967296", "-o", bundle,
+            Object("a.o", "int counter = 1;"),
+        ]));
+
+        var request = LinkBundle.Read(bundle);
+        Assert.True(request.SharedMemory);
+        Assert.Equal(4294967296, request.MaxMemory);
+
+        // The word that guards the memory's initialization is a symbol of the link, as wasm-ld has it
+        Assert.Contains(" A __wasm_init_memory_flag\n", LinkBundle.ReadSymbols(bundle));
+        var program = request.Link(NullLogger.Instance);
+        Assert.True(program.SharedMemory);
+        Assert.Equal("__wasm_init_memory_flag", Assert.Single(program.AddressExports).Name);
+        Assert.Equal(1, LdCommand.Run(["--max-memory=lots", "-o", bundle, Object("b.o", "int b;")]));
     }
 }

@@ -30,7 +30,7 @@ internal static class LdCommand
 
     private static readonly string[] s_ignoredPrefixes =
     [
-        "--max-memory=", "--initial-memory=", "--error-limit=", "--global-base=", "--entry=", "--features=", "--build-id",
+        "--initial-memory=", "--error-limit=", "--global-base=", "--entry=", "--features=", "--build-id",
         "--thinlto-", "--lto-", "-O", "--compress-relocations", "--table-base=", "--page-size=",
     ];
 
@@ -100,6 +100,11 @@ internal static class LdCommand
                     break;
                 case var _ when argument.StartsWith("-T", StringComparison.Ordinal) && argument.Length > 2:
                     scriptPath = argument[2..];
+                    break;
+                case var _ when argument.StartsWith("--max-memory=", StringComparison.Ordinal):
+                    request.MaxMemory = long.TryParse(argument["--max-memory=".Length..], out long most) && most > 0
+                        ? most
+                        : throw new LinkException($"{argument}: a number of bytes is expected");
                     break;
                 case var _ when argument.StartsWith("--export=", StringComparison.Ordinal):
                     request.Exports.Add(argument["--export=".Length..]);

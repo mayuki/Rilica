@@ -40,6 +40,16 @@ public sealed class LinkOptions
 
     /// <summary>The symbol of the variable the stack pointer's first value is taken from.</summary>
     public string StackPointerSymbol { get; set; } = "__stack_pointer";
+
+    /// <summary>
+    /// The program's memory is one that several instances of the program run on (wasm-ld's <c>--shared-memory</c>):
+    /// the linker then defines <see cref="Linker.InitFlagSymbol"/>, a word after the program's data by which the
+    /// instances agree on which of them puts the initial memory there.
+    /// </summary>
+    public bool SharedMemory { get; set; }
+
+    /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>); null: any amount.</summary>
+    public long? MaxMemory { get; set; }
 }
 
 /// <summary>
@@ -51,6 +61,12 @@ public sealed class LinkOptions
 public sealed class Linker
 {
     private static readonly ActivitySource s_activity = new("Rilica.Linker");
+
+    /// <summary>
+    /// The symbol of the word that guards the initialization of a shared memory, as wasm-ld names it: 0 before any
+    /// instance has started, 1 while one copies the initial memory, 2 once it is there.
+    /// </summary>
+    public const string InitFlagSymbol = "__wasm_init_memory_flag";
 
     private readonly LinkOptions _options;
     private readonly ILogger _logger;
@@ -187,11 +203,23 @@ public sealed class Linker
             }
         }
 
+        // The guard of a shared memory's initialization lies after everything else: nothing of the program is there,
+        // and a kernel that manages the memory itself asks its host where the word is and leaves it alone
+        long end = layout.End;
+        if (_options.SharedMemory && !definitions.ContainsKey(InitFlagSymbol) && !layout.Symbols.ContainsKey(InitFlagSymbol))
+        {
+            long flag = (end + 3) & ~3L;
+            layout.Symbols[InitFlagSymbol] = flag;
+            end = flag + 4;
+        }
+
         var program = new LinkedProgram(_modules, addresses, layout.Symbols, targets, definitions)
         {
             Imports = imports,
             OutputSections = layout.Sections,
-            MemoryEnd = layout.End,
+            MemoryEnd = end,
+            SharedMemory = _options.SharedMemory,
+            MaxMemory = _options.MaxMemory,
         };
 
         AssignTable(program);
