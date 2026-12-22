@@ -66,6 +66,37 @@ public class ConformanceTests
     }
 
     /// <summary>
+    /// With its state in an object that every function takes, a program does what it does with its state in static
+    /// fields.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramNames))]
+    public void RunsTheSameWithItsStateAsAnObject(string program)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Compile = options =>
+            {
+                options.StateMode = StateMode.Instance;
+                options.ImportBindings["env"] =
+                    new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
+            },
+        });
+
+        Assert.NotNull(compiled.State);
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string> ProgramNames() =>
+        [.. Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Select(static file => Path.GetFileName(file)!).Order(StringComparer.Ordinal)];
+
+    /// <summary>
     /// Where values are held does not change what a program does: with every value in a local of its own, with
     /// values kept on the stack, and with locals shared.
     /// </summary>

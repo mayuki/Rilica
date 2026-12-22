@@ -85,11 +85,23 @@ because the compiler runs afterwards and has every address as a constant.
 
 | Type | |
 |---|---|
-| `State` | Static fields: the memory's address, mask and size, the function table, and the register globals |
+| `State` | The memory's address, mask and size, the function table, and the register globals: in static fields, or in an object (below) |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants |
 | `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize` |
+
+### The state
+
+`CompilerOptions.StateMode` (`rilica compile --state`) says where the state is.
+
+- **Static** (the default): in static fields of `State`. The assembly is one instance of the program each time
+  it is loaded. A kernel for one CPU is compiled so.
+- **Instance**: in an object that every function of the program takes as its last argument, as Rulidot's compiler
+  has it for its SMP kernel. `Module.Initialize` returns the first instance and `Module.Attach` makes a further one
+  on a memory that is initialized already: each has register globals and a function table of its own, and all
+  share the memory. The CPUs of a kernel for several are such instances. A function of the host does not take the
+  state: an import is called through a method of the program's own that leaves it out.
 
 The assembly is written with System.Reflection.Metadata, not Reflection.Emit: a reference is a name and a
 signature, so the tool needs no runtime that can load what its output references, and can itself be compiled
@@ -185,7 +197,6 @@ into the compiler.
 ## What is not there yet
 
 - **The shape Rulidot's host loads.** See [kernel.md](kernel.md).
-- **The state as an object.** State is in static fields: one instance to a load of the assembly.
 - **Debug information.** Lines are read from the IR (`Instruction.Line`); no PDB is written.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.

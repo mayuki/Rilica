@@ -50,6 +50,41 @@ public class BasicTests
     }
 
     [Fact]
+    public void RunsSeveralInstancesOnOneMemory()
+    {
+        // The CPUs of a kernel for several: each has register globals of its own, and all have the same memory
+        using var program = CompiledProgram.Build(
+            """
+            long shared;
+            static inline long get(void) { long v; __asm__ volatile("global.get marker\n\tlocal.set %0" : "=r"(v)); return v; }
+            static inline void set(long v) { __asm__ volatile("local.get %0\n\tglobal.set marker" : : "r"(v) : "memory"); }
+            static long (*operation)(long) = 0;
+            static long add_marker(long v) { return v + get(); }
+            long setup(long marker) { set(marker); operation = add_marker; return get(); }
+            long bump(long by) { shared += by; return operation(shared); }
+            extern long host_scale(long);
+            long scaled(long v) { return host_scale(v) + get(); }
+            """,
+            new CompiledProgram.Options { Compile = options => options.StateMode = StateMode.Instance });
+
+        var first = program.State!;
+        var second = program.Attach();
+        Assert.NotSame(first, second);
+        Assert.Equal(100L, program.CallOn<long>(first, "setup", 100L));
+        Assert.Equal(200L, program.CallOn<long>(second, "setup", 200L));
+
+        // What is in memory is one for both; what is in the state is each one's own, also through a pointer
+        Assert.Equal(101L, program.CallOn<long>(first, "bump", 1L));
+        Assert.Equal(203L, program.CallOn<long>(second, "bump", 2L));
+        Assert.Equal(106L, program.CallOn<long>(first, "bump", 3L));
+
+        // A function of the host does not take the state
+        program.BindImport("env", "host_scale", typeof(BasicTests).GetMethod(nameof(Scale))!);
+        Assert.Equal(150L, program.CallOn<long>(first, "scaled", 5L));
+        Assert.Equal(250L, program.CallOn<long>(second, "scaled", 5L));
+    }
+
+    [Fact]
     public void RefusesInlineAssemblyItDoesNotKnow()
     {
         var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(

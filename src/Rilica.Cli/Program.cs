@@ -28,6 +28,7 @@ var exportAll = new Option<bool>("--export-all") { Description = "Make every fun
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
+var stateMode = new Option<string?>("--state") { Description = "static (default): the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory" };
 var atomics = new Option<bool>("--atomics") { Description = "Several threads run the program at once: atomic operations are compiled as such" };
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB)" };
@@ -35,7 +36,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, atomics, baseAddress, stackSize, verbose,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize, verbose,
 };
 compile.SetAction(result =>
 {
@@ -100,6 +101,18 @@ compile.SetAction(result =>
         Namespace = result.GetValue(@namespace),
         Atomics = result.GetValue(atomics) || request.SharedMemory,
     };
+    switch (result.GetValue(stateMode))
+    {
+        case null or "static":
+            break;
+        case "instance":
+            options.StateMode = StateMode.Instance;
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --state takes static or instance");
+            return 2;
+    }
+
     foreach (string binding in result.GetValue(imports) ?? [])
     {
         // MODULE=TYPE,ASSEMBLY

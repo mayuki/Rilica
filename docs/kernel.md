@@ -41,6 +41,9 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
    eng/kernel/build.sh --linux LINUX --fake-llvm UNKERNEL/kernel/tools/fake-llvm --out OUT-SMP --kwemu smp/libcpu.a --smp
    ```
 
+   `--smp` builds `kw_defconfig` with `kw_smp.config`, and compiles with the state as an object
+   ([design.md](design.md), The state), so that a host can run each CPU as an instance on one memory.
+
    The stamps of the banner (`KBUILD_BUILD_USER`, `_HOST`, `_VERSION`, `_TIMESTAMP`, `LOCALVERSION`) are taken from
    the environment, as Rulidot's script sets them. The result is `OUT/unkernel.cil.dll`
    (`OUT-SMP/unkernel.smp.cil.dll`), and `OUT/vmlinux`, the bundle it was compiled from.
@@ -51,6 +54,7 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 
    ```sh
    dotnet run --project samples/KernelBoot -- OUT/unkernel.cil.dll [--initrd initramfs.cpio] [--cmdline "..."]
+   dotnet run --project samples/KernelBoot -- OUT-SMP/unkernel.smp.cil.dll --cpus 4 --cmdline "console=hvc0 kw.smp=boot"
    ```
 
    `Rilica.Runtime.dll` has to be beside the kernel's assembly.
@@ -82,8 +86,8 @@ patches of `6c645e2`.
 | Functions in the table | 7,646 | 8,145 |
 | Imports | 99 | 103 |
 | Data up to (`_end`) | 0x1e43d0 | 0x27b750 |
-| CIL | 11.0 MB | 12.2 MB |
-| The assembly | 13.3 MB | 14.6 MB |
+| CIL | 11.0 MB | 12.5 MB |
+| The assembly | 13.3 MB | 15.0 MB |
 | Locals of a method, at most (on average) | 165 (8.6) | 165 (8.4) |
 | Link and compile (`rilica compile vmlinux`) | 7 s; 4.6 s with the tool compiled ahead of time | 8 s; 5.2 s |
 
@@ -95,8 +99,10 @@ patches of `6c645e2`.
   (60,000 bytes of IL, 2,000 locals), so none is split.
 - The tool compiled ahead of time and the tool run by the JIT write the same file, byte for byte.
 - Both kernels boot on `samples/KernelBoot` until `Run /init as init process` and the first call of the CPU
-  contract's `Run`: the UP kernel with 24 tasks and 155 switches in 0.5 s, the SMP kernel (on one CPU, with atomic
-  operations as `Interlocked` ones) with 32 tasks and 201 switches.
+  contract's `Run`: the UP kernel with 24 tasks and 155 switches in 0.5 s. The SMP kernel is compiled with its
+  state as an object and atomic operations as `Interlocked` ones, and boots on 1, 2 and 4 CPUs
+  (`--cpus 4 --cmdline "console=hvc0 kw.smp=boot"`: `smp: Brought up 1 node, 4 CPUs`), each CPU an instance of
+  the kernel's code on the one memory with tasks of its own, in 0.6 s; twelve boots of twelve on 4 CPUs got there.
 
 ## What is left for Rulidot's host to start it
 
@@ -110,8 +116,9 @@ not change:
 2. **The description beside the code**: the resource `Wasm.Module`, a WebAssembly module without code that the
    linker writes: the types in the order of the compiler's type numbers, the imports and exports in the order of
    the binding's numbers, the table's size, the globals, the data image as segments.
-3. **The state as an object** for the SMP kernel, where each CPU is an instance of the code on one memory and the
-   register globals are an instance's: every function then takes the state as its last argument.
+3. **The state as an object** for the SMP kernel is there (`--state instance`), in Rilica's shape: every function
+   takes the state as its last argument, as Rulidot's compiler has it. What is left is the names and the binding
+   of the first two points.
 4. **What Rulidot's module linker adds to the WebAssembly module** (`--link-builtins`: for each C# module the
    imports `Option`, `Text`, `Close` and the exports `<module>_words`, `_option`, `_text`, `_close`) as C compiled
    with the kernel, since nothing rewrites sections any more.

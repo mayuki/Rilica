@@ -17,7 +17,7 @@ from.
   kernel's sources.
 - Both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they start their first
   process: the banner, every initcall, the tasks and the switches between them, an initramfs unpacked and `/init`
-  loaded. The SMP kernel runs there on one CPU.
+  loaded. The SMP kernel runs there on several CPUs, each an instance of the kernel's code on one memory.
 - The assembly's shape is Rilica's own. The shape that Rulidot's host loads today (`Wasm.State`, `Wasm.Binding`, a
   description of the image) is the next step: see [docs/kernel.md](docs/kernel.md).
 

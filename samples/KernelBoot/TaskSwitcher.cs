@@ -1,11 +1,26 @@
 namespace Rilica.Samples.KernelBoot;
 
+/// <summary>How the kernel as a whole ended: the first of its CPUs to end decides.</summary>
+internal sealed class KernelExit
+{
+    private readonly ManualResetEventSlim _exited = new();
+    private int _code = -1;
+
+    public void Exit(int code)
+    {
+        Interlocked.CompareExchange(ref _code, code, -1);
+        _exited.Set();
+    }
+
+    public int Wait(TimeSpan timeout) => _exited.Wait(timeout) ? _code : Hosts.TimedOut;
+}
+
 /// <summary>
-/// The kernel's tasks, each on a thread of its own. One runs at a time: a switch wakes the thread of the next task
-/// and parks the caller's, so that a task's frames (the compiled kernel's, with their locals) stay where they are
-/// until the task runs again. That is the contract of the import <c>wasm_switch_to</c>.
+/// The tasks of one CPU of the kernel, each on a thread of its own. One of them runs at a time: a switch wakes the
+/// thread of the next task and parks the caller's, so that a task's frames (the compiled kernel's, with their locals)
+/// stay where they are until the task runs again. That is the contract of the import <c>wasm_switch_to</c>.
 /// </summary>
-internal sealed class TaskSwitcher(Action<long, long> retFromFork)
+internal sealed class TaskSwitcher(Cpu cpu, KernelExit exit)
 {
     private const int StackSize = 16 << 20;
 
@@ -27,47 +42,36 @@ internal sealed class TaskSwitcher(Action<long, long> retFromFork)
     private static KernelTask? t_task;
 
     private readonly Dictionary<long, KernelTask> _tasks = [];
-    private readonly ManualResetEventSlim _exited = new();
-    private int _exitCode = -1;
 
     public long Switches { get; private set; }
     public int TasksStarted { get; private set; } = 1;
 
-    /// <summary>Runs the kernel's entry on the first task's thread and waits for the kernel to end.</summary>
-    public int RunFirst(Action start, TimeSpan timeout)
-    {
-        var first = new KernelTask();
-        new Thread(() => Run(first, start), StackSize) { IsBackground = true, Name = "task 0" }.Start();
-        return _exited.Wait(timeout) ? _exitCode : Hosts.TimedOut;
-    }
+    /// <summary>Runs the CPU's entry on the thread of its first task.</summary>
+    public void Start(Action entry) =>
+        new Thread(() => Run(new KernelTask(), entry), StackSize) { IsBackground = true, Name = $"cpu {cpu.Number} task 0" }.Start();
 
     private void Run(KernelTask task, Action body)
     {
         t_task = task;
+        Hosts.Current = cpu;
         try
         {
             body();
-            Exit(0);
+            exit.Exit(0);
         }
         catch (TaskEndedException)
         {
         }
         catch (KernelExitException e)
         {
-            Exit(e.Code);
+            exit.Exit(e.Code);
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[host] task 0x{task.Address:x}: {e.GetType().Name}: {e.Message}");
+            Console.Error.WriteLine($"[host] cpu {cpu.Number}, task 0x{task.Address:x}: {e.GetType().Name}: {e.Message}");
             Console.Error.WriteLine(string.Join('\n', (e.StackTrace ?? "").Split('\n').Take(24)));
-            Exit(Hosts.Trapped);
+            exit.Exit(Hosts.Trapped);
         }
-    }
-
-    private void Exit(int code)
-    {
-        Interlocked.CompareExchange(ref _exitCode, code, -1);
-        _exited.Set();
     }
 
     /// <summary><c>wasm_stack_drop</c>: a task will not run on its stack again, and its thread ends.</summary>
@@ -100,7 +104,7 @@ internal sealed class TaskSwitcher(Action<long, long> retFromFork)
             var started = new KernelTask { Address = next };
             _tasks[next] = started;
             TasksStarted++;
-            new Thread(() => Run(started, () => retFromFork(previous, next)), StackSize) { IsBackground = true, Name = $"task 0x{next:x}" }.Start();
+            new Thread(() => Run(started, () => cpu.RetFromFork(previous, next)), StackSize) { IsBackground = true, Name = $"cpu {cpu.Number} task 0x{next:x}" }.Start();
         }
         else
         {

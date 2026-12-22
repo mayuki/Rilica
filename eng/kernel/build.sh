@@ -7,7 +7,8 @@
 #   --linux DIR      the Linux tree with unkernel's series (and Rulidot's patches to it) applied
 #   --fake-llvm DIR  unkernel's kernel/tools/fake-llvm, the wrapper Kbuild runs its tools through
 #   --out DIR        the build's output; the assembly is DIR/unkernel.cil.dll (unkernel.smp.cil.dll with --smp)
-#   --smp            the kernel for several CPUs (kw_defconfig with kw_smp.config; atomic operations as such)
+#   --smp            the kernel for several CPUs (kw_defconfig with kw_smp.config; atomic operations as such, and the
+#                    state as an object, so that each CPU is an instance of the kernel's code on one memory)
 #   --kwemu FILE     the archive that answers the contract with the kernel's CPU, as bitcode (default: none,
 #                    the kernel's own stub)
 #   --llvm-bin DIR   where clang and the LLVM tools are (default: where the clang on PATH is)
@@ -54,5 +55,6 @@ fi
 "${make[@]}" -j"$jobs" vmlinux
 
 assembly="$out/unkernel${smp:+.smp}.cil.dll"
-$rilica compile "$out/vmlinux" -o "$assembly" --assembly-name "unkernel${smp:+.smp}.cil" --namespace Kernel "${imports[@]}" --verbose
+$rilica compile "$out/vmlinux" -o "$assembly" --assembly-name "unkernel${smp:+.smp}.cil" --namespace Kernel \
+  ${smp:+--state instance} "${imports[@]}" --verbose
 echo "built $assembly"

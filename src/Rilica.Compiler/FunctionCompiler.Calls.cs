@@ -23,14 +23,17 @@ internal sealed partial class FunctionCompiler
 
             // The functions that stand for a register global: the call is the access
             case Function function when function.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal):
-                _il.EmitToken(ILOpCode.Ldsfld, _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalGetPrefix.Length..]).Field.Token, 0, 1);
+                EmitLoadState(_module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalGetPrefix.Length..]).Field);
                 StoreResult(call);
                 break;
 
             case Function function when function.Name!.StartsWith(ModuleCompiler.GlobalSetPrefix, StringComparison.Ordinal):
+            {
+                var global = _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalSetPrefix.Length..]);
                 EmitValue(call.Operands[0]);
-                _il.EmitToken(ILOpCode.Stsfld, _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalSetPrefix.Length..]).Field.Token, 1, 0);
+                EmitStoreState(global.Field, global.Type);
                 break;
+            }
 
             case Function function:
             {
@@ -46,8 +49,9 @@ internal sealed partial class FunctionCompiler
 
                 var signature = CilTypes.Lower(target.Type);
                 EmitArguments(call, target.Type);
+                EmitStateArgument();
                 int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
-                _il.EmitToken(ILOpCode.Call, token, signature.Parameters.Length, signature.Return == CilType.Void ? 0 : 1);
+                _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
                 EmitCallResult(call, signature.Return);
                 break;
             }
@@ -76,11 +80,12 @@ internal sealed partial class FunctionCompiler
 
         var fail = _il.DefineLabel();
         var ok = _il.DefineLabel();
-        int table = _module.TableField.Token;
+        var table = _module.TableField;
+        EmitStateArgument();
         EmitValue(call.Callee);
         _il.StoreLocal(_indexLocal);
 
-        _il.EmitToken(ILOpCode.Ldsfld, table, 0, 1);
+        EmitLoadState(table);
         _il.LoadLocal(_indexLocal);
         _il.Emit(ILOpCode.Conv_u);
         _il.LoadConstant(4);
@@ -99,14 +104,14 @@ internal sealed partial class FunctionCompiler
         _il.MarkLabel(fail);
         _il.Emit(ILOpCode.Pop);
         _il.LoadLocal(_indexLocal);
-        _il.EmitToken(ILOpCode.Ldsfld, table, 0, 1);
+        EmitLoadState(table);
         _il.LoadConstant(_module.TableSize);
         _il.LoadConstant(typeId);
         EmitThrow("IndirectCallTrap", SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
 
         _il.MarkLabel(ok);
         _il.Emit(ILOpCode.Ldind_i);
-        _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), signature.Parameters.Length + 1, signature.Return == CilType.Void ? 0 : 1);
+        _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), _module.ArgumentCount(signature) + 1, signature.Return == CilType.Void ? 0 : 1);
         EmitCallResult(call, signature.Return);
     }
 
@@ -391,14 +396,17 @@ internal sealed partial class FunctionCompiler
             }
 
             case InlineAssemblyKind.GlobalGet:
-                _il.EmitToken(ILOpCode.Ldsfld, _module.GetRegisterGlobal(parsed.Global!).Field.Token, 0, 1);
+                EmitLoadState(_module.GetRegisterGlobal(parsed.Global!).Field);
                 StoreResult(call);
                 break;
 
             case InlineAssemblyKind.GlobalSet:
+            {
+                var global = _module.GetRegisterGlobal(parsed.Global!);
                 EmitValue(call.Operands[0]);
-                _il.EmitToken(ILOpCode.Stsfld, _module.GetRegisterGlobal(parsed.Global!).Field.Token, 1, 0);
+                EmitStoreState(global.Field, global.Type);
                 break;
+            }
         }
     }
 }

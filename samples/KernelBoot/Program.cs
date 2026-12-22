@@ -6,7 +6,10 @@ using Rilica.Samples.KernelBoot;
 
 // Boots a kernel that Rilica compiled, as far as a host with a console, a clock and tasks takes it.
 //
-//   KernelBoot KERNEL.dll [--memory MiB] [--cmdline "..."] [--initrd FILE] [--seconds N]
+//   KernelBoot KERNEL.dll [--memory MiB] [--cmdline "..."] [--initrd FILE] [--seconds N] [--cpus N]
+//
+// A kernel for several CPUs, compiled with its state as an object (rilica compile --state instance), gets as many
+// CPUs as --cpus says: each is an instance of the kernel's code on the one memory, with tasks of its own.
 //
 // The kernel's imports are bound here by name to static methods: the WASI functions it uses (WasiImports), the task
 // switch (TaskSwitcher), the drivers' "init" calls, which answer that there is no such device, and the CPU contract
@@ -14,7 +17,7 @@ using Rilica.Samples.KernelBoot;
 // kernel with its name when it is called.
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: KernelBoot KERNEL.dll [--memory MiB] [--cmdline \"...\"] [--initrd FILE] [--seconds N]");
+    Console.Error.WriteLine("usage: KernelBoot KERNEL.dll [--memory MiB] [--cmdline \"...\"] [--initrd FILE] [--seconds N] [--cpus N]");
     return 2;
 }
 
@@ -22,7 +25,7 @@ string kernelPath = Path.GetFullPath(args[0]);
 long memoryMiB = 256;
 string commandLine = "console=hvc0 loglevel=7";
 string? initrd = null;
-int seconds = 60;
+int seconds = 60, cpus = 1;
 for (int i = 1; i < args.Length - 1; i += 2)
 {
     switch (args[i])
@@ -39,35 +42,47 @@ for (int i = 1; i < args.Length - 1; i += 2)
         case "--seconds":
             seconds = int.Parse(args[i + 1]);
             break;
+        case "--cpus":
+            cpus = int.Parse(args[i + 1]);
+            break;
     }
 }
 
 var context = new AssemblyLoadContext("kernel");
 var assembly = context.LoadFromAssemblyPath(kernelPath);
-// The generated types are in one namespace, whatever the kernel was compiled with as its name
-string @namespace = assembly.GetTypes().First(static type => type.Name == "State").Namespace!;
-Type Generated(string name) => assembly.GetType($"{@namespace}.{name}", throwOnError: true)!;
 
 using var memory = LinearMemory.Allocate(memoryMiB << 20);
-Console.Error.WriteLine($"[host] {Path.GetFileName(kernelPath)}: memory {memoryMiB} MiB ({(memory.IsGuarded ? "guarded" : "not guarded")}), command line \"{commandLine}\"");
+var kernel = new Kernel(assembly, memory);
+if (cpus > 1 && !kernel.HasInstances)
+{
+    Console.Error.WriteLine("[host] the kernel was compiled with its state in static fields (one instance): it gets one CPU");
+    cpus = 1;
+}
 
-var host = new WasiHost(memory, commandLine, initrd is null ? null : File.ReadAllBytes(initrd));
-var exports = Generated("Exports");
-var switcher = new TaskSwitcher(exports.GetMethod("ret_from_fork")!.CreateDelegate<Action<long, long>>());
-Hosts.Wasi = host;
-Hosts.Tasks = switcher;
+Console.Error.WriteLine($"[host] {Path.GetFileName(kernelPath)}: memory {memoryMiB} MiB ({(memory.IsGuarded ? "guarded" : "not guarded")}), {cpus} CPU(s), command line \"{commandLine}\"");
+
+var exit = new KernelExit();
+Hosts.Wasi = new WasiHost(memory, commandLine, initrd is null ? null : File.ReadAllBytes(initrd))
+{
+    PendingInterrupts = cpus > 1 ? kernel.ExportedAddress("wasm_host_irqs") : 0,
+};
 Hosts.Memory = memory;
+Hosts.Kernel = kernel;
+Hosts.Exit = exit;
+Hosts.CpuCount = cpus;
 
 // Bind every import the kernel left to its host
 int bound = 0;
 var unbound = new List<string>();
-var imports = Generated("Imports");
+var imports = kernel.Imports;
 foreach (var slot in imports.GetFields(BindingFlags.Public | BindingFlags.Static))
 {
     int dot = slot.Name.IndexOf('.');
     string module = slot.Name[..dot], name = slot.Name[(dot + 1)..];
     var thunk = imports.GetMethods().First(m => m.Name != "__fill" && ImportNameOf(m, imports) == slot.Name);
-    var signature = thunk.GetParameters().Select(p => p.ParameterType).ToArray();
+
+    // The kernel's own method for an import takes the state last where the state is an object; the host's does not
+    var signature = thunk.GetParameters().Select(p => p.ParameterType).Where(type => type.Assembly != assembly).ToArray();
     var provider = module switch
     {
         "wasi_snapshot_preview1" => typeof(WasiImports),
@@ -100,11 +115,17 @@ if (Environment.GetEnvironmentVariable("KERNELBOOT_LIST_UNBOUND") is not null)
     }
 }
 
-Generated("Module").GetMethod("Initialize")!.Invoke(null, [memory]);
-var start = exports.GetMethod("_start")!.CreateDelegate<Action>();
+var first = new Cpu(kernel, 0, kernel.Initialize(), exit);
+Hosts.Cpus.Add(first);
 var timer = Stopwatch.StartNew();
-int exitCode = switcher.RunFirst(start, TimeSpan.FromSeconds(seconds));
-Console.Error.WriteLine($"[host] the kernel ran for {timer.Elapsed.TotalSeconds:F1} s and ended with {Hosts.Describe(exitCode)}; {switcher.Switches} task switches, {switcher.TasksStarted} tasks");
+first.Start("_start");
+int exitCode = exit.Wait(TimeSpan.FromSeconds(seconds));
+Console.Error.WriteLine($"[host] the kernel ran for {timer.Elapsed.TotalSeconds:F1} s and ended with {Hosts.Describe(exitCode)}");
+foreach (var cpu in Hosts.Cpus.ToArray())
+{
+    Console.Error.WriteLine($"[host]   cpu {cpu.Number}: {cpu.Tasks.TasksStarted} tasks, {cpu.Tasks.Switches} task switches");
+}
+
 return exitCode == Hosts.UserModeReached ? 0 : exitCode;
 
 // The field of an import is named MODULE.NAME and its method after the symbol; they pair up in declaration order
@@ -123,8 +144,35 @@ namespace Rilica.Samples.KernelBoot
         public const int UserModeReached = 1000, TimedOut = 1001, Trapped = 1002;
 
         public static WasiHost Wasi = null!;
-        public static TaskSwitcher Tasks = null!;
         public static LinearMemory Memory = null!;
+        public static Kernel Kernel = null!;
+        public static KernelExit Exit = null!;
+        public static int CpuCount = 1;
+        public static readonly List<Cpu> Cpus = [];
+
+        /// <summary>The CPU whose task the calling thread is.</summary>
+        [ThreadStatic]
+        public static Cpu? Current;
+
+        public static TaskSwitcher Tasks => Current!.Tasks;
+
+        /// <summary><c>wasm_cpu_start</c>: another instance of the kernel on the same memory, with its idle task.</summary>
+        public static int StartCpu(int number, long idle)
+        {
+            if (!Kernel.HasInstances || number >= CpuCount)
+            {
+                return -19;
+            }
+
+            var cpu = new Cpu(Kernel, number, Kernel.Attach(), Exit);
+            lock (Cpus)
+            {
+                Cpus.Add(cpu);
+            }
+
+            cpu.Start("kw_secondary_entry", idle);
+            return 0;
+        }
 
         public static string Describe(int code) => code switch
         {

@@ -73,15 +73,28 @@ public sealed class CompiledProgram : IDisposable
         var assembly = context.LoadFromStream(new MemoryStream(image));
         var memory = LinearMemory.Allocate(Math.Max(options.MemorySize, linked.MemoryEnd + (1 << 20)));
         var program = new CompiledProgram(context, assembly, linked, memory, image);
-        program.Type("Module").GetMethod("Initialize")!.Invoke(null, [memory]);
+
+        // With the state as an object, Initialize returns the instance, which every exported function then takes
+        program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, [memory]);
         return program;
     }
+
+    /// <summary>The program's state where it is an object (<c>StateMode.Instance</c>), and null where it is static.</summary>
+    public object? State { get; private set; }
+
+    /// <summary>Makes another instance of the program on the same memory, and returns its state.</summary>
+    public object Attach() => Type("Module").GetMethod("Attach")!.Invoke(null, [Memory])!;
+
+    /// <summary>Calls an exported function on an instance of the program.</summary>
+    public T CallOn<T>(object state, string name, params object[] arguments) => (T)Invoke(name, [.. arguments, state])!;
 
     /// <summary>A generated type by its name without the namespace: <c>State</c>, <c>Exports</c>, <c>F0</c>.</summary>
     public Type Type(string name) => Assembly.GetType($"{Assembly.GetName().Name}.{name}", throwOnError: true)!;
 
     /// <summary>Calls an exported function and returns its result (null for a function that returns nothing).</summary>
-    public object? Call(string name, params object[] arguments)
+    public object? Call(string name, params object[] arguments) => Invoke(name, State is null ? arguments : [.. arguments, State]);
+
+    private object? Invoke(string name, object[] arguments)
     {
         var method = _exports.GetMethod(name) ?? throw new MissingMethodException($"the program exports no function '{name}'");
         try

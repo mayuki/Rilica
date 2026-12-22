@@ -59,13 +59,13 @@ internal sealed partial class FunctionCompiler
                 return;
 
             case "stacksave":
-                _il.EmitToken(ILOpCode.Ldsfld, _module.StackPointer.Field.Token, 0, 1);
+                EmitLoadState(_module.StackPointer.Field);
                 StoreResult(call);
                 return;
 
             case "stackrestore":
                 EmitValue(arguments[0]);
-                _il.EmitToken(ILOpCode.Stsfld, _module.StackPointer.Field.Token, 1, 0);
+                EmitStoreState(_module.StackPointer.Field, CilType.I8);
                 return;
 
             case "expect" or "expect.with.probability" or "ssa.copy" or "threadlocal.address" or "launder.invariant.group"
@@ -202,7 +202,7 @@ internal sealed partial class FunctionCompiler
 
             case "wasm.memory.size":
                 // In pages of 64 KiB, as a WebAssembly module asks for it
-                _il.EmitToken(ILOpCode.Ldsfld, _module.MemorySizeField.Token, 0, 1);
+                EmitLoadState(_module.MemorySizeField);
                 _il.LoadConstant(16);
                 _il.Emit(ILOpCode.Shr_un);
                 EmitConvert(CilType.I8, type, signed: false);
@@ -211,7 +211,7 @@ internal sealed partial class FunctionCompiler
             case "wasm.memory.grow":
                 EmitValue(arguments[1], Extension.Zero);
                 EmitConvert(CilTypes.Of(arguments[1].Type), CilType.I8, signed: false);
-                _il.EmitToken(ILOpCode.Ldsfld, _module.MemorySizeField.Token, 0, 1);
+                EmitLoadState(_module.MemorySizeField);
                 Ops("MemoryGrow", CilType.I8, CilType.I8, CilType.I8);
                 EmitConvert(CilType.I8, type, signed: false);
                 break;

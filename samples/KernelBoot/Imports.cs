@@ -21,6 +21,9 @@ internal sealed class WasiHost(LinearMemory memory, string commandLine, byte[]? 
     private readonly Stream _output = Console.OpenStandardOutput();
     private long _initrdPosition;
 
+    /// <summary>The address of the first CPU's word of pending interrupts (the export <c>wasm_host_irqs</c>), or 0.</summary>
+    public long PendingInterrupts { get; set; }
+
     private Span<byte> At(int pointer, int length) => memory.GetSpan((uint)pointer, length);
 
     public int ArgsSizesGet(int count, int size)
@@ -60,7 +63,11 @@ internal sealed class WasiHost(LinearMemory memory, string commandLine, byte[]? 
         {
             int buffer = BinaryPrimitives.ReadInt32LittleEndian(At(vectors + (8 * i), 4));
             int length = BinaryPrimitives.ReadInt32LittleEndian(At(vectors + (8 * i) + 4, 4));
-            _output.Write(At(buffer, length));
+            lock (_output)
+            {
+                _output.Write(At(buffer, length));
+            }
+
             total += length;
         }
 
@@ -162,7 +169,17 @@ internal sealed class WasiHost(LinearMemory memory, string commandLine, byte[]? 
         {
             if (timeout > 0)
             {
-                Thread.Sleep(TimeSpan.FromTicks(Math.Min(timeout / 100 + 1, TimeSpan.TicksPerSecond)));
+                // The wait ends early when an interrupt is raised for this CPU: another CPU sets a bit of the word of
+                // pending interrupts and wakes who waits on it
+                long capped = Math.Min(timeout, 1_000_000_000);
+                if (PendingInterrupts != 0)
+                {
+                    Ops.AtomicWait32(memory.Pointer + (nint)PendingInterrupts, 0, capped);
+                }
+                else
+                {
+                    Thread.Sleep(TimeSpan.FromTicks(capped / 100 + 1));
+                }
             }
 
             var fired = At(events + (32 * reported++), 32);
@@ -235,11 +252,11 @@ internal static class UnkernelImports
         destination[length] = 0;
     }
 
-    // The kernel for several CPUs asks how many there are: one, here. (Each further CPU would be another instance
-    // of the kernel's code on the same memory, which this host does not make.)
-    public static int wasm_cpu_count() => 1;
+    // The kernel for several CPUs asks how many there are, and has each further one started: another instance of
+    // its code on the same memory
+    public static int wasm_cpu_count() => Hosts.CpuCount;
 
-    public static int wasm_cpu_start(int cpu, long idle) => NoDevice;
+    public static int wasm_cpu_start(int cpu, long idle) => Hosts.StartCpu(cpu, idle);
 
     public static long wasm_init_flag() => 0;
 

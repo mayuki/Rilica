@@ -76,6 +76,57 @@ internal sealed partial class FunctionCompiler
 
     private int VarArgsParameter => _function.FunctionType.Params.Length;
 
+    /// <summary>The number of the argument that is the state, where the state is an object.</summary>
+    private int StateArgument => _function.FunctionType.Params.Length + (_function.FunctionType.IsVarArg ? 1 : 0);
+
+    private readonly Dictionary<CilType, int> _stateTemporaries = [];
+
+    /// <summary>Pushes a field of the program's state.</summary>
+    private void EmitLoadState(FieldDef field, ILBuilder? il = null)
+    {
+        il ??= _il;
+        if (_module.HasStateArgument)
+        {
+            il.LoadArgument(StateArgument);
+            il.EmitToken(ILOpCode.Ldfld, field.Token, 1, 1);
+        }
+        else
+        {
+            il.EmitToken(ILOpCode.Ldsfld, field.Token, 0, 1);
+        }
+    }
+
+    /// <summary>Stores the value on the stack into a field of the program's state.</summary>
+    private void EmitStoreState(FieldDef field, CilType type, ILBuilder? il = null)
+    {
+        il ??= _il;
+        if (!_module.HasStateArgument)
+        {
+            il.EmitToken(ILOpCode.Stsfld, field.Token, 1, 0);
+            return;
+        }
+
+        // The object comes before the value on the stack, and the value is there already
+        if (!_stateTemporaries.TryGetValue(type, out int temporary))
+        {
+            _stateTemporaries[type] = temporary = NewLocal(type);
+        }
+
+        il.StoreLocal(temporary);
+        il.LoadArgument(StateArgument);
+        il.LoadLocal(temporary);
+        il.EmitToken(ILOpCode.Stfld, field.Token, 2, 0);
+    }
+
+    /// <summary>Pushes the state for a call of a method of the program, where the state is an argument.</summary>
+    private void EmitStateArgument()
+    {
+        if (_module.HasStateArgument)
+        {
+            _il.LoadArgument(StateArgument);
+        }
+    }
+
     public void Compile(MethodDef method)
     {
         Analyze();
@@ -279,20 +330,20 @@ internal sealed partial class FunctionCompiler
         var prologue = new ILBuilder();
         if (_memoryLocal >= 0)
         {
-            prologue.EmitToken(ILOpCode.Ldsfld, _module.MemoryField.Token, 0, 1);
+            EmitLoadState(_module.MemoryField, prologue);
             prologue.StoreLocal(_memoryLocal);
         }
 
         if (_maskLocal >= 0)
         {
-            prologue.EmitToken(ILOpCode.Ldsfld, _module.MaskField.Token, 0, 1);
+            EmitLoadState(_module.MaskField, prologue);
             prologue.StoreLocal(_maskLocal);
         }
 
         if (HasFrame || _frameLocal >= 0)
         {
-            int stack = _module.StackPointer.Field.Token;
-            prologue.EmitToken(ILOpCode.Ldsfld, stack, 0, 1);
+            var stack = _module.StackPointer.Field;
+            EmitLoadState(stack, prologue);
             if (_needsEntryStack)
             {
                 prologue.Emit(ILOpCode.Dup);
@@ -315,7 +366,7 @@ internal sealed partial class FunctionCompiler
             if (_callsOut || _needsEntryStack)
             {
                 prologue.Emit(ILOpCode.Dup);
-                prologue.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+                EmitStoreState(stack, CilType.I8, prologue);
             }
 
             prologue.StoreLocal(FrameLocal);
@@ -332,18 +383,18 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        int stack = _module.StackPointer.Field.Token;
+        var stack = _module.StackPointer.Field;
         if (_needsEntryStack)
         {
             _il.LoadLocal(EntryStackLocal);
-            _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+            EmitStoreState(stack, CilType.I8);
         }
         else if (_callsOut)
         {
             _il.LoadLocal(FrameLocal);
             _il.LoadConstant(_frameSize);
             _il.Emit(ILOpCode.Add);
-            _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+            EmitStoreState(stack, CilType.I8);
         }
     }
 
@@ -725,8 +776,8 @@ internal sealed partial class FunctionCompiler
     private void EmitDynamicAlloca(AllocaInst alloca)
     {
         // The stack pointer goes down by the size, aligned; the variable is where it then points
-        int stack = _module.StackPointer.Field.Token;
-        _il.EmitToken(ILOpCode.Ldsfld, stack, 0, 1);
+        var stack = _module.StackPointer.Field;
+        EmitLoadState(stack);
         EmitValue(alloca.Operands[0], Extension.Zero);
         if (CilTypes.Of(alloca.Operands[0].Type) == CilType.I4)
         {
@@ -739,7 +790,7 @@ internal sealed partial class FunctionCompiler
         _il.LoadConstant(-(long)Math.Max(16, alloca.Align));
         _il.Emit(ILOpCode.And);
         _il.Emit(ILOpCode.Dup);
-        _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+        EmitStoreState(stack, CilType.I8);
         StoreResult(alloca);
     }
 

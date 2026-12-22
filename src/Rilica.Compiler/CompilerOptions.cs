@@ -5,6 +5,19 @@ namespace Rilica.Compiler;
 /// <param name="TypeName">The type's full name (<c>Namespace.Type</c>).</param>
 public sealed record ImportBinding(string AssemblyName, string TypeName);
 
+/// <summary>Where a compiled program keeps its state: the memory's address, the table, the register globals.</summary>
+public enum StateMode
+{
+    /// <summary>In static fields. The assembly is one instance of the program each time it is loaded.</summary>
+    Static,
+
+    /// <summary>
+    /// In an object that every function takes as its last argument. Several instances of the program can run on one
+    /// memory, each with register globals of its own: the CPUs of a kernel for several.
+    /// </summary>
+    Instance,
+}
+
 public sealed class CompilerOptions
 {
     /// <summary>The name of the assembly that is written.</summary>
@@ -14,6 +27,8 @@ public sealed class CompilerOptions
 
     /// <summary>The namespace of the generated types; the assembly's name when null.</summary>
     public string? Namespace { get; set; }
+
+    public StateMode StateMode { get; set; }
 
     /// <summary>
     /// Whether several threads run the program's code at once. When they do not (a kernel for one CPU, whose tasks
