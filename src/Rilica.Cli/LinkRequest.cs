@@ -1,31 +1,35 @@
 using Microsoft.Extensions.Logging;
-using Rilica.Compiler;
 using Rilica.Linker;
 using Rilica.Linker.Script;
 
 namespace Rilica.Cli;
 
-/// <summary>An input of a link: a file, and whether all of an archive is taken or only what is needed of it.</summary>
-internal sealed record LinkInput(string Path, bool WholeArchive);
-
-/// <summary>What a link is asked to do, as the command line says it.</summary>
+/// <summary>What a link is asked to do: its inputs, its script, what it makes known to the host.</summary>
 internal sealed class LinkRequest
 {
-    public List<LinkInput> Inputs { get; } = [];
-    public string? ScriptPath { get; set; }
+    public List<InputSource> Inputs { get; } = [];
+
+    /// <summary>The text of the linker script and the name it is known by in messages, or null for the default layout.</summary>
+    public string? Script { get; set; }
+
+    public string ScriptName { get; set; } = "<script>";
+
     public List<string> Exports { get; } = [];
     public List<string> ExportsIfDefined { get; } = [];
     public bool ExportAll { get; set; }
     public long? Base { get; set; }
     public long? StackSize { get; set; }
 
+    /// <summary>The program's memory is shared by several threads (wasm-ld's <c>--shared-memory</c>).</summary>
+    public bool SharedMemory { get; set; }
+
     /// <summary>Links the inputs.</summary>
     public LinkedProgram Link(ILogger logger)
     {
         var options = new LinkOptions { ExportAllFunctions = ExportAll };
-        if (ScriptPath is not null)
+        if (Script is not null)
         {
-            options.Script = ScriptParser.Parse(File.ReadAllText(ScriptPath), ScriptPath);
+            options.Script = ScriptParser.Parse(Script, ScriptName);
         }
 
         if (Base is { } @base)
@@ -41,17 +45,15 @@ internal sealed class LinkRequest
         options.Exports.AddRange(Exports);
         options.ExportsIfDefined.AddRange(ExportsIfDefined);
 
-        var loaded = InputFiles.Load([.. Inputs.Select(static i => i.Path)]);
         var linker = new Linker.Linker(options, logger);
-        for (int i = 0; i < loaded.Count; i++)
+        foreach (var input in InputFiles.Load(Inputs))
         {
-            var input = loaded[i];
             foreach (string skipped in input.Skipped)
             {
-                logger.LogWarning("{File} is no LLVM IR and is left out of the link", skipped);
+                logger.LogWarning("{File} is neither LLVM IR nor an object of assembly, and is left out of the link", skipped);
             }
 
-            if (input.IsArchive && !Inputs[i].WholeArchive)
+            if (input.Source.IsArchive && !input.Source.WholeArchive)
             {
                 linker.AddArchive(input.Modules);
             }
@@ -65,26 +67,5 @@ internal sealed class LinkRequest
         }
 
         return linker.Link();
-    }
-}
-
-internal static class CompileCommand
-{
-    public static int Run(LinkRequest request, CompilerOptions options, string output, ILogger logger)
-    {
-        try
-        {
-            var program = request.Link(logger);
-            using var stream = new MemoryStream();
-            Compiler.Compiler.Compile(program, options, stream, logger);
-            File.WriteAllBytes(output, stream.ToArray());
-            logger.LogInformation("Wrote {Output} ({Bytes} bytes)", output, stream.Length);
-            return 0;
-        }
-        catch (Exception e) when (e is LinkException or CompileException or ScriptException or Llvm.ModuleLoadException or Wasm.WasmObjectException)
-        {
-            Console.Error.WriteLine($"rilica: error: {e.Message}");
-            return 1;
-        }
     }
 }

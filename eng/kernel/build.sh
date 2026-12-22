@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Builds a kernel of the unkernel port (arch/wasm) with Rilica in place of WebAssembly: Kbuild compiles the C files
+# to LLVM bitcode, `rilica ld` links by the kernel's linker script, and `rilica compile` makes the assembly.
+#
+#   eng/kernel/build.sh --linux DIR --fake-llvm DIR --out DIR [options]
+#
+#   --linux DIR      the Linux tree with unkernel's series (and Rulidot's patches to it) applied
+#   --fake-llvm DIR  unkernel's kernel/tools/fake-llvm, the wrapper Kbuild runs its tools through
+#   --out DIR        the build's output; the assembly is DIR/unkernel.cil.dll (unkernel.smp.cil.dll with --smp)
+#   --smp            the kernel for several CPUs (kw_defconfig with kw_smp.config; atomic operations as such)
+#   --kwemu FILE     the archive that answers the contract with the kernel's CPU, as bitcode (default: none,
+#                    the kernel's own stub)
+#   --llvm-bin DIR   where clang and the LLVM tools are (default: where the clang on PATH is)
+#   --jobs N         parallel jobs (default: the number of processors)
+#   --import M=T,A   passed to `rilica compile`: bind an import module to a type of the host (repeatable)
+#
+# Kernel stamps (KBUILD_BUILD_USER, _HOST, _VERSION, _TIMESTAMP, LOCALVERSION) are taken from the environment.
+#
+# It needs what a kernel build needs (make, gcc for the host tools, flex, bison, bc, perl, python3 for unkernel's
+# wrapper), clang with the WebAssembly target, and the .NET SDK.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+linux= fake= out= smp= kwemu= llvm= jobs="$(nproc)"
+imports=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --linux) linux="$2"; shift 2 ;;
+    --fake-llvm) fake="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --smp) smp=1; shift ;;
+    --kwemu) kwemu="$2"; shift 2 ;;
+    --llvm-bin) llvm="$2"; shift 2 ;;
+    --jobs) jobs="$2"; shift 2 ;;
+    --import) imports+=(--import "$2"); shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$linux" && -n "$fake" && -n "$out" ]] || { sed -n '2,24p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+linux="$(realpath "$linux")"; fake="$(realpath "$fake")"; out="$(realpath -m "$out")"
+[[ -z "$kwemu" ]] || kwemu="$(realpath "$kwemu")"
+
+mkdir -p "$out"
+toolchain="$("$root/eng/kbuild/setup-toolchain.sh" "$out/.rilica-toolchain" ${llvm:+"$llvm"})"
+rilica="$(sed -n 's/^exec \(.*\) ld "\$@"$/\1/p' "$toolchain/wasm-ld")"
+
+make=(make -C "$linux" O="$out" ARCH=wasm LLVM="$fake/" REAL_LLVM="$toolchain/"
+  CROSS_COMPILE=wasm64-unknown-unknown- HOSTCC=gcc KWEMU="$kwemu")
+configs=(kw_defconfig)
+[[ -z "$smp" ]] || configs+=(kw_smp.config)
+if [[ ! -f "$out/.config" ]]; then
+  "${make[@]}" "${configs[@]}"
+fi
+
+"${make[@]}" -j"$jobs" vmlinux
+
+assembly="$out/unkernel${smp:+.smp}.cil.dll"
+$rilica compile "$out/vmlinux" -o "$assembly" --assembly-name "unkernel${smp:+.smp}.cil" --namespace Kernel "${imports[@]}" --verbose
+echo "built $assembly"

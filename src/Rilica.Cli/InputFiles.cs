@@ -5,43 +5,59 @@ using Rilica.Wasm;
 
 namespace Rilica.Cli;
 
-/// <summary>An input of a link as the command line names it: a module, or an archive of modules.</summary>
-internal sealed record LoadedInput(string Path, bool IsArchive, List<Module> Modules, List<string> Skipped);
+/// <summary>A file of an input: its name for messages, and its content.</summary>
+internal sealed record InputMember(string Name, ReadOnlyMemory<byte> Data);
 
-/// <summary>Reads the files a command names: bitcode, IR as text, and archives of them.</summary>
+/// <summary>
+/// An input of a link: one object, or the members of an archive, of which a link takes all (<see cref="WholeArchive"/>)
+/// or those it needs.
+/// </summary>
+internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchive, List<InputMember> Members)
+{
+    /// <summary>Reads a file of the command line: an object, or an archive with its members.</summary>
+    public static InputSource Read(string path, bool wholeArchive)
+    {
+        byte[] data = File.ReadAllBytes(path);
+        if (Archive.IsArchive(data))
+        {
+            var members = Archive.Read(data, path).Select(member => new InputMember($"{path}({member.Name})", member.Data)).ToList();
+            return new InputSource(path, IsArchive: true, wholeArchive, members);
+        }
+
+        return new InputSource(path, IsArchive: false, WholeArchive: true, [new InputMember(path, data)]);
+    }
+}
+
+/// <summary>An input with its members read into modules.</summary>
+internal sealed record LoadedInput(InputSource Source, List<Module> Modules, List<string> Skipped);
+
+/// <summary>Reads the members of inputs: bitcode, IR as text, and the objects an assembler makes.</summary>
 internal static class InputFiles
 {
-    /// <summary>Reads the inputs, the members of all of them on several threads, in the order given.</summary>
-    public static List<LoadedInput> Load(IReadOnlyList<string> paths)
+    /// <summary>Reads the members of all inputs on several threads, and gives them back in the order given.</summary>
+    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources)
     {
-        // Every member first, so that all of them can be parsed at once: each parse has an LLVM context of its own
-        var members = new List<(int Input, string Name, ReadOnlyMemory<byte> Data)>();
-        var isArchive = new bool[paths.Count];
-        for (int i = 0; i < paths.Count; i++)
+        // Each parse has an LLVM context of its own, so all members can be parsed at once
+        var members = new List<(int Input, InputMember Member)>();
+        for (int i = 0; i < sources.Count; i++)
         {
-            byte[] data = File.ReadAllBytes(paths[i]);
-            if (Archive.IsArchive(data))
+            foreach (var member in sources[i].Members)
             {
-                isArchive[i] = true;
-                foreach (var member in Archive.Read(data, paths[i]))
-                {
-                    members.Add((i, $"{paths[i]}({member.Name})", member.Data));
-                }
-            }
-            else
-            {
-                members.Add((i, paths[i], data));
+                members.Add((i, member));
             }
         }
 
         var modules = new Module?[members.Count];
         Parallel.For(0, members.Count, n =>
         {
-            var (_, name, data) = members[n];
+            var (name, data) = members[n].Member;
             if (WasmObjectReader.IsWasm(data.Span))
             {
-                // What the assembler made of a file of assembly
-                modules[n] = WasmObjectReader.Read(data.Span, name);
+                // What the assembler made of a file of assembly; an object without anything in it is nothing
+                if (data.Length > 8)
+                {
+                    modules[n] = WasmObjectReader.Read(data.Span, name);
+                }
             }
             else if (IsIR(data.Span))
             {
@@ -49,12 +65,7 @@ internal static class InputFiles
             }
         });
 
-        var inputs = new List<LoadedInput>();
-        for (int i = 0; i < paths.Count; i++)
-        {
-            inputs.Add(new LoadedInput(paths[i], isArchive[i], [], []));
-        }
-
+        var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();
         for (int n = 0; n < members.Count; n++)
         {
             var input = inputs[members[n].Input];
@@ -62,9 +73,9 @@ internal static class InputFiles
             {
                 input.Modules.Add(module);
             }
-            else
+            else if (!(WasmObjectReader.IsWasm(members[n].Member.Data.Span) && members[n].Member.Data.Length <= 8))
             {
-                input.Skipped.Add(members[n].Name);
+                input.Skipped.Add(members[n].Member.Name);
             }
         }
 
@@ -80,6 +91,6 @@ internal static class InputFiles
         }
 
         // An object file begins with a magic that is no text: ELF, Wasm, Mach-O, COFF
-        return data.Length > 0 && data.Length >= 4 && !(data[0] == 0x7F || data[0] == 0 || data[0] >= 0xC0) && !data[..Math.Min(data.Length, 64)].Contains((byte)0);
+        return data.Length >= 4 && !(data[0] == 0x7F || data[0] == 0 || data[0] >= 0xC0) && !data[..Math.Min(data.Length, 64)].Contains((byte)0);
     }
 }

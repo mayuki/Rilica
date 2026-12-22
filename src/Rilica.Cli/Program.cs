@@ -3,6 +3,12 @@ using Microsoft.Extensions.Logging;
 using Rilica.Cli;
 using Rilica.Compiler;
 
+// The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
+if (args.Length > 0 && args[0] == "ld")
+{
+    return LdCommand.Run(args[1..]);
+}
+
 var root = new RootCommand("Rilica: LLVM IR to CIL");
 
 // ---- inspect ----
@@ -38,23 +44,52 @@ compile.SetAction(result =>
         .SetMinimumLevel(result.GetValue(verbose) ? LogLevel.Information : LogLevel.Warning));
     var logger = logging.CreateLogger("rilica");
 
-    var request = new LinkRequest
+    string[] inputPaths = result.GetValue(inputs) ?? [];
+    string[] wholePaths = result.GetValue(wholeArchives) ?? [];
+    LinkRequest request;
+    bool isBundle = inputPaths.Length == 1 && wholePaths.Length == 0 && File.Exists(inputPaths[0]) && LinkBundle.IsBundle(inputPaths[0]);
+    try
     {
-        ScriptPath = result.GetValue(script),
-        ExportAll = result.GetValue(exportAll),
-        Base = result.GetValue(baseAddress),
-        StackSize = result.GetValue(stackSize),
-    };
-    foreach (string archive in result.GetValue(wholeArchives) ?? [])
+        if (isBundle)
+        {
+            // A link that a build kept: its own inputs, script and exports
+            request = LinkBundle.Read(inputPaths[0]);
+        }
+        else
+        {
+            request = new LinkRequest();
+            foreach (string archive in wholePaths)
+            {
+                request.Inputs.Add(InputSource.Read(archive, wholeArchive: true));
+            }
+
+            foreach (string input in inputPaths)
+            {
+                request.Inputs.Add(InputSource.Read(input, wholeArchive: false));
+            }
+
+            if (result.GetValue(script) is { } scriptPath)
+            {
+                request.Script = File.ReadAllText(scriptPath);
+                request.ScriptName = scriptPath;
+            }
+        }
+    }
+    catch (Exception e) when (e is IOException or Rilica.Linker.LinkException)
     {
-        request.Inputs.Add(new LinkInput(archive, WholeArchive: true));
+        Console.Error.WriteLine($"rilica: error: {e.Message}");
+        return 1;
     }
 
-    foreach (string input in result.GetValue(inputs) ?? [])
+    if (request.Inputs.Count == 0)
     {
-        request.Inputs.Add(new LinkInput(input, WholeArchive: false));
+        Console.Error.WriteLine("rilica: error: no input files");
+        return 2;
     }
 
+    request.ExportAll |= result.GetValue(exportAll);
+    request.Base = result.GetValue(baseAddress);
+    request.StackSize = result.GetValue(stackSize);
     request.Exports.AddRange(result.GetValue(exports) ?? []);
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
 
@@ -63,7 +98,7 @@ compile.SetAction(result =>
     {
         AssemblyName = result.GetValue(assemblyName) ?? Path.GetFileNameWithoutExtension(outputPath),
         Namespace = result.GetValue(@namespace),
-        Atomics = result.GetValue(atomics),
+        Atomics = result.GetValue(atomics) || request.SharedMemory,
     };
     foreach (string binding in result.GetValue(imports) ?? [])
     {
@@ -81,5 +116,15 @@ compile.SetAction(result =>
     return CompileCommand.Run(request, options, outputPath, logger);
 });
 root.Add(compile);
+
+// ---- nm ----
+var nmInput = new Argument<string>("bundle") { Description = "A link bundle (what `rilica ld` wrote)" };
+var nm = new Command("nm", "Print the symbols of a link bundle with their addresses, as nm -n does") { nmInput };
+nm.SetAction(result =>
+{
+    Console.Out.Write(LinkBundle.ReadSymbols(result.GetRequiredValue(nmInput)));
+    return 0;
+});
+root.Add(nm);
 
 return root.Parse(args).Invoke();

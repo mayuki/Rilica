@@ -12,7 +12,7 @@ internal static class InspectCommand
     public static int Run(IReadOnlyList<string> paths, TextWriter output)
     {
         var timer = Stopwatch.StartNew();
-        var inputs = InputFiles.Load(paths);
+        var inputs = InputFiles.Load([.. paths.Select(static path => InputSource.Read(path, wholeArchive: true))]);
         var modules = inputs.SelectMany(static i => i.Modules).ToList();
 
         var opcodes = new Counter();
@@ -200,7 +200,7 @@ internal static class InspectCommand
         {
             foreach (string skipped in input.Skipped)
             {
-                output.WriteLine($"not IR, left out: {skipped}");
+                output.WriteLine($"neither IR nor an object of assembly, left out: {skipped}");
             }
         }
 

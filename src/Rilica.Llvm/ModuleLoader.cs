@@ -19,6 +19,17 @@ public static class ModuleLoader
         ((data[0] == (byte)'B' && data[1] == (byte)'C' && data[2] == 0xC0 && data[3] == 0xDE) ||
          (data[0] == 0xDE && data[1] == 0xC0 && data[2] == 0x17 && data[3] == 0x0B));
 
+    /// <summary>The version of the LLVM that reads the modules, as "major.minor.patch".</summary>
+    public static unsafe string LlvmVersion
+    {
+        get
+        {
+            uint major, minor, patch;
+            LLVM.GetVersion(&major, &minor, &patch);
+            return $"{major}.{minor}.{patch}";
+        }
+    }
+
     public static Module Load(string path) => Load(File.ReadAllBytes(path), path);
 
     /// <summary>Reads a module from bitcode or from IR as text.</summary>

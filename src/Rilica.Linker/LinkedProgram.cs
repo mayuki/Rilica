@@ -114,6 +114,19 @@ public sealed class LinkedProgram
 
             if (definition is GlobalAlias alias)
             {
+                // A name of a function has no address in the memory
+                Constant aliasee = alias.Aliasee;
+                while (aliasee is ConstantExpr { Op: Opcode.BitCast or Opcode.AddrSpaceCast } cast)
+                {
+                    aliasee = cast.Operands[0];
+                }
+
+                if (aliasee is Function or GlobalAlias)
+                {
+                    address = 0;
+                    return false;
+                }
+
                 address = (long)(ulong)Evaluate(alias);
                 return true;
             }

@@ -44,7 +44,8 @@ for (int i = 1; i < args.Length - 1; i += 2)
 
 var context = new AssemblyLoadContext("kernel");
 var assembly = context.LoadFromAssemblyPath(kernelPath);
-string @namespace = assembly.GetName().Name!;
+// The generated types are in one namespace, whatever the kernel was compiled with as its name
+string @namespace = assembly.GetTypes().First(static type => type.Name == "State").Namespace!;
 Type Generated(string name) => assembly.GetType($"{@namespace}.{name}", throwOnError: true)!;
 
 using var memory = LinearMemory.Allocate(memoryMiB << 20);
