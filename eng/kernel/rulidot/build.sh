@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Builds the two kernel assemblies that Rulidot's host starts, unkernel.cil.dll and unkernel.smp.cil.dll, with Rilica
+# in place of WebAssembly: Kbuild compiles the kernel to LLVM bitcode, Rilica links it and compiles it to CIL in the
+# shape that Rulidot's host loads, and ILRepack puts the parts of the kernel's side that are C# (its CPU for guest
+# code, its input, Ethernet and vsock drivers) and Rilica's runtime helpers into the same assembly.
+#
+#   eng/kernel/rulidot/build.sh --rulidot DIR --unkernel DIR --linux DIR --out DIR [options]
+#
+#   --rulidot DIR     a checkout of Rulidot: its runtime (the assemblies are made for that build of it), its module
+#                     linker (eng/kernel-modules), the kernel's CPU and drivers (kernel/cpu, kernel/modules)
+#   --unkernel DIR    unkernel at the commit Rulidot pins, with Rulidot's kernel/patches applied
+#   --linux DIR       the Linux tree with unkernel's series applied (and kw_emu.h copied over arch/wasm's)
+#   --out DIR         the build's output: DIR/kernel/unkernel.cil.dll and DIR/kernel/unkernel.smp.cil.dll
+#   --sections FILE   a kernel file (unkernel.wasm) whose initramfs, command line and data disk the new kernels
+#                     carry (its custom sections unkernel.initrd, unkernel.cmdline, unkernel.datadisk)
+#   --initrd FILE, --cmdline FILE, --datadisk FILE
+#                     those three as files, each in place of the kernel file's
+#   --llvm-bin DIR    where clang and the LLVM tools are (default: where the clang on PATH is)
+#   --jobs N          parallel jobs (default: the number of processors)
+#
+# Kernel stamps (KBUILD_BUILD_USER, _HOST, _VERSION, _TIMESTAMP, LOCALVERSION) are taken from the environment.
+#
+# A machine runs the result with no kernel file: Rulidot finds kernel/unkernel.cil.dll where it looks for
+# kernel/unkernel.wasm, or is told `--kernel DIR/kernel/unkernel.wasm` (a file that need not be there).
+#
+# It needs what eng/kernel/build.sh needs, and the .NET SDK that builds Rulidot. The assemblies are made for the
+# runtime of the checkout as it is: after a change of Rulidot.Runtime's source they are made again (the last two
+# steps, seconds), as Rulidot's own are by its eng/update-kernel.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+rulidot= unkernel= linux= out= sections= initrd= cmdline= datadisk= llvm= jobs="$(nproc)"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --rulidot) rulidot="$2"; shift 2 ;;
+    --unkernel) unkernel="$2"; shift 2 ;;
+    --linux) linux="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --sections) sections="$2"; shift 2 ;;
+    --initrd) initrd="$2"; shift 2 ;;
+    --cmdline) cmdline="$2"; shift 2 ;;
+    --datadisk) datadisk="$2"; shift 2 ;;
+    --llvm-bin) llvm="$2"; shift 2 ;;
+    --jobs) jobs="$2"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ -n "$rulidot" && -n "$unkernel" && -n "$linux" && -n "$out" ]] || { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+rulidot="$(realpath "$rulidot")"; unkernel="$(realpath "$unkernel")"; linux="$(realpath "$linux")"; out="$(realpath -m "$out")"
+llvm="$(realpath "${llvm:-$(dirname "$(readlink -f "$(command -v clang)")")}")"
+mkdir -p "$out/kernel" "$out/cpu/up" "$out/cpu/smp" "$out/parts"
+
+# Rulidot's side: its runtime, the module linker, and the assemblies of the kernel's CPU and drivers
+dotnet build "$rulidot/eng/kernel-modules" -c Release -v quiet --nologo
+modules="$rulidot/eng/kernel-modules/bin/Release/net10.0"
+providers=("$modules/Rulidot.Kernel.Cpu.dll" "$modules/Rulidot.Kernel.Modules.dll")
+for file in "$modules/KernelModules.dll" "$modules/Rulidot.Runtime.dll" "${providers[@]}"; do
+  [[ -f "$file" ]] || { echo "$file was not built" >&2; exit 1; }
+done
+
+# Rilica's side: the tool, and the helpers its code calls
+dotnet build "$root/src/Rilica.Cli" -c Release -v quiet --nologo
+dotnet build "$root/src/Rilica.Runtime" -c Release -v quiet --nologo
+rid="$(dotnet --info | sed -n 's/^ *RID: *//p' | head -1)"
+rilica=(dotnet "$root/src/Rilica.Cli/bin/Release/net10.0/$rid/rilica.dll")
+helpers="$root/src/Rilica.Runtime/bin/Release/net10.0/Rilica.Runtime.dll"
+
+# The CPU contract's imports, which the module linker generates from the kernel's header, with the functions by
+# which the host speaks with the parts of the kernel's side (modules.c): one object, as bitcode, for each kernel
+dotnet "$modules/KernelModules.dll" --emit-cpu "$unkernel/include/kw_emu.h" "$out/cpu/imports.c"
+cat "$out/cpu/imports.c" "$root/eng/kernel/rulidot/modules.c" > "$out/cpu/cpu.c"
+cc=("$llvm/clang" --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror
+  -I "$unkernel/include" -c -emit-llvm "$out/cpu/cpu.c")
+"${cc[@]}" -o "$out/cpu/up/cpu.o"
+"${cc[@]}" -matomics -mbulk-memory -o "$out/cpu/smp/cpu.o"
+for variant in up smp; do
+  rm -f "$out/cpu/$variant/libcpu.a"
+  "$llvm/llvm-ar" rcsD "$out/cpu/$variant/libcpu.a" "$out/cpu/$variant/cpu.o"
+done
+
+# What the kernels carry for their host beside themselves
+custom=()
+for part in initrd cmdline datadisk; do
+  file="${!part}"
+  if [[ -z "$file" && -n "$sections" ]]; then
+    file="$out/parts/$part"
+    "${rilica[@]}" section "$sections" "unkernel.$part" -o "$file"
+  fi
+  [[ -z "$file" ]] || custom+=(--custom-section "unkernel.$part=$(realpath "$file")")
+done
+
+# ILRepack is Rulidot's own tool for this (its dotnet-tools.json), run from its checkout
+runtime="$(dotnet --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App \(10\.[^ ]*\) \[\(.*\)\]$/\2\/\1/p' | tail -1)"
+[[ -d "$runtime" ]] || { echo "the .NET 10 runtime's directory was not found (dotnet --list-runtimes)" >&2; exit 1; }
+(cd "$rulidot" && dotnet tool restore >/dev/null)
+
+build() {
+  local variant="$1" name="$2"; shift 2
+  "$root/eng/kernel/build.sh" --linux "$linux" --fake-llvm "$unkernel/kernel/tools/fake-llvm" --out "$out/$variant" \
+    --kwemu "$out/cpu/$variant/libcpu.a" --llvm-bin "$llvm" --jobs "$jobs" "$@" --assembly "$out/$variant/$name.input.dll" -- \
+    --host rulidot --rulidot-runtime "$modules/Rulidot.Runtime.dll" \
+    --provider "${providers[0]}" --provider "${providers[1]}" "${custom[@]}"
+  # ILRepack names the assembly after its output without the last extension. Rulidot's saved assemblies are named
+  # as their files, the extension included (unkernel.cil.dll): an application that links a kernel in refers to it
+  # by that name. So the output has one extension more, and is renamed
+  (cd "$rulidot" && dotnet tool run ilrepack "/out:$out/kernel/$name.cil.dll.tmp" "/lib:$runtime" "/lib:$modules" \
+    "$out/$variant/$name.input.dll" "$helpers" "${providers[@]}" >/dev/null)
+  mv "$out/kernel/$name.cil.dll.tmp" "$out/kernel/$name.cil.dll"
+  rm -f "$out/kernel/$name.cil.dll.pdb" "$out/kernel/$name.cil.pdb"
+  echo "built $out/kernel/$name.cil.dll"
+}
+build up unkernel
+build smp unkernel.smp --smp

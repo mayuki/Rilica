@@ -13,6 +13,7 @@ C files
   │ rilica compile every function to a method; the assembly
   ▼
 Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
+                or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
 ```
 
 ## A model of the IR of its own (`Rilica.IR`, `Rilica.Llvm`)
@@ -93,7 +94,8 @@ because the compiler runs afterwards and has every address as a constant.
 
 ### The state
 
-`CompilerOptions.StateMode` (`rilica compile --state`) says where the state is.
+`CompilerOptions.StateMode` (`rilica compile --state`) says where the state is. The tool takes the static fields
+unless it is told otherwise, and the object for a program that was linked for a shared memory.
 
 - **Static** (the default): in static fields of `State`. The assembly is one instance of the program each time
   it is loaded. A kernel for one CPU is compiled so.
@@ -107,6 +109,57 @@ The assembly is written with System.Reflection.Metadata, not Reflection.Emit: a 
 signature, so the tool needs no runtime that can load what its output references, and can itself be compiled
 ahead of time. Every method has its token before any code is generated. The same program compiles to the same
 file.
+
+### An assembly for Rulidot's host
+
+`CompilerOptions.Host` (`rilica compile --host rulidot`) says which host starts the assembly. The functions are
+compiled the same for either host; what is around them is what the host asks for. Rulidot's host starts an assembly
+of the shape that its own compiler of WebAssembly writes and asks it for nothing but that shape, so an assembly of
+the shape, with a description of the program in it, is a kernel that host starts as it is
+([the study](kernel-direct-cil.md), The conventions of the generated code). Nothing of Rulidot is changed for it.
+
+| | |
+|---|---|
+| `Wasm.State` | The state's fields under the host's names (`Mem`, `MemMask`, `Table`, ...), the globals by their numbers (`G0` is the stack pointer), a delegate for each import (`I0`, ...), the methods that call the imports, and literal fields that say what was compiled |
+| `Wasm.F0`, `Wasm.F1`, ... | The functions, as for any host |
+| `Wasm.Binding` | The host's `WasmBinding` for this code: the host sets and reads the state, binds the imports, fills the table and takes the exports through it, all by numbers |
+| `Wasm.Stub` | What an import that the host does not serve is bound to: a trap, or a value |
+| The resource `Wasm.Module` | The description that gives the numbers their meaning |
+
+- **The description is a WebAssembly module without code**, which is what the host reads of a program it has the
+  compiled code of: the memory the program asks for, the imports and the exports by their numbers, the table's
+  functions, the globals and what they begin as, the initial memory, and custom sections (a kernel's initramfs,
+  command line and data disk: `--custom-section`). `ModuleDescription` writes it from the linked program, as the
+  module of a 64-bit memory and table that a linker for `wasm64` writes. Every function is in it with its name, in
+  the order of the methods: the host's tools find a function's method by its number. A function type is there
+  once, so that its number is its position, which is how the host numbers the types for the table's entries and
+  what a call through a pointer compares. A 128-bit integer in a signature is described as the format's vector
+  type: as wide, and no other type's.
+- **An import** is called through a delegate of the framework's `Func` or `Action` for its signature, which are the
+  types of the delegates the host gives. Or a type answers the import's module (`--provider`): its `Open()` gives
+  an object for an instance of the program, and the code calls that object's methods with nothing in between, as
+  Rulidot's kernels call their CPU for guest code and their drivers. A provider's assembly is read, not loaded,
+  and it names what it provides in its metadata (`Rulidot.ImportProvider`).
+- **The assembly is merged afterwards**, by ILRepack as Rulidot's own are, with the providers' assemblies and with
+  `Rilica.Runtime`: the host looks a provider's type up in the kernel's assembly, and its load context finds no
+  assembly for the kernel but its own runtime.
+- **What is the host's.** The function table is Rulidot's (its entries are laid out as Rilica's). A trap is the
+  host's exception (`WasmOps.Unreachable`, `IndirectCallTrap64`), which its other code knows. A wait on a word of
+  the memory and the wake-up are the host's (`WasmOps.AtomicWait32`, `AtomicNotify`): the host itself wakes a CPU
+  that waits so. Every other helper stays `Rilica.Runtime.Ops`.
+- **A memory that several instances run on** has its initial content put there once. The linker gives such a
+  program (`--shared-memory`) a word after its data, `__wasm_init_memory_flag`; the description's data segments
+  are passive, and its start function `__wasm_init_memory`, which the compiler writes, copies them under that
+  word: 0 before, 1 while an instance copies, 2 once the memory is initialized. It is how wasm-ld writes the start
+  of a shared memory, and the host is used to it: it reads the word before it makes an instance for another CPU.
+- **The identity.** The host takes an assembly for the program and the compiler it says it is of: `__compilation`
+  is a hash of the hash of the compiler's source, the description's length and the SHA-256 of each mebibyte of
+  it. The description carries a hash of the code (the custom section `rilica.code`) and of the providers
+  (`rulidot.modules`), so other code is another compilation. The compiler's source is Rulidot.Runtime's, whose
+  hash is read from the runtime the assembly is made for (`--rulidot-runtime`): an assembly is for one build of
+  that source, and is compiled again when it changes, as Rulidot's own are saved again.
+- The assembly is for a guarded memory only (`__guardedMemory`), and has every function whole
+  (`__splitFunctions` is false: no method is past the JIT's limits, and crossgen2 takes them as they are).
 
 ### Values
 
@@ -191,12 +244,14 @@ into the compiler.
 - `LinearMemory`: the memory; guarded where the platform can reserve address space for it.
 - `FunctionTable`: 16-byte entries, a method's address and the number of its type.
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
-  the compiler and compiled assemblies: a method is added, never changed.
+  the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
+  behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
+  guard, and a longer one could reach the host's own memory.
 - `TrapException`, `AtomicWaiters`.
 
 ## What is not there yet
 
-- **The shape Rulidot's host loads.** See [kernel.md](kernel.md).
+- **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information.** Lines are read from the IR (`Instruction.Line`); no PDB is written.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.

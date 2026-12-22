@@ -14,7 +14,9 @@ Kbuild, through unkernel's wrapper (kernel/tools/fake-llvm) and the tools of eng
 rilica compile vmlinux                   → unkernel.cil.dll
 ```
 
-Nothing of the kernel's sources and nothing of upstream's wrapper is changed.
+Nothing of the kernel's sources and nothing of upstream's wrapper is changed. The assembly is one that Rulidot's
+host starts as it is ([For Rulidot's host](#for-rulidots-host)), or one of Rilica's own shape for a host of
+Rilica's runtime (the steps below).
 
 ## Steps
 
@@ -59,6 +61,48 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 
    `Rilica.Runtime.dll` has to be beside the kernel's assembly.
 
+## For Rulidot's host
+
+```sh
+eng/kernel/rulidot/build.sh --rulidot RULIDOT --unkernel UNKERNEL --linux LINUX --out OUT --sections RULIDOT/kernel/unkernel.wasm
+rulidot --kernel OUT/kernel/unkernel.wasm            # a file that need not be there: the assembly beside it is the kernel
+rulidot --kernel OUT/kernel/unkernel.wasm --cpus 4
+```
+
+`OUT/kernel/unkernel.cil.dll` and `OUT/kernel/unkernel.smp.cil.dll` are what Rulidot's `kernel/` has under those
+names: the kernel's saved assemblies, which keep the kernel's description, so that a machine starts from them
+alone. Rulidot finds them where it looks for `kernel/unkernel.wasm`, or is told where the file would be. The
+sources (`UNKERNEL`, `LINUX`) are those of the steps above; `RULIDOT` is a checkout of Rulidot.
+
+The script does what Rulidot's `eng/build-kernel.sh` and `eng/update-kernel.sh` do, with Rilica where those have
+`wasm-ld`, `wasm-opt`, the module linker's rewriting and Rulidot's compiler of WebAssembly:
+
+| Step | |
+|---|---|
+| Rulidot's side | `dotnet build eng/kernel-modules`: its runtime, its module linker, and the assemblies of the kernel's CPU for guest code and of the input, Ethernet and vsock drivers |
+| The CPU's imports | The module linker's `--emit-cpu`, compiled as one with [modules.c](../eng/kernel/rulidot/modules.c) to bitcode, for each kernel |
+| The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...`; the SMP kernel with `--state instance` |
+| The merge | ILRepack (Rulidot's own tool for it) puts the two provider assemblies and `Rilica.Runtime` into each kernel's assembly |
+
+What [design.md](design.md) says of the assembly's shape (An assembly for Rulidot's host) is what the host needs of
+it. Of the kernel, the host needs three things more, and none is a change of the kernel's sources:
+
+- **The functions by which the host speaks with the parts of the kernel's side.** For each of the import modules
+  `rulidot_cpu`, `rulidot_input`, `rulidot_net` and `rulidot_vsock` the kernel exports `M_words`, `M_option`,
+  `M_text` and `M_close`, which call the part's `Option`, `Text` and `Close` with a page of the kernel's memory.
+  Rulidot's module linker writes them into the WebAssembly module (`--link-builtins`). Here they are C
+  ([modules.c](../eng/kernel/rulidot/modules.c)), compiled into the object of the CPU's imports, so that the
+  linker takes them with it.
+- **The initramfs, the command line and the data disk**, which a kernel file carries in custom sections
+  (`unkernel.initrd`, `unkernel.cmdline`, `unkernel.datadisk`) and the description carries the same way. The script
+  takes them from files, or out of a kernel file (`--sections`; `rilica section FILE NAME` writes one).
+- **A banner of its own.** A snapshot is tied to the kernel by `linux_banner`, and the linker's name in it
+  (`Rilica 0.1.0 LLD 22.1.8`) makes it another than that of the WebAssembly kernel of the same sources.
+
+The assemblies are made for the `Rulidot.Runtime` of the checkout as it is: its host takes a kernel's assembly only
+as one of its own compiler's source, whose hash the runtime carries. After a change of that source they are made
+again, which is the last two steps (`rilica compile OUT/up/vmlinux ...`, the merge) and takes seconds.
+
 ## How the pieces of the build are answered
 
 | The build asks | Answer |
@@ -72,7 +116,8 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 | `vmlinux` from `vmlinux.unstripped` (`objcopy`) | A copy: a bundle has no section to strip |
 | The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([design.md](design.md), Objects of assembly) |
 | `global.get current` in inline assembly | A register global of the compiled program |
-| `--shared-memory` (the SMP kernel) | Kept in the bundle: atomic operations are compiled as such |
+| `--shared-memory` (the SMP kernel) | Kept in the bundle: atomic operations are compiled as such, and the link defines `__wasm_init_memory_flag`, the word that guards the memory's initialization, after the kernel's data (the kernel asks its host where it is, and reserves it) |
+| `--max-memory` | Kept in the bundle, for the description of the program that a host reads |
 
 ## What was measured
 
@@ -97,32 +142,76 @@ patches of `6c645e2`.
   by wasm-ld and by Rilica have not been compared.
 - The JIT compiles every method of both kernels. No method reaches a limit at which the JIT stops optimizing
   (60,000 bytes of IL, 2,000 locals), so none is split.
-- The tool compiled ahead of time and the tool run by the JIT write the same file, byte for byte.
+- The tool compiled ahead of time and the tool run by the JIT write the same file, byte for byte, of either shape.
 - Both kernels boot on `samples/KernelBoot` until `Run /init as init process` and the first call of the CPU
   contract's `Run`: the UP kernel with 24 tasks and 155 switches in 0.5 s. The SMP kernel is compiled with its
   state as an object and atomic operations as `Interlocked` ones, and boots on 1, 2 and 4 CPUs
   (`--cpus 4 --cmdline "console=hvc0 kw.smp=boot"`: `smp: Brought up 1 node, 4 CPUs`), each CPU an instance of
   the kernel's code on the one memory with tasks of its own, in 0.6 s; twelve boots of twelve on 4 CPUs got there.
 
-## What is left for Rulidot's host to start it
+## On Rulidot's host
 
-The assembly's shape is Rilica's own ([design.md](design.md), The assembly). Rulidot's host starts a kernel through
-the shape its own compiler writes, and the study's third step is an assembly of that shape, so that the host does
-not change:
+Checked with Rulidot at `6c645e2`, unchanged, on the same machine, with the two assemblies that
+`eng/kernel/rulidot/build.sh` made (both kernels from nothing in 8 minutes; with the C files compiled, a kernel is
+linked, compiled and merged in 20 seconds).
 
-1. **The types the host asks for by name**: `Wasm.State` with the literal fields that say what was compiled,
-   `Wasm.Binding` (a `WasmBinding` of `Rulidot.Runtime` with its fourteen members: memory, imports as delegates or
-   providers, globals by number, the table's fill, exports by position), `Wasm.F{n}`.
-2. **The description beside the code**: the resource `Wasm.Module`, a WebAssembly module without code that the
-   linker writes: the types in the order of the compiler's type numbers, the imports and exports in the order of
-   the binding's numbers, the table's size, the globals, the data image as segments.
-3. **The state as an object** for the SMP kernel is there (`--state instance`), in Rilica's shape: every function
-   takes the state as its last argument, as Rulidot's compiler has it. What is left is the names and the binding
-   of the first two points.
-4. **What Rulidot's module linker adds to the WebAssembly module** (`--link-builtins`: for each C# module the
-   imports `Option`, `Text`, `Close` and the exports `<module>_words`, `_option`, `_text`, `_close`) as C compiled
-   with the kernel, since nothing rewrites sections any more.
-5. **The fingerprint**: a banner that differs from the WebAssembly kernel's, so that a snapshot of one is not
-   restored into the other. The linker's name in the banner already makes it so.
+| | UP | SMP |
+|---|---|---|
+| Imports (of them the twelve of `modules.c`) | 111 | 115 |
+| Exports | 87 | 90 |
+| The description (of it the initramfs: 1.6 MB) | 3.0 MB | 3.1 MB |
+| The assembly, merged | 16.2 MB | 18.0 MB |
 
-None of it needs a change of the kernel: the entry points and `current` work as they are.
+- **Rulidot's CLI** runs a machine from the assembly alone (`--kernel OUT/kernel/unkernel.wasm`, no such file):
+  the kernel boots, `/init` and the base shell run on the kernel's CPU for guest code, and `--exec` runs a program
+  over vsock (`Linux unkernel 7.3.8-rilica ... aarch64 Linux`). With `--cpus 4` the SMP kernel's assembly is
+  taken and four CPUs run guest programs. With `--precompile`, crossgen2 compiles the assembly and the machine
+  runs the image.
+- **Rulidot's integration tests** (`tests/Rulidot.Test`, 177 tests). On Rulidot's own kernel: 160 pass, 17 are
+  skipped (what they need is not on the machine). On a copy of the checkout whose `kernel/` has the two assemblies
+  of this build and no kernel file: **131 pass**, 15 fail, 31 are skipped. The 15 that fail and the 14 more that
+  are skipped are tests of the WebAssembly kernel file and of Rulidot's compiler of it: they read
+  `kernel/unkernel.wasm`, compile from it (a kernel compiled at start-up, checked memory, functions split), or
+  look for what that compiler marks in its assembly. Everything that runs a machine on a saved kernel assembly
+  passes: guest programs and the shell, the devices, host commands, input, the managed devices, file systems and
+  network, sound, snapshots, the machine's lifecycle, more than 4 GiB of memory, and the SMP kernel on several
+  CPUs. (In that copy, four checks that read the kernel file only to tell whether it carries an SMP kernel, has a
+  64-bit memory or is current were taken out, so that the tests behind them ran: programs on every CPU, a snapshot
+  of several CPUs, a machine of more than 4 GiB, a kernel taken over by the next machine.)
+- **Rulidot's runtime** opens the description and binds the assembly (`WasmCompiler.OpenKeptModule`, `Load`), finds
+  every function's method by its number (23,538 and 25,213), has the types' numbers as their positions, and its
+  JIT compiles every method of the generated types (23,637 and 25,398, none refused).
+- **Native AOT.** Rulidot's CLI published as a native executable with the kernels linked into it
+  (`dotnet publish src/Rulidot.Cli -r linux-x64 -p:RulidotAot=true`, in the copy of the checkout that has these
+  assemblies in `kernel/`) builds, and runs machines of one CPU and of four with no file beside it. An
+  application links a kernel by its assembly's name, which is its file's with the extension
+  (`unkernel.cil.dll`): the merge names it so.
+- **Time**, against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler). A machine
+  booted to the base shell and one program run (`--exec true`, the median of seven or nine runs):
+
+  | | This kernel | Rulidot's own |
+  |---|---|---|
+  | Compiled by the JIT, one CPU | 0.93 s | 1.09 s |
+  | Compiled by the JIT, four CPUs | 1.49 s | 1.84 s |
+  | Native AOT, one CPU | 62 ms | 61 ms |
+  | Native AOT, four CPUs | 121 ms | 119 ms |
+
+  Four workloads in the guest that are mostly the kernel's work (8 million `read` and `write` calls, 3,000
+  processes, files on tmpfs, a pipe) took the same with both under the JIT, within what one run differs from the
+  next (some 20%). In the native executables the first took the same, and the other three 8 to 15% longer with
+  this kernel (the medians of four runs; the executable's profile, `eng/aot-pgo.mibc`, was counted on Rulidot's
+  own kernel).
+
+## What is left
+
+- **There is no kernel file.** Whatever of Rulidot compiles a kernel when a machine starts has nothing to compile
+  from: a checked memory (`--checked-memory`, or a process that cannot reserve the address space of the guard),
+  and a start with `UseKernelAssembly` off. The study has the list (What is lost). Rulidot's own tools that read
+  `kernel/unkernel.wasm` (`eng/update-kernel`, the tests of the kernel file) do not apply to these assemblies.
+- **An assembly is for one build of Rulidot.Runtime's source**, as Rulidot's own saved assemblies are, and is made
+  again when that changes. The study's answer is helpers with a version of their own.
+- **The C# modules that Rulidot's module linker links into a kernel** (`eng/kernel-modules --module`, which hooks
+  them into the WebAssembly module) are not linked: the four built-in parts are, by C.
+- **The compiler.** The kernels were built by clang 18. Rulidot builds its own by clang 22, which was not tried,
+  and the two kernels were not compared address for address.
+- **Debug information**, and the passes of LLVM over the whole program: see [design.md](design.md).

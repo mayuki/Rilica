@@ -23,7 +23,8 @@ llvm="$(realpath "$llvm")"
 if [[ -z "${RILICA:-}" ]]; then
   rid="$(dotnet --info | sed -n 's/^ *RID: *//p' | head -1)"
   dll="$root/src/Rilica.Cli/bin/Release/net10.0/$rid/rilica.dll"
-  [[ -f "$dll" ]] || dotnet build "$root/src/Rilica.Cli" -c Release -v quiet >&2
+  # (always: a build that is up to date takes a moment, and a stale tool would link the kernel)
+  dotnet build "$root/src/Rilica.Cli" -c Release -v quiet --nologo >&2
   RILICA="dotnet $dll"
 fi
 

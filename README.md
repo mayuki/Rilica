@@ -15,11 +15,16 @@ from.
   Kbuild with Rilica as its linker, and compiles to an assembly: 1,159 modules, 23,412 functions, in about 7 seconds
   after the C files are compiled. The SMP kernel builds and compiles the same way. Neither needs a change of the
   kernel's sources.
-- Both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they start their first
-  process: the banner, every initcall, the tasks and the switches between them, an initramfs unpacked and `/init`
-  loaded. The SMP kernel runs there on several CPUs, each an instance of the kernel's code on one memory.
-- The assembly's shape is Rilica's own. The shape that Rulidot's host loads today (`Wasm.State`, `Wasm.Binding`, a
-  description of the image) is the next step: see [docs/kernel.md](docs/kernel.md).
+- **Both kernels run on Rulidot's host as it is.** Compiled with `--host rulidot`, the assembly has the shape that
+  Rulidot's own compiler of WebAssembly writes (`Wasm.State`, `Wasm.F0`..., `Wasm.Binding`, a description of the
+  program as a resource), and Rulidot starts it from the assembly alone, with no kernel file: the base shell and
+  guest programs on one CPU and on several, snapshots, the devices, the kernel precompiled by crossgen2 or linked
+  into Rulidot's Native AOT executable. Of Rulidot's 177 integration tests, the 131 that run a machine on a saved
+  kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
+  boots as fast as Rulidot's own kernel and runs kernel-heavy workloads at the same speed to 15% slower. See
+  [docs/kernel.md](docs/kernel.md).
+- Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
+  start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
 
 ## How it is used
 
@@ -42,7 +47,8 @@ Program.Module.Initialize(memory);
 int result = Program.Exports.add(2, 3);
 ```
 
-For a kernel, see [docs/kernel.md](docs/kernel.md).
+For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
+[docs/kernel.md](docs/kernel.md).
 
 ## What is in it
 
@@ -54,7 +60,7 @@ For a kernel, see [docs/kernel.md](docs/kernel.md).
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
-| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm` |
+| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section` |
 
 [docs/design.md](docs/design.md) says how each works and why.
 

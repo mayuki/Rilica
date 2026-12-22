@@ -8,6 +8,7 @@ The projects are in `src` and `test` under the repository root.
 	- eng
 		- kbuild: the tools a kernel's build runs for Rilica
 		- kernel: the script that builds a kernel
+			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
@@ -21,7 +22,8 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.Cli: the `rilica` command
 	- test
 		- Rilica.*.Tests
-		- Rilica.TestSupport: what the tests share (clang, a compiled program)
+		- Rilica.TestSupport: what the tests share (clang, a compiled program, a program started as Rulidot's host starts one)
+		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host refers to
 		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
 
 ## Project rules
