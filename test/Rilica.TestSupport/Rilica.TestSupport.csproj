@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Rilica.Compiler\Rilica.Compiler.csproj" />
     <ProjectReference Include="..\..\src\Rilica.IR\Rilica.IR.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.Linker\Rilica.Linker.csproj" />
     <ProjectReference Include="..\..\src\Rilica.Llvm\Rilica.Llvm.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
   </ItemGroup>
 
 </Project>

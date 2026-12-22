@@ -275,6 +275,9 @@ internal sealed class ModuleConverter
             Visibility = ConvertVisibility(f.Visibility),
             Section = string.IsNullOrEmpty(section) ? null : section,
             IsNoReturn = noReturn,
+            ReturnAttributes = ReadParameterAttributes(
+                f.GetAttributeCountAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex),
+                kind => f.GetEnumAttributeAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex, kind)),
         };
         foreach (var (key, value) in attributes)
         {

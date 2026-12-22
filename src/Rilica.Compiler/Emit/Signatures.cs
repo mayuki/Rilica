@@ -1,0 +1,109 @@
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+
+namespace Rilica.Compiler.Emit;
+
+/// <summary>A type as a signature of metadata names it.</summary>
+internal sealed class SigType
+{
+    private readonly byte _code;
+    private readonly EntityHandle _type;
+    private readonly SigType? _element;
+
+    private SigType(byte code, EntityHandle type = default, SigType? element = null)
+    {
+        _code = code;
+        _type = type;
+        _element = element;
+    }
+
+    public static readonly SigType Void = new(0x01);
+    public static readonly SigType Boolean = new(0x02);
+    public static readonly SigType UInt8 = new(0x05);
+    public static readonly SigType Int32 = new(0x08);
+    public static readonly SigType Int64 = new(0x0A);
+    public static readonly SigType UInt64 = new(0x0B);
+    public static readonly SigType Single = new(0x0C);
+    public static readonly SigType Double = new(0x0D);
+    public static readonly SigType String = new(0x0E);
+    public static readonly SigType NativeInt = new(0x18);
+    public static readonly SigType Object = new(0x1C);
+
+    public static SigType ValueType(EntityHandle type) => new(0x11, type);
+
+    public static SigType Class(EntityHandle type) => new(0x12, type);
+
+    public static SigType Pointer(SigType element) => new(0x0F, element: element);
+
+    public static SigType ByRef(SigType element) => new(0x10, element: element);
+
+    public void Write(List<byte> signature)
+    {
+        signature.Add(_code);
+        if (_code is 0x11 or 0x12)
+        {
+            Signature.WriteCompressed(signature, CodedIndex.TypeDefOrRefOrSpec(_type));
+        }
+        else if (_element is not null)
+        {
+            _element.Write(signature);
+        }
+    }
+}
+
+/// <summary>Writes the signatures of methods, fields and local variables (ECMA-335, II.23.2).</summary>
+internal static class Signature
+{
+    /// <summary>The signature of a static method, or of an instance method when <paramref name="hasThis"/>.</summary>
+    public static byte[] Method(SigType returns, IReadOnlyList<SigType> parameters, bool hasThis = false)
+    {
+        var signature = new List<byte>(parameters.Count + 4) { (byte)(hasThis ? 0x20 : 0x00) };
+        WriteCompressed(signature, parameters.Count);
+        returns.Write(signature);
+        foreach (var parameter in parameters)
+        {
+            parameter.Write(signature);
+        }
+
+        return [.. signature];
+    }
+
+    public static byte[] Field(SigType type)
+    {
+        var signature = new List<byte>(4) { 0x06 };
+        type.Write(signature);
+        return [.. signature];
+    }
+
+    public static byte[] Locals(IReadOnlyList<SigType> types)
+    {
+        var signature = new List<byte>(types.Count + 4) { 0x07 };
+        WriteCompressed(signature, types.Count);
+        foreach (var type in types)
+        {
+            type.Write(signature);
+        }
+
+        return [.. signature];
+    }
+
+    public static void WriteCompressed(List<byte> signature, int value)
+    {
+        if (value < 0x80)
+        {
+            signature.Add((byte)value);
+        }
+        else if (value < 0x4000)
+        {
+            signature.Add((byte)(0x80 | (value >> 8)));
+            signature.Add((byte)value);
+        }
+        else
+        {
+            signature.Add((byte)(0xC0 | (value >> 24)));
+            signature.Add((byte)(value >> 16));
+            signature.Add((byte)(value >> 8));
+            signature.Add((byte)value);
+        }
+    }
+}

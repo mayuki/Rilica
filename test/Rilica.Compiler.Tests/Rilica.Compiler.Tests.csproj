@@ -12,4 +12,9 @@
     <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
   </ItemGroup>
 
+  <!-- The C programs of the conformance tests are read when the tests run -->
+  <ItemGroup>
+    <None Include="Programs\*.c" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

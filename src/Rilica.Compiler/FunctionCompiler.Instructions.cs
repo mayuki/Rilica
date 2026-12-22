@@ -1,0 +1,714 @@
+using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+internal sealed partial class FunctionCompiler
+{
+    /// <summary>Pushes the value an instruction computes from its operands.</summary>
+    private void EmitComputation(Instruction instruction)
+    {
+        switch (instruction.Op)
+        {
+            case Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.And or Opcode.Or or Opcode.Xor:
+                EmitBinary(instruction, instruction.Op switch
+                {
+                    Opcode.Add => ILOpCode.Add,
+                    Opcode.Sub => ILOpCode.Sub,
+                    Opcode.Mul => ILOpCode.Mul,
+                    Opcode.And => ILOpCode.And,
+                    Opcode.Or => ILOpCode.Or,
+                    _ => ILOpCode.Xor,
+                }, Extension.Any);
+                break;
+
+            case Opcode.UDiv:
+                EmitBinary(instruction, ILOpCode.Div_un, Extension.Zero);
+                break;
+            case Opcode.SDiv:
+                EmitBinary(instruction, ILOpCode.Div, Extension.Sign);
+                break;
+            case Opcode.URem:
+                EmitBinary(instruction, ILOpCode.Rem_un, Extension.Zero);
+                break;
+            case Opcode.SRem:
+                EmitBinary(instruction, ILOpCode.Rem, Extension.Sign);
+                break;
+
+            case Opcode.Shl:
+                EmitShift(instruction, ILOpCode.Shl, Extension.Any);
+                break;
+            case Opcode.LShr:
+                EmitShift(instruction, ILOpCode.Shr_un, Extension.Zero);
+                break;
+            case Opcode.AShr:
+                EmitShift(instruction, ILOpCode.Shr, Extension.Sign);
+                break;
+
+            case Opcode.FAdd or Opcode.FSub or Opcode.FMul or Opcode.FDiv or Opcode.FRem:
+                EmitValue(instruction.Operands[0]);
+                EmitValue(instruction.Operands[1]);
+                _il.Emit(instruction.Op switch
+                {
+                    Opcode.FAdd => ILOpCode.Add,
+                    Opcode.FSub => ILOpCode.Sub,
+                    Opcode.FMul => ILOpCode.Mul,
+                    Opcode.FDiv => ILOpCode.Div,
+                    _ => ILOpCode.Rem,
+                });
+                break;
+
+            case Opcode.FNeg:
+                EmitValue(instruction.Operands[0]);
+                _il.Emit(ILOpCode.Neg);
+                break;
+
+            case Opcode.ICmp:
+                EmitCompare((ICmpInst)instruction);
+                break;
+            case Opcode.FCmp:
+                EmitFloatCompare((FCmpInst)instruction);
+                break;
+
+            case Opcode.Trunc or Opcode.ZExt or Opcode.SExt or Opcode.PtrToInt or Opcode.IntToPtr:
+                EmitIntegerCast(instruction);
+                break;
+
+            case Opcode.BitCast or Opcode.AddrSpaceCast:
+                EmitBitCast(instruction);
+                break;
+
+            case Opcode.FPToUI or Opcode.FPToSI or Opcode.UIToFP or Opcode.SIToFP or Opcode.FPTrunc or Opcode.FPExt:
+                EmitFloatCast(instruction);
+                break;
+
+            case Opcode.Freeze:
+                // An undefined value is zero here, so there is nothing to freeze
+                EmitValue(instruction.Operands[0]);
+                break;
+
+            case Opcode.Select:
+                EmitSelect(instruction);
+                break;
+
+            case Opcode.GetElementPtr:
+                EmitGetElementPtr((GetElementPtrInst)instruction);
+                break;
+
+            case Opcode.Load:
+                EmitLoad((LoadInst)instruction);
+                break;
+
+            case Opcode.ExtractValue:
+            {
+                var extract = (ExtractValueInst)instruction;
+                if (extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType)
+                {
+                    throw new CompileException($"extractvalue of {extract.Operands[0].Type} is not supported");
+                }
+
+                EmitLeaf(extract.Operands[0], extract.Indices[0]);
+                break;
+            }
+
+            default:
+                throw new CompileException($"the instruction '{instruction.Op}' of type {instruction.Type} is not supported");
+        }
+    }
+
+    private void EmitBinary(Instruction instruction, ILOpCode op, Extension extension)
+    {
+        var type = CilTypes.Of(instruction.Type);
+        EmitValue(instruction.Operands[0], extension);
+        EmitValue(instruction.Operands[1], extension);
+        if (type != CilType.I128)
+        {
+            _il.Emit(op);
+            return;
+        }
+
+        // The operands were extended to 128 bits where the operation looks at their high bits
+        Ops(
+            op switch
+            {
+                ILOpCode.Add => "Add128",
+                ILOpCode.Sub => "Subtract128",
+                ILOpCode.Mul => "Multiply128",
+                ILOpCode.And => "And128",
+                ILOpCode.Or => "Or128",
+                ILOpCode.Xor => "Xor128",
+                ILOpCode.Div_un => "Divide128",
+                ILOpCode.Rem_un => "Remainder128",
+                ILOpCode.Div => "SignedDivide128",
+                _ => "SignedRemainder128",
+            },
+            CilType.I128,
+            CilType.I128,
+            CilType.I128);
+    }
+
+    private void EmitShift(Instruction instruction, ILOpCode op, Extension extension)
+    {
+        var type = CilTypes.Of(instruction.Type);
+        EmitValue(instruction.Operands[0], extension);
+
+        // The count is a value of the same type as what is shifted; CIL takes it as 32 bits
+        EmitValue(instruction.Operands[1], Extension.Zero);
+        if (type == CilType.I8)
+        {
+            _il.Emit(ILOpCode.Conv_i4);
+        }
+        else if (type == CilType.I128)
+        {
+            Ops("Truncate128To64", CilType.I8, CilType.I128);
+            _il.Emit(ILOpCode.Conv_i4);
+            Ops(
+                op switch
+                {
+                    ILOpCode.Shl => "ShiftLeft128",
+                    ILOpCode.Shr_un => "ShiftRight128",
+                    _ => "ShiftRightArithmetic128",
+                },
+                CilType.I128,
+                CilType.I128,
+                CilType.I4);
+            return;
+        }
+
+        _il.Emit(op);
+    }
+
+    private void EmitCompare(ICmpInst compare)
+    {
+        var predicate = compare.Predicate;
+        bool isSigned = predicate is IntPredicate.Sgt or IntPredicate.Sge or IntPredicate.Slt or IntPredicate.Sle;
+        var extension = isSigned ? Extension.Sign : Extension.Zero;
+        var type = CilTypes.Of(compare.Operands[0].Type);
+        Value left = compare.Operands[0], right = compare.Operands[1];
+
+        if (type == CilType.I128)
+        {
+            // Greater is less with the operands exchanged
+            bool swap = predicate is IntPredicate.Ugt or IntPredicate.Ule or IntPredicate.Sgt or IntPredicate.Sle;
+            EmitValue(swap ? right : left, extension);
+            EmitValue(swap ? left : right, extension);
+            Ops(
+                predicate is IntPredicate.Eq or IntPredicate.Ne ? "Equals128" : isSigned ? "SignedLessThan128" : "LessThan128",
+                CilType.I4,
+                CilType.I128,
+                CilType.I128);
+            if (predicate is IntPredicate.Ne or IntPredicate.Uge or IntPredicate.Ule or IntPredicate.Sge or IntPredicate.Sle)
+            {
+                EmitNot();
+            }
+
+            return;
+        }
+
+        EmitValue(left, extension);
+        EmitValue(right, extension);
+        switch (predicate)
+        {
+            case IntPredicate.Eq:
+                _il.Emit(ILOpCode.Ceq);
+                break;
+            case IntPredicate.Ne:
+                _il.Emit(ILOpCode.Ceq);
+                EmitNot();
+                break;
+            case IntPredicate.Ult:
+                _il.Emit(ILOpCode.Clt_un);
+                break;
+            case IntPredicate.Ugt:
+                _il.Emit(ILOpCode.Cgt_un);
+                break;
+            case IntPredicate.Slt:
+                _il.Emit(ILOpCode.Clt);
+                break;
+            case IntPredicate.Sgt:
+                _il.Emit(ILOpCode.Cgt);
+                break;
+
+            // Not less is greater or equal, and the other way around
+            case IntPredicate.Uge:
+                _il.Emit(ILOpCode.Clt_un);
+                EmitNot();
+                break;
+            case IntPredicate.Ule:
+                _il.Emit(ILOpCode.Cgt_un);
+                EmitNot();
+                break;
+            case IntPredicate.Sge:
+                _il.Emit(ILOpCode.Clt);
+                EmitNot();
+                break;
+            case IntPredicate.Sle:
+                _il.Emit(ILOpCode.Cgt);
+                EmitNot();
+                break;
+        }
+    }
+
+    /// <summary>Turns the 0 or 1 on the stack into the other.</summary>
+    private void EmitNot()
+    {
+        _il.LoadConstant(0);
+        _il.Emit(ILOpCode.Ceq);
+    }
+
+    private void EmitFloatCompare(FCmpInst compare)
+    {
+        // CIL's comparisons are the ordered ones, and their ".un" forms are true for an unordered pair as well
+        Value left = compare.Operands[0], right = compare.Operands[1];
+        void Operands()
+        {
+            EmitValue(left);
+            EmitValue(right);
+        }
+
+        switch (compare.Predicate)
+        {
+            case FloatPredicate.False:
+                _il.LoadConstant(0);
+                break;
+            case FloatPredicate.True:
+                _il.LoadConstant(1);
+                break;
+            case FloatPredicate.Oeq:
+                Operands();
+                _il.Emit(ILOpCode.Ceq);
+                break;
+            case FloatPredicate.Ogt:
+                Operands();
+                _il.Emit(ILOpCode.Cgt);
+                break;
+            case FloatPredicate.Olt:
+                Operands();
+                _il.Emit(ILOpCode.Clt);
+                break;
+            case FloatPredicate.Oge:
+                Operands();
+                _il.Emit(ILOpCode.Clt_un);
+                EmitNot();
+                break;
+            case FloatPredicate.Ole:
+                Operands();
+                _il.Emit(ILOpCode.Cgt_un);
+                EmitNot();
+                break;
+            case FloatPredicate.Une:
+                Operands();
+                _il.Emit(ILOpCode.Ceq);
+                EmitNot();
+                break;
+            case FloatPredicate.Ugt:
+                Operands();
+                _il.Emit(ILOpCode.Cgt_un);
+                break;
+            case FloatPredicate.Ult:
+                Operands();
+                _il.Emit(ILOpCode.Clt_un);
+                break;
+            case FloatPredicate.Uge:
+                Operands();
+                _il.Emit(ILOpCode.Clt);
+                EmitNot();
+                break;
+            case FloatPredicate.Ule:
+                Operands();
+                _il.Emit(ILOpCode.Cgt);
+                EmitNot();
+                break;
+
+            // Ordered and not equal: less or greater
+            case FloatPredicate.One:
+                Operands();
+                _il.Emit(ILOpCode.Clt);
+                Operands();
+                _il.Emit(ILOpCode.Cgt);
+                _il.Emit(ILOpCode.Or);
+                break;
+
+            // Unordered or equal: neither less nor greater
+            case FloatPredicate.Ueq:
+                Operands();
+                _il.Emit(ILOpCode.Clt);
+                Operands();
+                _il.Emit(ILOpCode.Cgt);
+                _il.Emit(ILOpCode.Or);
+                EmitNot();
+                break;
+
+            // A number equals itself, and what is not a number does not
+            case FloatPredicate.Ord:
+                EmitValue(left);
+                EmitValue(left);
+                _il.Emit(ILOpCode.Ceq);
+                EmitValue(right);
+                EmitValue(right);
+                _il.Emit(ILOpCode.Ceq);
+                _il.Emit(ILOpCode.And);
+                break;
+            case FloatPredicate.Uno:
+                EmitValue(left);
+                EmitValue(left);
+                _il.Emit(ILOpCode.Ceq);
+                EmitValue(right);
+                EmitValue(right);
+                _il.Emit(ILOpCode.Ceq);
+                _il.Emit(ILOpCode.And);
+                EmitNot();
+                break;
+        }
+    }
+
+    private void EmitIntegerCast(Instruction cast)
+    {
+        var source = cast.Operands[0];
+        var from = CilTypes.Of(source.Type);
+        var to = CilTypes.Of(cast.Type);
+
+        // A pointer is an unsigned offset: widening one, or an integer to one, fills with zeros
+        bool signed = cast.Op == Opcode.SExt;
+        bool widens = cast.Type.IntegerBits > source.Type.IntegerBits;
+        EmitValue(source, !widens ? Extension.Any : signed ? Extension.Sign : Extension.Zero);
+        EmitConvert(from, to, signed);
+    }
+
+    /// <summary>Converts the integer on the stack from one CIL type to another.</summary>
+    private void EmitConvert(CilType from, CilType to, bool signed)
+    {
+        if (from == to)
+        {
+            return;
+        }
+
+        switch (from, to)
+        {
+            case (CilType.I4, CilType.I8):
+                _il.Emit(signed ? ILOpCode.Conv_i8 : ILOpCode.Conv_u8);
+                break;
+            case (CilType.I8, CilType.I4):
+                _il.Emit(ILOpCode.Conv_i4);
+                break;
+            case (CilType.I4, CilType.I128):
+                _il.Emit(signed ? ILOpCode.Conv_i8 : ILOpCode.Conv_u8);
+                Ops(signed ? "SignExtend64To128" : "ZeroExtend64To128", CilType.I128, CilType.I8);
+                break;
+            case (CilType.I8, CilType.I128):
+                Ops(signed ? "SignExtend64To128" : "ZeroExtend64To128", CilType.I128, CilType.I8);
+                break;
+            case (CilType.I128, CilType.I8):
+                Ops("Truncate128To64", CilType.I8, CilType.I128);
+                break;
+            case (CilType.I128, CilType.I4):
+                Ops("Truncate128To64", CilType.I8, CilType.I128);
+                _il.Emit(ILOpCode.Conv_i4);
+                break;
+            default:
+                throw new CompileException($"a conversion from {from} to {to}");
+        }
+    }
+
+    private void EmitBitCast(Instruction cast)
+    {
+        var from = CilTypes.Of(cast.Operands[0].Type);
+        var to = CilTypes.Of(cast.Type);
+        EmitValue(cast.Operands[0]);
+        switch (from, to)
+        {
+            case var (a, b) when a == b:
+                break;
+            case (CilType.I4, CilType.R4):
+                Ops("Int32BitsToSingle", CilType.R4, CilType.I4);
+                break;
+            case (CilType.R4, CilType.I4):
+                Ops("SingleToInt32Bits", CilType.I4, CilType.R4);
+                break;
+            case (CilType.I8, CilType.R8):
+                Ops("Int64BitsToDouble", CilType.R8, CilType.I8);
+                break;
+            case (CilType.R8, CilType.I8):
+                Ops("DoubleToInt64Bits", CilType.I8, CilType.R8);
+                break;
+            default:
+                throw new CompileException($"a bitcast from {cast.Operands[0].Type} to {cast.Type}");
+        }
+    }
+
+    private void EmitFloatCast(Instruction cast)
+    {
+        var source = cast.Operands[0];
+        var to = CilTypes.Of(cast.Type);
+        switch (cast.Op)
+        {
+            case Opcode.FPTrunc or Opcode.FPExt:
+                EmitValue(source);
+                _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
+                break;
+
+            case Opcode.SIToFP:
+                EmitValue(source, Extension.Sign);
+                _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
+                break;
+
+            case Opcode.UIToFP:
+                EmitValue(source, Extension.Zero);
+                _il.Emit(ILOpCode.Conv_r_un);
+                _il.Emit(to == CilType.R4 ? ILOpCode.Conv_r4 : ILOpCode.Conv_r8);
+                break;
+
+            case Opcode.FPToSI:
+                EmitValue(source);
+                _il.Emit(to == CilType.I8 ? ILOpCode.Conv_i8 : ILOpCode.Conv_i4);
+                break;
+
+            case Opcode.FPToUI:
+                EmitValue(source);
+                _il.Emit(to == CilType.I8 ? ILOpCode.Conv_u8 : ILOpCode.Conv_u4);
+                break;
+        }
+
+        if (to == CilType.I128 || CilTypes.Of(source.Type) == CilType.I128)
+        {
+            throw new CompileException("a conversion between a floating point number and an integer wider than 64 bits is not supported");
+        }
+    }
+
+    private void EmitSelect(Instruction select)
+    {
+        var type = CilTypes.Of(select.Type);
+        EmitValue(select.Operands[1]);
+        EmitValue(select.Operands[2]);
+        EmitValue(select.Operands[0], Extension.Zero);
+
+        // A helper that the JIT inlines to a conditional move: no branch, and no block more for it to track
+        Ops(
+            type switch
+            {
+                CilType.I4 => "Select32",
+                CilType.I8 => "Select64",
+                CilType.R4 => "SelectF32",
+                CilType.R8 => "SelectF64",
+                _ => "Select128",
+            },
+            type,
+            type,
+            type,
+            CilType.I4);
+    }
+
+    private void EmitGetElementPtr(GetElementPtrInst gep)
+    {
+        // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
+        EmitValue(gep.Operands[0]);
+        long constant = 0;
+        IRType type = gep.SourceElementType;
+        for (int i = 1; i < gep.Operands.Length; i++)
+        {
+            var index = gep.Operands[i];
+            long size;
+            if (i == 1)
+            {
+                size = type.Size;
+            }
+            else if (type is StructType structure)
+            {
+                int field = (int)((ConstantInt)index).ZExtValue;
+                constant += structure.Offsets[field];
+                type = structure.Elements[field];
+                continue;
+            }
+            else
+            {
+                type = type switch
+                {
+                    ArrayType array => array.Element,
+                    VectorType vector => vector.Element,
+                    _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+                };
+                size = type.Size;
+            }
+
+            if (index is ConstantInt known)
+            {
+                constant += known.SExtValue * size;
+                continue;
+            }
+
+            if (size == 0)
+            {
+                continue;
+            }
+
+            EmitValue(index, Extension.Sign);
+            EmitConvert(CilTypes.Of(index.Type), CilType.I8, signed: true);
+            if (size != 1)
+            {
+                _il.LoadConstant(size);
+                _il.Emit(ILOpCode.Mul);
+            }
+
+            _il.Emit(ILOpCode.Add);
+        }
+
+        if (constant != 0)
+        {
+            _il.LoadConstant(constant);
+            _il.Emit(ILOpCode.Add);
+        }
+    }
+
+    // ---- Memory ----
+
+    /// <summary>The prefixes of an access: its alignment where that is less than its size, and volatility.</summary>
+    private void EmitAccessPrefixes(int align, long size, bool isVolatile)
+    {
+        if (align < size && align is 1 or 2 or 4)
+        {
+            _il.Unaligned(align);
+        }
+
+        if (isVolatile)
+        {
+            _il.Emit(ILOpCode.Volatile);
+        }
+    }
+
+    private void EmitLoad(LoadInst load)
+    {
+        // An atomic load is one the JIT must not move or merge: a volatile one
+        EmitAddress(load.Operands[0]);
+        EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
+    }
+
+    /// <summary>Loads a value of a type from the host address on the stack, zero-extended to its CIL type.</summary>
+    private void EmitLoadFromAddress(IRType type, int align, bool isVolatile)
+    {
+        long size = type.StoreSize;
+        switch (type)
+        {
+            case FloatType { Bits: 32 }:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_r4);
+                return;
+            case FloatType:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_r8);
+                return;
+        }
+
+        switch (size)
+        {
+            case 1:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_u1);
+                break;
+            case 2:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_u2);
+                break;
+            case 4:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_i4);
+                break;
+            case 8:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Ldind_i8);
+                break;
+            case 3 or 5 or 6 or 7:
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("LoadBytes", SigType.Int64, SigType.NativeInt, SigType.Int32), 2, 1);
+                if (CilTypes.Of(type) == CilType.I4)
+                {
+                    _il.Emit(ILOpCode.Conv_i4);
+                }
+
+                break;
+            case 16:
+                _il.EmitToken(ILOpCode.Call, _module.Ops("Load128", _module.Sig(CilType.I128), SigType.NativeInt), 1, 1);
+                break;
+            default:
+                throw new CompileException($"a load of {type} ({size} bytes) is not supported");
+        }
+
+        // A pointer of 32 bits and the like: the CIL type is wider than what was loaded
+        if (size == 4 && CilTypes.Of(type) == CilType.I8)
+        {
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+    }
+
+    private void EmitStore(StoreInst store)
+    {
+        var value = store.Operands[0];
+        EmitAddress(store.Operands[1]);
+
+        // An integer whose width is no whole number of bytes is stored with zeros above it
+        bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
+        EmitValue(value, isPartial ? Extension.Zero : Extension.Any);
+        EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
+        if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
+        {
+            EmitFence();
+        }
+    }
+
+    /// <summary>Stores the value on the stack through the host address under it.</summary>
+    private void EmitStoreToAddress(IRType type, int align, bool isVolatile)
+    {
+        long size = type.StoreSize;
+        switch (type)
+        {
+            case FloatType { Bits: 32 }:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_r4);
+                return;
+            case FloatType:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_r8);
+                return;
+        }
+
+        var cil = CilTypes.Of(type);
+        switch (size)
+        {
+            case 1:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_i1);
+                break;
+            case 2:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_i2);
+                break;
+            case 4:
+                if (cil == CilType.I8)
+                {
+                    _il.Emit(ILOpCode.Conv_i4);
+                }
+
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_i4);
+                break;
+            case 8:
+                EmitAccessPrefixes(align, size, isVolatile);
+                _il.Emit(ILOpCode.Stind_i8);
+                break;
+            case 3 or 5 or 6 or 7:
+                if (cil == CilType.I4)
+                {
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("StoreBytes", SigType.Void, SigType.NativeInt, SigType.Int64, SigType.Int32), 3, 0);
+                break;
+            case 16:
+                _il.EmitToken(ILOpCode.Call, _module.Ops("Store128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128)), 2, 0);
+                break;
+            default:
+                throw new CompileException($"a store of {type} ({size} bytes) is not supported");
+        }
+    }
+}

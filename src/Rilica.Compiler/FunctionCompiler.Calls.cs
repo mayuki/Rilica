@@ -1,0 +1,386 @@
+using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+internal sealed partial class FunctionCompiler
+{
+    private int _indexLocal = -1;
+
+    private void EmitCall(CallInst call)
+    {
+        switch (call.Callee)
+        {
+            case InlineAsm asm:
+                EmitInlineAssembly(call, asm);
+                break;
+
+            case Function { IsIntrinsic: true }:
+                EmitIntrinsic(call);
+                break;
+
+            case Function function when function.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal):
+                _il.EmitToken(ILOpCode.Ldsfld, _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalGetPrefix.Length..]).Field.Token, 0, 1);
+                StoreResult(call);
+                break;
+
+            case Function function when function.Name!.StartsWith(ModuleCompiler.GlobalSetPrefix, StringComparison.Ordinal):
+                EmitValue(call.Operands[0]);
+                _il.EmitToken(ILOpCode.Stsfld, _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalSetPrefix.Length..]).Field.Token, 1, 0);
+                break;
+
+            case Function function:
+            {
+                var target = _program.ResolveFunction(function);
+                if (target is null)
+                {
+                    // A weak symbol that nothing defines, or a name that is no function: the program checks before
+                    // it calls, and a call that happens all the same stops it
+                    _il.EmitToken(ILOpCode.Ldstr, _module.Writer.GetUserString(function.Name!), 0, 1);
+                    EmitThrow("UndefinedFunction", SigType.String);
+                    break;
+                }
+
+                var signature = CilTypes.Lower(target.Type);
+                EmitArguments(call, target.Type);
+                int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
+                _il.EmitToken(ILOpCode.Call, token, signature.Parameters.Length, signature.Return == CilType.Void ? 0 : 1);
+                EmitCallResult(call, signature.Return);
+                break;
+            }
+
+            default:
+                EmitIndirectCall(call);
+                break;
+        }
+    }
+
+    /// <summary>The type a call's arguments are passed as: the callee's own where the callee is known.</summary>
+    private FunctionType CalleeTypeOf(CallInst call) =>
+        call.Callee is Function function && _program.ResolveFunction(function) is { } target ? target.Type : call.FunctionType;
+
+    private void EmitIndirectCall(CallInst call)
+    {
+        var signature = CilTypes.Lower(call.FunctionType);
+        int typeId = _module.TypeId(signature);
+        EmitArguments(call, call.FunctionType);
+
+        // The pointer is a number in the function table: the entry it names must hold a function of the type called
+        if (_indexLocal < 0)
+        {
+            _indexLocal = NewLocal(CilType.I8);
+        }
+
+        var fail = _il.DefineLabel();
+        var ok = _il.DefineLabel();
+        int table = _module.TableField.Token;
+        EmitValue(call.Callee);
+        _il.StoreLocal(_indexLocal);
+
+        _il.EmitToken(ILOpCode.Ldsfld, table, 0, 1);
+        _il.LoadLocal(_indexLocal);
+        _il.Emit(ILOpCode.Conv_u);
+        _il.LoadConstant(4);
+        _il.Emit(ILOpCode.Shl);
+        _il.Emit(ILOpCode.Add);
+        _il.LoadLocal(_indexLocal);
+        _il.LoadConstant((long)_module.TableSize);
+        _il.Branch(ILOpCode.Bge_un, fail);
+        _il.Emit(ILOpCode.Dup);
+        _il.LoadConstant(8);
+        _il.Emit(ILOpCode.Add);
+        _il.Emit(ILOpCode.Ldind_i4);
+        _il.LoadConstant(typeId);
+        _il.Branch(ILOpCode.Beq, ok);
+
+        _il.MarkLabel(fail);
+        _il.Emit(ILOpCode.Pop);
+        _il.LoadLocal(_indexLocal);
+        _il.EmitToken(ILOpCode.Ldsfld, table, 0, 1);
+        _il.LoadConstant(_module.TableSize);
+        _il.LoadConstant(typeId);
+        EmitThrow("IndirectCallTrap", SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32);
+
+        _il.MarkLabel(ok);
+        _il.Emit(ILOpCode.Ldind_i);
+        _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), signature.Parameters.Length + 1, signature.Return == CilType.Void ? 0 : 1);
+        EmitCallResult(call, signature.Return);
+    }
+
+    /// <summary>Makes of what the callee returned the value the call is of, and stores it.</summary>
+    private void EmitCallResult(CallInst call, CilType returned)
+    {
+        var expected = CilTypes.Of(call.Type);
+        if (expected == CilType.Void)
+        {
+            if (returned != CilType.Void)
+            {
+                _il.Emit(ILOpCode.Pop);
+            }
+
+            return;
+        }
+
+        if (returned == CilType.Void)
+        {
+            EmitDefault(expected);
+        }
+        else if (returned != expected)
+        {
+            if (IsInteger(returned) && IsInteger(expected))
+            {
+                EmitConvert(returned, expected, signed: false);
+            }
+            else
+            {
+                _il.Emit(ILOpCode.Pop);
+                EmitDefault(expected);
+            }
+        }
+
+        StoreResult(call);
+    }
+
+    private static bool IsInteger(CilType type) => type is CilType.I4 or CilType.I8 or CilType.I128;
+
+    private void EmitDefault(CilType type)
+    {
+        switch (type)
+        {
+            case CilType.R4:
+                _il.LoadConstant(0f);
+                break;
+            case CilType.R8:
+                _il.LoadConstant(0d);
+                break;
+            default:
+                EmitInteger(UInt128.Zero, type);
+                break;
+        }
+    }
+
+    // ---- Arguments ----
+
+    /// <summary>The type and layout of what a variadic argument occupies in the caller's buffer.</summary>
+    private static (long Size, int Align) VariadicSlot(CallInst call, int argument)
+    {
+        // A structure is passed as the address of a copy
+        if (argument < call.ArgumentAttributes.Length && call.ArgumentAttributes[argument].ByValType is not null)
+        {
+            return (8, 8);
+        }
+
+        // Narrow integers are promoted to 32 bits before they are passed
+        var type = call.Operands[argument].Type;
+        long size = Math.Max(type.StoreSize, 4);
+        return (size, (int)Math.Max(type.Align, 4));
+    }
+
+    private static long VariadicSize(CallInst call, FunctionType calleeType)
+    {
+        if (!calleeType.IsVarArg)
+        {
+            return 0;
+        }
+
+        long offset = 0;
+        for (int i = calleeType.Params.Length; i < call.Operands.Length; i++)
+        {
+            var (size, align) = VariadicSlot(call, i);
+            offset = AlignUp(offset, align) + size;
+        }
+
+        return offset;
+    }
+
+    /// <summary>The bytes of the frame a call needs for what it passes in memory.</summary>
+    private long OutgoingSize(CallInst call)
+    {
+        long size = AlignUp(VariadicSize(call, CalleeTypeOf(call)), 16);
+        foreach (var attributes in call.ArgumentAttributes)
+        {
+            if (attributes.ByValType is { } type)
+            {
+                size = AlignUp(size, Math.Max(16, attributes.ByValAlign)) + type.Size;
+            }
+        }
+
+        return size;
+    }
+
+    /// <summary>
+    /// Pushes the arguments of a call as the callee's type takes them. Where the call's own type is another, an
+    /// argument too many is dropped, one too few is zero, and an integer of another width is converted.
+    /// </summary>
+    private void EmitArguments(CallInst call, FunctionType calleeType)
+    {
+        int fixedCount = calleeType.Params.Length;
+        long copies = AlignUp(VariadicSize(call, calleeType), 16);
+        for (int i = 0; i < fixedCount; i++)
+        {
+            var target = CilTypes.Of(calleeType.Params[i]);
+            if (i < call.Operands.Length)
+            {
+                EmitArgument(call, i, target, ref copies);
+            }
+            else
+            {
+                EmitDefault(target);
+            }
+        }
+
+        if (!calleeType.IsVarArg)
+        {
+            return;
+        }
+
+        if (call.Operands.Length <= fixedCount)
+        {
+            // No variadic arguments: the callee has nothing to read
+            _il.LoadConstant(0L);
+            return;
+        }
+
+        // The variadic arguments are stored one after the other at the frame's start, each aligned as its type, and
+        // the callee gets the address of the first
+        long offset = 0;
+        for (int i = fixedCount; i < call.Operands.Length; i++)
+        {
+            var (size, align) = VariadicSlot(call, i);
+            offset = AlignUp(offset, align);
+            _il.LoadLocal(FrameLocal);
+            if (offset != 0)
+            {
+                _il.LoadConstant(offset);
+                _il.Emit(ILOpCode.Add);
+            }
+
+            EmitAddressOfOffset();
+
+            var value = call.Operands[i];
+            bool byValue = i < call.ArgumentAttributes.Length && call.ArgumentAttributes[i].ByValType is not null;
+            if (byValue)
+            {
+                EmitArgument(call, i, CilType.I8, ref copies);
+                _il.Emit(ILOpCode.Stind_i8);
+            }
+            else if (value.Type.StoreSize < 4)
+            {
+                EmitArgument(call, i, CilType.I4, ref copies);
+                _il.Emit(ILOpCode.Stind_i4);
+            }
+            else
+            {
+                EmitArgument(call, i, CilTypes.Of(value.Type), ref copies);
+                EmitStoreToAddress(value.Type, align, isVolatile: false);
+            }
+
+            offset += size;
+        }
+
+        _il.LoadLocal(FrameLocal);
+    }
+
+    private void EmitArgument(CallInst call, int index, CilType target, ref long copies)
+    {
+        var value = call.Operands[index];
+        var attributes = index < call.ArgumentAttributes.Length ? call.ArgumentAttributes[index] : default;
+        if (attributes.ByValType is { } type)
+        {
+            // The callee gets the address of a copy in this frame, which it may change
+            copies = AlignUp(copies, Math.Max(16, attributes.ByValAlign));
+            if (type.Size > 0)
+            {
+                _il.LoadLocal(FrameLocal);
+                _il.LoadConstant(copies);
+                _il.Emit(ILOpCode.Add);
+                EmitAddressOfOffset();
+                EmitAddress(value);
+                EmitCopyBlock(type.Size);
+            }
+
+            _il.LoadLocal(FrameLocal);
+            _il.LoadConstant(copies);
+            _il.Emit(ILOpCode.Add);
+            copies += type.Size;
+            EmitConvert(CilType.I8, target, signed: false);
+            return;
+        }
+
+        var extension = attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any;
+        var from = CilTypes.Of(value.Type);
+        if (from == target)
+        {
+            EmitValue(value, extension);
+        }
+        else if (IsInteger(from) && IsInteger(target))
+        {
+            EmitValue(value, extension == Extension.Any ? Extension.Zero : extension);
+            EmitConvert(from, target, signed: extension == Extension.Sign);
+        }
+        else
+        {
+            EmitDefault(target);
+        }
+    }
+
+    /// <summary>Copies a constant number of bytes between the two host addresses on the stack (destination, source).</summary>
+    private void EmitCopyBlock(long size)
+    {
+        if (size <= int.MaxValue)
+        {
+            _il.LoadConstant((int)size);
+            _il.Unaligned(1);
+            _il.Emit(ILOpCode.Cpblk);
+        }
+        else
+        {
+            _il.LoadConstant(size);
+            _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryCopy", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int64), 3, 0);
+        }
+    }
+
+    // ---- Inline assembly ----
+
+    private void EmitInlineAssembly(CallInst call, InlineAsm asm)
+    {
+        var parsed = InlineAssembly.Parse(asm);
+        switch (parsed.Kind)
+        {
+            case InlineAssemblyKind.Nothing:
+                if (!call.Type.IsVoid)
+                {
+                    throw new CompileException($"empty inline assembly with a result (constraints: {asm.Constraints})");
+                }
+
+                break;
+
+            case InlineAssemblyKind.Identity:
+                EmitValue(call.Operands[^1]);
+                StoreResult(call);
+                break;
+
+            case InlineAssemblyKind.StoreIdentity:
+            {
+                // The output is in memory, at the address that is the first argument; the input is tied to it
+                var value = call.Operands[^1];
+                EmitAddress(call.Operands[0]);
+                EmitValue(value);
+                EmitStoreToAddress(value.Type, 1, isVolatile: false);
+                break;
+            }
+
+            case InlineAssemblyKind.GlobalGet:
+                _il.EmitToken(ILOpCode.Ldsfld, _module.GetRegisterGlobal(parsed.Global!).Field.Token, 0, 1);
+                StoreResult(call);
+                break;
+
+            case InlineAssemblyKind.GlobalSet:
+                EmitValue(call.Operands[0]);
+                _il.EmitToken(ILOpCode.Stsfld, _module.GetRegisterGlobal(parsed.Global!).Field.Token, 1, 0);
+                break;
+        }
+    }
+}

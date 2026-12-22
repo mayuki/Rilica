@@ -1,0 +1,446 @@
+using System.Buffers.Binary;
+using System.Reflection.Metadata;
+
+namespace Rilica.Compiler.Emit;
+
+/// <summary>A place in a method's code that branches go to.</summary>
+internal readonly record struct ILLabel(int Id);
+
+/// <summary>The code of a method, assembled.</summary>
+internal sealed record ILBody(byte[] Code, int MaxStack);
+
+/// <summary>
+/// Collects the instructions of one method and assembles them: it picks the short form of a branch where the
+/// target is near, and computes the depth of the evaluation stack that the method's header has to state.
+/// </summary>
+internal sealed class ILBuilder
+{
+    private enum Kind : byte
+    {
+        None,
+        Int8,
+        UInt16,
+        Int32,
+        Int64,
+        Float32,
+        Float64,
+        Branch,
+        Switch,
+        Label,
+    }
+
+    private struct Instruction
+    {
+        public ILOpCode Op;
+        public Kind Kind;
+        public sbyte Pop;
+        public sbyte Push;
+        public long Operand;
+        public ILLabel[]? Targets;
+    }
+
+    private readonly List<Instruction> _instructions = [];
+    private int _labels;
+
+    /// <summary>The number of instructions emitted so far (labels included).</summary>
+    public int Count => _instructions.Count;
+
+    public ILLabel DefineLabel() => new(_labels++);
+
+    public void MarkLabel(ILLabel label) => _instructions.Add(new Instruction { Kind = Kind.Label, Operand = label.Id });
+
+    /// <summary>Emits an instruction that has no operand.</summary>
+    public void Emit(ILOpCode op)
+    {
+        var (pop, push) = StackChange(op);
+        Add(op, Kind.None, 0, pop, push);
+    }
+
+    private void Add(ILOpCode op, Kind kind, long operand, int pop, int push) =>
+        _instructions.Add(new Instruction { Op = op, Kind = kind, Operand = operand, Pop = (sbyte)pop, Push = (sbyte)push });
+
+    public void LoadConstant(int value)
+    {
+        if (value is >= -1 and <= 8)
+        {
+            Add((ILOpCode)((int)ILOpCode.Ldc_i4_0 + value), Kind.None, 0, 0, 1);
+        }
+        else if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+        {
+            Add(ILOpCode.Ldc_i4_s, Kind.Int8, value, 0, 1);
+        }
+        else
+        {
+            Add(ILOpCode.Ldc_i4, Kind.Int32, value, 0, 1);
+        }
+    }
+
+    /// <summary>Loads a 64-bit constant, as a 32-bit one widened where that is shorter.</summary>
+    public void LoadConstant(long value)
+    {
+        if (value is >= int.MinValue and <= int.MaxValue)
+        {
+            LoadConstant((int)value);
+            Emit(ILOpCode.Conv_i8);
+        }
+        else if (value is >= 0 and <= uint.MaxValue)
+        {
+            LoadConstant(unchecked((int)(uint)value));
+            Emit(ILOpCode.Conv_u8);
+        }
+        else
+        {
+            Add(ILOpCode.Ldc_i8, Kind.Int64, value, 0, 1);
+        }
+    }
+
+    public void LoadConstant(float value) => Add(ILOpCode.Ldc_r4, Kind.Float32, BitConverter.SingleToInt32Bits(value), 0, 1);
+
+    public void LoadConstant(double value) => Add(ILOpCode.Ldc_r8, Kind.Float64, BitConverter.DoubleToInt64Bits(value), 0, 1);
+
+    public void LoadLocal(int index)
+    {
+        if (index <= 3)
+        {
+            Add((ILOpCode)((int)ILOpCode.Ldloc_0 + index), Kind.None, 0, 0, 1);
+        }
+        else if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Ldloc_s, Kind.Int8, index, 0, 1);
+        }
+        else
+        {
+            Add(ILOpCode.Ldloc, Kind.UInt16, index, 0, 1);
+        }
+    }
+
+    public void StoreLocal(int index)
+    {
+        if (index <= 3)
+        {
+            Add((ILOpCode)((int)ILOpCode.Stloc_0 + index), Kind.None, 0, 1, 0);
+        }
+        else if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Stloc_s, Kind.Int8, index, 1, 0);
+        }
+        else
+        {
+            Add(ILOpCode.Stloc, Kind.UInt16, index, 1, 0);
+        }
+    }
+
+    public void LoadLocalAddress(int index)
+    {
+        if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Ldloca_s, Kind.Int8, index, 0, 1);
+        }
+        else
+        {
+            Add(ILOpCode.Ldloca, Kind.UInt16, index, 0, 1);
+        }
+    }
+
+    public void LoadArgument(int index)
+    {
+        if (index <= 3)
+        {
+            Add((ILOpCode)((int)ILOpCode.Ldarg_0 + index), Kind.None, 0, 0, 1);
+        }
+        else if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Ldarg_s, Kind.Int8, index, 0, 1);
+        }
+        else
+        {
+            Add(ILOpCode.Ldarg, Kind.UInt16, index, 0, 1);
+        }
+    }
+
+    public void StoreArgument(int index)
+    {
+        if (index <= byte.MaxValue)
+        {
+            Add(ILOpCode.Starg_s, Kind.Int8, index, 1, 0);
+        }
+        else
+        {
+            Add(ILOpCode.Starg, Kind.UInt16, index, 1, 0);
+        }
+    }
+
+    /// <summary>Emits a branch. The opcode is given in its long form; the short one is used where it reaches.</summary>
+    public void Branch(ILOpCode longForm, ILLabel target)
+    {
+        int pop = longForm switch
+        {
+            ILOpCode.Br or ILOpCode.Leave => 0,
+            ILOpCode.Brtrue or ILOpCode.Brfalse => 1,
+            _ => 2,
+        };
+        Add(longForm, Kind.Branch, target.Id, pop, 0);
+    }
+
+    public void Switch(ILLabel[] targets) =>
+        _instructions.Add(new Instruction { Op = ILOpCode.Switch, Kind = Kind.Switch, Targets = targets, Pop = 1 });
+
+    /// <summary>Emits an instruction whose operand is a metadata token, with the stack change given.</summary>
+    public void EmitToken(ILOpCode op, int token, int pop, int push) => Add(op, Kind.Int32, token, pop, push);
+
+    /// <summary>The prefix of a load or store whose address is aligned to fewer bytes than its type (1, 2 or 4).</summary>
+    public void Unaligned(int alignment) => Add(ILOpCode.Unaligned, Kind.Int8, alignment, 0, 0);
+
+    /// <summary>Puts the instructions of another builder, which has no labels, before all of this one's.</summary>
+    public void Prepend(ILBuilder prologue)
+    {
+        if (prologue._labels != 0)
+        {
+            throw new InvalidOperationException("a prologue has no labels");
+        }
+
+        _instructions.InsertRange(0, prologue._instructions);
+    }
+
+    public ILBody Assemble()
+    {
+        var instructions = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_instructions);
+        var labelOffsets = new int[_labels];
+        var isLong = new bool[instructions.Length];
+        var offsets = new int[instructions.Length + 1];
+
+        // Every branch begins short and becomes long when its target is out of reach, until none changes
+        while (true)
+        {
+            int offset = 0;
+            for (int i = 0; i < instructions.Length; i++)
+            {
+                offsets[i] = offset;
+                ref var instruction = ref instructions[i];
+                if (instruction.Kind == Kind.Label)
+                {
+                    labelOffsets[instruction.Operand] = offset;
+                }
+                else
+                {
+                    offset += Size(in instruction, isLong[i]);
+                }
+            }
+
+            offsets[instructions.Length] = offset;
+            bool changed = false;
+            for (int i = 0; i < instructions.Length; i++)
+            {
+                if (instructions[i].Kind == Kind.Branch && !isLong[i])
+                {
+                    int distance = labelOffsets[instructions[i].Operand] - offsets[i + 1];
+                    if (distance is < sbyte.MinValue or > sbyte.MaxValue)
+                    {
+                        isLong[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (!changed)
+            {
+                break;
+            }
+        }
+
+        var code = new byte[offsets[instructions.Length]];
+        for (int i = 0; i < instructions.Length; i++)
+        {
+            ref var instruction = ref instructions[i];
+            if (instruction.Kind == Kind.Label)
+            {
+                continue;
+            }
+
+            var at = code.AsSpan(offsets[i]);
+            ILOpCode op = instruction.Kind == Kind.Branch && !isLong[i] ? ShortForm(instruction.Op) : instruction.Op;
+            int length = WriteOpCode(at, op);
+            at = at[length..];
+            switch (instruction.Kind)
+            {
+                case Kind.Int8:
+                    at[0] = (byte)instruction.Operand;
+                    break;
+                case Kind.UInt16:
+                    BinaryPrimitives.WriteUInt16LittleEndian(at, (ushort)instruction.Operand);
+                    break;
+                case Kind.Int32 or Kind.Float32:
+                    BinaryPrimitives.WriteInt32LittleEndian(at, (int)instruction.Operand);
+                    break;
+                case Kind.Int64 or Kind.Float64:
+                    BinaryPrimitives.WriteInt64LittleEndian(at, instruction.Operand);
+                    break;
+                case Kind.Branch:
+                {
+                    int distance = labelOffsets[instruction.Operand] - offsets[i + 1];
+                    if (isLong[i])
+                    {
+                        BinaryPrimitives.WriteInt32LittleEndian(at, distance);
+                    }
+                    else
+                    {
+                        at[0] = (byte)(sbyte)distance;
+                    }
+
+                    break;
+                }
+
+                case Kind.Switch:
+                {
+                    var targets = instruction.Targets!;
+                    BinaryPrimitives.WriteInt32LittleEndian(at, targets.Length);
+                    for (int t = 0; t < targets.Length; t++)
+                    {
+                        BinaryPrimitives.WriteInt32LittleEndian(at[(4 + (4 * t))..], labelOffsets[targets[t].Id] - offsets[i + 1]);
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return new ILBody(code, ComputeMaxStack(instructions));
+    }
+
+    private int ComputeMaxStack(ReadOnlySpan<Instruction> instructions)
+    {
+        // The depth at a label is that of the first branch to it, or of the code that falls into it
+        var depthAt = new int[_labels];
+        Array.Fill(depthAt, -1);
+        int depth = 0, max = 0;
+        bool reachable = true;
+        foreach (ref readonly var instruction in instructions)
+        {
+            if (instruction.Kind == Kind.Label)
+            {
+                int known = depthAt[instruction.Operand];
+                if (known >= 0)
+                {
+                    depth = known;
+                }
+                else
+                {
+                    if (!reachable)
+                    {
+                        depth = 0;
+                    }
+
+                    depthAt[instruction.Operand] = depth;
+                }
+
+                reachable = true;
+                continue;
+            }
+
+            depth = Math.Max(0, depth - instruction.Pop) + instruction.Push;
+            max = Math.Max(max, depth);
+            switch (instruction.Kind)
+            {
+                case Kind.Branch:
+                    if (depthAt[instruction.Operand] < 0)
+                    {
+                        depthAt[instruction.Operand] = depth;
+                    }
+
+                    if (instruction.Op is ILOpCode.Br or ILOpCode.Leave)
+                    {
+                        reachable = false;
+                    }
+
+                    break;
+
+                case Kind.Switch:
+                    foreach (var target in instruction.Targets!)
+                    {
+                        if (depthAt[target.Id] < 0)
+                        {
+                            depthAt[target.Id] = depth;
+                        }
+                    }
+
+                    break;
+
+                default:
+                    if (instruction.Op is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow)
+                    {
+                        reachable = false;
+                        depth = 0;
+                    }
+
+                    break;
+            }
+        }
+
+        return max;
+    }
+
+    private static int Size(in Instruction instruction, bool isLong)
+    {
+        int op = (int)instruction.Op > 0xFF ? 2 : 1;
+        return instruction.Kind switch
+        {
+            Kind.None => op,
+            Kind.Int8 => op + 1,
+            Kind.UInt16 => op + 2,
+            Kind.Int32 or Kind.Float32 => op + 4,
+            Kind.Int64 or Kind.Float64 => op + 8,
+            Kind.Branch => isLong ? 5 : 2,
+            Kind.Switch => 1 + 4 + (4 * instruction.Targets!.Length),
+            _ => 0,
+        };
+    }
+
+    private static int WriteOpCode(Span<byte> destination, ILOpCode op)
+    {
+        if ((int)op > 0xFF)
+        {
+            destination[0] = (byte)((int)op >> 8);
+            destination[1] = (byte)op;
+            return 2;
+        }
+
+        destination[0] = (byte)op;
+        return 1;
+    }
+
+    /// <summary>The short form of a branch: the opcodes of the two forms are 13 apart, <c>leave</c> excepted.</summary>
+    private static ILOpCode ShortForm(ILOpCode longForm) =>
+        longForm == ILOpCode.Leave ? ILOpCode.Leave_s : (ILOpCode)((int)longForm - ((int)ILOpCode.Br - (int)ILOpCode.Br_s));
+
+    private static (int Pop, int Push) StackChange(ILOpCode op) => op switch
+    {
+        ILOpCode.Nop or ILOpCode.Volatile or ILOpCode.Tail or ILOpCode.Break => (0, 0),
+
+        ILOpCode.Ldnull or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2 or ILOpCode.Ldc_i4_3
+            or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 => (0, 1),
+
+        ILOpCode.Dup => (1, 2),
+        ILOpCode.Pop or ILOpCode.Throw => (1, 0),
+
+        // The compiler emits the value before this where there is one, and the stack is empty afterwards
+        ILOpCode.Ret => (0, 0),
+
+        ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+            or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
+            or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un => (2, 1),
+
+        ILOpCode.Neg or ILOpCode.Not
+            or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4 or ILOpCode.Conv_i8 or ILOpCode.Conv_r4 or ILOpCode.Conv_r8
+            or ILOpCode.Conv_u1 or ILOpCode.Conv_u2 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8 or ILOpCode.Conv_i or ILOpCode.Conv_u
+            or ILOpCode.Conv_r_un
+            or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2 or ILOpCode.Ldind_i4 or ILOpCode.Ldind_u4
+            or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i or ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 => (1, 1),
+
+        ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4 or ILOpCode.Stind_i8 or ILOpCode.Stind_i
+            or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 => (2, 0),
+
+        ILOpCode.Cpblk or ILOpCode.Initblk => (3, 0),
+
+        _ => throw new NotSupportedException($"the stack change of '{op}' is not known"),
+    };
+}

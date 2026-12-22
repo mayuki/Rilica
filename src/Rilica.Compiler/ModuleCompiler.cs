@@ -1,0 +1,606 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Reflection;
+using System.Reflection.Metadata;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+/// <summary>Compiles a linked program to an assembly.</summary>
+public static class Compiler
+{
+    /// <summary>Writes the assembly of a program to a stream.</summary>
+    public static void Compile(LinkedProgram program, CompilerOptions options, Stream output, ILogger? logger = null) =>
+        new ModuleCompiler(program, options, logger ?? NullLogger.Instance).Compile(output);
+}
+
+/// <summary>A variable of the program's state that is no part of its memory: the stack pointer, <c>current</c>.</summary>
+internal sealed record RegisterGlobal(string Name, CilType Type, FieldDef Field);
+
+/// <summary>
+/// Plans the assembly of a program (which class has which method, which field holds what), has every function
+/// compiled, and adds what the host starts the program by.
+/// </summary>
+/// <remarks>
+/// The assembly's shape:
+/// <list type="bullet">
+/// <item><c>State</c>: the memory's address and mask, the function table, the register globals.</item>
+/// <item><c>F0</c>, <c>F1</c>, ...: the program's functions as static methods named after their symbols.</item>
+/// <item><c>Imports</c>: for each import that no type of the host is bound to, a pointer and a method that calls it.</item>
+/// <item><c>Exports</c>: the functions and addresses the program makes known, under their exported names.</item>
+/// <item><c>Module</c>: <c>Initialize</c>, which the host calls with a memory before anything else.</item>
+/// </list>
+/// </remarks>
+internal sealed class ModuleCompiler
+{
+    private static readonly ActivitySource s_activity = new("Rilica.Compiler");
+
+    private readonly ILogger _logger;
+    private readonly string _namespace;
+    private readonly AssemblyReferenceHandle _systemRuntime;
+    private readonly AssemblyReferenceHandle _runtime;
+    private readonly Dictionary<Function, MethodDef> _methods = [];
+    private readonly Dictionary<ImportedFunction, int> _importTokens = [];
+    private readonly Dictionary<string, RegisterGlobal> _registerGlobals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _typeIds = new(StringComparer.Ordinal);
+    private readonly Lock _lock = new();
+    private readonly List<(TypeDef Class, List<(DefinedFunction Target, MethodDef Method)> Functions)> _classes = [];
+    private TypeDef _state = null!;
+    private TypeDef _imports = null!;
+    private readonly List<(ImportedFunction Import, FieldDef Slot, MethodDef Thunk)> _unboundImports = [];
+
+    public ModuleCompiler(LinkedProgram program, CompilerOptions options, ILogger logger)
+    {
+        Program = program;
+        Options = options;
+        _logger = logger;
+        _namespace = options.Namespace ?? options.AssemblyName;
+        Writer = new AssemblyWriter(options.AssemblyName, options.AssemblyVersion);
+        _systemRuntime = Writer.AddAssemblyReference(
+            "System.Runtime", new Version(10, 0, 0, 0), [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]);
+        _runtime = Writer.AddAssemblyReference(options.RuntimeAssemblyName, options.RuntimeAssemblyVersion);
+
+        ObjectType = Writer.GetTypeReference(_systemRuntime, "System", "Object");
+        ExceptionType = Writer.GetTypeReference(_systemRuntime, "System", "Exception");
+        UInt128Type = Writer.GetTypeReference(_systemRuntime, "System", "UInt128");
+        OpsType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "Ops");
+        MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
+        TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
+    }
+
+    public LinkedProgram Program { get; }
+    public CompilerOptions Options { get; }
+    public AssemblyWriter Writer { get; }
+
+    public TypeReferenceHandle ObjectType { get; }
+    public TypeReferenceHandle ExceptionType { get; }
+    public TypeReferenceHandle UInt128Type { get; }
+    public TypeReferenceHandle OpsType { get; }
+    public TypeReferenceHandle MemoryType { get; }
+    public TypeReferenceHandle TableType { get; }
+
+    public FieldDef MemoryField { get; private set; } = null!;
+    public FieldDef MaskField { get; private set; } = null!;
+    public FieldDef MemorySizeField { get; private set; } = null!;
+    public FieldDef TableField { get; private set; } = null!;
+    public FieldDef FunctionsField { get; private set; } = null!;
+
+    /// <summary>The number of entries of the function table, entry 0 included.</summary>
+    public int TableSize => Program.Table.Count;
+
+    // ---- What function compilers ask ----
+
+    public SigType Sig(CilType type) => type switch
+    {
+        CilType.Void => SigType.Void,
+        CilType.I4 => SigType.Int32,
+        CilType.I8 => SigType.Int64,
+        CilType.R4 => SigType.Single,
+        CilType.R8 => SigType.Double,
+        CilType.I128 => SigType.ValueType(UInt128Type),
+        CilType.Ptr => SigType.NativeInt,
+        _ => throw new ArgumentOutOfRangeException(nameof(type)),
+    };
+
+    public byte[] MethodSignature(FunctionSignature signature)
+    {
+        var parameters = new SigType[signature.Parameters.Length];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            parameters[i] = Sig(signature.Parameters[i]);
+        }
+
+        return Signature.Method(Sig(signature.Return), parameters);
+    }
+
+    /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>.</summary>
+    public int Ops(string name, SigType returns, params SigType[] parameters) =>
+        Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+
+    /// <summary>The token of the method a defined function is compiled to.</summary>
+    public int MethodToken(DefinedFunction target) => _methods[target.Function].Token;
+
+    /// <summary>The token of the method a call of an import calls.</summary>
+    public int ImportToken(ImportedFunction import) => _importTokens[import];
+
+    /// <summary>The token of the signature of a call through a pointer.</summary>
+    public int CalliToken(FunctionSignature signature) => Writer.GetStandaloneSignature(MethodSignature(signature));
+
+    /// <summary>
+    /// The number of a signature: what an entry of the function table has and a call through a pointer compares.
+    /// Two functions have the same number exactly when their methods have the same signature.
+    /// </summary>
+    public int TypeId(FunctionSignature signature)
+    {
+        lock (_lock)
+        {
+            if (!_typeIds.TryGetValue(signature.Key, out int id))
+            {
+                _typeIds[signature.Key] = id = _typeIds.Count;
+            }
+
+            return id;
+        }
+    }
+
+    public RegisterGlobal GetRegisterGlobal(string name) =>
+        _registerGlobals.TryGetValue(name, out var global)
+            ? global
+            : throw new CompileException($"the register global '{name}' was not found when the program was scanned");
+
+    public RegisterGlobal StackPointer => GetRegisterGlobal(StackPointerName);
+
+    public const string StackPointerName = "__stack_pointer";
+
+    /// <summary>The prefixes of the functions that read and write a register global when they are called.</summary>
+    public const string GlobalGetPrefix = "rilica.global.get.", GlobalSetPrefix = "rilica.global.set.";
+
+    // ---- Compilation ----
+
+    public void Compile(Stream output)
+    {
+        using var activity = s_activity.StartActivity("Compile");
+        var timer = Stopwatch.StartNew();
+
+        const TypeAttributes StaticClass =
+            TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
+
+        _state = Writer.DefineType(_namespace, "State", StaticClass, ObjectType);
+        MemoryField = AddStateField("Memory", SigType.NativeInt);
+        MaskField = AddStateField("MemoryMask", SigType.Int64);
+        MemorySizeField = AddStateField("MemorySize", SigType.Int64);
+        TableField = AddStateField("Table", SigType.NativeInt);
+        FunctionsField = AddStateField("Functions", SigType.Class(TableType));
+        ScanRegisterGlobals();
+
+        // The functions: every definition that the program's symbols resolve to, in the order of the link
+        var functions = new List<DefinedFunction>();
+        var seen = new HashSet<Function>();
+        foreach (var source in Program.Modules)
+        {
+            foreach (var function in source.Functions)
+            {
+                if (!function.IsDeclaration && function.Resolved == function && Program.ResolveFunction(function) is DefinedFunction target && seen.Add(function))
+                {
+                    functions.Add(target);
+                }
+            }
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal) { "__fill" };
+        for (int i = 0; i < functions.Count; i++)
+        {
+            if (i % Options.FunctionsPerClass == 0)
+            {
+                _classes.Add((Writer.DefineType(_namespace, "F" + _classes.Count, StaticClass, ObjectType), []));
+            }
+
+            var target = functions[i];
+
+            // Two modules may each have a function of one name that is local to them
+            string name = names.Add(target.Name) ? target.Name : $"{target.Name}#{i}";
+            var method = new MethodDef
+            {
+                Name = name,
+                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Signature = MethodSignature(CilTypes.Lower(target.Type)),
+            };
+            _classes[^1].Class.Methods.Add(method);
+            _classes[^1].Functions.Add((target, method));
+            _methods[target.Function] = method;
+        }
+
+        var fills = new List<MethodDef>();
+        foreach (var (type, _) in _classes)
+        {
+            var fill = new MethodDef
+            {
+                Name = "__fill",
+                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Signature = Signature.Method(SigType.Void, [SigType.Class(TableType)]),
+            };
+            type.Methods.Add(fill);
+            fills.Add(fill);
+        }
+
+        _imports = Writer.DefineType(_namespace, "Imports", StaticClass, ObjectType);
+        DeclareImports();
+        var importsFill = new MethodDef
+        {
+            Name = "__fill",
+            Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            Signature = Signature.Method(SigType.Void, [SigType.Class(TableType)]),
+        };
+        _imports.Methods.Add(importsFill);
+
+        var exports = Writer.DefineType(_namespace, "Exports", StaticClass, ObjectType);
+        var exportMethods = DeclareExports(exports);
+
+        byte[] image = SerializeImage();
+        var dataType = Writer.DefineType(
+            _namespace,
+            "DataImage",
+            TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.ExplicitLayout | TypeAttributes.BeforeFieldInit,
+            Writer.GetTypeReference(_systemRuntime, "System", "ValueType"),
+            layoutSize: Math.Max(image.Length, 1));
+        var data = Writer.DefineType(_namespace, "Data", TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, ObjectType);
+        var imageField = new FieldDef
+        {
+            Name = "Image",
+            Attributes = FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly | FieldAttributes.HasFieldRVA,
+            Signature = Signature.Field(SigType.ValueType(dataType.Handle)),
+            Data = image.Length > 0 ? image : [0],
+        };
+        data.Fields.Add(imageField);
+
+        var module = Writer.DefineType(_namespace, "Module", StaticClass, ObjectType);
+        module.Fields.Add(Literal("MemoryMinimum", SigType.Int64, Program.MemoryEnd));
+        module.Fields.Add(Literal("TableSize", SigType.Int32, TableSize));
+        var initialize = new MethodDef
+        {
+            Name = "Initialize",
+            Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+            Signature = Signature.Method(SigType.Void, [SigType.Class(MemoryType)]),
+        };
+        module.Methods.Add(initialize);
+
+        Writer.AssignHandles();
+        PrepareImportTokens();
+
+        // The bodies
+        int compiled = 0;
+        long codeBytes = 0;
+        foreach (var (_, classFunctions) in _classes)
+        {
+            foreach (var (target, method) in classFunctions)
+            {
+                try
+                {
+                    var compiler = new FunctionCompiler(this, target.Function);
+                    compiler.Compile(method);
+                }
+                catch (CompileException e)
+                {
+                    throw new CompileException($"{target.Function.Parent.Name}: function '{target.Name}': {e.Message}");
+                }
+
+                compiled++;
+                codeBytes += method.Body!.Code.Length;
+            }
+        }
+
+        for (int i = 0; i < _classes.Count; i++)
+        {
+            EmitFill(fills[i], _classes[i].Functions.Select(f => ((FunctionTarget)f.Target, f.Method.Token)));
+        }
+
+        EmitImportThunks();
+        EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
+        EmitExports(exportMethods);
+        EmitInitialize(initialize, fills, importsFill, imageField, image.Length);
+
+        Writer.Write(output);
+        _logger.LogInformation(
+            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, in {Elapsed} ms",
+            compiled, codeBytes, _classes.Count, _typeIds.Count, timer.ElapsedMilliseconds);
+    }
+
+    private FieldDef AddStateField(string name, SigType type)
+    {
+        var field = new FieldDef
+        {
+            Name = name,
+            Attributes = FieldAttributes.Public | FieldAttributes.Static,
+            Signature = Signature.Field(type),
+        };
+        _state.Fields.Add(field);
+        return field;
+    }
+
+    private static FieldDef Literal(string name, SigType type, object value) => new()
+    {
+        Name = name,
+        Attributes = FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault,
+        Signature = Signature.Field(type),
+        Constant = value,
+    };
+
+    /// <summary>
+    /// Finds the register globals the program names: in inline assembly (<c>global.get current</c>), by the functions
+    /// that stand for them, and in the declarations of module-level assembly (<c>.globaltype current, i64</c>).
+    /// </summary>
+    private void ScanRegisterGlobals()
+    {
+        void Add(string name, CilType type)
+        {
+            if (_registerGlobals.TryGetValue(name, out var existing))
+            {
+                if (existing.Type != type)
+                {
+                    throw new CompileException($"the register global '{name}' is used as {existing.Type} and as {type}");
+                }
+
+                return;
+            }
+
+            _registerGlobals[name] = new RegisterGlobal(name, type, AddStateField(name, Sig(type)));
+        }
+
+        // The stack pointer is the compiler's own: every frame is made with it
+        Add(StackPointerName, CilType.I8);
+
+        foreach (var module in Program.Modules)
+        {
+            foreach (string line in module.ModuleAsm.Split('\n'))
+            {
+                var words = line.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length == 3 && words[0] == ".globaltype")
+                {
+                    Add(words[1], words[2] == "i32" ? CilType.I4 : CilType.I8);
+                }
+            }
+
+            foreach (var function in module.Functions)
+            {
+                if (function.Name!.StartsWith(GlobalGetPrefix, StringComparison.Ordinal))
+                {
+                    Add(function.Name[GlobalGetPrefix.Length..], CilTypes.Of(function.FunctionType.Return));
+                }
+                else if (function.Name.StartsWith(GlobalSetPrefix, StringComparison.Ordinal) && function.FunctionType.Params.Length == 1)
+                {
+                    Add(function.Name[GlobalSetPrefix.Length..], CilTypes.Of(function.FunctionType.Params[0]));
+                }
+
+                foreach (var block in function.Blocks)
+                {
+                    foreach (var instruction in block.Instructions)
+                    {
+                        if (instruction is CallInst { Callee: InlineAsm asm } call && InlineAssembly.Parse(asm) is { Global: { } name } parsed)
+                        {
+                            Add(name, CilTypes.Of(parsed.IsGet ? call.Type : call.Operands[0].Type));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Imports ----
+
+    private void DeclareImports()
+    {
+        foreach (var import in Program.Imports)
+        {
+            var signature = CilTypes.Lower(import.Type);
+            if (Options.ImportBindings.TryGetValue(import.ImportModule, out var binding))
+            {
+                // A static method of the host's type, named as the import
+                var assembly = binding.AssemblyName == Options.RuntimeAssemblyName
+                    ? _runtime
+                    : Writer.AddAssemblyReference(binding.AssemblyName, new Version(0, 0, 0, 0));
+                int split = binding.TypeName.LastIndexOf('.');
+                var type = Writer.GetTypeReference(
+                    assembly, split < 0 ? "" : binding.TypeName[..split], binding.TypeName[(split + 1)..]);
+                _importTokens[import] = Writer.GetMemberReference(type, import.ImportName, MethodSignature(signature));
+                continue;
+            }
+
+            var slot = new FieldDef
+            {
+                Name = $"{import.ImportModule}.{import.ImportName}",
+                Attributes = FieldAttributes.Public | FieldAttributes.Static,
+                Signature = Signature.Field(SigType.NativeInt),
+            };
+            _imports.Fields.Add(slot);
+            var thunk = new MethodDef
+            {
+                Name = import.Name,
+                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Signature = MethodSignature(signature),
+            };
+            _imports.Methods.Add(thunk);
+            _unboundImports.Add((import, slot, thunk));
+        }
+    }
+
+    private void EmitImportThunks()
+    {
+        foreach (var (import, slot, thunk) in _unboundImports)
+        {
+            var signature = CilTypes.Lower(import.Type);
+            var il = new ILBuilder();
+            var bound = il.DefineLabel();
+            il.EmitToken(ILOpCode.Ldsfld, slot.Token, 0, 1);
+            il.Branch(ILOpCode.Brtrue, bound);
+            il.EmitToken(ILOpCode.Ldstr, Writer.GetUserString($"{import.ImportModule}.{import.ImportName}"), 0, 1);
+            il.EmitToken(ILOpCode.Call, Ops("UnboundImport", SigType.Class(ExceptionType), SigType.String), 1, 1);
+            il.Emit(ILOpCode.Throw);
+            il.MarkLabel(bound);
+            for (int i = 0; i < signature.Parameters.Length; i++)
+            {
+                il.LoadArgument(i);
+            }
+
+            il.EmitToken(ILOpCode.Ldsfld, slot.Token, 0, 1);
+            il.EmitToken(ILOpCode.Calli, CalliToken(signature), signature.Parameters.Length + 1, signature.Return == CilType.Void ? 0 : 1);
+            il.Emit(ILOpCode.Ret);
+            thunk.Body = il.Assemble();
+        }
+    }
+
+    /// <summary>
+    /// The tokens of imports are known before the functions are compiled: those of thunks once handles are assigned.
+    /// </summary>
+    private void PrepareImportTokens()
+    {
+        foreach (var (import, _, thunk) in _unboundImports)
+        {
+            _importTokens[import] = thunk.Token;
+        }
+    }
+
+    // ---- Exports ----
+
+    private List<(FunctionExport Export, MethodDef Method)> DeclareExports(TypeDef exports)
+    {
+        var methods = new List<(FunctionExport, MethodDef)>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var export in Program.FunctionExports)
+        {
+            if (!names.Add(export.Name))
+            {
+                continue;
+            }
+
+            var method = new MethodDef
+            {
+                Name = export.Name,
+                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Signature = MethodSignature(CilTypes.Lower(export.Target.Type)),
+            };
+            exports.Methods.Add(method);
+            methods.Add((export, method));
+        }
+
+        foreach (var export in Program.AddressExports)
+        {
+            if (names.Add(export.Name))
+            {
+                exports.Fields.Add(Literal(export.Name, SigType.Int64, export.Address));
+            }
+        }
+
+        return methods;
+    }
+
+    private void EmitExports(List<(FunctionExport Export, MethodDef Method)> exports)
+    {
+        foreach (var (export, method) in exports)
+        {
+            var signature = CilTypes.Lower(export.Target.Type);
+            var il = new ILBuilder();
+            for (int i = 0; i < signature.Parameters.Length; i++)
+            {
+                il.LoadArgument(i);
+            }
+
+            int token = export.Target is DefinedFunction defined ? MethodToken(defined) : ImportToken((ImportedFunction)export.Target);
+            il.EmitToken(ILOpCode.Call, token, signature.Parameters.Length, signature.Return == CilType.Void ? 0 : 1);
+            il.Emit(ILOpCode.Ret);
+            method.Body = il.Assemble();
+        }
+    }
+
+    // ---- The table, the image, the start ----
+
+    private void EmitFill(MethodDef fill, IEnumerable<(FunctionTarget Target, int Token)> functions)
+    {
+        int set = Writer.GetMemberReference(
+            TableType, "Set", Signature.Method(SigType.Void, [SigType.Int32, SigType.NativeInt, SigType.Int32], hasThis: true));
+        var il = new ILBuilder();
+        foreach (var (target, token) in functions)
+        {
+            if (target.TableIndex == 0)
+            {
+                continue;
+            }
+
+            il.LoadArgument(0);
+            il.LoadConstant(target.TableIndex);
+            il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
+            il.LoadConstant(TypeId(CilTypes.Lower(target.Type)));
+            il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
+        }
+
+        il.Emit(ILOpCode.Ret);
+        fill.Body = il.Assemble();
+    }
+
+    /// <summary>The image of the initial memory: each segment as its address, its length and its bytes.</summary>
+    private byte[] SerializeImage()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        foreach (var segment in Program.DataSegments)
+        {
+            writer.Write(segment.Address);
+            writer.Write((long)segment.Bytes.Length);
+            writer.Write(segment.Bytes);
+        }
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    private void EmitInitialize(MethodDef initialize, List<MethodDef> fills, MethodDef importsFill, FieldDef image, int imageLength)
+    {
+        int Getter(TypeReferenceHandle type, string name, SigType returns) =>
+            Writer.GetMemberReference(type, name, Signature.Method(returns, [], hasThis: true));
+
+        var il = new ILBuilder();
+        il.LoadArgument(0);
+        il.EmitToken(ILOpCode.Callvirt, Getter(MemoryType, "get_Pointer", SigType.NativeInt), 1, 1);
+        il.EmitToken(ILOpCode.Stsfld, MemoryField.Token, 1, 0);
+        il.LoadArgument(0);
+        il.EmitToken(ILOpCode.Callvirt, Getter(MemoryType, "get_AddressMask", SigType.Int64), 1, 1);
+        il.EmitToken(ILOpCode.Stsfld, MaskField.Token, 1, 0);
+        il.LoadArgument(0);
+        il.EmitToken(ILOpCode.Callvirt, Getter(MemoryType, "get_Size", SigType.Int64), 1, 1);
+        il.EmitToken(ILOpCode.Stsfld, MemorySizeField.Token, 1, 0);
+
+        il.LoadConstant(TableSize);
+        il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);
+        il.Emit(ILOpCode.Dup);
+        il.EmitToken(ILOpCode.Stsfld, FunctionsField.Token, 1, 0);
+        il.EmitToken(ILOpCode.Callvirt, Getter(TableType, "get_Address", SigType.NativeInt), 1, 1);
+        il.EmitToken(ILOpCode.Stsfld, TableField.Token, 1, 0);
+        foreach (var fill in fills.Append(importsFill))
+        {
+            il.EmitToken(ILOpCode.Ldsfld, FunctionsField.Token, 0, 1);
+            il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
+        }
+
+        if (imageLength > 0)
+        {
+            il.EmitToken(ILOpCode.Ldsflda, image.Token, 0, 1);
+            il.Emit(ILOpCode.Conv_u);
+            il.LoadConstant((long)imageLength);
+            il.LoadArgument(0);
+            il.EmitToken(ILOpCode.Call, Ops("LoadImage", SigType.Void, SigType.NativeInt, SigType.Int64, SigType.Class(MemoryType)), 3, 0);
+        }
+
+        // Where the script (or the default layout) says the stack begins; a kernel sets its own
+        if (Program.ScriptSymbols.TryGetValue(StackPointerName, out long stack))
+        {
+            il.LoadConstant(stack);
+            il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
+        }
+
+        il.Emit(ILOpCode.Ret);
+        initialize.Body = il.Assemble();
+    }
+}

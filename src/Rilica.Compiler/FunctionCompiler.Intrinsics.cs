@@ -1,0 +1,518 @@
+using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+internal sealed partial class FunctionCompiler
+{
+    /// <summary>The intrinsics that are nothing once the code is CIL: hints to LLVM's own passes.</summary>
+    private static readonly string[] s_ignoredIntrinsics =
+    [
+        "llvm.lifetime.", "llvm.dbg.", "llvm.experimental.noalias.scope.decl", "llvm.prefetch.", "llvm.assume",
+        "llvm.donothing", "llvm.invariant.", "llvm.va_end", "llvm.var.annotation", "llvm.codeview.annotation",
+        "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
+    ];
+
+    private void EmitIntrinsic(CallInst call)
+    {
+        string name = call.IntrinsicName!;
+        foreach (string ignored in s_ignoredIntrinsics)
+        {
+            if (name.StartsWith(ignored, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+
+        var arguments = call.Operands;
+        var type = call.Type.IsVoid || call.Type is StructType ? CilType.Void : CilTypes.Of(call.Type);
+        int bits = call.Type.IntegerBits;
+
+        // The name up to the types it is instantiated with ("llvm.umin.i32": "umin")
+        switch (BaseName(name))
+        {
+            case "memcpy" or "memcpy.inline" or "memmove":
+                EmitMemoryTransfer(call, mayOverlap: name.StartsWith("llvm.memmove", StringComparison.Ordinal));
+                return;
+
+            case "memset" or "memset.inline":
+                EmitMemorySet(call);
+                return;
+
+            case "va_start":
+                // The callee's last parameter is the address of the variadic arguments; a va_list is that address
+                EmitAddress(arguments[0]);
+                _il.LoadArgument(VarArgsParameter);
+                _il.Emit(ILOpCode.Stind_i8);
+                return;
+
+            case "va_copy":
+                EmitAddress(arguments[0]);
+                EmitAddress(arguments[1]);
+                _il.Emit(ILOpCode.Ldind_i8);
+                _il.Emit(ILOpCode.Stind_i8);
+                return;
+
+            case "trap" or "debugtrap" or "ubsantrap":
+                EmitThrow("Unreachable");
+                return;
+
+            case "stacksave":
+                _il.EmitToken(ILOpCode.Ldsfld, _module.StackPointer.Field.Token, 0, 1);
+                StoreResult(call);
+                return;
+
+            case "stackrestore":
+                EmitValue(arguments[0]);
+                _il.EmitToken(ILOpCode.Stsfld, _module.StackPointer.Field.Token, 1, 0);
+                return;
+
+            case "expect" or "expect.with.probability" or "ssa.copy" or "threadlocal.address" or "launder.invariant.group"
+                or "strip.invariant.group":
+                EmitValue(arguments[0]);
+                break;
+
+            case "ptrmask":
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1], Extension.Zero);
+                EmitConvert(CilTypes.Of(arguments[1].Type), CilType.I8, signed: false);
+                _il.Emit(ILOpCode.And);
+                break;
+
+            case "is.constant":
+                _il.LoadConstant(0);
+                break;
+
+            case "objectsize":
+                // The size is not known: the largest value, or zero where the least is asked for
+                EmitInteger(arguments[1] is ConstantInt { IsZero: false } ? UInt128.Zero : UInt128.MaxValue, type);
+                break;
+
+            case "frameaddress" or "returnaddress" or "addressofreturnaddress":
+                EmitInteger(UInt128.Zero, type);
+                break;
+
+            case "bswap":
+                EmitValue(arguments[0], Extension.Zero);
+                Ops(bits switch { 16 => "ReverseEndianness16", 32 => "ReverseEndianness32", 64 => "ReverseEndianness64", _ => throw Unsupported(name) }, type, type);
+                break;
+
+            case "bitreverse":
+                EmitValue(arguments[0], Extension.Zero);
+                EmitConvert(type, CilType.I8, signed: false);
+                _il.LoadConstant(bits);
+                Ops("BitReverse", CilType.I8, CilType.I8, CilType.I4);
+                EmitConvert(CilType.I8, type, signed: false);
+                break;
+
+            case "ctpop":
+                EmitValue(arguments[0], Extension.Zero);
+                Ops(type == CilType.I8 ? "PopCount64" : "PopCount32", type, type);
+                break;
+
+            case "ctlz":
+                EmitValue(arguments[0], Extension.Zero);
+                if (type == CilType.I8)
+                {
+                    Ops("LeadingZeroCount64", type, type);
+                    if (bits != 64)
+                    {
+                        _il.LoadConstant((long)(64 - bits));
+                        _il.Emit(ILOpCode.Sub);
+                    }
+                }
+                else
+                {
+                    Ops("LeadingZeroCount32", type, type);
+                    if (bits != 32)
+                    {
+                        _il.LoadConstant(32 - bits);
+                        _il.Emit(ILOpCode.Sub);
+                    }
+                }
+
+                break;
+
+            case "cttz":
+                EmitValue(arguments[0]);
+                if (bits != CilTypes.BitsOf(type))
+                {
+                    // A bit above the width stops the count at the width when the value is zero
+                    EmitInteger(UInt128.One << bits, type);
+                    _il.Emit(ILOpCode.Or);
+                }
+
+                Ops(type == CilType.I8 ? "TrailingZeroCount64" : "TrailingZeroCount32", type, type);
+                break;
+
+            case "umin" or "umax" or "smin" or "smax":
+            {
+                string operation = BaseName(name);
+                var extension = operation[0] == 'u' ? Extension.Zero : Extension.Sign;
+                EmitValue(arguments[0], extension);
+                EmitValue(arguments[1], extension);
+                Ops(
+                    (operation[0] == 'u' ? "Unsigned" : "Signed") + (operation.EndsWith("min", StringComparison.Ordinal) ? "Min" : "Max") + Width(type, name),
+                    type,
+                    type,
+                    type);
+                break;
+            }
+
+            case "abs":
+                EmitValue(arguments[0], Extension.Sign);
+                Ops("Abs" + Width(type, name), type, type);
+                break;
+
+            case "fshl" or "fshr":
+            {
+                bool left = BaseName(name) == "fshl";
+                if (type == CilType.I8 && bits == 64)
+                {
+                    EmitValue(arguments[0]);
+                    EmitValue(arguments[1]);
+                    EmitValue(arguments[2]);
+                    Ops(left ? "FunnelShiftLeft64" : "FunnelShiftRight64", type, type, type, type);
+                }
+                else if (type == CilType.I4)
+                {
+                    EmitValue(arguments[0]);
+                    EmitValue(arguments[1]);
+                    EmitValue(arguments[2], Extension.Zero);
+                    _il.LoadConstant(bits);
+                    Ops(left ? "FunnelShiftLeft" : "FunnelShiftRight", type, type, type, type, CilType.I4);
+                }
+                else
+                {
+                    throw Unsupported(name);
+                }
+
+                break;
+            }
+
+            case "uadd.sat" or "usub.sat" or "sadd.sat" or "ssub.sat":
+                EmitSaturating(call, BaseName(name), type, bits);
+                break;
+
+            case "uadd.with.overflow" or "usub.with.overflow" or "umul.with.overflow"
+                or "sadd.with.overflow" or "ssub.with.overflow" or "smul.with.overflow":
+                EmitWithOverflow(call, BaseName(name));
+                return;
+
+            case "wasm.memory.size":
+                // In pages of 64 KiB, as a WebAssembly module asks for it
+                _il.EmitToken(ILOpCode.Ldsfld, _module.MemorySizeField.Token, 0, 1);
+                _il.LoadConstant(16);
+                _il.Emit(ILOpCode.Shr_un);
+                EmitConvert(CilType.I8, type, signed: false);
+                break;
+
+            case "wasm.memory.grow":
+                EmitValue(arguments[1], Extension.Zero);
+                EmitConvert(CilTypes.Of(arguments[1].Type), CilType.I8, signed: false);
+                _il.EmitToken(ILOpCode.Ldsfld, _module.MemorySizeField.Token, 0, 1);
+                Ops("MemoryGrow", CilType.I8, CilType.I8, CilType.I8);
+                EmitConvert(CilType.I8, type, signed: false);
+                break;
+
+            case "wasm.memory.atomic.wait32":
+                EmitAddress(arguments[0]);
+                EmitValue(arguments[1]);
+                EmitValue(arguments[2]);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("AtomicWait32", SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int64), 3, 1);
+                break;
+
+            case "wasm.memory.atomic.notify":
+                EmitAddress(arguments[0]);
+                EmitValue(arguments[1]);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32), 2, 1);
+                break;
+
+            case "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint" or "nearbyint" or "round" or "copysign" or "minnum" or "maxnum":
+                EmitFloatIntrinsic(call, BaseName(name), type);
+                break;
+
+            default:
+                throw Unsupported(name);
+        }
+
+        if (type == CilType.Void)
+        {
+            throw Unsupported(name);
+        }
+
+        StoreResult(call);
+    }
+
+    private static CompileException Unsupported(string intrinsic) => new($"the intrinsic '{intrinsic}' is not supported");
+
+    /// <summary>"llvm.umin.i32" is "umin", "llvm.memcpy.p0.p0.i64" is "memcpy": the name without the types.</summary>
+    private static string BaseName(string name)
+    {
+        var parts = name.Split('.');
+        int end = parts.Length;
+        while (end > 2 && IsTypeSuffix(parts[end - 1]))
+        {
+            end--;
+        }
+
+        return string.Join('.', parts, 1, end - 1);
+    }
+
+    private static bool IsTypeSuffix(string part) =>
+        part.Length > 1 && (part[0] is 'i' or 'p' or 'f' or 'v') && char.IsAsciiDigit(part[1])
+        || part is "float" or "double";
+
+    private static string Width(CilType type, string intrinsic) => type switch
+    {
+        CilType.I4 => "32",
+        CilType.I8 => "64",
+        _ => throw Unsupported(intrinsic),
+    };
+
+    // ---- Blocks of memory ----
+
+    private void EmitMemoryTransfer(CallInst call, bool mayOverlap)
+    {
+        var length = call.Operands[2];
+        if (length is ConstantInt { IsZero: true })
+        {
+            return;
+        }
+
+        EmitAddress(call.Operands[0]);
+        EmitAddress(call.Operands[1]);
+
+        // A copy of a size the JIT knows becomes a few moves; cpblk says nothing of ranges that overlap
+        if (!mayOverlap && length is ConstantInt { ZExtValue: <= 1 << 20 } known)
+        {
+            EmitCopyBlock((long)known.ZExtValue);
+            return;
+        }
+
+        EmitValue(length, Extension.Zero);
+        EmitConvert(CilTypes.Of(length.Type), CilType.I8, signed: false);
+        _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryCopy", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int64), 3, 0);
+    }
+
+    private void EmitMemorySet(CallInst call)
+    {
+        var length = call.Operands[2];
+        if (length is ConstantInt { IsZero: true })
+        {
+            return;
+        }
+
+        EmitAddress(call.Operands[0]);
+        EmitValue(call.Operands[1], Extension.Zero);
+        if (length is ConstantInt { ZExtValue: <= 1 << 20 } known)
+        {
+            _il.LoadConstant((int)known.ZExtValue);
+            _il.Unaligned(1);
+            _il.Emit(ILOpCode.Initblk);
+            return;
+        }
+
+        EmitValue(length, Extension.Zero);
+        EmitConvert(CilTypes.Of(length.Type), CilType.I8, signed: false);
+        _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryFill", SigType.Void, SigType.NativeInt, SigType.Int32, SigType.Int64), 3, 0);
+    }
+
+    // ---- Arithmetic that says whether it overflowed ----
+
+    private void EmitSaturating(CallInst call, string operation, CilType type, int bits)
+    {
+        if (type == CilType.I128)
+        {
+            throw Unsupported(call.IntrinsicName!);
+        }
+
+        bool unsigned = operation[0] == 'u';
+        var extension = unsigned ? Extension.Zero : Extension.Sign;
+        EmitValue(call.Operands[0], extension);
+        EmitConvert(type, CilType.I8, signed: !unsigned);
+        EmitValue(call.Operands[1], extension);
+        EmitConvert(type, CilType.I8, signed: !unsigned);
+        switch (operation)
+        {
+            case "uadd.sat":
+                _il.LoadConstant(bits);
+                Ops("AddSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
+                break;
+            case "usub.sat":
+                Ops("SubtractSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8);
+                break;
+            case "sadd.sat":
+                _il.LoadConstant(bits);
+                Ops("AddSaturateSigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
+                break;
+            default:
+                _il.LoadConstant(bits);
+                Ops("SubtractSaturateSigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
+                break;
+        }
+
+        EmitConvert(CilType.I8, type, signed: false);
+    }
+
+    /// <summary>
+    /// An operation whose result is a pair: the value, and whether it does not fit its type. Both are computed here
+    /// into the two locals of the pair.
+    /// </summary>
+    private void EmitWithOverflow(CallInst call, string operation)
+    {
+        var valueType = ((StructType)call.Type).Elements[0];
+        var type = CilTypes.Of(valueType);
+        int bits = valueType.IntegerBits;
+        if (type == CilType.I128)
+        {
+            throw Unsupported(call.IntrinsicName!);
+        }
+
+        bool unsigned = operation[0] == 'u';
+        var slots = SlotsOf(call);
+        int result = slots[0], overflow = slots[1];
+        Value left = call.Operands[0], right = call.Operands[1];
+        bool isNatural = bits == CilTypes.BitsOf(type);
+
+        if (!isNatural || (bits == 32 && operation.EndsWith("mul.with.overflow", StringComparison.Ordinal)))
+        {
+            // The operation is done exactly in 64 bits, where a result of up to 32 bits cannot wrap, and the
+            // result overflowed when it is not itself after being cut to the width and extended again
+            if (type != CilType.I4)
+            {
+                throw Unsupported(call.IntrinsicName!);
+            }
+
+            int wide = NewLocal(CilType.I8);
+            var extension = unsigned ? Extension.Zero : Extension.Sign;
+            EmitValue(left, extension);
+            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            EmitValue(right, extension);
+            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            _il.Emit(operation[1..4] switch { "add" => ILOpCode.Add, "sub" => ILOpCode.Sub, _ => ILOpCode.Mul });
+            _il.StoreLocal(wide);
+
+            _il.LoadLocal(wide);
+            _il.Emit(ILOpCode.Conv_i4);
+            _il.StoreLocal(result);
+
+            _il.LoadLocal(result);
+            EmitExtend(bits, CilType.I4, extension);
+            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            _il.LoadLocal(wide);
+            _il.Emit(ILOpCode.Ceq);
+            EmitNot();
+            _il.StoreLocal(overflow);
+            return;
+        }
+
+        EmitValue(left);
+        EmitValue(right);
+        switch (operation)
+        {
+            case "uadd.with.overflow":
+                // The sum wrapped when it is less than an operand
+                _il.Emit(ILOpCode.Add);
+                _il.StoreLocal(result);
+                _il.LoadLocal(result);
+                EmitValue(left);
+                _il.Emit(ILOpCode.Clt_un);
+                break;
+
+            case "usub.with.overflow":
+                _il.Emit(ILOpCode.Sub);
+                _il.StoreLocal(result);
+                EmitValue(left);
+                EmitValue(right);
+                _il.Emit(ILOpCode.Clt_un);
+                break;
+
+            case "sadd.with.overflow":
+                // The sign of the sum differs from the signs of both operands
+                _il.Emit(ILOpCode.Add);
+                _il.StoreLocal(result);
+                EmitValue(left);
+                _il.LoadLocal(result);
+                _il.Emit(ILOpCode.Xor);
+                EmitValue(right);
+                _il.LoadLocal(result);
+                _il.Emit(ILOpCode.Xor);
+                _il.Emit(ILOpCode.And);
+                EmitInteger(UInt128.Zero, type);
+                _il.Emit(ILOpCode.Clt);
+                break;
+
+            case "ssub.with.overflow":
+                // The operands differ in sign, and the difference in sign from the first
+                _il.Emit(ILOpCode.Sub);
+                _il.StoreLocal(result);
+                EmitValue(left);
+                EmitValue(right);
+                _il.Emit(ILOpCode.Xor);
+                EmitValue(left);
+                _il.LoadLocal(result);
+                _il.Emit(ILOpCode.Xor);
+                _il.Emit(ILOpCode.And);
+                EmitInteger(UInt128.Zero, type);
+                _il.Emit(ILOpCode.Clt);
+                break;
+
+            case "umul.with.overflow":
+                // 64 bits: the product overflowed when the high half of the full product is not zero
+                _il.Emit(ILOpCode.Mul);
+                _il.StoreLocal(result);
+                EmitValue(left);
+                EmitValue(right);
+                Ops("MultiplyHighUnsigned64", CilType.I8, CilType.I8, CilType.I8);
+                _il.LoadConstant(0L);
+                _il.Emit(ILOpCode.Cgt_un);
+                break;
+
+            default:
+                // smul, 64 bits: the high half must be the sign of the low half, extended
+                _il.Emit(ILOpCode.Mul);
+                _il.StoreLocal(result);
+                EmitValue(left);
+                EmitValue(right);
+                Ops("MultiplyHighSigned64", CilType.I8, CilType.I8, CilType.I8);
+                _il.LoadLocal(result);
+                _il.LoadConstant(63);
+                _il.Emit(ILOpCode.Shr);
+                _il.Emit(ILOpCode.Ceq);
+                EmitNot();
+                break;
+        }
+
+        _il.StoreLocal(overflow);
+    }
+
+    private void EmitFloatIntrinsic(CallInst call, string operation, CilType type)
+    {
+        string suffix = type == CilType.R4 ? "F32" : "F64";
+        foreach (var argument in call.Operands)
+        {
+            EmitValue(argument);
+        }
+
+        var parameters = new CilType[call.Operands.Length];
+        Array.Fill(parameters, type);
+        Ops(
+            operation switch
+            {
+                "fabs" => "Abs",
+                "sqrt" => "Sqrt",
+                "floor" => "Floor",
+                "ceil" => "Ceiling",
+                "trunc" => "Truncate",
+                "rint" or "nearbyint" => "RoundToEven",
+                "round" => "RoundAwayFromZero",
+                "copysign" => "CopySign",
+                "minnum" => "MinNumber",
+                _ => "MaxNumber",
+            } + suffix,
+            type,
+            parameters);
+    }
+}

@@ -240,6 +240,9 @@ public sealed class Function : GlobalValue
     public string? Section { get; init; }
     public bool IsNoReturn { get; init; }
 
+    /// <summary>What the IR says of the value returned (<c>zeroext</c>, <c>signext</c>).</summary>
+    public ParameterAttributes ReturnAttributes { get; init; }
+
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);

@@ -1,0 +1,318 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+
+namespace Rilica.Compiler.Emit;
+
+internal sealed class TypeDef
+{
+    public required string Namespace { get; init; }
+    public required string Name { get; init; }
+    public required TypeAttributes Attributes { get; init; }
+    public EntityHandle BaseType { get; init; }
+
+    /// <summary>The size of an explicit layout in bytes, or -1.</summary>
+    public int LayoutSize { get; init; } = -1;
+
+    public List<FieldDef> Fields { get; } = [];
+    public List<MethodDef> Methods { get; } = [];
+    public TypeDefinitionHandle Handle { get; set; }
+}
+
+internal sealed class FieldDef
+{
+    public required string Name { get; init; }
+    public required FieldAttributes Attributes { get; init; }
+    public required byte[] Signature { get; init; }
+
+    /// <summary>The value of a literal field.</summary>
+    public object? Constant { get; init; }
+
+    /// <summary>The bytes of a field whose content is part of the image (a field with an RVA).</summary>
+    public byte[]? Data { get; init; }
+
+    public FieldDefinitionHandle Handle { get; set; }
+    public int Token => MetadataTokens.GetToken(Handle);
+}
+
+internal sealed class MethodDef
+{
+    public required string Name { get; init; }
+    public required MethodAttributes Attributes { get; init; }
+    public MethodImplAttributes ImplAttributes { get; init; } = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+    public required byte[] Signature { get; init; }
+
+    public ILBody? Body { get; set; }
+    public byte[]? LocalsSignature { get; set; }
+
+    public MethodDefinitionHandle Handle { get; set; }
+    public int Token => MetadataTokens.GetToken(Handle);
+}
+
+/// <summary>
+/// Writes an assembly with System.Reflection.Metadata. Types, fields and methods are declared first, so that every
+/// one has its token before any code is generated; the code of a method can then name any other.
+/// </summary>
+/// <remarks>
+/// Reflection.Emit is not used: it needs a runtime that can load what it references, and the tool is meant to be
+/// compiled ahead of time. Here a reference is a name and a signature.
+/// </remarks>
+internal sealed class AssemblyWriter
+{
+    private readonly MetadataBuilder _metadata = new();
+    private readonly List<TypeDef> _types = [];
+    private readonly string _name;
+    private readonly Version _version;
+    private readonly Lock _lock = new();
+
+    private readonly Dictionary<(EntityHandle, string, string), TypeReferenceHandle> _typeReferences = [];
+    private readonly Dictionary<(EntityHandle, string, string), MemberReferenceHandle> _memberReferences = [];
+    private readonly Dictionary<string, int> _standaloneSignatures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _userStrings = new(StringComparer.Ordinal);
+    private bool _handlesAssigned;
+    private int _nextMethodRow;
+
+    public AssemblyWriter(string name, Version version)
+    {
+        _name = name;
+        _version = version;
+    }
+
+    public AssemblyReferenceHandle AddAssemblyReference(string name, Version version, ImmutableArray<byte> publicKeyToken = default) =>
+        _metadata.AddAssemblyReference(
+            _metadata.GetOrAddString(name),
+            version,
+            default,
+            publicKeyToken.IsDefaultOrEmpty ? default : _metadata.GetOrAddBlob(publicKeyToken),
+            default,
+            default);
+
+    public TypeReferenceHandle GetTypeReference(EntityHandle scope, string @namespace, string name)
+    {
+        lock (_lock)
+        {
+            var key = (scope, @namespace, name);
+            if (!_typeReferences.TryGetValue(key, out var handle))
+            {
+                handle = _metadata.AddTypeReference(scope, _metadata.GetOrAddString(@namespace), _metadata.GetOrAddString(name));
+                _typeReferences[key] = handle;
+            }
+
+            return handle;
+        }
+    }
+
+    /// <summary>A reference to a method or a field of another type, by its name and signature.</summary>
+    public int GetMemberReference(EntityHandle parent, string name, byte[] signature)
+    {
+        lock (_lock)
+        {
+            var key = (parent, name, Convert.ToHexString(signature));
+            if (!_memberReferences.TryGetValue(key, out var handle))
+            {
+                handle = _metadata.AddMemberReference(parent, _metadata.GetOrAddString(name), _metadata.GetOrAddBlob(signature));
+                _memberReferences[key] = handle;
+            }
+
+            return MetadataTokens.GetToken(handle);
+        }
+    }
+
+    /// <summary>The token of a signature that stands alone: that of a <c>calli</c>, or of a method's locals.</summary>
+    public int GetStandaloneSignature(byte[] signature)
+    {
+        lock (_lock)
+        {
+            string key = Convert.ToHexString(signature);
+            if (!_standaloneSignatures.TryGetValue(key, out int token))
+            {
+                token = MetadataTokens.GetToken(_metadata.AddStandaloneSignature(_metadata.GetOrAddBlob(signature)));
+                _standaloneSignatures[key] = token;
+            }
+
+            return token;
+        }
+    }
+
+    public int GetUserString(string value)
+    {
+        lock (_lock)
+        {
+            if (!_userStrings.TryGetValue(value, out int token))
+            {
+                token = MetadataTokens.GetToken(_metadata.GetOrAddUserString(value));
+                _userStrings[value] = token;
+            }
+
+            return token;
+        }
+    }
+
+    public TypeDef DefineType(string @namespace, string name, TypeAttributes attributes, EntityHandle baseType, int layoutSize = -1)
+    {
+        if (_handlesAssigned)
+        {
+            throw new InvalidOperationException("types are declared before code is generated");
+        }
+
+        var type = new TypeDef { Namespace = @namespace, Name = name, Attributes = attributes, BaseType = baseType, LayoutSize = layoutSize };
+
+        // Row 1 of the table is <Module>
+        type.Handle = MetadataTokens.TypeDefinitionHandle(_types.Count + 2);
+        _types.Add(type);
+        return type;
+    }
+
+    /// <summary>
+    /// Gives every field and method declared so far its token. After this only the last type can get more methods
+    /// (<see cref="AddLateMethod"/>): their rows follow all others.
+    /// </summary>
+    public void AssignHandles()
+    {
+        int field = 1, method = 1;
+        foreach (var type in _types)
+        {
+            foreach (var f in type.Fields)
+            {
+                f.Handle = MetadataTokens.FieldDefinitionHandle(field++);
+            }
+
+            foreach (var m in type.Methods)
+            {
+                m.Handle = MetadataTokens.MethodDefinitionHandle(method++);
+            }
+        }
+
+        _nextMethodRow = method;
+        _handlesAssigned = true;
+    }
+
+    /// <summary>Adds a method to the last type while code is being generated.</summary>
+    public MethodDef AddLateMethod(MethodDef method)
+    {
+        lock (_lock)
+        {
+            method.Handle = MetadataTokens.MethodDefinitionHandle(_nextMethodRow++);
+            _types[^1].Methods.Add(method);
+            return method;
+        }
+    }
+
+    public void Write(Stream output)
+    {
+        var code = new BlobBuilder();
+        var mappedData = new BlobBuilder();
+        var bodies = new MethodBodyStreamEncoder(code);
+
+        var mvid = _metadata.ReserveGuid();
+        _metadata.AddModule(0, _metadata.GetOrAddString(_name + ".dll"), mvid.Handle, default, default);
+        _metadata.AddAssembly(_metadata.GetOrAddString(_name), _version, default, default, 0, AssemblyHashAlgorithm.None);
+        _metadata.AddTypeDefinition(
+            default,
+            default,
+            _metadata.GetOrAddString("<Module>"),
+            default,
+            MetadataTokens.FieldDefinitionHandle(1),
+            MetadataTokens.MethodDefinitionHandle(1));
+
+        int fieldRow = 1, methodRow = 1;
+        foreach (var type in _types)
+        {
+            var handle = _metadata.AddTypeDefinition(
+                type.Attributes,
+                _metadata.GetOrAddString(type.Namespace),
+                _metadata.GetOrAddString(type.Name),
+                type.BaseType,
+                MetadataTokens.FieldDefinitionHandle(fieldRow),
+                MetadataTokens.MethodDefinitionHandle(methodRow));
+            if (handle != type.Handle)
+            {
+                throw new InvalidOperationException($"type {type.Name} is not at the row its token names");
+            }
+
+            if (type.LayoutSize >= 0)
+            {
+                _metadata.AddTypeLayout(handle, 1, (uint)type.LayoutSize);
+            }
+
+            foreach (var field in type.Fields)
+            {
+                var fieldHandle = _metadata.AddFieldDefinition(field.Attributes, _metadata.GetOrAddString(field.Name), _metadata.GetOrAddBlob(field.Signature));
+                if (fieldHandle != field.Handle)
+                {
+                    throw new InvalidOperationException($"field {field.Name} is not at the row its token names");
+                }
+
+                fieldRow++;
+                if (field.Constant is not null)
+                {
+                    _metadata.AddConstant(fieldHandle, field.Constant);
+                }
+
+                if (field.Data is not null)
+                {
+                    mappedData.Align(8);
+                    _metadata.AddFieldRelativeVirtualAddress(fieldHandle, mappedData.Count);
+                    mappedData.WriteBytes(field.Data);
+                }
+            }
+
+            foreach (var method in type.Methods)
+            {
+                int offset = -1;
+                if (method.Body is { } body)
+                {
+                    StandaloneSignatureHandle locals = method.LocalsSignature is null
+                        ? default
+                        : (StandaloneSignatureHandle)MetadataTokens.EntityHandle(GetStandaloneSignature(method.LocalsSignature));
+
+                    // Locals are not zeroed: generated code writes each before it reads it
+                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, 0, true, locals, MethodBodyAttributes.None);
+                    new BlobWriter(encoded.Instructions).WriteBytes(body.Code);
+                    offset = encoded.Offset;
+                }
+
+                var methodHandle = _metadata.AddMethodDefinition(
+                    method.Attributes,
+                    method.ImplAttributes,
+                    _metadata.GetOrAddString(method.Name),
+                    _metadata.GetOrAddBlob(method.Signature),
+                    offset,
+                    MetadataTokens.ParameterHandle(1));
+                if (methodHandle != method.Handle)
+                {
+                    throw new InvalidOperationException($"method {method.Name} is not at the row its token names");
+                }
+
+                methodRow++;
+            }
+        }
+
+        var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll | Characteristics.LargeAddressAware);
+        var builder = new ManagedPEBuilder(
+            header,
+            new MetadataRootBuilder(_metadata),
+            code,
+            mappedFieldData: mappedData,
+            flags: CorFlags.ILOnly,
+            deterministicIdProvider: static content =>
+            {
+                // The same program compiles to the same file: its identity is a hash of its content
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach (var blob in content)
+                {
+                    hash.AppendData(blob.GetBytes());
+                }
+
+                return BlobContentId.FromHash(hash.GetHashAndReset());
+            });
+
+        var image = new BlobBuilder();
+        var id = builder.Serialize(image);
+        new BlobWriter(mvid.Content).WriteGuid(id.Guid);
+        image.WriteContentTo(output);
+    }
+}

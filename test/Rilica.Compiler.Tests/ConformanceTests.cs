@@ -1,0 +1,113 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Rilica.TestSupport;
+
+namespace Rilica.Compiler.Tests;
+
+/// <summary>What the conformance programs import: <c>emit</c>, which reports a value.</summary>
+public static class ConformanceHost
+{
+    [ThreadStatic]
+    private static List<long>? t_output;
+
+    public static void emit(long value) => (t_output ??= []).Add(value);
+
+    public static List<long> Take()
+    {
+        var output = t_output ?? [];
+        t_output = null;
+        return output;
+    }
+}
+
+/// <summary>
+/// The same C program run two ways: compiled by the host's clang to the host's own code, and compiled by clang to
+/// bitcode and by Rilica to CIL. Each program reports values through <c>emit</c>, and the two runs must report the
+/// same ones. The programs keep to what both targets define alike (LP64, little-endian).
+/// </summary>
+public class ConformanceTests
+{
+    private static readonly ConcurrentDictionary<string, Lazy<long[]>> s_native = new();
+
+    public static TheoryData<string, string> Programs()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Order(StringComparer.Ordinal))
+        {
+            foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+            {
+                data.Add(Path.GetFileName(file), level);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Programs))]
+    public void RunsAsTheNativeProgramDoes(string program, string optimization)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        string source = File.ReadAllText(path);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        Assert.NotEmpty(expected);
+
+        using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = [optimization],
+            Compile = options => options.ImportBindings["env"] =
+                new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    /// <summary>Builds the program for the host with a <c>main</c> that prints what it emits, and runs it.</summary>
+    private static long[] RunNative(string path)
+    {
+        string clang = Clang.Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)");
+        string directory = Directory.CreateTempSubdirectory("rilica-native-").FullName;
+        try
+        {
+            string harness = Path.Combine(directory, "harness.c");
+            string executable = Path.Combine(directory, "program");
+            File.WriteAllText(
+                harness,
+                """
+                #include <stdio.h>
+                void run(void);
+                void emit(long value) { printf("%ld\n", value); }
+                int main(void) { run(); return 0; }
+                """);
+            Run(clang, ["-O1", "-w", "-o", executable, path, harness]);
+            return [.. Run(executable, []).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(long.Parse)];
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static string Run(string file, string[] arguments)
+    {
+        var start = new ProcessStartInfo(file) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        foreach (string argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(start)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"{file} failed ({process.ExitCode}):\n{errors.Result}");
+        }
+
+        return output;
+    }
+}

@@ -1,0 +1,1001 @@
+using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+/// <summary>How the bits of a narrow integer above its width have to be when a value is used.</summary>
+internal enum Extension
+{
+    /// <summary>They are not looked at.</summary>
+    Any,
+
+    /// <summary>They are zero.</summary>
+    Zero,
+
+    /// <summary>They are copies of the sign bit.</summary>
+    Sign,
+}
+
+/// <summary>
+/// Compiles one function of the IR to the code of a method.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A value of the IR is held in a local of the method, or is an argument of it. An integer narrower than its CIL
+/// type has no defined bits above its width: they are made zero or copies of the sign where an operation looks at
+/// them (<see cref="Extension"/>), and not before.
+/// </para>
+/// <para>
+/// A pointer is an offset into the program's memory. An access adds the memory's address to the pointer after
+/// masking it, so that no pointer of the program reaches outside what the memory reserves.
+/// </para>
+/// <para>
+/// Variables whose address is taken (<c>alloca</c>) are in a frame on the program's own stack, which is in the
+/// memory: the stack pointer less the frame's size when the function is entered. The frame also has the space for
+/// what calls pass in memory: the arguments of variadic calls, and the copies of structures passed by value.
+/// </para>
+/// </remarks>
+internal sealed partial class FunctionCompiler
+{
+    private readonly ModuleCompiler _module;
+    private readonly LinkedProgram _program;
+    private readonly Function _function;
+    private readonly ILBuilder _il = new();
+    private readonly List<CilType> _locals = [];
+    private readonly Dictionary<Instruction, int[]> _slots = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<AllocaInst, long> _frameOffsets = new(ReferenceEqualityComparer.Instance);
+    private readonly int[] _uses;
+    private ILLabel[] _labels = [];
+
+    // Locals of the prologue; -1 until the function needs them
+    private int _memoryLocal = -1, _maskLocal = -1, _frameLocal = -1, _entryStackLocal = -1;
+    private long _frameSize;
+    private int _frameAlign = 16;
+    private bool _needsEntryStack;
+    private bool _callsOut;
+
+    public FunctionCompiler(ModuleCompiler module, Function function)
+    {
+        _module = module;
+        _program = module.Program;
+        _function = function;
+
+        int count = 0;
+        foreach (var block in function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                instruction.Id = count++;
+            }
+        }
+
+        _uses = new int[count];
+    }
+
+    private int VarArgsParameter => _function.FunctionType.Params.Length;
+
+    public void Compile(MethodDef method)
+    {
+        Analyze();
+
+        _labels = new ILLabel[_function.Blocks.Count];
+        for (int i = 0; i < _labels.Length; i++)
+        {
+            _labels[i] = _il.DefineLabel();
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            _il.MarkLabel(_labels[block.Index]);
+            foreach (var instruction in block.Instructions)
+            {
+                EmitInstruction(instruction);
+            }
+        }
+
+        EmitPrologue();
+        method.Body = _il.Assemble();
+        if (_locals.Count > 0)
+        {
+            var types = new SigType[_locals.Count];
+            for (int i = 0; i < types.Length; i++)
+            {
+                types[i] = _module.Sig(_locals[i]);
+            }
+
+            method.LocalsSignature = Signature.Locals(types);
+        }
+    }
+
+    // ---- Analysis ----
+
+    private void Analyze()
+    {
+        long outgoing = 0;
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is Instruction used)
+                    {
+                        _uses[used.Id]++;
+                    }
+                }
+
+                if (instruction is CallInst call)
+                {
+                    if (call.Callee is Instruction callee)
+                    {
+                        _uses[callee.Id]++;
+                    }
+
+                    if (IsRealCall(call))
+                    {
+                        _callsOut = true;
+                        outgoing = Math.Max(outgoing, OutgoingSize(call));
+                    }
+                }
+            }
+        }
+
+        // The frame: what calls pass in memory first, then the variables
+        long offset = AlignUp(outgoing, 16);
+        foreach (var instruction in _function.Blocks[0].Instructions)
+        {
+            if (instruction is AllocaInst alloca && IsStatic(alloca))
+            {
+                long size = alloca.AllocatedType.Size * (long)((ConstantInt)alloca.Operands[0]).ZExtValue;
+                offset = AlignUp(offset, alloca.Align);
+                _frameOffsets[alloca] = offset;
+                offset += size;
+                _frameAlign = Math.Max(_frameAlign, alloca.Align);
+            }
+        }
+
+        _frameSize = AlignUp(offset, 16);
+
+        // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
+        // stack pointer by an amount that the return cannot compute: the entry's value is kept
+        _needsEntryStack = _frameAlign > 16;
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is AllocaInst alloca && !_frameOffsets.ContainsKey(alloca))
+                {
+                    _needsEntryStack = true;
+                }
+                else if (instruction is CallInst { IntrinsicName: { } name } && name.StartsWith("llvm.stackrestore", StringComparison.Ordinal))
+                {
+                    _needsEntryStack = true;
+                }
+            }
+        }
+    }
+
+    private static bool IsStatic(AllocaInst alloca) => alloca.Operands[0] is ConstantInt && alloca.Parent.Index == 0;
+
+    /// <summary>True for a call that runs code of another function, which may use the stack.</summary>
+    private static bool IsRealCall(CallInst call) => call.Callee is not InlineAsm && call.IntrinsicName is null;
+
+    private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
+
+    private bool HasFrame => _frameSize > 0 || _needsEntryStack;
+
+    // ---- Locals ----
+
+    private int NewLocal(CilType type)
+    {
+        _locals.Add(type);
+        return _locals.Count - 1;
+    }
+
+    private int MemoryLocal => _memoryLocal >= 0 ? _memoryLocal : _memoryLocal = NewLocal(CilType.Ptr);
+
+    private int MaskLocal => _maskLocal >= 0 ? _maskLocal : _maskLocal = NewLocal(CilType.I8);
+
+    private int FrameLocal => _frameLocal >= 0 ? _frameLocal : _frameLocal = NewLocal(CilType.I8);
+
+    /// <summary>The locals that hold an instruction's value: one for a scalar, one for each element of a pair.</summary>
+    private int[] SlotsOf(Instruction instruction)
+    {
+        if (!_slots.TryGetValue(instruction, out int[]? slots))
+        {
+            var leaves = CilTypes.Leaves(instruction.Type);
+            slots = new int[leaves.Length];
+            for (int i = 0; i < slots.Length; i++)
+            {
+                slots[i] = NewLocal(CilTypes.Of(leaves[i]));
+            }
+
+            _slots[instruction] = slots;
+        }
+
+        return slots;
+    }
+
+    private bool IsUsed(Instruction instruction) => _uses[instruction.Id] > 0;
+
+    /// <summary>Stores the value on the stack as an instruction's result, or drops it when nothing uses it.</summary>
+    private void StoreResult(Instruction instruction)
+    {
+        if (IsUsed(instruction))
+        {
+            _il.StoreLocal(SlotsOf(instruction)[0]);
+        }
+        else
+        {
+            _il.Emit(ILOpCode.Pop);
+        }
+    }
+
+    // ---- The prologue and the return ----
+
+    private void EmitPrologue()
+    {
+        var prologue = new ILBuilder();
+        if (_memoryLocal >= 0)
+        {
+            prologue.EmitToken(ILOpCode.Ldsfld, _module.MemoryField.Token, 0, 1);
+            prologue.StoreLocal(_memoryLocal);
+        }
+
+        if (_maskLocal >= 0)
+        {
+            prologue.EmitToken(ILOpCode.Ldsfld, _module.MaskField.Token, 0, 1);
+            prologue.StoreLocal(_maskLocal);
+        }
+
+        if (HasFrame || _frameLocal >= 0)
+        {
+            int stack = _module.StackPointer.Field.Token;
+            prologue.EmitToken(ILOpCode.Ldsfld, stack, 0, 1);
+            if (_needsEntryStack)
+            {
+                prologue.Emit(ILOpCode.Dup);
+                prologue.StoreLocal(EntryStackLocal);
+            }
+
+            if (_frameSize > 0)
+            {
+                prologue.LoadConstant(_frameSize);
+                prologue.Emit(ILOpCode.Sub);
+            }
+
+            if (_frameAlign > 16)
+            {
+                prologue.LoadConstant(-(long)_frameAlign);
+                prologue.Emit(ILOpCode.And);
+            }
+
+            // A function that calls nothing leaves the stack pointer where it is: nothing else looks at it meanwhile
+            if (_callsOut || _needsEntryStack)
+            {
+                prologue.Emit(ILOpCode.Dup);
+                prologue.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+            }
+
+            prologue.StoreLocal(FrameLocal);
+        }
+
+        _il.Prepend(prologue);
+    }
+
+    /// <summary>Gives the frame back before a return. The value returned, if any, is on the stack and stays there.</summary>
+    private void EmitFrameRelease()
+    {
+        if (!HasFrame)
+        {
+            return;
+        }
+
+        int stack = _module.StackPointer.Field.Token;
+        if (_needsEntryStack)
+        {
+            _il.LoadLocal(EntryStackLocal);
+            _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+        }
+        else if (_callsOut)
+        {
+            _il.LoadLocal(FrameLocal);
+            _il.LoadConstant(_frameSize);
+            _il.Emit(ILOpCode.Add);
+            _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+        }
+    }
+
+    private int EntryStackLocal => _entryStackLocal >= 0 ? _entryStackLocal : _entryStackLocal = NewLocal(CilType.I8);
+
+    // ---- Values ----
+
+    /// <summary>Pushes a value. The bits of a narrow integer above its width are whatever they are.</summary>
+    private void EmitValue(Value value)
+    {
+        switch (value)
+        {
+            case Argument argument:
+                _il.LoadArgument(argument.Index);
+                break;
+
+            case AllocaInst alloca when _frameOffsets.TryGetValue(alloca, out long offset):
+                _il.LoadLocal(FrameLocal);
+                if (offset != 0)
+                {
+                    _il.LoadConstant(offset);
+                    _il.Emit(ILOpCode.Add);
+                }
+
+                break;
+
+            case Instruction instruction:
+                _il.LoadLocal(SlotsOf(instruction)[0]);
+                break;
+
+            case Constant constant:
+                EmitConstant(constant, signExtend: false);
+                break;
+
+            default:
+                throw new CompileException($"a value of kind {value.GetType().Name} cannot be an operand here");
+        }
+    }
+
+    /// <summary>Pushes a value with the bits above its width as an operation needs them.</summary>
+    private void EmitValue(Value value, Extension extension)
+    {
+        int bits = value.Type.IntegerBits;
+        var type = CilTypes.Of(value.Type);
+        if (extension == Extension.Any || bits == 0 || bits == CilTypes.BitsOf(type))
+        {
+            EmitValue(value);
+            return;
+        }
+
+        if (value is Constant constant)
+        {
+            EmitConstant(constant, signExtend: extension == Extension.Sign);
+            return;
+        }
+
+        EmitValue(value);
+        if (KnownExtension(value, 0) != extension)
+        {
+            EmitExtend(bits, type, extension);
+        }
+    }
+
+    /// <summary>Makes the bits above a width of the value on the stack zero or copies of the sign.</summary>
+    private void EmitExtend(int bits, CilType type, Extension extension)
+    {
+        if (extension == Extension.Any || bits == CilTypes.BitsOf(type))
+        {
+            return;
+        }
+
+        switch (type)
+        {
+            case CilType.I4 when bits == 8:
+                _il.Emit(extension == Extension.Zero ? ILOpCode.Conv_u1 : ILOpCode.Conv_i1);
+                break;
+            case CilType.I4 when bits == 16:
+                _il.Emit(extension == Extension.Zero ? ILOpCode.Conv_u2 : ILOpCode.Conv_i2);
+                break;
+            case CilType.I4 when extension == Extension.Zero:
+                _il.LoadConstant((int)((1u << bits) - 1));
+                _il.Emit(ILOpCode.And);
+                break;
+            case CilType.I8 when extension == Extension.Zero:
+                _il.LoadConstant((long)((1UL << bits) - 1));
+                _il.Emit(ILOpCode.And);
+                break;
+            case CilType.I4 or CilType.I8:
+            {
+                int shift = CilTypes.BitsOf(type) - bits;
+                _il.LoadConstant(shift);
+                _il.Emit(ILOpCode.Shl);
+                _il.LoadConstant(shift);
+                _il.Emit(ILOpCode.Shr);
+                break;
+            }
+
+            case CilType.I128:
+                _il.LoadConstant(bits);
+                Ops(extension == Extension.Zero ? "ZeroExtend128" : "SignExtend128", CilType.I128, CilType.I128, CilType.I4);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// What is known of the bits above a value's width without looking at the program's run: a load and a
+    /// comparison give zeros, an extension gives what it is named after.
+    /// </summary>
+    private static Extension KnownExtension(Value value, int depth)
+    {
+        switch (value)
+        {
+            case Argument argument:
+                return argument.Attributes.ZeroExtend ? Extension.Zero : argument.Attributes.SignExtend ? Extension.Sign : Extension.Any;
+
+            case ConstantInt constant:
+                // Constants are loaded zero-extended; one whose sign bit is clear is sign-extended as well
+                return constant.SExtValue >= 0 ? Extension.Zero : Extension.Any;
+
+            case LoadInst or ICmpInst or FCmpInst:
+                return Extension.Zero;
+
+            case Instruction { Op: Opcode.ZExt or Opcode.LShr or Opcode.UDiv or Opcode.URem }:
+                return Extension.Zero;
+
+            case Instruction { Op: Opcode.SExt or Opcode.AShr }:
+                return Extension.Sign;
+
+            case Instruction { Op: Opcode.And or Opcode.Or or Opcode.Xor } logic when depth < 4:
+            {
+                var left = KnownExtension(logic.Operands[0], depth + 1);
+                var right = KnownExtension(logic.Operands[1], depth + 1);
+                if (left == Extension.Zero && right == Extension.Zero)
+                {
+                    return Extension.Zero;
+                }
+
+                // A mask of zero-extended bits clears the bits above the width whatever the other operand has there
+                if (logic.Op == Opcode.And && (left == Extension.Zero || right == Extension.Zero))
+                {
+                    return Extension.Zero;
+                }
+
+                return Extension.Any;
+            }
+
+            default:
+                return Extension.Any;
+        }
+    }
+
+    private void EmitConstant(Constant constant, bool signExtend)
+    {
+        var type = CilTypes.Of(constant.Type);
+        if (constant is ConstantFloat real)
+        {
+            if (type == CilType.R4)
+            {
+                _il.LoadConstant((float)real.Value);
+            }
+            else
+            {
+                _il.LoadConstant(real.Value);
+            }
+
+            return;
+        }
+
+        if (type is CilType.R4 or CilType.R8)
+        {
+            // zeroinitializer, undef
+            if (type == CilType.R4)
+            {
+                _il.LoadConstant(0f);
+            }
+            else
+            {
+                _il.LoadConstant(0d);
+            }
+
+            return;
+        }
+
+        UInt128 value = _program.Evaluate(constant);
+        int bits = constant.Type.IntegerBits;
+        if (signExtend && bits is > 0 and < 128 && (value >> (bits - 1) & 1) != 0)
+        {
+            value |= UInt128.MaxValue << bits;
+        }
+
+        EmitInteger(value, type);
+    }
+
+    private void EmitInteger(UInt128 value, CilType type)
+    {
+        switch (type)
+        {
+            case CilType.I4:
+                _il.LoadConstant(unchecked((int)(uint)value));
+                break;
+            case CilType.I8:
+                _il.LoadConstant(unchecked((long)(ulong)value));
+                break;
+            case CilType.I128:
+                _il.LoadConstant(unchecked((long)(ulong)(value >> 64)));
+                _il.LoadConstant(unchecked((long)(ulong)value));
+                Ops("Create128", CilType.I128, CilType.I8, CilType.I8);
+                break;
+            default:
+                throw new CompileException($"an integer constant of type {type}");
+        }
+    }
+
+    /// <summary>Calls a method of the runtime's helpers that takes and returns values of the program's types.</summary>
+    private void Ops(string name, CilType returns, params CilType[] parameters)
+    {
+        var signature = new SigType[parameters.Length];
+        for (int i = 0; i < signature.Length; i++)
+        {
+            signature[i] = _module.Sig(parameters[i]);
+        }
+
+        _il.EmitToken(ILOpCode.Call, _module.Ops(name, _module.Sig(returns), signature), parameters.Length, returns == CilType.Void ? 0 : 1);
+    }
+
+    /// <summary>Throws the exception that a helper of the runtime makes of the arguments on the stack.</summary>
+    private void EmitThrow(string helper, params SigType[] parameters)
+    {
+        _il.EmitToken(ILOpCode.Call, _module.Ops(helper, SigType.Class(_module.ExceptionType), parameters), parameters.Length, 1);
+        _il.Emit(ILOpCode.Throw);
+    }
+
+    // ---- Addresses ----
+
+    /// <summary>Pushes the address in the host of the byte a pointer of the program points at.</summary>
+    private void EmitAddress(Value pointer)
+    {
+        if (pointer is Constant constant)
+        {
+            long address = (long)(ulong)_program.Evaluate(constant);
+            if (address is >= 0 and <= int.MaxValue)
+            {
+                // An address the layout gave is inside the memory: nothing to mask
+                _il.LoadLocal(MemoryLocal);
+                if (address != 0)
+                {
+                    _il.LoadConstant((int)address);
+                    _il.Emit(ILOpCode.Add);
+                }
+
+                return;
+            }
+        }
+
+        EmitValue(pointer);
+        EmitAddressOfOffset();
+    }
+
+    /// <summary>Turns the offset on the stack into an address in the host.</summary>
+    private void EmitAddressOfOffset()
+    {
+        _il.LoadLocal(MaskLocal);
+        _il.Emit(ILOpCode.And);
+        _il.Emit(ILOpCode.Conv_u);
+        _il.LoadLocal(MemoryLocal);
+        _il.Emit(ILOpCode.Add);
+    }
+
+    // ---- Instructions ----
+
+    private void EmitInstruction(Instruction instruction)
+    {
+        switch (instruction.Op)
+        {
+            case Opcode.Phi:
+                // Assigned on the edges that come into the block
+                break;
+
+            case Opcode.Alloca:
+                if (!_frameOffsets.ContainsKey((AllocaInst)instruction))
+                {
+                    EmitDynamicAlloca((AllocaInst)instruction);
+                }
+
+                break;
+
+            case Opcode.Br:
+                EmitBranch((BranchInst)instruction);
+                break;
+            case Opcode.Switch:
+                EmitSwitch((SwitchInst)instruction);
+                break;
+            case Opcode.IndirectBr:
+                EmitIndirectBranch((IndirectBrInst)instruction);
+                break;
+            case Opcode.Ret:
+                EmitReturn(instruction);
+                break;
+            case Opcode.Unreachable:
+                EmitThrow("Unreachable");
+                break;
+
+            case Opcode.Store:
+                EmitStore((StoreInst)instruction);
+                break;
+            case Opcode.Call:
+                EmitCall((CallInst)instruction);
+                break;
+            case Opcode.Fence:
+                EmitFence();
+                break;
+            case Opcode.AtomicRMW:
+                EmitAtomicReadModifyWrite((AtomicRMWInst)instruction);
+                break;
+            case Opcode.AtomicCmpXchg:
+                EmitCompareExchange((AtomicCmpXchgInst)instruction);
+                break;
+
+            case Opcode.Freeze when instruction.Type is StructType:
+            {
+                // A pair is copied element by element
+                var slots = SlotsOf(instruction);
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    EmitLeaf(instruction.Operands[0], i);
+                    _il.StoreLocal(slots[i]);
+                }
+
+                break;
+            }
+
+            case Opcode.Unsupported:
+                throw new CompileException($"the instruction '{((UnsupportedInst)instruction).Description}' is not supported");
+
+            default:
+                // Whatever is left computes one value from its operands
+                EmitComputation(instruction);
+                StoreResult(instruction);
+                break;
+        }
+    }
+
+    /// <summary>Pushes one element of a value that is a pair (the result of an overflow intrinsic or a cmpxchg).</summary>
+    private void EmitLeaf(Value value, int index)
+    {
+        if (value is Instruction instruction)
+        {
+            _il.LoadLocal(SlotsOf(instruction)[index]);
+            return;
+        }
+
+        // undef, poison, zeroinitializer
+        var leaf = CilTypes.Leaves(value.Type)[index];
+        if (value is ConstantAggregate aggregate)
+        {
+            EmitValue(aggregate.Elements[index]);
+            return;
+        }
+
+        var type = CilTypes.Of(leaf);
+        if (type is CilType.R4)
+        {
+            _il.LoadConstant(0f);
+        }
+        else if (type is CilType.R8)
+        {
+            _il.LoadConstant(0d);
+        }
+        else
+        {
+            EmitInteger(UInt128.Zero, type);
+        }
+    }
+
+    private void EmitDynamicAlloca(AllocaInst alloca)
+    {
+        // The stack pointer goes down by the size, aligned; the variable is where it then points
+        int stack = _module.StackPointer.Field.Token;
+        _il.EmitToken(ILOpCode.Ldsfld, stack, 0, 1);
+        EmitValue(alloca.Operands[0], Extension.Zero);
+        if (CilTypes.Of(alloca.Operands[0].Type) == CilType.I4)
+        {
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+
+        _il.LoadConstant(alloca.AllocatedType.Size);
+        _il.Emit(ILOpCode.Mul);
+        _il.Emit(ILOpCode.Sub);
+        _il.LoadConstant(-(long)Math.Max(16, alloca.Align));
+        _il.Emit(ILOpCode.And);
+        _il.Emit(ILOpCode.Dup);
+        _il.EmitToken(ILOpCode.Stsfld, stack, 1, 0);
+        StoreResult(alloca);
+    }
+
+    // ---- Control flow ----
+
+    private void EmitReturn(Instruction instruction)
+    {
+        if (instruction.Operands.Length == 1)
+        {
+            var attributes = _function.ReturnAttributes;
+            EmitValue(
+                instruction.Operands[0],
+                attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
+        }
+
+        EmitFrameRelease();
+        _il.Emit(ILOpCode.Ret);
+    }
+
+    private void EmitBranch(BranchInst branch)
+    {
+        var block = branch.Parent;
+        if (!branch.IsConditional)
+        {
+            EmitEdge(block, branch.TrueTarget);
+            return;
+        }
+
+        if (branch.TrueTarget == branch.FalseTarget)
+        {
+            EmitEdge(block, branch.TrueTarget);
+            return;
+        }
+
+        EmitValue(branch.Operands[0], Extension.Zero);
+        if (!HasPhis(branch.TrueTarget))
+        {
+            _il.Branch(ILOpCode.Brtrue, _labels[branch.TrueTarget.Index]);
+            EmitEdge(block, branch.FalseTarget!);
+            return;
+        }
+
+        // The values of the true target's phis are assigned on the way there, apart from the way to the other target
+        var whenTrue = _il.DefineLabel();
+        _il.Branch(ILOpCode.Brtrue, whenTrue);
+        EmitEdge(block, branch.FalseTarget!, alwaysJump: true);
+        _il.MarkLabel(whenTrue);
+        EmitEdge(block, branch.TrueTarget, alwaysJump: true);
+    }
+
+    private static bool HasPhis(BasicBlock block) => block.Instructions[0] is PhiInst;
+
+    /// <summary>
+    /// Goes from a block to a successor: assigns the successor's phis their values for this edge, then jumps, unless
+    /// the successor is the block that follows.
+    /// </summary>
+    private void EmitEdge(BasicBlock from, BasicBlock to, bool alwaysJump = false)
+    {
+        EmitPhiCopies(from, to);
+        if (alwaysJump || to.Index != from.Index + 1)
+        {
+            _il.Branch(ILOpCode.Br, _labels[to.Index]);
+        }
+    }
+
+    /// <summary>The label a branch to a successor goes to: the successor itself, or code that assigns its phis first.</summary>
+    private ILLabel EdgeLabel(BasicBlock from, BasicBlock to, List<(ILLabel Label, BasicBlock To)> stubs)
+    {
+        if (!HasPhis(to))
+        {
+            return _labels[to.Index];
+        }
+
+        foreach (var (label, target) in stubs)
+        {
+            if (target == to)
+            {
+                return label;
+            }
+        }
+
+        var stub = _il.DefineLabel();
+        stubs.Add((stub, to));
+        return stub;
+    }
+
+    private void EmitEdgeStubs(BasicBlock from, List<(ILLabel Label, BasicBlock To)> stubs)
+    {
+        foreach (var (label, to) in stubs)
+        {
+            _il.MarkLabel(label);
+            EmitEdge(from, to, alwaysJump: true);
+        }
+    }
+
+    private void EmitPhiCopies(BasicBlock from, BasicBlock to)
+    {
+        // The copies of an edge happen at once: a phi may be the value of another phi of the same block
+        var copies = new List<(Value Source, int SourceLeaf, int Target)>();
+        foreach (var instruction in to.Instructions)
+        {
+            if (instruction is not PhiInst phi)
+            {
+                break;
+            }
+
+            if (!IsUsed(phi))
+            {
+                continue;
+            }
+
+            int incoming = Array.IndexOf(phi.IncomingBlocks, from);
+            if (incoming < 0)
+            {
+                throw new CompileException($"a phi of block {to.Index} has no value for its predecessor {from.Index}");
+            }
+
+            var source = phi.Operands[incoming];
+            var slots = SlotsOf(phi);
+            for (int leaf = 0; leaf < slots.Length; leaf++)
+            {
+                // A phi that keeps its own value needs no copy
+                if (source == phi)
+                {
+                    continue;
+                }
+
+                copies.Add((source, leaf, slots[leaf]));
+            }
+        }
+
+        if (copies.Count == 0)
+        {
+            return;
+        }
+
+        // When a source is itself assigned by one of these copies, every source is read before any target is written
+        bool interferes = false;
+        foreach (var (source, sourceLeaf, _) in copies)
+        {
+            if (source is PhiInst other && other.Parent == to)
+            {
+                int slot = SlotsOf(other)[sourceLeaf];
+                interferes |= copies.Exists(c => c.Target == slot);
+            }
+        }
+
+        if (!interferes)
+        {
+            foreach (var (source, leaf, target) in copies)
+            {
+                EmitCopySource(source, leaf);
+                _il.StoreLocal(target);
+            }
+
+            return;
+        }
+
+        foreach (var (source, leaf, _) in copies)
+        {
+            EmitCopySource(source, leaf);
+        }
+
+        for (int i = copies.Count - 1; i >= 0; i--)
+        {
+            _il.StoreLocal(copies[i].Target);
+        }
+    }
+
+    private void EmitCopySource(Value source, int leaf)
+    {
+        if (source.Type is StructType)
+        {
+            EmitLeaf(source, leaf);
+        }
+        else
+        {
+            EmitValue(source);
+        }
+    }
+
+    private void EmitSwitch(SwitchInst instruction)
+    {
+        var block = instruction.Parent;
+        var stubs = new List<(ILLabel, BasicBlock)>();
+        var value = instruction.Operands[0];
+        var type = CilTypes.Of(value.Type);
+        if (type == CilType.I128)
+        {
+            throw new CompileException("a switch on an integer wider than 64 bits is not supported");
+        }
+
+        // The value is compared zero-extended, as the cases' constants are
+        int scrutinee = NewLocal(type);
+        EmitValue(value, Extension.Zero);
+        _il.StoreLocal(scrutinee);
+
+        var cases = new List<(ulong Value, ILLabel Label)>();
+        foreach (var (caseValue, target) in instruction.Cases)
+        {
+            cases.Add((caseValue.ZExtValue, EdgeLabel(block, target, stubs)));
+        }
+
+        cases.Sort(static (a, b) => a.Value.CompareTo(b.Value));
+        var defaultLabel = EdgeLabel(block, instruction.DefaultTarget, stubs);
+        EmitSwitchRange(scrutinee, type, cases, 0, cases.Count, defaultLabel);
+        _il.Branch(ILOpCode.Br, defaultLabel);
+        EmitEdgeStubs(block, stubs);
+    }
+
+    /// <summary>
+    /// Emits the dispatch for a sorted run of cases: a jump table where they are dense, comparisons where they are
+    /// few, and otherwise a comparison that halves the run. A value that matches no case falls through.
+    /// </summary>
+    private void EmitSwitchRange(int scrutinee, CilType type, List<(ulong Value, ILLabel Label)> cases, int from, int to, ILLabel defaultLabel)
+    {
+        int count = to - from;
+        if (count == 0)
+        {
+            return;
+        }
+
+        ulong low = cases[from].Value, high = cases[to - 1].Value;
+        ulong span = high - low;
+        if (count >= 4 && span < (ulong)count * 4 + 8)
+        {
+            var targets = new ILLabel[span + 1];
+            Array.Fill(targets, defaultLabel);
+            for (int i = from; i < to; i++)
+            {
+                targets[cases[i].Value - low] = cases[i].Label;
+            }
+
+            _il.LoadLocal(scrutinee);
+            EmitInteger(low, type);
+            _il.Emit(ILOpCode.Sub);
+            if (type == CilType.I8)
+            {
+                // The table is indexed by 32 bits: a value far outside it must not wrap into it
+                int index = NewLocal(CilType.I8);
+                var outside = _il.DefineLabel();
+                _il.StoreLocal(index);
+                _il.LoadLocal(index);
+                _il.LoadConstant((long)span);
+                _il.Branch(ILOpCode.Bgt_un, outside);
+                _il.LoadLocal(index);
+                _il.Emit(ILOpCode.Conv_i4);
+                _il.Switch(targets);
+                _il.MarkLabel(outside);
+            }
+            else
+            {
+                _il.Switch(targets);
+            }
+
+            return;
+        }
+
+        if (count <= 4)
+        {
+            for (int i = from; i < to; i++)
+            {
+                _il.LoadLocal(scrutinee);
+                EmitInteger(cases[i].Value, type);
+                _il.Branch(ILOpCode.Beq, cases[i].Label);
+            }
+
+            return;
+        }
+
+        int middle = from + (count / 2);
+        var upper = _il.DefineLabel();
+        var done = _il.DefineLabel();
+        _il.LoadLocal(scrutinee);
+        EmitInteger(cases[middle].Value, type);
+        _il.Branch(ILOpCode.Bge_un, upper);
+        EmitSwitchRange(scrutinee, type, cases, from, middle, defaultLabel);
+        _il.Branch(ILOpCode.Br, done);
+        _il.MarkLabel(upper);
+        EmitSwitchRange(scrutinee, type, cases, middle, to, defaultLabel);
+        _il.MarkLabel(done);
+    }
+
+    private void EmitIndirectBranch(IndirectBrInst instruction)
+    {
+        // The address of a block is its number in the function (ConstantEvaluator.BlockNumber)
+        var block = instruction.Parent;
+        var stubs = new List<(ILLabel, BasicBlock)>();
+        int address = NewLocal(CilType.I8);
+        EmitValue(instruction.Operands[0]);
+        _il.StoreLocal(address);
+        foreach (var destination in instruction.Destinations.Distinct())
+        {
+            _il.LoadLocal(address);
+            _il.LoadConstant((long)(destination.Index + 1));
+            _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
+        }
+
+        EmitThrow("Unreachable");
+        EmitEdgeStubs(block, stubs);
+    }
+}

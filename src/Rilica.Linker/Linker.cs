@@ -26,7 +26,10 @@ public sealed class LinkOptions
     /// <summary>Symbols made known to the host where the program defines them.</summary>
     public List<string> ExportsIfDefined { get; } = [];
 
-    /// <summary>Makes every function that other modules could call known to the host.</summary>
+    /// <summary>
+    /// Makes every function that other modules could call known to the host, whatever its visibility: clang hides
+    /// symbols by default for the target the programs are compiled for.
+    /// </summary>
     public bool ExportAllFunctions { get; set; }
 
     /// <summary>
@@ -705,7 +708,7 @@ public sealed class Linker
                 {
                     ExportFunction(exportName, function);
                 }
-                else if (_options.ExportAllFunctions && !function.IsLocal && function.Visibility == Visibility.Default)
+                else if (_options.ExportAllFunctions && !function.IsLocal)
                 {
                     ExportFunction(function.Name!, function);
                 }
