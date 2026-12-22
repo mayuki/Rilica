@@ -6,6 +6,7 @@
     <Project Path="src/Rilica.Linker/Rilica.Linker.csproj" />
     <Project Path="src/Rilica.Llvm/Rilica.Llvm.csproj" />
     <Project Path="src/Rilica.Runtime/Rilica.Runtime.csproj" />
+    <Project Path="src/Rilica.Wasm/Rilica.Wasm.csproj" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/Rilica.Compiler.Tests/Rilica.Compiler.Tests.csproj" />

@@ -74,8 +74,49 @@ public sealed class Linker
     /// <summary>Adds a module that is part of the program whatever refers to it.</summary>
     public void Add(Module module)
     {
+        AddAssemblyAliases(module);
         _modules.Add(module);
         AddSymbols(module);
+    }
+
+    /// <summary>
+    /// Makes the aliases that a module declares in module-level assembly (<c>.weak name</c>, <c>.set name, target</c>:
+    /// the kernel's <c>cond_syscall()</c>) symbols of the module. Nothing else of such assembly defines a symbol.
+    /// </summary>
+    private void AddAssemblyAliases(Module module)
+    {
+        if (!module.ModuleAsm.Contains(".set", StringComparison.Ordinal) || module.Aliases.Exists(static a => a.Name is not null && a.IsFromAssembly))
+        {
+            return;
+        }
+
+        var weak = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string line in module.ModuleAsm.Split('\n'))
+        {
+            string[] words = line.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries);
+            if (words is [".weak", var name])
+            {
+                weak.Add(name);
+            }
+            else if (words is [".set", var alias, var target])
+            {
+                var aliasee = module.Functions.Find(f => f.Name == target) as GlobalValue ?? module.Globals.Find(g => g.Name == target);
+                if (aliasee is null)
+                {
+                    _logger.LogWarning("{Module}: module-level assembly sets '{Alias}' to '{Target}', which the module does not name; the alias is left out", module.Name, alias, target);
+                    continue;
+                }
+
+                module.Add(new GlobalAlias
+                {
+                    Type = aliasee.Type,
+                    Name = alias,
+                    Linkage = weak.Contains(alias) ? Linkage.WeakAny : Linkage.External,
+                    Aliasee = aliasee,
+                    IsFromAssembly = true,
+                });
+            }
+        }
     }
 
     /// <summary>
@@ -167,7 +208,7 @@ public sealed class Linker
     // ---- Symbols ----
 
     private static bool IsSymbol(GlobalValue value) =>
-        !value.IsLocal && value.Linkage != Linkage.Appending && value is not Function { IsIntrinsic: true };
+        !value.IsLocal && value.Linkage != Linkage.Appending && value is not Function { IsBuiltin: true };
 
     private void AddSymbols(Module module)
     {
@@ -289,7 +330,7 @@ public sealed class Linker
         {
             foreach (var function in module.Functions)
             {
-                if (function.IsIntrinsic || function.Linkage == Linkage.Appending)
+                if (function.IsBuiltin || function.Linkage == Linkage.Appending)
                 {
                     continue;
                 }
@@ -450,7 +491,7 @@ public sealed class Linker
 
         void Take(Function function)
         {
-            if (function.IsIntrinsic)
+            if (function.IsBuiltin)
             {
                 return;
             }

@@ -1,6 +1,7 @@
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
+using Rilica.Wasm;
 
 namespace Rilica.Cli;
 
@@ -37,7 +38,12 @@ internal static class InputFiles
         Parallel.For(0, members.Count, n =>
         {
             var (_, name, data) = members[n];
-            if (IsIR(data.Span))
+            if (WasmObjectReader.IsWasm(data.Span))
+            {
+                // What the assembler made of a file of assembly
+                modules[n] = WasmObjectReader.Read(data.Span, name);
+            }
+            else if (IsIR(data.Span))
             {
                 modules[n] = ModuleLoader.Load(data.Span, name);
             }

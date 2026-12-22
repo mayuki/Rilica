@@ -224,6 +224,9 @@ public sealed class GlobalAlias : GlobalValue
 {
     public Constant Aliasee { get; set; } = null!;
     public override bool IsDeclaration => false;
+
+    /// <summary>True for an alias that module-level assembly declared and the linker made a symbol of.</summary>
+    public bool IsFromAssembly { get; init; }
 }
 
 public sealed class Function : GlobalValue
@@ -244,6 +247,15 @@ public sealed class Function : GlobalValue
     public ParameterAttributes ReturnAttributes { get; init; }
 
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
+
+    /// <summary>
+    /// True for a function that stands for reading or writing a register global (<c>rilica.global.get.NAME</c>,
+    /// <c>rilica.global.set.NAME</c>): a call of it is compiled as the access, and nothing defines or imports it.
+    /// </summary>
+    public bool IsRegisterAccessor => Name is not null && Name.StartsWith("rilica.global.", StringComparison.Ordinal);
+
+    /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 

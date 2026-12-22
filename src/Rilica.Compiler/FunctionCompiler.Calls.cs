@@ -21,6 +21,7 @@ internal sealed partial class FunctionCompiler
                 EmitIntrinsic(call);
                 break;
 
+            // The functions that stand for a register global: the call is the access
             case Function function when function.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal):
                 _il.EmitToken(ILOpCode.Ldsfld, _module.GetRegisterGlobal(function.Name[ModuleCompiler.GlobalGetPrefix.Length..]).Field.Token, 0, 1);
                 StoreResult(call);
