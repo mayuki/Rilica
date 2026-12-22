@@ -503,7 +503,6 @@ internal sealed partial class FunctionCompiler
     {
         // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
         EmitValue(gep.Operands[0]);
-        long constant = 0;
         IRType type = gep.SourceElementType;
         for (int i = 1; i < gep.Operands.Length; i++)
         {
@@ -515,9 +514,7 @@ internal sealed partial class FunctionCompiler
             }
             else if (type is StructType structure)
             {
-                int field = (int)((ConstantInt)index).ZExtValue;
-                constant += structure.Offsets[field];
-                type = structure.Elements[field];
+                type = structure.Elements[(int)((ConstantInt)index).ZExtValue];
                 continue;
             }
             else
@@ -531,13 +528,7 @@ internal sealed partial class FunctionCompiler
                 size = type.Size;
             }
 
-            if (index is ConstantInt known)
-            {
-                constant += known.SExtValue * size;
-                continue;
-            }
-
-            if (size == 0)
+            if (index is ConstantInt || size == 0)
             {
                 continue;
             }
@@ -553,6 +544,8 @@ internal sealed partial class FunctionCompiler
             _il.Emit(ILOpCode.Add);
         }
 
+        // (the accesses add the constant themselves where it was left to them: PlanAddresses)
+        long constant = OffsetOf(gep).Constant - _omittedConstant[gep.Id];
         if (constant != 0)
         {
             _il.LoadConstant(constant);
@@ -579,7 +572,7 @@ internal sealed partial class FunctionCompiler
     private void EmitLoad(LoadInst load)
     {
         // An atomic load is one the JIT must not move or merge: a volatile one
-        EmitAddress(load.Operands[0]);
+        EmitAccessAddress(load);
         EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
     }
 
@@ -643,7 +636,7 @@ internal sealed partial class FunctionCompiler
     private void EmitStore(StoreInst store)
     {
         var value = store.Operands[0];
-        EmitAddress(store.Operands[1]);
+        EmitAccessAddress(store);
 
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;

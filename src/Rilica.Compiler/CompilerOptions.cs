@@ -72,6 +72,18 @@ public sealed class CompilerOptions
     /// <summary>Whether values whose lifetimes do not overlap share a local. Off, every value has its own.</summary>
     public bool ShareLocals { get; set; } = true;
 
+    /// <summary>
+    /// How much of its memory's start the program never accesses, in bytes; null (the default): what the link
+    /// says, the lowest address it placed anything at, and 64 KiB at most. A program keeps the start of its memory
+    /// free so that a null pointer with a small offset points at nothing, and the compiler may then take a constant
+    /// below this that is added to a pointer for the offset of the access the sum is the address of:
+    /// <c>(p + 8) &amp; mask</c> becomes <c>(p &amp; mask) + 8</c>, one masking for every field of what <c>p</c>
+    /// points at. The two differ only where the sum wraps around the memory's span: then the access was one below
+    /// the constant, where the program has nothing, and is now one past the span, in the memory's guard. 0: nothing
+    /// is taken for granted, and every address is masked as it was computed.
+    /// </summary>
+    public long? UnusedLowMemory { get; set; }
+
     /// <summary>The number of functions a generated class holds.</summary>
     public int FunctionsPerClass { get; set; } = 2048;
 

@@ -86,7 +86,7 @@ internal sealed partial class FunctionCompiler
 
                 for (int operand = 0; operand < user.Operands.Length; operand++)
                 {
-                    if (user.Operands[operand] is not Instruction value || value.Parent != block || _uses[value.Id] != 1 ||
+                    if (OperandOf(user, operand) is not Instruction value || value.Parent != block || _uses[value.Id] != 1 ||
                         !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
                     {
                         continue;
@@ -384,9 +384,9 @@ internal sealed partial class FunctionCompiler
                 }
 
                 int evaluated = ReadAt(_evaluatedAt[instruction.Id]);
-                foreach (var operand in instruction.Operands)
+                for (int i = 0; i < instruction.Operands.Length; i++)
                 {
-                    Use(operand, b, evaluated);
+                    Use(OperandOf(instruction, i), b, evaluated);
                 }
 
                 if (instruction is CallInst call)

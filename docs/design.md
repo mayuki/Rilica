@@ -183,6 +183,27 @@ this can reach (`LinearMemory`), so an access outside it faults instead of reach
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
 address and mask into locals once.
 
+**The displacement** is what the IR adds to a pointer by a constant (`getelementptr` of constant indices: a
+field). The compiler takes the address of a load or a store apart into the pointer and that constant
+(`FunctionCompiler.PlanAddresses`), masks the pointer, and adds the constant to the masked address:
+
+```text
+p->second                     ldarg p; ldloc mask; and; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
+```
+
+The masked address of `p` is then one expression for every field of what `p` points at, which the JIT computes
+once, and the constant is a part of the instruction that accesses the field. Before, each field's address was
+masked on its own (`(p + 8) & mask`), which measured 11% over twelve of a kernel's paths. An index and a constant
+(`&a[i].field`) that only accesses use is computed without the constant, which each access adds. A variable of the
+frame is at a constant offset from the frame's address, which is masked once when the function is entered.
+
+`(p + 8) & mask` and `(p & mask) + 8` differ only where the sum wraps around the memory's span: the access was then
+one below the constant, and is now one past the span, in the guard. So the constant is taken out only when it is
+below what the program never accesses at the start of its memory (`CompilerOptions.UnusedLowMemory`,
+`--unused-low-memory`): by default the lowest address the link placed anything at, and 64 KiB at most, which is how
+Rulidot's compiler has it for its kernels. A negative constant (from a member back to its structure) and a larger
+one are added to the pointer as before. With 0 nothing is taken out.
+
 ### The stack
 
 Variables whose address is taken (`alloca`) are in a frame on the program's own stack, which is in the memory: the

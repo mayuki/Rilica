@@ -50,7 +50,7 @@ internal sealed partial class FunctionCompiler
     private ILLabel[] _labels = [];
 
     // Locals of the prologue; -1 until the function needs them
-    private int _memoryLocal = -1, _maskLocal = -1, _frameLocal = -1, _entryStackLocal = -1;
+    private int _memoryLocal = -1, _maskLocal = -1, _frameLocal = -1, _frameAddressLocal = -1, _entryStackLocal = -1;
     private long _frameSize;
     private int _frameAlign = 16;
     private bool _needsEntryStack;
@@ -72,6 +72,9 @@ internal sealed partial class FunctionCompiler
         }
 
         _uses = new int[count];
+        _addressBase = new Value?[count];
+        _displacement = new long[count];
+        _omittedConstant = new long[count];
     }
 
     private int VarArgsParameter => _function.FunctionType.Params.Length;
@@ -129,6 +132,7 @@ internal sealed partial class FunctionCompiler
 
     public void Compile(MethodDef method)
     {
+        PlanAddresses();
         Analyze();
 
         _labels = new ILLabel[_function.Blocks.Count];
@@ -173,9 +177,9 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var instruction in block.Instructions)
             {
-                foreach (var operand in instruction.Operands)
+                for (int i = 0; i < instruction.Operands.Length; i++)
                 {
-                    if (operand is Instruction used)
+                    if (OperandOf(instruction, i) is Instruction used)
                     {
                         _uses[used.Id]++;
                     }
@@ -284,6 +288,23 @@ internal sealed partial class FunctionCompiler
 
     private int FrameLocal => _frameLocal >= 0 ? _frameLocal : _frameLocal = NewLocal(CilType.I8);
 
+    /// <summary>The local with the frame's address in the host, which the prologue computes from the three before it.</summary>
+    private int FrameAddressLocal
+    {
+        get
+        {
+            if (_frameAddressLocal < 0)
+            {
+                _ = MemoryLocal;
+                _ = MaskLocal;
+                _ = FrameLocal;
+                _frameAddressLocal = NewLocal(CilType.Ptr);
+            }
+
+            return _frameAddressLocal;
+        }
+    }
+
     /// <summary>The locals that hold an instruction's value: one for a scalar, one for each element of a pair.</summary>
     private int[] SlotsOf(Instruction instruction)
     {
@@ -370,6 +391,17 @@ internal sealed partial class FunctionCompiler
             }
 
             prologue.StoreLocal(FrameLocal);
+            if (_frameAddressLocal >= 0)
+            {
+                // The frame is masked once, here, for every access of a variable in it
+                prologue.LoadLocal(_frameLocal);
+                prologue.LoadLocal(_maskLocal);
+                prologue.Emit(ILOpCode.And);
+                prologue.Emit(ILOpCode.Conv_u);
+                prologue.LoadLocal(_memoryLocal);
+                prologue.Emit(ILOpCode.Add);
+                prologue.StoreLocal(_frameAddressLocal);
+            }
         }
 
         _il.Prepend(prologue);
@@ -640,28 +672,214 @@ internal sealed partial class FunctionCompiler
 
     // ---- Addresses ----
 
-    /// <summary>Pushes the address in the host of the byte a pointer of the program points at.</summary>
-    private void EmitAddress(Value pointer)
+    // By the number of an instruction. Of a load or a store: what its address is computed from in place of its
+    // pointer operand (null: the operand), and the constant that is added to the masked address. Of a getelementptr:
+    // the constant part of its offset that its value is computed without, since every access through it adds it.
+    private readonly Value?[] _addressBase;
+    private readonly long[] _displacement;
+    private readonly long[] _omittedConstant;
+
+    private static int PointerIndex(Instruction access) => access is StoreInst ? 1 : 0;
+
+    /// <summary>
+    /// An operand of an instruction as its code reads it: of an access whose address is taken apart, the pointer
+    /// that the address is computed from in place of the one the IR has.
+    /// </summary>
+    private Value OperandOf(Instruction instruction, int index) =>
+        _addressBase[instruction.Id] is { } address && index == PointerIndex(instruction) ? address : instruction.Operands[index];
+
+    /// <summary>
+    /// Takes the addresses of loads and stores apart into a pointer and a constant offset from it, where the offset
+    /// can be added to the masked address instead of to the pointer (<see cref="CompilerOptions.UnusedLowMemory"/>):
+    /// <c>mem + (p &amp; mask) + offset</c>. The masked address of <c>p</c> is then one expression for every field
+    /// of what <c>p</c> points at, which the JIT computes once, and the offset is a part of the instruction that
+    /// accesses the field.
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>A <c>getelementptr</c> of constant indices is passed over: the access is computed from what it is of,
+    /// and the instruction itself is no longer used by the access (nor emitted, when nothing else uses it).</item>
+    /// <item>One of an index and a constant (<c>&amp;a[i].field</c>) that only accesses use is computed without
+    /// its constant, which each access adds.</item>
+    /// <item>A variable of the frame is at a constant offset from the frame's address, which is masked once when
+    /// the function is entered.</item>
+    /// </list>
+    /// An offset that is negative or not below what the program leaves unused is added to the pointer, as before.
+    /// </remarks>
+    private void PlanAddresses()
     {
+        long limit = _module.UnusedLowMemory;
+        if (limit <= 0)
+        {
+            return;
+        }
+
+        // Of each getelementptr: how many times it is used, and how many of those as the address of an access
+        int count = _uses.Length;
+        var uses = new int[count];
+        var asAddress = new int[count];
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                var operands = instruction.Operands;
+                for (int i = 0; i < operands.Length; i++)
+                {
+                    if (operands[i] is GetElementPtrInst gep)
+                    {
+                        uses[gep.Id]++;
+                        if (instruction is LoadInst or StoreInst && i == PointerIndex(instruction))
+                        {
+                            asAddress[gep.Id]++;
+                        }
+                    }
+                }
+
+                if (instruction is CallInst { Callee: GetElementPtrInst callee })
+                {
+                    uses[callee.Id]++;
+                }
+            }
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is not (LoadInst or StoreInst))
+                {
+                    continue;
+                }
+
+                Value operand = instruction.Operands[PointerIndex(instruction)], pointer = operand;
+                long displacement = 0;
+                while (pointer is GetElementPtrInst gep && OffsetOf(gep) is (var constant, false))
+                {
+                    displacement += constant;
+                    pointer = gep.Operands[0];
+                }
+
+                if (ReferenceEquals(pointer, operand))
+                {
+                    // An index and a constant: the constant is every access's own, when nothing else uses the sum
+                    if (pointer is GetElementPtrInst mixed && uses[mixed.Id] == asAddress[mixed.Id] &&
+                        OffsetOf(mixed).Constant is > 0 and var part && part < limit)
+                    {
+                        _omittedConstant[mixed.Id] = part;
+                        _displacement[instruction.Id] = part;
+                    }
+
+                    continue;
+                }
+
+                if (displacement >= 0 && displacement < limit)
+                {
+                    _addressBase[instruction.Id] = pointer;
+                    _displacement[instruction.Id] = displacement;
+                }
+            }
+        }
+    }
+
+    /// <summary>The constant part of a getelementptr's offset, and whether an index that is a value adds to it.</summary>
+    private static (long Constant, bool HasVariable) OffsetOf(GetElementPtrInst gep)
+    {
+        long constant = 0;
+        bool hasVariable = false;
+        IRType type = gep.SourceElementType;
+        for (int i = 1; i < gep.Operands.Length; i++)
+        {
+            var index = gep.Operands[i];
+            long size;
+            if (i == 1)
+            {
+                size = type.Size;
+            }
+            else if (type is StructType structure)
+            {
+                int field = (int)((ConstantInt)index).ZExtValue;
+                constant += structure.Offsets[field];
+                type = structure.Elements[field];
+                continue;
+            }
+            else
+            {
+                type = type switch
+                {
+                    ArrayType array => array.Element,
+                    VectorType vector => vector.Element,
+                    _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+                };
+                size = type.Size;
+            }
+
+            if (index is ConstantInt known)
+            {
+                constant += known.SExtValue * size;
+            }
+            else if (size != 0)
+            {
+                hasVariable = true;
+            }
+        }
+
+        return (constant, hasVariable);
+    }
+
+    /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>
+    private void EmitAccessAddress(Instruction access) =>
+        EmitAddress(OperandOf(access, PointerIndex(access)), _displacement[access.Id]);
+
+    /// <summary>
+    /// Pushes the address in the host of the byte a pointer of the program points at, or of the byte a constant
+    /// number of bytes after it.
+    /// </summary>
+    private void EmitAddress(Value pointer, long displacement = 0)
+    {
+        if (pointer is AllocaInst alloca && _module.UnusedLowMemory > 0 && _frameOffsets.TryGetValue(alloca, out long offset))
+        {
+            // A variable of the frame, whose address was masked when the function was entered
+            _il.LoadLocal(FrameAddressLocal);
+            EmitAddToAddress(offset + displacement);
+            return;
+        }
+
         if (pointer is Constant constant)
         {
-            long address = (long)(ulong)_program.Evaluate(constant);
+            long address = (long)(ulong)_program.Evaluate(constant) + displacement;
             if (address is >= 0 and <= int.MaxValue)
             {
                 // An address the layout gave is inside the memory: nothing to mask
                 _il.LoadLocal(MemoryLocal);
-                if (address != 0)
-                {
-                    _il.LoadConstant((int)address);
-                    _il.Emit(ILOpCode.Add);
-                }
-
+                EmitAddToAddress(address);
                 return;
             }
         }
 
         EmitValue(pointer);
         EmitAddressOfOffset();
+        EmitAddToAddress(displacement);
+    }
+
+    /// <summary>Adds a constant to the address of the host on the stack.</summary>
+    private void EmitAddToAddress(long constant)
+    {
+        if (constant == 0)
+        {
+            return;
+        }
+
+        if (constant is >= int.MinValue and <= int.MaxValue)
+        {
+            _il.LoadConstant((int)constant);
+        }
+        else
+        {
+            _il.LoadConstant(constant);
+            _il.Emit(ILOpCode.Conv_i);
+        }
+
+        _il.Emit(ILOpCode.Add);
     }
 
     /// <summary>Turns the offset on the stack into an address in the host.</summary>

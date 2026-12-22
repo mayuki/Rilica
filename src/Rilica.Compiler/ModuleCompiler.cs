@@ -73,6 +73,8 @@ internal sealed partial class ModuleCompiler
         MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
 
+        UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
+
         // What stops a program and what makes a thread wait are the host's: its other code catches the one and
         // wakes the other
         var exception = SigType.Class(ExceptionType);
@@ -109,6 +111,30 @@ internal sealed partial class ModuleCompiler
     public TypeReferenceHandle OpsType { get; }
     public TypeReferenceHandle MemoryType { get; }
     public TypeReferenceHandle TableType { get; }
+
+    /// <summary>How much of the memory's start no access of the program is in (<see cref="CompilerOptions.UnusedLowMemory"/>).</summary>
+    public long UnusedLowMemory { get; }
+
+    /// <summary>
+    /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
+    /// the layout begins, whether or not the first of them has anything in it). At most 64 KiB are taken for it,
+    /// and nothing of a program that begins in its first page.
+    /// </summary>
+    private static long UnusedLowMemoryOf(LinkedProgram program)
+    {
+        long lowest = long.MaxValue;
+        foreach (var section in program.OutputSections)
+        {
+            lowest = Math.Min(lowest, section.Address);
+        }
+
+        foreach (var segment in program.DataSegments)
+        {
+            lowest = Math.Min(lowest, segment.Address);
+        }
+
+        return lowest is >= 4096 and < long.MaxValue ? Math.Min(lowest, 65536) : 0;
+    }
 
     /// <summary>The method that makes the exception of code that is reached and should not be.</summary>
     public int UnreachableToken { get; }
