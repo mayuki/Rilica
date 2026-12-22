@@ -159,6 +159,12 @@ internal sealed partial class ModuleCompiler
     public FieldDef TableField { get; private set; } = null!;
     public FieldDef FunctionsField { get; private set; } = null!;
 
+    /// <summary>
+    /// A word of the state that full barriers do their atomic operation on: an instance's own, so that the
+    /// instances (the CPUs of a kernel) do not contend for it.
+    /// </summary>
+    public FieldDef BarrierField { get; private set; } = null!;
+
     /// <summary>The number of entries of the function table, entry 0 included.</summary>
     public int TableSize => Program.Table.Count;
 
@@ -405,6 +411,7 @@ internal sealed partial class ModuleCompiler
         MemorySizeField = AddStateField("MemorySize", SigType.Int64);
         TableField = AddStateField("Table", SigType.NativeInt);
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
+        BarrierField = AddStateField("Barrier", SigType.Int32);
         ScanRegisterGlobals();
 
         DeclareFunctions(DefinedFunctions(), new HashSet<string>(StringComparer.Ordinal) { "__fill" }, firstNumber: 0);

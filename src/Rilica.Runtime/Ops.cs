@@ -428,6 +428,25 @@ public static unsafe class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void MemoryBarrier() => Interlocked.MemoryBarrier();
 
+    /// <summary>
+    /// A full barrier: an atomic operation that changes nothing, on a word that is the caller's instance's own. It
+    /// orders what <see cref="Interlocked.MemoryBarrier"/> orders, and is not on the thread's stack beside the
+    /// return address, where that one's operation is and waits for what the call stored.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void FullBarrier(ref int word) => Interlocked.Or(ref word, 0);
+
+    /// <summary>
+    /// The barrier of a fence that is not sequentially consistent, in its two halves: loads before it stay before
+    /// what follows, and stores after it stay after what precedes. A processor that orders its loads and stores so
+    /// itself (x64) has nothing to do for either.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void ReadBarrier() => Volatile.ReadBarrier();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void WriteBarrier() => Volatile.WriteBarrier();
+
     // ---- 128-bit arithmetic ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

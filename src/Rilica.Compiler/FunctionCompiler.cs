@@ -202,10 +202,11 @@ internal sealed partial class FunctionCompiler
         }
 
         // The frame: what calls pass in memory first, then the variables
+        FindBarrierWords();
         long offset = AlignUp(outgoing, 16);
         foreach (var instruction in _function.Blocks[0].Instructions)
         {
-            if (instruction is AllocaInst alloca && IsStatic(alloca))
+            if (instruction is AllocaInst alloca && IsStatic(alloca) && !IsBarrierWord(alloca))
             {
                 long size = alloca.AllocatedType.Size * (long)((ConstantInt)alloca.Operands[0]).ZExtValue;
                 offset = AlignUp(offset, alloca.Align);
@@ -933,7 +934,7 @@ internal sealed partial class FunctionCompiler
                 EmitCall((CallInst)instruction);
                 break;
             case Opcode.Fence:
-                EmitFence();
+                EmitFence(((FenceInst)instruction).Ordering);
                 break;
             case Opcode.AtomicRMW:
                 EmitAtomicReadModifyWrite((AtomicRMWInst)instruction);

@@ -636,6 +636,12 @@ internal sealed partial class FunctionCompiler
     private void EmitStore(StoreInst store)
     {
         var value = store.Operands[0];
+        if (IsBarrierWord(store.Operands[1]))
+        {
+            // (what a barrier's word holds is nobody's to read)
+            return;
+        }
+
         EmitAccessAddress(store);
 
         // An integer whose width is no whole number of bytes is stored with zeros above it

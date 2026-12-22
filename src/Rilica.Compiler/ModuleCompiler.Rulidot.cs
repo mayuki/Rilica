@@ -90,6 +90,7 @@ internal sealed partial class ModuleCompiler
         TableField = AddStateField("Table", SigType.NativeInt);
         FunctionsField = AddStateField("Functions", SigType.Class(functionTable));
         var passiveData = AddStateField("PassiveData", SigType.Array(bytes));
+        BarrierField = AddStateField("Barrier", SigType.Int32);
 
         // The globals: those the program's code has (the stack pointer first), then the addresses it makes known
         ScanRegisterGlobals();

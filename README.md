@@ -21,8 +21,8 @@ from.
   guest programs on one CPU and on several, snapshots, the devices, the kernel precompiled by crossgen2 or linked
   into Rulidot's Native AOT executable. Of Rulidot's 177 integration tests, the 131 that run a machine on a saved
   kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
-  boots as fast as Rulidot's own kernel and runs kernel-heavy workloads at the same speed to 15% slower. See
-  [docs/kernel.md](docs/kernel.md).
+  boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take the same time with both
+  (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
 

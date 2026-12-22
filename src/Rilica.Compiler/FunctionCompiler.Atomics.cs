@@ -11,12 +11,133 @@ internal sealed partial class FunctionCompiler
     /// <summary>A local for the host address of an operation that uses it more than once.</summary>
     private int AddressLocal => _addressLocal >= 0 ? _addressLocal : _addressLocal = NewLocal(CilType.Ptr);
 
-    private void EmitFence()
+    /// <summary>
+    /// A barrier. Sequentially consistent, nothing moves across it. Of a weaker ordering it keeps loads before it
+    /// and stores after it, which a processor that orders them so itself does for nothing.
+    /// </summary>
+    private void EmitFence(AtomicOrdering ordering = AtomicOrdering.SequentiallyConsistent)
     {
         // With one thread in the program's code at a time there is nothing to order
-        if (_module.Options.Atomics)
+        if (!_module.Options.Atomics)
         {
-            _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryBarrier", SigType.Void), 0, 0);
+            return;
+        }
+
+        if (ordering == AtomicOrdering.SequentiallyConsistent)
+        {
+            // An atomic operation that changes nothing, on a word of the state. (Interlocked.MemoryBarrier is one
+            // on the top of the thread's own stack, where the return address is: in a function of a few accesses
+            // and a return it measured 10 ns, and this 5.)
+            if (_module.HasStateArgument)
+            {
+                _il.LoadArgument(StateArgument);
+                _il.EmitToken(ILOpCode.Ldflda, _module.BarrierField.Token, 1, 1);
+            }
+            else
+            {
+                _il.EmitToken(ILOpCode.Ldsflda, _module.BarrierField.Token, 0, 1);
+            }
+
+            _il.EmitToken(ILOpCode.Call, _module.Ops("FullBarrier", SigType.Void, SigType.ByRef(SigType.Int32)), 1, 0);
+            return;
+        }
+
+        if (ordering is AtomicOrdering.Acquire or AtomicOrdering.AcquireRelease)
+        {
+            _il.EmitToken(ILOpCode.Call, _module.Ops("ReadBarrier", SigType.Void), 0, 0);
+        }
+
+        if (ordering is AtomicOrdering.Release or AtomicOrdering.AcquireRelease)
+        {
+            _il.EmitToken(ILOpCode.Call, _module.Ops("WriteBarrier", SigType.Void), 0, 0);
+        }
+    }
+
+    // A variable of the frame that is a barrier's word and nothing else: it has no place in the frame
+    private const long BarrierWord = -1;
+
+    private bool IsBarrierWord(Value pointer) =>
+        pointer is AllocaInst alloca && _frameOffsets.TryGetValue(alloca, out long offset) && offset == BarrierWord;
+
+    /// <summary>
+    /// Finds the variables that are there only for a barrier: a word of the stack on which an atomic operation is
+    /// done that changes nothing (<c>atomicrmw or ptr %word, i32 0</c>), whose result nobody reads, and which is
+    /// otherwise only stored to. It is how a full barrier is written where no instruction says one (x86's is a
+    /// locked operation on the stack), and how a kernel whose WebAssembly toolchain drops fences writes all of its
+    /// barriers. The operation is compiled as the barrier, and the word is no variable: a function that has no
+    /// other needs no frame for it.
+    /// </summary>
+    private void FindBarrierWords()
+    {
+        // The words that such an operation is done on, and whether nothing else is done with them
+        Dictionary<AllocaInst, bool>? words = null;
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is AtomicRMWInst rmw && rmw.Operands[0] is AllocaInst word && IsStatic(word))
+                {
+                    words ??= new(ReferenceEqualityComparer.Instance);
+                    bool changesNothing = rmw.Operands[1] is ConstantInt { IsZero: true } &&
+                        rmw.Operation is AtomicRMWOp.Or or AtomicRMWOp.Add or AtomicRMWOp.Sub or AtomicRMWOp.Xor;
+                    words[word] = changesNothing && !IsUsed(rmw) && words.GetValueOrDefault(word, true);
+                }
+            }
+        }
+
+        if (words is null)
+        {
+            return;
+        }
+
+        void Other(Value value)
+        {
+            if (value is AllocaInst alloca && words.ContainsKey(alloca))
+            {
+                words[alloca] = false;
+            }
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                switch (instruction)
+                {
+                    case AtomicRMWInst rmw:
+                        // (as the address it was looked at above)
+                        Other(rmw.Operands[1]);
+                        break;
+
+                    case StoreInst { Operands: [Constant, AllocaInst] }:
+                        // A constant stored to it is what it begins as
+                        break;
+
+                    case CallInst { IntrinsicName: { } name } when name.StartsWith("llvm.lifetime.", StringComparison.Ordinal):
+                        break;
+
+                    default:
+                        foreach (var operand in instruction.Operands)
+                        {
+                            Other(operand);
+                        }
+
+                        if (instruction is CallInst call)
+                        {
+                            Other(call.Callee);
+                        }
+
+                        break;
+                }
+            }
+        }
+
+        foreach (var (word, isBarrier) in words)
+        {
+            if (isBarrier)
+            {
+                _frameOffsets[word] = BarrierWord;
+            }
         }
     }
 
@@ -30,6 +151,12 @@ internal sealed partial class FunctionCompiler
         }
 
         Value pointer = rmw.Operands[0], value = rmw.Operands[1];
+        if (IsBarrierWord(pointer))
+        {
+            EmitFence(rmw.Ordering);
+            return;
+        }
+
         if (!_module.Options.Atomics)
         {
             EmitPlainReadModifyWrite(rmw, type);

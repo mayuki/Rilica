@@ -186,21 +186,42 @@ linked, compiled and merged in 20 seconds).
   assemblies in `kernel/`) builds, and runs machines of one CPU and of four with no file beside it. An
   application links a kernel by its assembly's name, which is its file's with the extension
   (`unkernel.cil.dll`): the merge names it so.
-- **Time**, against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler). A machine
-  booted to the base shell and one program run (`--exec true`, the median of seven or nine runs):
 
-  | | This kernel | Rulidot's own |
-  |---|---|---|
-  | Compiled by the JIT, one CPU | 0.93 s | 1.09 s |
-  | Compiled by the JIT, four CPUs | 1.49 s | 1.84 s |
-  | Native AOT, one CPU | 62 ms | 61 ms |
-  | Native AOT, four CPUs | 121 ms | 119 ms |
+## Speed
 
-  Four workloads in the guest that are mostly the kernel's work (8 million `read` and `write` calls, 3,000
-  processes, files on tmpfs, a pipe) took the same with both under the JIT, within what one run differs from the
-  next (some 20%). In the native executables the first took the same, and the other three 8 to 15% longer with
-  this kernel (the medians of four runs; the executable's profile, `eng/aot-pgo.mibc`, was counted on Rulidot's
-  own kernel).
+Against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler), on the same machine.
+
+**Start.** A machine booted to the base shell and one program run (`--exec true`, the median of seven or nine
+runs): 0.93 s with this kernel and 1.09 s with Rulidot's own where the JIT compiles them (1.49 s and 1.84 s on four
+CPUs); 62 ms and 61 ms as Native AOT executables (121 ms and 119 ms on four CPUs).
+
+**The kernel's own work** is measured by [eng/bench/kbench.sh](../eng/bench/kbench.sh): a program for the guest
+without a C library that times twelve paths (`getppid`, `read` and `write` of a byte, `stat`, `open` and `close`,
+`mmap`, page faults, a pipe, a switch between two processes, `fork`, a file on tmpfs), run in the base shell of
+each subject in turns. The time of this kernel as a multiple of Rulidot's own (the geometric mean over the twelve;
+of the least of nine runs, and of their medians):
+
+| | Least | Median |
+|---|---|---|
+| Native AOT with a profile of each kernel, one CPU | 0.85 | 0.97 |
+| Native AOT with a profile of each kernel, two CPUs | 0.91 | 0.98 |
+| Native AOT without profiles, one CPU | 0.92 | 0.97 |
+
+One run differs from the next by several percent, and one build of an executable from another by as much, so this
+says that the two kernels are as fast as each other, and no more. Three things were found on the way:
+
+- **The profile is the kernel's.** Rulidot compiles its Native AOT executables with a profile of what the code
+  does (`eng/aot-pgo.mibc`), counted on its own kernel's methods. With that profile this kernel was 8 to 15%
+  slower than Rulidot's own, which the profile makes 8% faster. Rulidot's `eng/aot-pgo.cs` makes the profile of
+  whatever kernel assemblies are in `kernel/`, these as well, unchanged: it is to be run after the kernels are
+  put there, as `eng/update-kernel` does.
+- **A field's offset belongs after the mask** ([design.md](design.md), Memory). Each field's address was masked on
+  its own, which cost 11% over the twelve paths (1.16 times Rulidot's own before, 1.03 after, without profiles).
+- **Barriers** ([design.md](design.md), Atomic operations). `Interlocked.MemoryBarrier()` is twice as slow in a
+  small function as the atomic operation on a word of the stack that the kernel writes its barriers as; a full
+  barrier is now an atomic operation on a word of the state. The kernel can also be built without Rulidot's patch
+  `0012`: its fences are then compiled as what they are, and the read and write barriers cost nothing on x64. It
+  boots and runs on four CPUs so; the twelve paths showed no difference.
 
 ## What is left
 

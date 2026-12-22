@@ -6,6 +6,7 @@ The projects are in `src` and `test` under the repository root.
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
 	- eng
+		- bench: a micro-benchmark of a kernel's own work, for the guest, and the script that runs it on Rulidot's host
 		- kbuild: the tools a kernel's build runs for Rilica
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it

@@ -242,7 +242,21 @@ an error.
 `CompilerOptions.Atomics` says whether several threads run the program at once. When they do not (a kernel for one
 CPU, whose tasks take turns), an atomic operation is the plain one and a fence is nothing, as LLVM's back end makes
 them for a WebAssembly module without atomics. When they do, they are `Interlocked` operations through the
-runtime's helpers, and a fence is a full barrier.
+runtime's helpers, and a fence is the barrier of its ordering:
+
+| | | In a function of a few accesses and a return (x64) |
+|---|---|---|
+| `fence seq_cst` | An atomic operation that changes nothing, on a word of the state (`Ops.FullBarrier`): each instance has its own | 5 ns |
+| `fence acquire`, `release`, `acq_rel` | `Volatile.ReadBarrier()`, `WriteBarrier()` or both: loads stay before it, stores after it | nothing: the processor orders them so itself |
+
+`Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
+the return address is, and measured 10 ns there.
+
+A full barrier is also written as an atomic operation that changes nothing on a variable of the function's own
+(`atomicrmw or ptr %word, i32 0`), where no instruction says one, and a kernel whose WebAssembly toolchain drops
+fences writes all its barriers so (Rulidot's patch `0012`). Such a word, which is otherwise only stored to, is
+recognized (`FindBarrierWords`): the operation is compiled as the full barrier above, or as nothing for one thread,
+and the word is no variable, so that a function with no other needs no frame for it.
 
 ### Where values are held
 
