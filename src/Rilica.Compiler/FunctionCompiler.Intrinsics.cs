@@ -229,6 +229,15 @@ internal sealed partial class FunctionCompiler
                 _il.EmitToken(ILOpCode.Call, _module.Ops("AtomicNotify", SigType.Int32, SigType.NativeInt, SigType.Int32), 2, 1);
                 break;
 
+            case "fmuladd":
+                // A product and a sum that may be fused; here they are not
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                _il.Emit(ILOpCode.Mul);
+                EmitValue(arguments[2]);
+                _il.Emit(ILOpCode.Add);
+                break;
+
             case "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint" or "nearbyint" or "round" or "copysign" or "minnum" or "maxnum":
                 EmitFloatIntrinsic(call, BaseName(name), type);
                 break;

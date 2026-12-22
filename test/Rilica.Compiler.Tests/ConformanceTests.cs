@@ -65,6 +65,34 @@ public class ConformanceTests
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// The atomic operations compiled as what they are, for a program that several threads run, give what the plain
+    /// ones give when one thread runs it.
+    /// </summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void RunsAtomicOperationsAsInterlockedOnes(string optimization)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", "atomics.c");
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
+        {
+            ClangOptions = [optimization],
+            Compile = options =>
+            {
+                options.Atomics = true;
+                options.ImportBindings["env"] =
+                    new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
+            },
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
     /// <summary>Builds the program for the host with a <c>main</c> that prints what it emits, and runs it.</summary>
     private static long[] RunNative(string path)
     {
