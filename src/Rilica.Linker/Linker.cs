@@ -1,0 +1,740 @@
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Rilica.IR;
+using Rilica.Linker.Script;
+
+namespace Rilica.Linker;
+
+public sealed class LinkOptions
+{
+    /// <summary>The linker script that lays the data out, or null for the default layout.</summary>
+    public LinkerScript? Script { get; set; }
+
+    /// <summary>
+    /// The default layout's first address. The memory below it stays unused, so that a null pointer with a small
+    /// offset does not point at the program's data.
+    /// </summary>
+    public long DefaultBase { get; set; } = 0x10000;
+
+    /// <summary>The size of the stack the default layout reserves after the data.</summary>
+    public long DefaultStackSize { get; set; } = 1 << 20;
+
+    /// <summary>Symbols made known to the host. A name that nothing defines is an error.</summary>
+    public List<string> Exports { get; } = [];
+
+    /// <summary>Symbols made known to the host where the program defines them.</summary>
+    public List<string> ExportsIfDefined { get; } = [];
+
+    /// <summary>Makes every function that other modules could call known to the host.</summary>
+    public bool ExportAllFunctions { get; set; }
+
+    /// <summary>
+    /// Whether data in a section the script does not place is placed after everything else, with a warning (as
+    /// wasm-ld does), or is an error.
+    /// </summary>
+    public bool PlaceOrphans { get; set; } = true;
+
+    /// <summary>The symbol of the variable the stack pointer's first value is taken from.</summary>
+    public string StackPointerSymbol { get; set; } = "__stack_pointer";
+}
+
+/// <summary>
+/// Links modules of LLVM IR into one program. It does what a linker of object files does up to the point where that
+/// one would write code: it resolves symbols, lays the data out by a linker script, numbers the functions whose
+/// address is taken and makes the image of the initial memory. Nothing is relocated: the compiler runs afterwards
+/// and has every address as a constant.
+/// </summary>
+public sealed class Linker
+{
+    private static readonly ActivitySource s_activity = new("Rilica.Linker");
+
+    private readonly LinkOptions _options;
+    private readonly ILogger _logger;
+    private readonly List<Module> _modules = [];
+    private readonly List<List<Module>> _archives = [];
+    private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
+
+    public Linker(LinkOptions? options = null, ILogger? logger = null)
+    {
+        _options = options ?? new LinkOptions();
+        _logger = logger ?? NullLogger.Instance;
+    }
+
+    private sealed class Symbol
+    {
+        public GlobalValue? Definition;
+        public bool IsWeak;
+        public bool IsReferenced;
+    }
+
+    /// <summary>Adds a module that is part of the program whatever refers to it.</summary>
+    public void Add(Module module)
+    {
+        _modules.Add(module);
+        AddSymbols(module);
+    }
+
+    /// <summary>
+    /// Adds the members of an archive: a member becomes part of the program only when it defines a symbol that the
+    /// program refers to and does not define.
+    /// </summary>
+    public void AddArchive(IEnumerable<Module> members) => _archives.Add([.. members]);
+
+    public LinkedProgram Link()
+    {
+        using var activity = s_activity.StartActivity("Link");
+        var timer = Stopwatch.StartNew();
+
+        ExtractArchiveMembers();
+        var definitions = Resolve();
+        var targets = ResolveFunctions(out var imports);
+
+        var chunks = CollectChunks();
+        var script = _options.Script ?? DefaultScript();
+        var addresses = new Dictionary<GlobalVariable, long>();
+        var definedVariables = new Dictionary<string, GlobalVariable>(StringComparer.Ordinal);
+        foreach (var (name, definition) in definitions)
+        {
+            if (definition is GlobalVariable variable)
+            {
+                definedVariables[name] = variable;
+            }
+        }
+
+        // What the script asks of the program's own symbols: null for none, -1 for one not placed yet
+        var memberChunk = new Dictionary<GlobalVariable, (InputChunk Chunk, long Offset)>();
+        foreach (var chunk in chunks)
+        {
+            foreach (var (variable, offset) in chunk.Members)
+            {
+                memberChunk[variable] = (chunk, offset);
+            }
+        }
+
+        long? ProgramSymbol(string name)
+        {
+            if (!definitions.TryGetValue(name, out var definition))
+            {
+                return null;
+            }
+
+            if (definition is GlobalVariable variable && memberChunk.TryGetValue(variable, out var where) && where.Chunk.Address >= 0)
+            {
+                return where.Chunk.Address + where.Offset;
+            }
+
+            return -1;
+        }
+
+        var layout = new Layout(script, chunks, ProgramSymbol, _options.PlaceOrphans, _logger);
+        layout.Run();
+
+        foreach (var chunk in chunks)
+        {
+            if (chunk.Address < 0)
+            {
+                continue;
+            }
+
+            foreach (var (variable, offset) in chunk.Members)
+            {
+                addresses[variable] = chunk.Address + offset;
+            }
+        }
+
+        var program = new LinkedProgram(_modules, addresses, layout.Symbols, targets, definitions)
+        {
+            Imports = imports,
+            OutputSections = layout.Sections,
+            MemoryEnd = layout.End,
+        };
+
+        AssignTable(program);
+        program.DataSegments = BuildImage(program, chunks, layout);
+        ResolveExports(program, definitions);
+        CheckUndefinedData(program);
+
+        _logger.LogInformation(
+            "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
+            _modules.Count, chunks.Count, layout.End, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
+        return program;
+    }
+
+    // ---- Symbols ----
+
+    private static bool IsSymbol(GlobalValue value) =>
+        !value.IsLocal && value.Linkage != Linkage.Appending && value is not Function { IsIntrinsic: true };
+
+    private void AddSymbols(Module module)
+    {
+        foreach (var value in AllValues(module))
+        {
+            if (!IsSymbol(value))
+            {
+                continue;
+            }
+
+            if (!_symbols.TryGetValue(value.Name!, out var symbol))
+            {
+                _symbols[value.Name!] = symbol = new Symbol();
+            }
+
+            bool isDefinition = !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally;
+            if (!isDefinition)
+            {
+                symbol.IsReferenced = true;
+                continue;
+            }
+
+            bool isWeak = value.IsWeakDefinition;
+            if (symbol.Definition is null || (symbol.IsWeak && !isWeak))
+            {
+                symbol.Definition = value;
+                symbol.IsWeak = isWeak;
+            }
+            else if (!symbol.IsWeak && !isWeak)
+            {
+                throw new LinkException($"duplicate symbol: {value.Name} (in {symbol.Definition.Parent.Name} and in {module.Name})");
+            }
+        }
+    }
+
+    private static IEnumerable<GlobalValue> AllValues(Module module)
+    {
+        foreach (var variable in module.Globals)
+        {
+            yield return variable;
+        }
+
+        foreach (var function in module.Functions)
+        {
+            yield return function;
+        }
+
+        foreach (var alias in module.Aliases)
+        {
+            yield return alias;
+        }
+    }
+
+    private void ExtractArchiveMembers()
+    {
+        var pending = _archives.SelectMany(static a => a).ToList();
+        bool changed = true;
+        while (changed && pending.Count > 0)
+        {
+            changed = false;
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var member = pending[i];
+                bool needed = AllValues(member).Any(value =>
+                    IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
+                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced);
+                if (needed)
+                {
+                    pending.RemoveAt(i--);
+                    Add(member);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
+    private Dictionary<string, GlobalValue> Resolve()
+    {
+        var definitions = new Dictionary<string, GlobalValue>(StringComparer.Ordinal);
+        foreach (var (name, symbol) in _symbols)
+        {
+            if (symbol.Definition is not null)
+            {
+                definitions[name] = symbol.Definition;
+            }
+        }
+
+        foreach (var module in _modules)
+        {
+            foreach (var value in AllValues(module))
+            {
+                if (value.IsLocal)
+                {
+                    value.Resolved = value;
+                }
+                else if (IsSymbol(value))
+                {
+                    value.Resolved = _symbols[value.Name!].Definition;
+                }
+            }
+        }
+
+        return definitions;
+    }
+
+    /// <summary>
+    /// Finds what every function symbol stands for: through aliases to a definition, or an import where nothing
+    /// defines it.
+    /// </summary>
+    private Dictionary<Function, FunctionTarget> ResolveFunctions(out List<ImportedFunction> imports)
+    {
+        var targets = new Dictionary<Function, FunctionTarget>();
+        var defined = new Dictionary<Function, DefinedFunction>();
+        var imported = new Dictionary<string, ImportedFunction>(StringComparer.Ordinal);
+        imports = [];
+
+        foreach (var module in _modules)
+        {
+            foreach (var function in module.Functions)
+            {
+                if (function.IsIntrinsic || function.Linkage == Linkage.Appending)
+                {
+                    continue;
+                }
+
+                GlobalValue? resolved = function.Resolved;
+                for (int depth = 0; resolved is GlobalAlias alias && depth < 16; depth++)
+                {
+                    resolved = AliasTarget(alias);
+                }
+
+                if (resolved is Function { IsDeclaration: false } definition)
+                {
+                    if (!defined.TryGetValue(definition, out var target))
+                    {
+                        defined[definition] = target = new DefinedFunction { Name = definition.Name!, Function = definition };
+                    }
+
+                    targets[function] = target;
+                }
+                else if (resolved is null && function.Linkage != Linkage.ExternalWeak)
+                {
+                    if (!imported.TryGetValue(function.Name!, out var import))
+                    {
+                        import = new ImportedFunction
+                        {
+                            Name = function.Name!,
+                            ImportModule = function.GetAttribute("wasm-import-module") ?? "env",
+                            ImportName = function.GetAttribute("wasm-import-name") ?? function.Name!,
+                            Declaration = function,
+                        };
+                        imported[function.Name!] = import;
+                        imports.Add(import);
+                    }
+
+                    targets[function] = import;
+                }
+            }
+        }
+
+        return targets;
+    }
+
+    /// <summary>What an alias names, when that is a symbol and nothing computed from one.</summary>
+    private static GlobalValue? AliasTarget(GlobalAlias alias)
+    {
+        Constant aliasee = alias.Aliasee;
+        while (aliasee is ConstantExpr { Op: Opcode.BitCast or Opcode.AddrSpaceCast } cast)
+        {
+            aliasee = cast.Operands[0];
+        }
+
+        return aliasee is GlobalValue value ? value.Resolved : null;
+    }
+
+    // ---- Layout ----
+
+    /// <summary>The name of the section a variable goes to, as LLVM's back end names the sections of an object.</summary>
+    internal static string SectionOf(GlobalVariable variable)
+    {
+        if (variable.Section is not null)
+        {
+            return variable.Section;
+        }
+
+        // A private symbol has the assembler's prefix for local labels
+        string name = variable.Linkage == Linkage.Private ? ".L" + variable.Name : variable.Name!;
+        bool isZero = variable.Initializer is ConstantZero or ConstantNull or ConstantInt { IsZero: true } or ConstantFloat { Value: 0.0 };
+        if (variable.IsThreadLocal)
+        {
+            return (isZero ? ".tbss." : ".tdata.") + name;
+        }
+
+        if (isZero && !variable.IsConstant)
+        {
+            return ".bss." + name;
+        }
+
+        return (variable.IsConstant ? ".rodata." : ".data.") + name;
+    }
+
+    private List<InputChunk> CollectChunks()
+    {
+        var chunks = new List<InputChunk>();
+        foreach (var module in _modules)
+        {
+            // The variables of one module that name the same section make one chunk, at the place of the first
+            var named = new Dictionary<string, InputChunk>(StringComparer.Ordinal);
+            foreach (var variable in module.Globals)
+            {
+                if (variable.IsDeclaration || variable.Linkage is Linkage.Appending or Linkage.AvailableExternally)
+                {
+                    continue;
+                }
+
+                // A definition that lost to another of its name: linkonce data is dropped, as a comdat would be
+                bool isLive = variable.Resolved == variable;
+                if (!isLive && variable.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR)
+                {
+                    continue;
+                }
+
+                string section = SectionOf(variable);
+                InputChunk? chunk;
+                if (variable.Section is null)
+                {
+                    chunk = new InputChunk { Section = section, Module = module };
+                    chunks.Add(chunk);
+                }
+                else if (!named.TryGetValue(section, out chunk))
+                {
+                    named[section] = chunk = new InputChunk { Section = section, Module = module };
+                    chunks.Add(chunk);
+                }
+
+                long offset = AlignUp(chunk.Size, variable.Align);
+                chunk.Members.Add((variable, offset));
+                chunk.Size = offset + variable.ValueType.Size;
+                chunk.Align = Math.Max(chunk.Align, variable.Align);
+            }
+        }
+
+        return chunks;
+    }
+
+    private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
+
+    private LinkerScript DefaultScript() => ScriptParser.Parse(
+        $$"""
+        SECTIONS
+        {
+          . = {{_options.DefaultBase}};
+          .rodata : { *(.rodata .rodata.*) }
+          .data : { *(.data .data.*) }
+          .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }
+          .bss : { *(.bss .bss.*) *(COMMON) }
+          .other : { *(*) }
+          __data_end = .;
+          . = ALIGN(16);
+          __stack_low = .;
+          . = . + {{_options.DefaultStackSize}};
+          __stack_high = .;
+          {{_options.StackPointerSymbol}} = .;
+          __heap_base = .;
+        }
+        """,
+        "<default layout>");
+
+    // ---- The function table ----
+
+    /// <summary>
+    /// Numbers the functions whose address is taken, in the order the program names them: module by module, the
+    /// initializers of a module's variables first and its code after them. The same program gets the same numbers.
+    /// </summary>
+    private void AssignTable(LinkedProgram program)
+    {
+        var table = new List<FunctionTarget?> { null };
+        var visited = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
+
+        void Take(Function function)
+        {
+            if (function.IsIntrinsic)
+            {
+                return;
+            }
+
+            GlobalValue? resolved = function.Resolved ?? function;
+            for (int depth = 0; resolved is GlobalAlias alias && depth < 16; depth++)
+            {
+                Visit(alias.Aliasee);
+                resolved = AliasTarget(alias);
+            }
+
+            var target = program.ResolveFunction(function);
+            if (target is not null && target.TableIndex == 0)
+            {
+                target.TableIndex = table.Count;
+                table.Add(target);
+            }
+        }
+
+        void Visit(Value value)
+        {
+            if (value is not Constant constant || constant is ConstantInt or ConstantNull or ConstantZero or ConstantUndef or ConstantBytes or ConstantFloat)
+            {
+                return;
+            }
+
+            if (!visited.Add(constant))
+            {
+                return;
+            }
+
+            switch (constant)
+            {
+                case Function function:
+                    Take(function);
+                    break;
+                case GlobalAlias alias:
+                    Visit(alias.Aliasee);
+                    break;
+                case ConstantAggregate aggregate:
+                    foreach (var element in aggregate.Elements)
+                    {
+                        Visit(element);
+                    }
+
+                    break;
+                case ConstantExpr expression:
+                    foreach (var operand in expression.Operands)
+                    {
+                        Visit(operand);
+                    }
+
+                    break;
+            }
+        }
+
+        foreach (var module in _modules)
+        {
+            foreach (var variable in module.Globals)
+            {
+                if (variable.Initializer is not null && variable.Linkage != Linkage.Appending)
+                {
+                    Visit(variable.Initializer);
+                }
+            }
+
+            foreach (var function in module.Functions)
+            {
+                foreach (var block in function.Blocks)
+                {
+                    foreach (var instruction in block.Instructions)
+                    {
+                        foreach (var operand in instruction.Operands)
+                        {
+                            Visit(operand);
+                        }
+                    }
+                }
+            }
+        }
+
+        // An exported symbol that is an alias of a function has the function's address as its value
+        program.Table = table;
+    }
+
+    // ---- The image ----
+
+    private List<DataSegment> BuildImage(LinkedProgram program, List<InputChunk> chunks, Layout layout)
+    {
+        long low = long.MaxValue, high = 0;
+        foreach (var chunk in chunks)
+        {
+            if (chunk.Address >= 0 && chunk.Size > 0)
+            {
+                low = Math.Min(low, chunk.Address);
+                high = Math.Max(high, chunk.Address + chunk.Size);
+            }
+        }
+
+        foreach (var (address, bytes) in layout.Data)
+        {
+            low = Math.Min(low, address);
+            high = Math.Max(high, address + bytes.Length);
+        }
+
+        if (high <= low)
+        {
+            return [];
+        }
+
+        if (high - low > int.MaxValue / 2)
+        {
+            throw new LinkException($"the data of the program spans 0x{low:x} to 0x{high:x}, which is too much for one image");
+        }
+
+        var image = new byte[high - low];
+        foreach (var chunk in chunks)
+        {
+            if (chunk.Address < 0)
+            {
+                continue;
+            }
+
+            foreach (var (variable, offset) in chunk.Members)
+            {
+                long address = chunk.Address + offset - low;
+                program.WriteBytes(variable.Initializer!, image.AsSpan((int)address, (int)variable.ValueType.Size));
+            }
+        }
+
+        foreach (var (address, bytes) in layout.Data)
+        {
+            bytes.CopyTo(image.AsSpan((int)(address - low)));
+        }
+
+        return SplitAtZeros(image, low);
+    }
+
+    /// <summary>
+    /// Cuts an image into the runs that are not zero. Memory is zero where no segment lies, so zero-initialized
+    /// data is not stored, whatever section it is in.
+    /// </summary>
+    private static List<DataSegment> SplitAtZeros(byte[] image, long baseAddress)
+    {
+        // A gap of zeros shorter than this stays inside a segment
+        const int MinimumGap = 64;
+        var segments = new List<DataSegment>();
+        int position = 0;
+        while (position < image.Length)
+        {
+            int start = image.AsSpan(position).IndexOfAnyExcept((byte)0);
+            if (start < 0)
+            {
+                break;
+            }
+
+            start += position;
+            int end = start;
+            while (end < image.Length)
+            {
+                int zeros = image.AsSpan(end).IndexOf((byte)0);
+                if (zeros < 0)
+                {
+                    end = image.Length;
+                    break;
+                }
+
+                end += zeros;
+                int next = image.AsSpan(end).IndexOfAnyExcept((byte)0);
+                if (next < 0 || next >= MinimumGap)
+                {
+                    break;
+                }
+
+                end += next;
+            }
+
+            segments.Add(new DataSegment(baseAddress + start, image[start..end]));
+            position = end;
+        }
+
+        return segments;
+    }
+
+    // ---- Exports and checks ----
+
+    private void ResolveExports(LinkedProgram program, Dictionary<string, GlobalValue> definitions)
+    {
+        var functions = new List<FunctionExport>();
+        var addresses = new List<AddressExport>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void ExportFunction(string name, Function function)
+        {
+            if (program.ResolveFunction(function) is { } target && seen.Add(name))
+            {
+                functions.Add(new FunctionExport(name, target));
+            }
+        }
+
+        bool ExportSymbol(string name)
+        {
+            if (definitions.TryGetValue(name, out var definition))
+            {
+                GlobalValue? resolved = definition;
+                for (int depth = 0; resolved is GlobalAlias alias && depth < 16; depth++)
+                {
+                    resolved = AliasTarget(alias);
+                }
+
+                if (resolved is Function function)
+                {
+                    ExportFunction(name, function);
+                    return true;
+                }
+            }
+
+            if (program.TryGetSymbolAddress(name, out long address))
+            {
+                if (seen.Add(name))
+                {
+                    addresses.Add(new AddressExport(name, address));
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        foreach (string name in _options.Exports)
+        {
+            if (!ExportSymbol(name))
+            {
+                throw new LinkException($"the exported symbol '{name}' is not defined");
+            }
+        }
+
+        foreach (string name in _options.ExportsIfDefined)
+        {
+            ExportSymbol(name);
+        }
+
+        // A function that says by its attribute under which name the host knows it
+        foreach (var module in _modules)
+        {
+            foreach (var function in module.Functions)
+            {
+                if (function.IsDeclaration || function.Resolved != function)
+                {
+                    continue;
+                }
+
+                if (function.GetAttribute("wasm-export-name") is { } exportName)
+                {
+                    ExportFunction(exportName, function);
+                }
+                else if (_options.ExportAllFunctions && !function.IsLocal && function.Visibility == Visibility.Default)
+                {
+                    ExportFunction(function.Name!, function);
+                }
+            }
+        }
+
+        program.FunctionExports = functions;
+        program.AddressExports = addresses;
+    }
+
+    /// <summary>A variable that nothing defines cannot be an import: its address would have to be known.</summary>
+    private void CheckUndefinedData(LinkedProgram program)
+    {
+        var undefined = new List<string>();
+        foreach (var module in _modules)
+        {
+            foreach (var variable in module.Globals)
+            {
+                if (variable.IsDeclaration && variable.Resolved is null && variable.Linkage != Linkage.ExternalWeak &&
+                    !program.ScriptSymbols.ContainsKey(variable.Name!) && !variable.Name!.StartsWith("llvm.", StringComparison.Ordinal))
+                {
+                    undefined.Add($"{variable.Name} (referenced by {module.Name})");
+                }
+            }
+        }
+
+        if (undefined.Count > 0)
+        {
+            throw new LinkException("undefined data symbols:\n  " + string.Join("\n  ", undefined.Distinct().Take(50)));
+        }
+    }
+}

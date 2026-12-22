@@ -1,0 +1,139 @@
+using Rilica.IR;
+
+namespace Rilica.Linker;
+
+/// <summary>What a function symbol stands for in a linked program.</summary>
+public abstract class FunctionTarget
+{
+    public required string Name { get; init; }
+
+    /// <summary>The function's number in the table of functions whose address is taken; 0 when it is not taken.</summary>
+    public int TableIndex { get; internal set; }
+
+    /// <summary>The type calls of the target are compiled against.</summary>
+    public abstract FunctionType Type { get; }
+}
+
+/// <summary>A function the program defines.</summary>
+public sealed class DefinedFunction : FunctionTarget
+{
+    public required Function Function { get; init; }
+    public override FunctionType Type => Function.FunctionType;
+}
+
+/// <summary>A function the program leaves undefined: the host's to give.</summary>
+public sealed class ImportedFunction : FunctionTarget
+{
+    /// <summary>The module the import is asked of (<c>"wasm-import-module"</c>; <c>env</c> without one).</summary>
+    public required string ImportModule { get; init; }
+
+    /// <summary>The name within the module (<c>"wasm-import-name"</c>; the symbol's without one).</summary>
+    public required string ImportName { get; init; }
+
+    public required Function Declaration { get; init; }
+    public override FunctionType Type => Declaration.FunctionType;
+}
+
+/// <summary>A run of bytes of the program's initial memory.</summary>
+public sealed record DataSegment(long Address, byte[] Bytes);
+
+/// <summary>A range of addresses an output section of the script covers.</summary>
+public sealed record OutputSectionRange(string Name, long Address, long Size);
+
+/// <summary>A function made known to the host under a name.</summary>
+public sealed record FunctionExport(string Name, FunctionTarget Target);
+
+/// <summary>An address made known to the host under a name.</summary>
+public sealed record AddressExport(string Name, long Address);
+
+/// <summary>
+/// A linked program: the modules with every symbol resolved, an address for every variable, a number for every
+/// function whose address is taken, and the image of the initial memory. Code has no address: it is compiled from the
+/// modules afterwards, with these addresses as constants.
+/// </summary>
+public sealed class LinkedProgram
+{
+    private readonly Dictionary<GlobalVariable, long> _addresses;
+    private readonly Dictionary<string, long> _scriptSymbols;
+    private readonly Dictionary<Function, FunctionTarget> _targets;
+    private readonly ConstantEvaluator _evaluator;
+
+    internal LinkedProgram(
+        IReadOnlyList<Module> modules,
+        Dictionary<GlobalVariable, long> addresses,
+        Dictionary<string, long> scriptSymbols,
+        Dictionary<Function, FunctionTarget> targets,
+        Dictionary<string, GlobalValue> definitions)
+    {
+        Modules = modules;
+        _addresses = addresses;
+        _scriptSymbols = scriptSymbols;
+        _targets = targets;
+        Definitions = definitions;
+        _evaluator = new ConstantEvaluator(this);
+    }
+
+    /// <summary>The modules of the program in the order of the link.</summary>
+    public IReadOnlyList<Module> Modules { get; }
+
+    /// <summary>The definition of every symbol that is not local to its module.</summary>
+    public IReadOnlyDictionary<string, GlobalValue> Definitions { get; }
+
+    /// <summary>The symbols the linker script defines, with their values.</summary>
+    public IReadOnlyDictionary<string, long> ScriptSymbols => _scriptSymbols;
+
+    /// <summary>The table of functions whose address is taken. Entry 0 is the null pointer and stays empty.</summary>
+    public IReadOnlyList<FunctionTarget?> Table { get; internal set; } = [];
+
+    public IReadOnlyList<ImportedFunction> Imports { get; internal set; } = [];
+    public IReadOnlyList<DataSegment> DataSegments { get; internal set; } = [];
+    public IReadOnlyList<OutputSectionRange> OutputSections { get; internal set; } = [];
+    public IReadOnlyList<FunctionExport> FunctionExports { get; internal set; } = [];
+    public IReadOnlyList<AddressExport> AddressExports { get; internal set; } = [];
+
+    /// <summary>The first address after everything the layout placed.</summary>
+    public long MemoryEnd { get; internal set; }
+
+    /// <summary>The address of a variable's definition.</summary>
+    public long AddressOf(GlobalVariable definition) =>
+        _addresses.TryGetValue(definition, out long address)
+            ? address
+            : throw new LinkException($"'{definition.Name}' has no address (its section was discarded, or it is not defined)");
+
+    internal bool TryGetAddress(GlobalVariable definition, out long address) => _addresses.TryGetValue(definition, out address);
+
+    /// <summary>The address of a data symbol or of a symbol of the script, by name.</summary>
+    public bool TryGetSymbolAddress(string name, out long address)
+    {
+        if (Definitions.TryGetValue(name, out var definition))
+        {
+            if (definition is GlobalVariable variable)
+            {
+                return _addresses.TryGetValue(variable, out address);
+            }
+
+            if (definition is GlobalAlias alias)
+            {
+                address = (long)(ulong)Evaluate(alias);
+                return true;
+            }
+        }
+
+        return _scriptSymbols.TryGetValue(name, out address);
+    }
+
+    /// <summary>
+    /// What a function, as some module names it, is in the program: a definition, an import, or null when the
+    /// symbol is weak and undefined or is defined as something that is no function.
+    /// </summary>
+    public FunctionTarget? ResolveFunction(Function function) => _targets.GetValueOrDefault(function);
+
+    /// <summary>
+    /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
+    /// table, constant expressions computed.
+    /// </summary>
+    public UInt128 Evaluate(Constant constant) => _evaluator.Evaluate(constant);
+
+    /// <summary>Writes the bytes of a constant of a type, as it lies in memory.</summary>
+    public void WriteBytes(Constant constant, Span<byte> destination) => _evaluator.Write(constant, destination);
+}

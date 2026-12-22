@@ -461,10 +461,13 @@ internal sealed class ModuleConverter
             Type = type,
             Op = opcode,
             Operands = operands,
-            SourceElementType = opcode == Opcode.GetElementPtr ? ConvertType(value.GEPSourceElementType) : null,
+            // (The wrapper's property answers for instructions alone; the C function also answers for a constant expression)
+            SourceElementType = opcode == Opcode.GetElementPtr ? ConvertType(SourceElementTypeOf(value)) : null,
             Predicate = opcode == Opcode.ICmp ? ConvertPredicate(value.ICmpPredicate) : default,
         };
     }
+
+    private static unsafe LLVMTypeRef SourceElementTypeOf(LLVMValueRef gep) => LLVM.GetGEPSourceElementType((LLVMOpaqueValue*)gep.Handle);
 
     // ---- Function bodies ----
 
@@ -577,7 +580,7 @@ internal sealed class ModuleConverter
                 {
                     Type = type,
                     Op = Opcode.GetElementPtr,
-                    SourceElementType = ConvertType(i.GEPSourceElementType),
+                    SourceElementType = ConvertType(SourceElementTypeOf(i)),
                     IsInBounds = i.IsInBounds,
                 };
 
