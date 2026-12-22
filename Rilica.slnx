@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/KernelBoot/KernelBoot.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Rilica.Cli/Rilica.Cli.csproj" />
     <Project Path="src/Rilica.Compiler/Rilica.Compiler.csproj" />
