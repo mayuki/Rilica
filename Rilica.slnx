@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rilica.Cli/Rilica.Cli.csproj" />
+    <Project Path="src/Rilica.Compiler/Rilica.Compiler.csproj" />
+    <Project Path="src/Rilica.IR/Rilica.IR.csproj" />
+    <Project Path="src/Rilica.Linker/Rilica.Linker.csproj" />
+    <Project Path="src/Rilica.Llvm/Rilica.Llvm.csproj" />
+    <Project Path="src/Rilica.Runtime/Rilica.Runtime.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/Rilica.Compiler.Tests/Rilica.Compiler.Tests.csproj" />
+    <Project Path="test/Rilica.Linker.Tests/Rilica.Linker.Tests.csproj" />
+    <Project Path="test/Rilica.Llvm.Tests/Rilica.Llvm.Tests.csproj" />
+    <Project Path="test/Rilica.TestSupport/Rilica.TestSupport.csproj" />
+  </Folder>
+</Solution>

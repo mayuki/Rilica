@@ -1,0 +1,59 @@
+## Repository layout
+The projects are in `src` and `test` under the repository root.
+
+- repository root
+	- .gitignore
+	- Rilica.slnx
+	- Directory.Build.props, Directory.Packages.props
+	- eng: scripts for building and for Kbuild
+	- docs
+	- src
+		- Rilica.IR: the model of LLVM IR that everything else works on
+		- Rilica.Llvm: reads bitcode into that model (libLLVM)
+		- Rilica.Linker: symbols, linker scripts, layout, the data image
+		- Rilica.Compiler: IR to CIL
+		- Rilica.Runtime: what the generated code calls and runs in
+		- Rilica.Cli: the `rilica` command
+	- test
+		- Rilica.*.Tests
+		- Rilica.TestSupport: what the tests share (clang, the conformance harness)
+
+## Project rules
+- Keep the tree in a state where it always builds, runs and can be checked
+- Keep the docs up to date so the developer can follow the progress
+- .NET CLI tools must not be installed globally
+- Commit messages follow the conventional commit format
+- Dependencies must be licensed under MIT, Apache 2.0, BSD, ISC, MPL or be in the
+  public domain
+  - Exceptions may be granted for proprietary licenses such as the Windows SDK,
+    or for LGPL packages that come in as a direct or transitive dependency of a
+    development tool. Ask the user whenever one of those is needed
+- NuGet packages are managed centrally (`Directory.Packages.props`)
+- Warnings are errors, and nullable reference types are enabled
+
+## Documentation
+- When the implementation and the docs disagree, write the change back into the
+  docs
+- Before committing, review whether anything new needs to be specified and write
+  it into the docs
+- [design.md](design.md) says how the toolkit is built and why;
+  [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
+
+## Coding rules
+- Practice test-driven development (always Red → Green)
+- Code says How, tests say What, commit logs say Why, and code comments say Why not
+- Always confirm that the build and the tests pass after a change
+  - This may be skipped for docs-only changes
+- Write code comments in English
+- Keep code readable by using blank lines and comments appropriately.
+- Log and trace what a run does (Microsoft.Extensions.Logging, `Activity`), so that
+  a slow or failing build of a large program can be looked into
+
+## Building and testing
+```
+dotnet build
+dotnet test
+```
+The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), for the
+target `wasm64-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
+(`apt-get install libz3-4`).

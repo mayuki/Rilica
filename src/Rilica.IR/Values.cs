@@ -1,0 +1,292 @@
+namespace Rilica.IR;
+
+/// <summary>Anything an instruction can have as an operand.</summary>
+public abstract class Value
+{
+    public required IRType Type { get; init; }
+    public string? Name { get; set; }
+}
+
+/// <summary>A formal parameter of a function.</summary>
+public sealed class Argument : Value
+{
+    public required int Index { get; init; }
+    public ParameterAttributes Attributes { get; init; }
+
+    public override string ToString() => $"%{Name ?? Index.ToString()}";
+}
+
+/// <summary>What the IR says of a parameter of a function, or of an argument at a call.</summary>
+public readonly record struct ParameterAttributes
+{
+    /// <summary>The pointee type of a structure passed by value (<c>byval</c>): the caller passes a copy.</summary>
+    public IRType? ByValType { get; init; }
+
+    /// <summary>The alignment of the <c>byval</c> copy in bytes, or 0.</summary>
+    public int ByValAlign { get; init; }
+
+    /// <summary>The pointer is where the callee writes its structure result (<c>sret</c>).</summary>
+    public bool IsStructReturn { get; init; }
+
+    /// <summary>The callee expects a narrow integer zero-extended to its register (<c>zeroext</c>).</summary>
+    public bool ZeroExtend { get; init; }
+
+    /// <summary>The callee expects a narrow integer sign-extended to its register (<c>signext</c>).</summary>
+    public bool SignExtend { get; init; }
+}
+
+public sealed class BasicBlock : Value
+{
+    public Function Parent { get; internal set; } = null!;
+
+    /// <summary>The position of the block in its function.</summary>
+    public int Index { get; internal set; }
+
+    public List<Instruction> Instructions { get; } = [];
+
+    public Instruction Terminator => Instructions[^1];
+
+    public override string ToString() => $"%{Name ?? ("bb" + Index)}";
+}
+
+/// <summary>A call's callee that is inline assembly.</summary>
+public sealed class InlineAsm : Value
+{
+    public required string AsmString { get; init; }
+    public required string Constraints { get; init; }
+    public bool HasSideEffects { get; init; }
+    public required FunctionType FunctionType { get; init; }
+}
+
+/// <summary>Metadata as an operand (debug intrinsics, scope declarations). Its content is not read.</summary>
+public sealed class MetadataValue : Value;
+
+public abstract class Constant : Value;
+
+/// <summary>An integer constant. The value is kept zero-extended to 128 bits.</summary>
+public sealed class ConstantInt : Constant
+{
+    public required UInt128 Value { get; init; }
+
+    public int Bits => ((IntType)Type).Bits;
+
+    public ulong ZExtValue => (ulong)Value;
+
+    /// <summary>The value sign-extended from its width to 64 bits (for widths up to 64).</summary>
+    public long SExtValue
+    {
+        get
+        {
+            int bits = Bits;
+            ulong raw = (ulong)Value;
+            if (bits >= 64)
+            {
+                return (long)raw;
+            }
+
+            int shift = 64 - bits;
+            return (long)(raw << shift) >> shift;
+        }
+    }
+
+    public bool IsZero => Value == UInt128.Zero;
+
+    public override string ToString() => $"{Type} {Value}";
+}
+
+public sealed class ConstantFloat : Constant
+{
+    public required double Value { get; init; }
+    public override string ToString() => $"{Type} {Value:R}";
+}
+
+/// <summary>The null pointer.</summary>
+public sealed class ConstantNull : Constant
+{
+    public override string ToString() => "null";
+}
+
+/// <summary>A value of all zero bits of any type (<c>zeroinitializer</c>).</summary>
+public sealed class ConstantZero : Constant
+{
+    public override string ToString() => "zeroinitializer";
+}
+
+/// <summary><c>undef</c> or <c>poison</c>. Compiled as zero.</summary>
+public sealed class ConstantUndef : Constant
+{
+    public bool IsPoison { get; init; }
+    public override string ToString() => IsPoison ? "poison" : "undef";
+}
+
+/// <summary>A constant array, structure or vector given by its elements.</summary>
+public sealed class ConstantAggregate : Constant
+{
+    public required Constant[] Elements { get; init; }
+}
+
+/// <summary>A constant array or vector of integers or floating point numbers, as its bytes (little-endian).</summary>
+public sealed class ConstantBytes : Constant
+{
+    public required byte[] Data { get; init; }
+}
+
+/// <summary>A constant expression: an operation over constants that a linker evaluates.</summary>
+public sealed class ConstantExpr : Constant
+{
+    public required Opcode Op { get; init; }
+    public required Constant[] Operands { get; init; }
+
+    /// <summary>For <see cref="Opcode.GetElementPtr"/>: the type the indices step through.</summary>
+    public IRType? SourceElementType { get; init; }
+
+    /// <summary>For <see cref="Opcode.ICmp"/>.</summary>
+    public IntPredicate Predicate { get; init; }
+}
+
+/// <summary>The address of a basic block (for <c>indirectbr</c>).</summary>
+public sealed class BlockAddress : Constant
+{
+    public required Function Function { get; init; }
+    public required BasicBlock Block { get; init; }
+}
+
+public enum Linkage
+{
+    External,
+    AvailableExternally,
+    LinkOnceAny,
+    LinkOnceODR,
+    WeakAny,
+    WeakODR,
+    Appending,
+    Internal,
+    Private,
+    ExternalWeak,
+    Common,
+}
+
+public enum Visibility
+{
+    Default,
+    Hidden,
+    Protected,
+}
+
+/// <summary>A symbol of a module: a variable, a function or an alias.</summary>
+public abstract class GlobalValue : Constant
+{
+    public Module Parent { get; internal set; } = null!;
+    public Linkage Linkage { get; init; }
+    public Visibility Visibility { get; init; }
+
+    /// <summary>True when the module only declares the symbol.</summary>
+    public abstract bool IsDeclaration { get; }
+
+    /// <summary>True when the symbol is visible to this module alone.</summary>
+    public bool IsLocal => Linkage is Linkage.Internal or Linkage.Private;
+
+    /// <summary>True for a definition that another definition of the same name replaces.</summary>
+    public bool IsWeakDefinition =>
+        Linkage is Linkage.WeakAny or Linkage.WeakODR or Linkage.LinkOnceAny or Linkage.LinkOnceODR or Linkage.Common;
+
+    /// <summary>
+    /// Set by the linker: the definition that this symbol stands for in the linked program (the symbol itself when it
+    /// is that definition), or null when nothing defines it.
+    /// </summary>
+    public GlobalValue? Resolved { get; set; }
+
+    public override string ToString() => $"@{Name}";
+}
+
+public sealed class GlobalVariable : GlobalValue
+{
+    /// <summary>The type of the variable's value (the pointee).</summary>
+    public required IRType ValueType { get; init; }
+
+    public Constant? Initializer { get; set; }
+
+    public override bool IsDeclaration => Initializer is null;
+
+    /// <summary>The variable is never written (<c>constant</c>).</summary>
+    public bool IsConstant { get; init; }
+
+    /// <summary>The alignment in bytes the object file gives the variable (explicit, or from its type).</summary>
+    public int Align { get; init; } = 1;
+
+    /// <summary>The section named in the IR, or null.</summary>
+    public string? Section { get; init; }
+
+    public bool IsThreadLocal { get; init; }
+}
+
+public sealed class GlobalAlias : GlobalValue
+{
+    public Constant Aliasee { get; set; } = null!;
+    public override bool IsDeclaration => false;
+}
+
+public sealed class Function : GlobalValue
+{
+    public required FunctionType FunctionType { get; init; }
+    public Argument[] Arguments { get; set; } = [];
+    public List<BasicBlock> Blocks { get; } = [];
+
+    public override bool IsDeclaration => Blocks.Count == 0;
+
+    /// <summary>String attributes of the function (<c>"wasm-import-module"</c>, <c>"wasm-export-name"</c>, ...).</summary>
+    public Dictionary<string, string> Attributes { get; } = [];
+
+    public string? Section { get; init; }
+    public bool IsNoReturn { get; init; }
+
+    public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
+
+    public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
+
+    /// <summary>Appends a block to the function.</summary>
+    public BasicBlock AddBlock(BasicBlock block)
+    {
+        block.Parent = this;
+        block.Index = Blocks.Count;
+        Blocks.Add(block);
+        return block;
+    }
+}
+
+/// <summary>A translation unit as read from one LLVM module.</summary>
+public sealed class Module
+{
+    public required string Name { get; init; }
+    public string TargetTriple { get; init; } = "";
+    public string DataLayout { get; init; } = "";
+
+    /// <summary>Module-level inline assembly, as its text.</summary>
+    public string ModuleAsm { get; init; } = "";
+
+    public List<GlobalVariable> Globals { get; } = [];
+    public List<Function> Functions { get; } = [];
+    public List<GlobalAlias> Aliases { get; } = [];
+
+    /// <summary>The module's pointer type of address space 0.</summary>
+    public required PointerType PointerType { get; init; }
+
+    public void Add(GlobalValue value)
+    {
+        value.Parent = this;
+        switch (value)
+        {
+            case GlobalVariable variable:
+                Globals.Add(variable);
+                break;
+            case Function function:
+                Functions.Add(function);
+                break;
+            case GlobalAlias alias:
+                Aliases.Add(alias);
+                break;
+        }
+    }
+
+    public override string ToString() => Name;
+}

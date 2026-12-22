@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="libLLVM" />
+    <PackageReference Include="LLVMSharp.Interop" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Rilica.IR\Rilica.IR.csproj" />
+  </ItemGroup>
+
+</Project>

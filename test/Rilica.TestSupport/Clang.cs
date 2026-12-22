@@ -1,0 +1,83 @@
+using System.Diagnostics;
+using Rilica.IR;
+using Rilica.Llvm;
+
+namespace Rilica.TestSupport;
+
+/// <summary>Runs the host's clang for the tests: C to LLVM bitcode for the target the toolkit compiles.</summary>
+public static class Clang
+{
+    /// <summary>The triple of the front end, as the kernel is built.</summary>
+    public const string Triple = "wasm64-unknown-unknown";
+
+    private static readonly Lazy<string?> s_path = new(Find);
+
+    /// <summary>The path of clang, or null when the host has none.</summary>
+    public static string? Path => s_path.Value;
+
+    private static string? Find()
+    {
+        string? fromEnvironment = Environment.GetEnvironmentVariable("RILICA_CLANG");
+        if (!string.IsNullOrEmpty(fromEnvironment))
+        {
+            return fromEnvironment;
+        }
+
+        foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(System.IO.Path.PathSeparator))
+        {
+            foreach (string name in new[] { "clang", "clang.exe" })
+            {
+                string candidate = System.IO.Path.Combine(directory, name);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Compiles C source to bitcode and returns the file's bytes.</summary>
+    public static byte[] CompileToBitcode(string source, params string[] options)
+    {
+        string clang = Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)");
+        string directory = Directory.CreateTempSubdirectory("rilica-test-").FullName;
+        try
+        {
+            string input = System.IO.Path.Combine(directory, "input.c");
+            string output = System.IO.Path.Combine(directory, "output.bc");
+            File.WriteAllText(input, source);
+
+            var start = new ProcessStartInfo(clang)
+            {
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+            };
+            foreach (string argument in (string[])
+                     [$"--target={Triple}", "-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c", "-emit-llvm", .. options, "-o", output, input])
+            {
+                start.ArgumentList.Add(argument);
+            }
+
+            using var process = Process.Start(start)!;
+            string errors = process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"clang failed ({process.ExitCode}):\n{errors}");
+            }
+
+            return File.ReadAllBytes(output);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>Compiles C source and reads the module.</summary>
+    public static Module CompileToModule(string source, params string[] options) =>
+        ModuleLoader.Load(CompileToBitcode(source, options), "input.c");
+}
