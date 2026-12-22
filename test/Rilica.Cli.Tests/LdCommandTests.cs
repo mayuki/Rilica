@@ -1,0 +1,114 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Microsoft.Extensions.Logging.Abstractions;
+using Rilica.Compiler;
+using Rilica.Runtime;
+using Rilica.TestSupport;
+
+namespace Rilica.Cli.Tests;
+
+public sealed class LdCommandTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-ld-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private string Object(string name, string source)
+    {
+        string path = Path.Combine(_directory, name);
+        File.WriteAllBytes(path, Clang.CompileToBitcode(source));
+        return path;
+    }
+
+    private string At(string name) => Path.Combine(_directory, name);
+
+    [Fact]
+    public void SaysWhatItIsAsABuildReadsIt()
+    {
+        // Kbuild's ld-version.sh looks for the word LLD and takes the next as the version
+        string[] words = LdCommand.VersionLine().Split(' ');
+        int lld = Array.IndexOf(words, "LLD");
+        Assert.True(lld > 0);
+        Assert.True(Version.TryParse(words[lld + 1], out _));
+    }
+
+    [Fact]
+    public void WritesAnEmptyObjectForARelocatableLink()
+    {
+        string output = At("vmlinux.o");
+        Assert.Equal(0, LdCommand.Run(["-m", "wasm64", "-r", "-o", output, "--whole-archive", Object("a.o", "int a;"), "--no-whole-archive", "--error-limit=0"]));
+
+        // What the kernel's modpost takes for an object of WebAssembly, with nothing in it
+        Assert.Equal<byte>([0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00], File.ReadAllBytes(output));
+    }
+
+    [Fact]
+    public void RefusesAnOptionItDoesNotKnowAsWasmLdDoes()
+    {
+        // A build finds out what a linker can do by whether it takes an option
+        Assert.Equal(1, LdCommand.Run(["--no-warn-rwx-segments", "-v"]));
+        Assert.Equal(0, LdCommand.Run(["-mwasm64", "-v"]));
+    }
+
+    [Fact]
+    public void ReportsWhatALinkLacks()
+    {
+        string undefined = Object("u.o", "extern int nowhere; int *get(void) { return &nowhere; }");
+        Assert.Equal(1, LdCommand.Run(["-o", At("out"), undefined]));
+        Assert.False(File.Exists(At("out")));
+    }
+
+    [Fact]
+    public void WritesABundleOfTheFinalLinkThatCompiles()
+    {
+        string first = Object("first.o", "extern long twice(long); long answer(void) { return twice(21); } const char banner[] = \"bundle\";");
+        string second = Object("second.o", "long twice(long value) { return value * 2; }");
+        string script = At("layout.lds");
+        File.WriteAllText(script, "SECTIONS { . = 0x20000; .rodata : { *(.rodata .rodata.*) } .data : { *(.data .data.*) } .bss : { *(.bss .bss.*) } _end = .; }");
+        string bundle = At("vmlinux");
+
+        Assert.Equal(0, LdCommand.Run(
+        [
+            "-mwasm64", "--export=answer", "--export=banner", "--export-if-defined=missing", $"--script={script}", "-o", bundle,
+            "--whole-archive", first, "--no-whole-archive", second, second,
+            "--error-limit=0", "-no-gc-sections", "--no-merge-data-segments", "--no-entry", "--import-memory", "--max-memory=17179869184", "--import-undefined",
+        ]));
+
+        Assert.True(LinkBundle.IsBundle(bundle));
+        Assert.False(LinkBundle.IsBundle(first));
+
+        // The symbols as nm prints them: the script's and the program's, with the addresses the link gave
+        string symbols = LinkBundle.ReadSymbols(bundle);
+        Assert.Contains("0000000000020000 R banner\n", symbols);
+        Assert.Contains(" A _end\n", symbols);
+
+        var request = LinkBundle.Read(bundle);
+        Assert.Equal(2, request.Inputs.Count);
+        Assert.Equal(["answer", "banner"], request.Exports);
+        Assert.Equal(["missing"], request.ExportsIfDefined);
+        Assert.Contains("0x20000", request.Script);
+
+        // The bundle alone is enough to compile from
+        File.Delete(first);
+        File.Delete(second);
+        File.Delete(script);
+        string assemblyPath = At("program.dll");
+        Assert.Equal(0, CompileCommand.Run(LinkBundle.Read(bundle), new CompilerOptions { AssemblyName = "program" }, assemblyPath, NullLogger.Instance));
+
+        var context = new AssemblyLoadContext("bundle", isCollectible: true);
+        try
+        {
+            var assembly = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(assemblyPath)));
+            using var memory = LinearMemory.Allocate(1 << 20);
+            assembly.GetType("program.Module")!.GetMethod("Initialize")!.Invoke(null, [memory]);
+            var exports = assembly.GetType("program.Exports")!;
+            Assert.Equal(42L, exports.GetMethod("answer")!.Invoke(null, []));
+            Assert.Equal(0x20000L, exports.GetField("banner")!.GetRawConstantValue());
+            Assert.Equal("bundle", memory.ReadCString(0x20000));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+}

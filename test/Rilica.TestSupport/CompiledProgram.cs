@@ -46,12 +46,19 @@ public sealed class CompiledProgram : IDisposable
     public static CompiledProgram Build(string[] sources, Options? options = null)
     {
         options ??= new Options();
+        return Build(sources.Select(source => Clang.CompileToModule(source, options.ClangOptions)), options);
+    }
+
+    /// <summary>Links modules that were read already, compiles the program and loads it.</summary>
+    public static CompiledProgram Build(IEnumerable<IR.Module> modules, Options? options = null)
+    {
+        options ??= new Options();
         var linkOptions = new LinkOptions { ExportAllFunctions = true };
         options.Link?.Invoke(linkOptions);
         var linker = new Linker.Linker(linkOptions);
-        foreach (string source in sources)
+        foreach (var module in modules)
         {
-            linker.Add(Clang.CompileToModule(source, options.ClangOptions));
+            linker.Add(module);
         }
 
         var linked = linker.Link();

@@ -425,17 +425,16 @@ public static class WasmObjectReader
                     continue;
                 }
 
+                // The content comes last: it may name a symbol of a segment that follows
                 var whole = inside.Count == 1 && inside[0].Offset == 0 ? inside[0] : null;
-                var initializer = SegmentInitializer(data, segment);
                 var variable = new GlobalVariable
                 {
                     Type = _typesOf.Pointer,
                     Name = whole?.Name ?? $"{segment.Name}.{s}",
-                    ValueType = initializer.Type,
+                    ValueType = _typesOf.Bytes(segment.Length),
                     Linkage = whole?.Linkage ?? Linkage.Private,
                     Align = segment.Align,
                     Section = segment.Name.Length > 0 ? segment.Name : null,
-                    Initializer = initializer,
                 };
                 _module.Add(variable);
                 segmentVariables[s] = variable;
@@ -476,6 +475,14 @@ public static class WasmObjectReader
                 var alias = new GlobalAlias { Type = _typesOf.Pointer, Name = symbol.Name, Linkage = symbol.Linkage, Aliasee = place };
                 _module.Add(alias);
                 _symbolValues[i] = alias;
+            }
+
+            for (int s = 0; s < _segments.Count; s++)
+            {
+                if (segmentVariables[s] is { } variable)
+                {
+                    variable.Initializer = SegmentInitializer(data, _segments[s]);
+                }
             }
         }
 

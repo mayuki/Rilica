@@ -39,14 +39,20 @@ public static class Clang
     }
 
     /// <summary>Compiles C source to bitcode and returns the file's bytes.</summary>
-    public static byte[] CompileToBitcode(string source, params string[] options)
+    public static byte[] CompileToBitcode(string source, params string[] options) =>
+        Run(source, "input.c", ["-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-emit-llvm", .. options]);
+
+    /// <summary>Assembles a file of WebAssembly assembly to an object, as a kernel's build does its .S files.</summary>
+    public static byte[] Assemble(string source) => Run(source, "input.S", []);
+
+    private static byte[] Run(string source, string inputName, string[] options)
     {
         string clang = Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)");
         string directory = Directory.CreateTempSubdirectory("rilica-test-").FullName;
         try
         {
-            string input = System.IO.Path.Combine(directory, "input.c");
-            string output = System.IO.Path.Combine(directory, "output.bc");
+            string input = System.IO.Path.Combine(directory, inputName);
+            string output = System.IO.Path.Combine(directory, "output.o");
             File.WriteAllText(input, source);
 
             var start = new ProcessStartInfo(clang)
@@ -55,8 +61,7 @@ public static class Clang
                 RedirectStandardOutput = true,
                 UseShellExecute = false,
             };
-            foreach (string argument in (string[])
-                     [$"--target={Triple}", "-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c", "-emit-llvm", .. options, "-o", output, input])
+            foreach (string argument in (string[])[$"--target={Triple}", "-c", .. options, "-o", output, input])
             {
                 start.ArgumentList.Add(argument);
             }

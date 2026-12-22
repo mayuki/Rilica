@@ -66,6 +66,41 @@ public class ConformanceTests
     }
 
     /// <summary>
+    /// Where values are held does not change what a program does: with every value in a local of its own, with
+    /// values kept on the stack, and with locals shared.
+    /// </summary>
+    [Theory]
+    [InlineData("calls.c", false, false)]
+    [InlineData("calls.c", true, false)]
+    [InlineData("calls.c", false, true)]
+    [InlineData("builtins.c", false, false)]
+    [InlineData("builtins.c", true, false)]
+    [InlineData("builtins.c", false, true)]
+    [InlineData("phi.c", false, true)]
+    [InlineData("memory.c", true, false)]
+    public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Compile = options =>
+            {
+                options.KeepValuesOnStack = keepOnStack;
+                options.ShareLocals = shareLocals;
+                options.ImportBindings["env"] =
+                    new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
+            },
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    /// <summary>
     /// The atomic operations compiled as what they are, for a program that several threads run, give what the plain
     /// ones give when one thread runs it.
     /// </summary>

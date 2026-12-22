@@ -12,9 +12,11 @@
     <Project Path="src/Rilica.Wasm/Rilica.Wasm.csproj" />
   </Folder>
   <Folder Name="/test/">
+    <Project Path="test/Rilica.Cli.Tests/Rilica.Cli.Tests.csproj" />
     <Project Path="test/Rilica.Compiler.Tests/Rilica.Compiler.Tests.csproj" />
     <Project Path="test/Rilica.Linker.Tests/Rilica.Linker.Tests.csproj" />
     <Project Path="test/Rilica.Llvm.Tests/Rilica.Llvm.Tests.csproj" />
     <Project Path="test/Rilica.TestSupport/Rilica.TestSupport.csproj" />
+    <Project Path="test/Rilica.Wasm.Tests/Rilica.Wasm.Tests.csproj" />
   </Folder>
 </Solution>

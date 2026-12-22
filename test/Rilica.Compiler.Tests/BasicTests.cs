@@ -29,6 +29,97 @@ public class BasicTests
     }
 
     [Fact]
+    public void HoldsTheGlobalsOfInlineAssemblyInTheProgramsState()
+    {
+        // What arch/wasm has for `current`: a global of the WebAssembly module, read and written in inline assembly.
+        // (Without "volatile" the C compiler takes a read for a value that does not change, as the kernel means it.)
+        using var program = CompiledProgram.Build(
+            """
+            __asm__(".globaltype marker, i64\n");
+            static inline long get(void) { long v; __asm__ volatile("global.get marker\n\tlocal.set %0" : "=r"(v)); return v; }
+            static inline void set(long v) { __asm__ volatile("local.get %0\n\tglobal.set marker" : : "r"(v) : "memory"); }
+            long bump(long by) { set(get() + by); return get(); }
+            long hidden(long v) { __asm__("" : "=r"(v) : "0"(v)); return v + 1; }
+            void barrier(long *p) { *p = 1; __asm__ volatile("" : : : "memory"); *p += 1; }
+            """);
+
+        Assert.Equal(5L, program.Call<long>("bump", 5L));
+        Assert.Equal(12L, program.Call<long>("bump", 7L));
+        Assert.Equal(12L, (long)program.Type("State").GetField("marker")!.GetValue(null)!);
+        Assert.Equal(42L, program.Call<long>("hidden", 41L));
+    }
+
+    [Fact]
+    public void RefusesInlineAssemblyItDoesNotKnow()
+    {
+        var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
+            """
+            long odd(long v) { __asm__("i64.popcnt" : "=r"(v) : "0"(v)); return v; }
+            """));
+        Assert.Contains("i64.popcnt", error.Message);
+    }
+
+    [Fact]
+    public void ResolvesTheWeakAliasesOfModuleLevelAssembly()
+    {
+        // The kernel's cond_syscall(): a system call that is not built in is the one that says so
+        using var program = CompiledProgram.Build(
+        [
+            """
+            long not_implemented(void) { return -38; }
+            __asm__(".weak optional_a\n\t.type optional_a, @function\n\t.set optional_a, not_implemented\n");
+            __asm__(".weak optional_b\n\t.type optional_b, @function\n\t.set optional_b, not_implemented\n");
+            extern long optional_a(void), optional_b(void);
+            long call_a(void) { return optional_a(); }
+            long call_b(void) { return optional_b(); }
+            """,
+            "long optional_b(void) { return 7; }",
+        ]);
+
+        Assert.Equal(-38L, program.Call<long>("call_a"));
+        Assert.Equal(7L, program.Call<long>("call_b"));
+    }
+
+    [Fact]
+    public void ChecksTheTypeOfACallThroughAPointer()
+    {
+        using var program = CompiledProgram.Build(
+            """
+            static long one(long a) { return a + 1; }
+            static long two(long a, long b) { return a + b; }
+            void *pick(int which) { return which ? (void *)two : (void *)one; }
+            long call_as_one(void *function, long a) { return ((long (*)(long))function)(a); }
+            """);
+
+        long one = program.Call<long>("pick", 0), two = program.Call<long>("pick", 1);
+        Assert.Equal(11L, program.Call<long>("call_as_one", one, 10L));
+
+        // A function of another type, a null pointer and a number that is no function all stop the program
+        Assert.Throws<Rilica.Runtime.TrapException>(() => program.Call("call_as_one", two, 10L));
+        Assert.Throws<Rilica.Runtime.TrapException>(() => program.Call("call_as_one", 0L, 10L));
+        Assert.Throws<Rilica.Runtime.TrapException>(() => program.Call("call_as_one", 1L << 40, 10L));
+    }
+
+    [Fact]
+    public void CallsImportsThroughPointersTheHostSets()
+    {
+        using var program = CompiledProgram.Build(
+            """
+            __attribute__((import_module("host"), import_name("scale"))) extern long host_scale(long);
+            long scaled(long v) { return host_scale(v) + 1; }
+            """);
+
+        // Not bound yet: the call names the import
+        var unbound = Assert.Throws<Rilica.Runtime.TrapException>(() => program.Call("scaled", 2L));
+        Assert.Contains("host.scale", unbound.Message);
+
+        program.BindImport("host", "scale", typeof(BasicTests).GetMethod(nameof(Scale))!);
+        Assert.Equal(21L, program.Call<long>("scaled", 2L));
+    }
+
+    public static long Scale(long value) => value * 10;
+
+    [Fact]
     public void LoopsAndBranches()
     {
         using var program = CompiledProgram.Build(
