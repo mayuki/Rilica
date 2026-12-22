@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * What Rulidot's host and the parts of a kernel's side say to each other goes through the kernel: for each import
  * module M that such a part answers (the kernel's CPU for guest code, the input, Ethernet and vsock drivers), the

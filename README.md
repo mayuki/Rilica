@@ -79,3 +79,12 @@ The tool can be compiled ahead of time:
 ```sh
 dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 ```
+
+## License
+
+Rilica is under the [MIT License](LICENSE).
+
+An assembly that Rilica makes of a program is a translation of that program, and is under the program's license:
+a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host
+([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c)) is under the MIT License like the rest, which the
+kernel's license lets it be linked under.
