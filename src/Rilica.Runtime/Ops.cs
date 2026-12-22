@@ -188,14 +188,76 @@ public static unsafe class Ops
 
     // ---- Memory ----
 
+    /// <summary>
+    /// The longest run of bytes that a copy or a fill takes: what lies behind a guarded memory's addresses
+    /// (<see cref="LinearMemory"/>). An address is inside those, so a run of at most this length ends in the guard
+    /// at the latest, where it faults; a longer one could reach the host's own memory, and is a wild length.
+    /// </summary>
+    private const ulong LongestRun = 1UL << 32;
+
+    private static Exception RunTooLong(long count) =>
+        new TrapException($"a copy or a fill of {(ulong)count} bytes: more than any memory has behind an address");
+
     /// <summary>Copies bytes; the ranges may overlap.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void MemoryCopy(nint destination, nint source, long count) =>
+    public static void MemoryCopy(nint destination, nint source, long count)
+    {
+        if ((ulong)count > LongestRun)
+        {
+            throw RunTooLong(count);
+        }
+
         NativeMemory.Copy((void*)source, (void*)destination, (nuint)count);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void MemoryFill(nint destination, int value, long count) =>
+    public static void MemoryFill(nint destination, int value, long count)
+    {
+        if ((ulong)count > LongestRun)
+        {
+            throw RunTooLong(count);
+        }
+
         NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
+    }
+
+    // ---- The initial memory of a memory that several instances of a program run on ----
+
+    /// <summary>
+    /// Asks, for an instance that starts, whether it is the one to put the program's initial memory there. The word
+    /// at <paramref name="flag"/> is 0 in a new memory, 1 while an instance copies and 2 once the memory is
+    /// initialized (as the start function that wasm-ld writes for a shared memory keeps it, which hosts of such
+    /// programs read). True for the first to ask, which then calls <see cref="EndSharedImage"/>; the others wait
+    /// here until it has.
+    /// </summary>
+    public static bool BeginSharedImage(nint flag)
+    {
+        ref int state = ref *(int*)flag;
+        if (Interlocked.CompareExchange(ref state, 1, 0) == 0)
+        {
+            return true;
+        }
+
+        var wait = new SpinWait();
+        while (Volatile.Read(ref state) != 2)
+        {
+            wait.SpinOnce();
+        }
+
+        return false;
+    }
+
+    /// <summary>Says that the initial memory is there.</summary>
+    public static void EndSharedImage(nint flag) => Volatile.Write(ref *(int*)flag, 2);
+
+    /// <summary>Copies a segment of the initial memory to its place; a segment that is not there is none.</summary>
+    public static void CopySegment(byte[]? segment, nint destination)
+    {
+        if (segment is { Length: > 0 })
+        {
+            Marshal.Copy(segment, 0, destination, segment.Length);
+        }
+    }
 
     /// <summary>
     /// The answer to a request for more memory, in pages of 64 KiB: the size where nothing is asked for, and -1
