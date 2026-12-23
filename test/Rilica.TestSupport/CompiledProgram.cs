@@ -40,6 +40,9 @@ public sealed class CompiledProgram : IDisposable
         /// <summary>The triple the sources are compiled for: <see cref="Clang.Triple"/> or <see cref="Clang.Triple32"/>.</summary>
         public string Triple { get; set; } = Clang.Triple;
         public Action<LinkOptions>? Link { get; set; }
+
+        /// <summary>Archives (a C library): a member is part of the program where the program needs it.</summary>
+        public List<IR.Module[]> Archives { get; } = [];
         public Action<CompilerOptions>? Compile { get; set; }
         public long MemorySize { get; set; } = 8 << 20;
     }
@@ -62,6 +65,11 @@ public sealed class CompiledProgram : IDisposable
         foreach (var module in modules)
         {
             linker.Add(module);
+        }
+
+        foreach (var archive in options.Archives)
+        {
+            linker.AddArchive(archive);
         }
 
         var linked = linker.Link();

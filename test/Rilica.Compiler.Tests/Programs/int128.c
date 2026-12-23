@@ -37,8 +37,47 @@ static __attribute__((noinline)) long long signed_high(long long a, long long b)
     return (long long)(((s128)a * b) >> 64);
 }
 
+// Arithmetic that says whether its result fits: of 128 bits, and of the 65 that the exact result of operands of
+// 64 bits with different signs has (a time in seconds as a count of nanoseconds without a sign, as a C library does)
+static __attribute__((noinline)) long long checked(s128 a, s128 b, u128 c, u128 d)
+{
+    s128 r;
+    u128 u;
+    long long flags = 0;
+    flags |= __builtin_add_overflow(a, b, &r) ? 1 : 0;
+    flags |= __builtin_sub_overflow(a, b, &r) ? 2 : 0;
+    flags |= __builtin_mul_overflow(a, b, &r) ? 4 : 0;
+    flags |= __builtin_add_overflow(c, d, &u) ? 8 : 0;
+    flags |= __builtin_sub_overflow(c, d, &u) ? 16 : 0;
+    flags |= __builtin_mul_overflow(c, d, &u) ? 32 : 0;
+    if (!__builtin_mul_overflow(a, b, &r)) flags ^= (long long)r << 8;
+    if (!__builtin_add_overflow(c, d, &u)) flags ^= (long long)(u >> 61) << 8;
+    return flags;
+}
+
+static __attribute__((noinline)) long long nanoseconds_of(long long seconds, long long nanoseconds)
+{
+    unsigned long long result;
+    if (__builtin_mul_overflow(seconds, 1000000000, &result) || __builtin_add_overflow(result, nanoseconds, &result)) return -1;
+    return (long long)(result >> 1);
+}
+
 void run(void)
 {
+    s128 most = (s128)(((u128)1 << 127) - 1);
+    emit(checked(5, 7, 5, 7));
+    emit(checked(most, 1, (u128)-1, 1));
+    emit(checked(-most - 1, 1, 0, 1));
+    emit(checked(-most - 1, -1, (u128)1 << 64, (u128)1 << 64));
+    emit(checked((s128)1 << 63, (s128)1 << 63, (u128)1 << 63, (u128)1 << 64));
+    emit(checked(-((s128)1 << 64), (s128)1 << 63, ((u128)1 << 127) + 5, ((u128)1 << 127) - 5));
+    emit(nanoseconds_of(1766451723, 999999999));
+    emit(nanoseconds_of(-1, 0));
+    emit(nanoseconds_of(1, -5));
+    emit(nanoseconds_of(18446744073, 709551615));
+    emit(nanoseconds_of(18446744073, 709551616));
+    emit(nanoseconds_of(0x7FFFFFFFFFFFFFFFLL, 0));
+
     u128 a = ((u128)0x0123456789ABCDEFULL << 64) | 0xFEDCBA9876543210ULL;
     u128 b = ((u128)0x1111111122222222ULL << 64) | 0x3333333344444444ULL;
     for (int shift = 0; shift < 128; shift += 13) show(mix(a, b, shift));

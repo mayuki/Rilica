@@ -25,6 +25,12 @@ from.
   (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
+- **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
+  wasi-sdk ships it for LTO: archives of bitcode) and compiled with it to one assembly; `Rilica.Wasi` is the host of
+  the WASI functions the library is written to (files, clocks, arguments, the standard streams). `printf`,
+  `malloc`, stdio on files, directories and the rest of what the tests' programs use work
+  ([samples/WasiRun](samples/WasiRun) runs such an assembly). What a program has that is not compiled yet is
+  listed, function by function, instead of compiled wrongly.
 
 ## How it is used
 
@@ -47,6 +53,25 @@ Program.Module.Initialize(memory);
 int result = Program.Exports.add(2, 3);
 ```
 
+A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
+
+```sh
+# wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
+clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
+rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --export _start \
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Hello.dll
+```
+
+```csharp
+using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);
+memory.Maximum = memory.Capacity;               // malloc asks for more as it needs it
+Hello.Module.Initialize(memory);
+
+using var wasi = new WasiHost(memory) { Arguments = { "hello", "world" } };
+wasi.Preopen("/", Environment.CurrentDirectory);
+int exitCode = wasi.Run(Hello.Exports._start);
+```
+
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
 
@@ -60,6 +85,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
+| `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
 | `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section` |
 
 [docs/design.md](docs/design.md) says how each works and why.
@@ -73,6 +99,8 @@ dotnet test
 
 It needs the .NET 10 SDK or later. The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`),
 which must have the WebAssembly target. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
+The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and are skipped
+without it.
 
 The tool can be compiled ahead of time:
 

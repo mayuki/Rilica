@@ -403,16 +403,31 @@ internal sealed partial class FunctionCompiler
         var valueType = ((StructType)call.Type).Elements[0];
         var type = CilTypes.Of(valueType);
         int bits = valueType.IntegerBits;
-        if (type == CilType.I128)
-        {
-            throw Unsupported(call.IntrinsicName!);
-        }
-
         bool unsigned = operation[0] == 'u';
         var slots = SlotsOf(call);
         int result = slots[0], overflow = slots[1];
         Value left = call.Operands[0], right = call.Operands[1];
         bool isNatural = bits == CilTypes.BitsOf(type);
+
+        if (type == CilType.I128)
+        {
+            // Of more than 64 bits (the exact result of two operands of 64 with different signs has 65): the
+            // result is the operation's, and the runtime says of the operands' true values whether it fits the width
+            string name = operation[1..4] switch { "add" => "Add", "sub" => "Subtract", _ => "Multiply" };
+            var extension = unsigned ? Extension.Zero : Extension.Sign;
+            EmitValue(left, extension);
+            EmitValue(right, extension);
+            Ops(name + "128", CilType.I128, CilType.I128, CilType.I128);
+            _il.StoreLocal(result);
+
+            EmitValue(left, extension);
+            EmitValue(right, extension);
+            _il.LoadConstant(bits);
+            _il.LoadConstant(unsigned ? 0 : 1);
+            Ops(name + "Overflows128", CilType.I4, CilType.I128, CilType.I128, CilType.I4, CilType.I4);
+            _il.StoreLocal(overflow);
+            return;
+        }
 
         if (!isNatural || (bits == 32 && operation.EndsWith("mul.with.overflow", StringComparison.Ordinal)))
         {

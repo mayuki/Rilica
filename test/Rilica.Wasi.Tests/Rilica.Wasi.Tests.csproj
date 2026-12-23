@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rilica.Compiler\Rilica.Compiler.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.Wasi\Rilica.Wasi.csproj" />
+    <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
+  </ItemGroup>
+
+</Project>

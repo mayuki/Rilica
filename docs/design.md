@@ -13,6 +13,7 @@ C files
   │ rilica compile every function to a method; the assembly
   ▼
 Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
+                and, for a program with a C library, Rilica.Wasi (the host of WASI, below)
                 or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
 ```
 
@@ -348,6 +349,39 @@ into the compiler.
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
   guard, and a longer one could reach the host's own memory.
 - `TrapException`, `AtomicWaiters`.
+
+## The host of WASI (`Rilica.Wasi`)
+
+A C program needs a C library, and a C library needs an operating system. wasi-libc is written to WASI
+(`wasi_snapshot_preview1`), 45 functions that a WebAssembly module imports, and wasi-sdk ships it as archives of
+bitcode (the sysroot's `lib/wasm32-wasip1/llvm-lto`), which are linked and compiled with the program like its own
+files: `crt1-command.o` is the start, `libc.a` the rest. What is left of the program's needs is those imports, and
+`Rilica.Wasi` answers them.
+
+- **The imports are static methods** of `WasiSnapshotPreview1`, named as the imports, which the program is
+  compiled to call (`--import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi`). They find
+  their `WasiHost` by the thread: the one that `WasiHost.Run` (or `Enter`) made the thread's, or `WasiHost.Default`.
+  A static method has nothing else to find it by, and a program compiled with its state in static fields is one
+  instance to an assembly anyway.
+- **What the host gives** is what it is told: arguments, environment, the three standard streams (the process's
+  unless set), a `TimeProvider` for the clocks, a source of random bytes, how to sleep. With all of them set a run
+  can be repeated exactly.
+- **Files** are under the directories the host opens for the program (`Preopen`), each under the name the program
+  knows it by; wasi-libc finds a path's directory by the longest such name. A path is followed name by name and
+  one that leaves its directory is refused (`ENOTCAPABLE`). A symbolic link of the host's file system is followed
+  wherever it leads, and none is made: the host is no sandbox against a directory that has links out of it.
+- **An error** of the host's own work (a file that is not there, a pointer outside the memory) is the number the
+  program expects (`WasiErrno`). There are no sockets and no signals: those functions answer `ENOTSUP`.
+- **The end.** `proc_exit` is an exception (`WasiExitException`) that `WasiHost.Run` turns into the code it
+  returns: nothing of the program runs after it, and nothing of the process ends.
+
+A program without `main` (a library) is linked with `crt1-reactor.o` instead; its host calls `_initialize` once and
+then what it exports, inside `WasiHost.Enter`.
+
+wasi-sdk's `libc.a` has one member that is no bitcode: `atexit.o`, which is kept out of LTO on purpose, since LLVM's
+WebAssembly back end makes calls of `__cxa_atexit` after it. A program that registers something to run at its exit
+(`atexit`, a C++ static object with a destructor) takes that member, and is told that its functions are not
+compiled; such a program links a bitcode `atexit` of its own before `libc.a`.
 
 ## What is not there yet
 

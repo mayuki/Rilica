@@ -51,7 +51,8 @@ public static class Clang
     /// <summary>Assembles a file of WebAssembly assembly to an object, as a kernel's build does its .S files.</summary>
     public static byte[] Assemble(string source, string triple = Triple) => Run(source, "input.S", [], triple);
 
-    private static byte[] Run(string source, string inputName, string[] options, string triple)
+    /// <summary>Runs clang on a source file for a triple with the options given and no others, and returns the object's bytes.</summary>
+    public static byte[] Run(string source, string inputName, string[] options, string triple)
     {
         string clang = Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)");
         string directory = Directory.CreateTempSubdirectory("rilica-test-").FullName;

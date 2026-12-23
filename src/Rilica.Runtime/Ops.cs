@@ -472,6 +472,27 @@ public static unsafe class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UInt128 Multiply128(UInt128 left, UInt128 right) => left * right;
 
+    /// <summary>
+    /// Whether the sum of two integers of <paramref name="bits"/> bits (65 to 128, extended to 128 as their sign
+    /// says) does not fit that many bits.
+    /// </summary>
+    public static int AddOverflows128(UInt128 left, UInt128 right, int bits, int signed) =>
+        Overflows(Exact(left, signed) + Exact(right, signed), bits, signed);
+
+    public static int SubtractOverflows128(UInt128 left, UInt128 right, int bits, int signed) =>
+        Overflows(Exact(left, signed) - Exact(right, signed), bits, signed);
+
+    public static int MultiplyOverflows128(UInt128 left, UInt128 right, int bits, int signed) =>
+        Overflows(Exact(left, signed) * Exact(right, signed), bits, signed);
+
+    private static BigInteger Exact(UInt128 value, int signed) => signed != 0 ? (BigInteger)(Int128)value : (BigInteger)value;
+
+    private static int Overflows(BigInteger exact, int bits, int signed)
+    {
+        var range = BigInteger.One << (signed != 0 ? bits - 1 : bits);
+        return exact >= range || exact < (signed != 0 ? -range : BigInteger.Zero) ? 1 : 0;
+    }
+
     public static UInt128 Divide128(UInt128 left, UInt128 right) => left / right;
 
     public static UInt128 Remainder128(UInt128 left, UInt128 right) => left % right;
