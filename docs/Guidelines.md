@@ -25,8 +25,9 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.Cli: the `rilica` command
 	- test
 		- Rilica.*.Tests
-		- Rilica.TestSupport: what the tests share (clang, a compiled program, a program started as Rulidot's host starts one)
+		- Rilica.TestSupport: what the tests share (clang, a compiled program, a program started as Rulidot's host starts one, a compiled library of C#)
 		- Rulidot.Runtime.Double: a stand-in for the types of Rulidot.Runtime that an assembly for Rulidot's host refers to
+		- Rulidot.Kernel.Modules.Double: a stand-in for the assembly that libraries of C# for a kernel are written against
 		- Rilica.Compiler.Tests/Programs: the C programs of the conformance tests
 
 ## Project rules

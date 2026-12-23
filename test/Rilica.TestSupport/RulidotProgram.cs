@@ -107,6 +107,15 @@ public sealed unsafe class RulidotProgram : IDisposable
         /// <summary>The types that answer import modules, by the assemblies that name them in their metadata.</summary>
         public List<Assembly> Providers { get; } = [];
 
+        /// <summary>
+        /// The same, by the files of assemblies that were made for the test (the providers that are made of libraries
+        /// of hooks): each is loaded for the program as well.
+        /// </summary>
+        public List<byte[]> ProviderImages { get; } = [];
+
+        /// <summary>The files of further assemblies that those refer to (the libraries), loaded for the program.</summary>
+        public List<byte[]> Libraries { get; } = [];
+
         public List<CustomSection> CustomSections { get; } = [];
     }
 
@@ -130,7 +139,12 @@ public sealed unsafe class RulidotProgram : IDisposable
         var rulidot = new RulidotOptions { Runtime = StandInRuntime };
         foreach (var provider in options.Providers)
         {
-            rulidot.Providers.AddRange(ImportProvider.ReadAll(File.ReadAllBytes(provider.Location), provider.GetName().Name!));
+            rulidot.Providers.AddRange(ImportProvider.ReadAll(File.ReadAllBytes(provider.Location), provider.GetName().Name!, FileOfLoaded));
+        }
+
+        foreach (byte[] provider in options.ProviderImages)
+        {
+            rulidot.Providers.AddRange(ImportProvider.ReadAll(provider, "a provider made for the test", FileOfLoaded));
         }
 
         rulidot.CustomSections.AddRange(options.CustomSections);
@@ -143,8 +157,22 @@ public sealed unsafe class RulidotProgram : IDisposable
         // The runtime's stand-in, the helpers and a test's providers are found in the default context. (Rulidot's
         // host has the providers merged into the assembly; here they are beside it.)
         var context = new AssemblyLoadContext("rilica-rulidot-test", isCollectible: true);
+        foreach (byte[] beside in options.Libraries.Concat(options.ProviderImages))
+        {
+            context.LoadFromStream(new MemoryStream(beside));
+        }
+
         return new RulidotProgram(context, context.LoadFromStream(new MemoryStream(image)), linked, image, rulidot.Runtime);
     }
+
+    /// <summary>
+    /// The file of an assembly of the tests' own process, by the assembly's name: where a provider opens an object of
+    /// a class of another assembly (the stand-in for Rulidot.Kernel.Modules), that assembly is read from here.
+    /// </summary>
+    public static byte[]? FileOfLoaded(string assemblyName) =>
+        AssemblyLoadContext.Default.Assemblies.FirstOrDefault(a => !a.IsDynamic && a.Location.Length > 0 && a.GetName().Name == assemblyName) is { } loaded
+            ? File.ReadAllBytes(loaded.Location)
+            : null;
 
     /// <summary>The compilation ID that Rulidot's host makes of a module's length and digests.</summary>
     public static string IdOf(string compilerSourceHash, int length, byte[] digests)

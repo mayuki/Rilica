@@ -23,6 +23,9 @@ from.
   kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
   boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take the same time with both
   (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
+- The libraries of C# that Rulidot links into a kernel (methods that run in the kernel's initialization or are
+  files of procfs, an input driver) are linked into these kernels too, unchanged, by C on the kernel's side in
+  place of a rewrite of the WebAssembly module (`eng/kernel/rulidot/build.sh --module`, `rilica modules`).
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
 - **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
@@ -86,7 +89,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
 | `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
-| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section` |
+| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.
 
@@ -114,5 +117,5 @@ Rilica is under the [MIT License](LICENSE).
 
 An assembly that Rilica makes of a program is a translation of that program, and is under the program's license:
 a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host
-([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c)) is under the MIT License like the rest, which the
-kernel's license lets it be linked under.
+([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
+MIT License like the rest, which the kernel's license lets it be linked under.

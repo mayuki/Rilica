@@ -37,7 +37,7 @@ var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount)" };
 var host = new Option<string?>("--host") { Description = "rilica (default): an assembly for a host of Rilica's runtime; rulidot: one that Rulidot's host starts (with --rulidot-runtime)" };
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
-var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards" };
+var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
@@ -155,17 +155,7 @@ compile.SetAction(result =>
 
                 options.Host = HostKind.Rulidot;
                 options.Rulidot = new RulidotOptions { Runtime = RulidotRuntime.Read(File.ReadAllBytes(runtimePath), runtimePath) };
-                foreach (string provider in result.GetValue(providers) ?? [])
-                {
-                    var found = ImportProvider.ReadAll(File.ReadAllBytes(provider), provider);
-                    if (found.Count == 0)
-                    {
-                        Console.Error.WriteLine($"rilica: error: {provider} names no provider of an import module (the assembly metadata {ImportProvider.MetadataKey})");
-                        return 1;
-                    }
-
-                    options.Rulidot.Providers.AddRange(found);
-                }
+                options.Rulidot.Providers.AddRange(ProviderFiles.Read(result.GetValue(providers) ?? []));
 
                 foreach (string section in result.GetValue(customSections) ?? [])
                 {
@@ -194,6 +184,19 @@ compile.SetAction(result =>
     return CompileCommand.Run(request, options, outputPath, logger);
 });
 root.Add(compile);
+
+// ---- modules ----
+var moduleLibraries = new Argument<string[]>("libraries") { Description = "Libraries of C# with hooks of a kernel ([KernelInit], [ProcFile]) or its input driver ([KernelInput])", Arity = ArgumentArity.OneOrMore };
+var moduleApi = new Option<string>("--api") { Description = "The assembly the libraries are written against (Rulidot.Kernel.Modules.dll)", Required = true };
+var moduleOutput = new Option<string>("--output", "-o") { Description = "The directory to write into", Required = true };
+var modules = new Command(
+    "modules",
+    $"Make of libraries of C# what links them into a kernel for Rulidot's host: the providers of their hooks ({ModulesCommand.HooksFile}) and of their input driver ({ModulesCommand.InputFile}) for `compile --provider`, and the hooks for the kernel's side ({ModulesCommand.HookListFile})")
+{
+    moduleLibraries, moduleApi, moduleOutput,
+};
+modules.SetAction(result => ModulesCommand.Run(result.GetRequiredValue(moduleLibraries), result.GetRequiredValue(moduleApi), result.GetRequiredValue(moduleOutput), Console.Out));
+root.Add(modules);
 
 // ---- nm ----
 var nmInput = new Argument<string>("bundle") { Description = "A link bundle (what `rilica ld` wrote)" };

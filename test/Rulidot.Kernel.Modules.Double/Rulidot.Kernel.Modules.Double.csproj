@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    A stand-in for Rulidot.Kernel.Modules in tests: what a library of C# hooks is compiled against (the attributes,
+    the delegate of a hook, the interface of an input driver) and what the providers that `rilica modules` makes of
+    such libraries refer to (ModuleImports, InputImports), under the same names and with the same signatures. It is
+    what the tests take the contract to be; Rulidot's own assembly is what holds it.
+  -->
+  <PropertyGroup>
+    <AssemblyName>Rulidot.Kernel.Modules</AssemblyName>
+    <RootNamespace>Rulidot.Kernel.Modules</RootNamespace>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="Rulidot.ImportProvider" Value="rulidot_input=Rulidot.Kernel.Modules.Input.InputProvider" />
+  </ItemGroup>
+
+</Project>

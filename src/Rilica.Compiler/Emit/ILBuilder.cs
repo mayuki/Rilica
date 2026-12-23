@@ -439,7 +439,7 @@ internal sealed class ILBuilder
         ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4 or ILOpCode.Stind_i8 or ILOpCode.Stind_i
             or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 => (2, 0),
 
-        ILOpCode.Cpblk or ILOpCode.Initblk or ILOpCode.Stelem_i => (3, 0),
+        ILOpCode.Cpblk or ILOpCode.Initblk or ILOpCode.Stelem_i or ILOpCode.Stelem_ref => (3, 0),
         ILOpCode.Ldelem_ref => (2, 1),
 
         _ => throw new NotSupportedException($"the stack change of '{op}' is not known"),
