@@ -161,6 +161,29 @@ the shape, with a description of the program in it, is a kernel that host starts
 - The assembly is for a guarded memory only (`__guardedMemory`), and has every function whole
   (`__splitFunctions` is false: no method is past the JIT's limits, and crossgen2 takes them as they are).
 
+### What is not compiled
+
+A program that has something the compiler does not compile gets no assembly, and the compiler says everything it
+found, not the first thing: what a new kind of program lacks is known from one run.
+
+```text
+rilica: error: 3 functions have what is not supported (3 kinds):
+  a value of type <4 x i32> is not supported
+      in twice (vector.c), narrow (vector.c:3)
+  the intrinsic 'llvm.thread.pointer.p0' is not supported
+      in where (tls.c:6)
+```
+
+- Every function is looked at (`ModuleCompiler.CompileBodies`), and every instruction of it: an instruction that
+  fails is noted with its function and its source line (`CompileProblem`), and the next one is compiled. The same
+  thing in one function is noted once.
+- An instruction, a type of value or inline assembly that is not supported would stop the analysis of its function
+  before any code: `FunctionCompiler.CheckValues` finds those first, with the code that compiles them (`CilTypes.Of`,
+  `InlineAssembly.TryParse`), so that nothing says twice what is supported.
+- A function whose signature has such a type is declared as a function of nothing, so that the functions that call
+  it are still compiled and report what they have themselves.
+- `CompileException.Problems` has the list; its message groups it by what is not supported, the most frequent first.
+
 ### Values
 
 | IR | CIL |

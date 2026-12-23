@@ -50,6 +50,8 @@ internal sealed partial class ModuleCompiler
     private readonly List<FunctionSignature> _types = [];
     private readonly List<RegisterGlobal> _registerGlobalOrder = [];
     private readonly Lock _lock = new();
+    private readonly List<CompileProblem> _problems = [];
+    private readonly HashSet<(Function Function, string Message)> _reported = [];
     private readonly List<(TypeDef Class, List<(DefinedFunction Target, MethodDef Method)> Functions)> _classes = [];
     private TypeDef _state = null!;
     private TypeDef _imports = null!;
@@ -254,6 +256,77 @@ internal sealed partial class ModuleCompiler
 
     public RegisterGlobal StackPointer => GetRegisterGlobal(StackPointerName);
 
+    // ---- What is not compiled ----
+
+    /// <summary>
+    /// Notes something of a function that is not compiled. The program is looked at to its end all the same, and
+    /// everything that was noted is what the compilation fails with (<see cref="CompileException.Problems"/>).
+    /// </summary>
+    public void Report(Function function, string message, int line = 0)
+    {
+        lock (_lock)
+        {
+            if (_reported.Add((function, message)))
+            {
+                _problems.Add(new CompileProblem(function.SourceFile ?? function.Parent.Name, function.Name ?? "", message, line));
+            }
+        }
+    }
+
+    private static readonly FunctionSignature s_noSignature = new(CilType.Void, []);
+
+    /// <summary>
+    /// The signature a function is declared with. One that has a type that is not supported is declared as a
+    /// function of nothing, so that the rest of the program can still be looked at: <see cref="CheckSignatures"/>
+    /// has reported it, and no assembly is written.
+    /// </summary>
+    public FunctionSignature Lower(FunctionType type)
+    {
+        try
+        {
+            return CilTypes.Lower(type);
+        }
+        catch (CompileException)
+        {
+            return s_noSignature;
+        }
+    }
+
+    /// <summary>Reports the functions and imports whose signatures have a type that is not supported.</summary>
+    private void CheckSignatures()
+    {
+        void Check(Function function, FunctionType type)
+        {
+            try
+            {
+                CilTypes.Lower(type);
+            }
+            catch (CompileException e)
+            {
+                Report(function, e.Message);
+            }
+        }
+
+        foreach (var function in DefinedFunctions())
+        {
+            Check(function.Function, function.Type);
+        }
+
+        foreach (var import in Program.Imports)
+        {
+            Check(import.Declaration, import.Type);
+        }
+    }
+
+    /// <summary>Fails with everything that was reported, if anything was.</summary>
+    private void ThrowIfProblems()
+    {
+        if (_problems.Count > 0)
+        {
+            throw new CompileException([.. _problems]);
+        }
+    }
+
     public const string StackPointerName = "__stack_pointer";
 
     /// <summary>The prefixes of the functions that read and write a register global when they are called.</summary>
@@ -339,7 +412,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             var target = functions[i];
-            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), CilTypes.Lower(target.Type));
+            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), Lower(target.Type));
             _classes[^1].Functions.Add((target, method));
             _methods[target.Function] = method;
         }
@@ -374,7 +447,10 @@ internal sealed partial class ModuleCompiler
         return method;
     }
 
-    /// <summary>Compiles every function's body, and returns how many there were and how many bytes of CIL they are.</summary>
+    /// <summary>
+    /// Compiles every function's body, and returns how many there were and how many bytes of CIL they are. A
+    /// function that has something that is not compiled is reported and left without code.
+    /// </summary>
     private (int Functions, long CodeBytes) CompileBodies()
     {
         int compiled = 0;
@@ -390,20 +466,23 @@ internal sealed partial class ModuleCompiler
                 }
                 catch (CompileException e)
                 {
-                    throw new CompileException($"{target.Function.Parent.Name}: function '{target.Name}': {e.Message}");
+                    Report(target.Function, e.Message);
                 }
 
                 compiled++;
-                codeBytes += method.Body!.Code.Length;
+                codeBytes += method.Body?.Code.Length ?? 0;
             }
         }
 
+        // Every function was looked at: what any of them has that is not compiled is said at once
+        ThrowIfProblems();
         return (compiled, codeBytes);
     }
 
     private void CompileForRilica(Stream output)
     {
         var timer = Stopwatch.StartNew();
+        CheckSignatures();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
@@ -586,7 +665,8 @@ internal sealed partial class ModuleCompiler
                 {
                     foreach (var instruction in block.Instructions)
                     {
-                        if (instruction is CallInst { Callee: InlineAsm asm } call && InlineAssembly.Parse(asm) is { Global: { } name } parsed)
+                        // (assembly that is not supported is reported when its function is compiled)
+                        if (instruction is CallInst { Callee: InlineAsm asm } call && InlineAssembly.TryParse(asm) is { Global: { } name } parsed)
                         {
                             Add(name, CilTypes.Of(parsed.IsGet ? call.Type : call.Operands[0].Type));
                         }
@@ -603,7 +683,7 @@ internal sealed partial class ModuleCompiler
         var assemblies = new Dictionary<string, AssemblyReferenceHandle>(StringComparer.Ordinal);
         foreach (var import in Program.Imports)
         {
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             int hostMethod = 0;
             if (Options.ImportBindings.TryGetValue(import.ImportModule, out var binding))
             {
@@ -656,7 +736,7 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (import, slot, hostMethod, thunk) in _importThunks)
         {
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             var il = new ILBuilder();
             if (slot is not null)
             {
@@ -719,7 +799,7 @@ internal sealed partial class ModuleCompiler
             {
                 Name = export.Name,
                 Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = MethodSignature(CilTypes.Lower(export.Target.Type)),
+                Signature = MethodSignature(Lower(export.Target.Type)),
             };
             exports.Methods.Add(method);
             methods.Add((export, method));
@@ -740,7 +820,7 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (export, method) in exports)
         {
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
             int arguments = ArgumentCount(signature);
             for (int i = 0; i < arguments; i++)
@@ -772,7 +852,7 @@ internal sealed partial class ModuleCompiler
             il.LoadArgument(0);
             il.LoadConstant(target.TableIndex);
             il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
-            il.LoadConstant(TypeId(CilTypes.Lower(target.Type)));
+            il.LoadConstant(TypeId(Lower(target.Type)));
             il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
         }
 

@@ -243,6 +243,9 @@ public sealed class Function : GlobalValue
     public string? Section { get; init; }
     public bool IsNoReturn { get; init; }
 
+    /// <summary>The source file the function was compiled from, or null when there is no debug information.</summary>
+    public string? SourceFile { get; init; }
+
     /// <summary>What the IR says of the value returned (<c>zeroext</c>, <c>signext</c>).</summary>
     public ParameterAttributes ReturnAttributes { get; init; }
 

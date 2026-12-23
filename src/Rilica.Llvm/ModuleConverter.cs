@@ -275,6 +275,7 @@ internal sealed class ModuleConverter
             Visibility = ConvertVisibility(f.Visibility),
             Section = string.IsNullOrEmpty(section) ? null : section,
             IsNoReturn = noReturn,
+            SourceFile = SourceFileOf(f),
             ReturnAttributes = ReadParameterAttributes(
                 f.GetAttributeCountAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex),
                 kind => f.GetEnumAttributeAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex, kind)),
@@ -300,6 +301,14 @@ internal sealed class ModuleConverter
         function.Arguments = arguments;
         _constants[f.Handle] = function;
         return function;
+    }
+
+    /// <summary>The file of a function's debug information (its subprogram), or null.</summary>
+    private static unsafe string? SourceFileOf(LLVMValueRef function)
+    {
+        uint length;
+        sbyte* name = LLVM.GetDebugLocFilename((LLVMOpaqueValue*)function.Handle, &length);
+        return name is null || length == 0 ? null : new string(name, 0, (int)length, System.Text.Encoding.UTF8);
     }
 
     private static LLVMAttributeIndex ParameterIndex(int parameter) => (LLVMAttributeIndex)(parameter + 1);

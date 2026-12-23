@@ -34,9 +34,6 @@ internal sealed record FunctionSignature(CilType Return, CilType[] Parameters)
     public override int GetHashCode() => Key.GetHashCode(StringComparison.Ordinal);
 }
 
-/// <summary>Thrown when a program has something the compiler does not compile.</summary>
-public sealed class CompileException(string message) : Exception(message);
-
 internal static class CilTypes
 {
     /// <summary>The type of CIL that holds a value of a type of the IR.</summary>

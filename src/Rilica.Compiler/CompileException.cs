@@ -1,0 +1,75 @@
+using System.Text;
+
+namespace Rilica.Compiler;
+
+/// <summary>One thing of a program that the compiler does not compile, and the function that has it.</summary>
+/// <param name="Module">The source file of the function, or without debug information the name its module was read under.</param>
+/// <param name="Function">The function's symbol.</param>
+/// <param name="Message">What is not compiled.</param>
+/// <param name="Line">The source line, or 0 where the module has no debug information or the thing is in no one line.</param>
+public sealed record CompileProblem(string Module, string Function, string Message, int Line = 0);
+
+/// <summary>Thrown when a program has something the compiler does not compile.</summary>
+public sealed class CompileException : Exception
+{
+    public CompileException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>
+    /// What the functions of a program have that is not compiled: everything that was found, so that one run says
+    /// what a program lacks.
+    /// </summary>
+    public CompileException(IReadOnlyList<CompileProblem> problems)
+        : base(Describe(problems))
+    {
+        Problems = problems;
+    }
+
+    /// <summary>Each function with each thing it has, once; empty for an error that is no function's.</summary>
+    public IReadOnlyList<CompileProblem> Problems { get; } = [];
+
+    /// <summary>The functions named for one kind of problem before the rest are only counted.</summary>
+    private const int FunctionsNamed = 6;
+
+    /// <summary>
+    /// The problems by what they are, the most frequent first, each with the number of functions that have it and
+    /// the first of them.
+    /// </summary>
+    private static string Describe(IReadOnlyList<CompileProblem> problems)
+    {
+        var groups = problems
+            .GroupBy(static p => p.Message, StringComparer.Ordinal)
+            .Select(static g => (Message: g.Key, Problems: g.ToList()))
+            .OrderByDescending(static g => g.Problems.Count)
+            .ThenBy(static g => g.Message, StringComparer.Ordinal)
+            .ToList();
+        int functions = problems.Select(static p => (p.Module, p.Function)).Distinct().Count();
+
+        var text = new StringBuilder();
+        text.Append($"{functions} function{(functions == 1 ? " has" : "s have")} what is not supported ({groups.Count} kind{(groups.Count == 1 ? "" : "s")}):");
+        foreach (var (message, group) in groups)
+        {
+            text.Append($"\n  {message}\n      in ");
+            for (int i = 0; i < group.Count && i < FunctionsNamed; i++)
+            {
+                var problem = group[i];
+                text.Append(i == 0 ? "" : ", ").Append(problem.Function).Append(" (").Append(problem.Module);
+                if (problem.Line > 0)
+                {
+                    text.Append(':').Append(problem.Line);
+                }
+
+                text.Append(')');
+            }
+
+            if (group.Count > FunctionsNamed)
+            {
+                text.Append($", and {group.Count - FunctionsNamed} more");
+            }
+        }
+
+        return text.ToString();
+    }
+}

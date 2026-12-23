@@ -130,8 +130,19 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>
+    /// Compiles the function to the method's code. What the function has that is not compiled is reported to the
+    /// module (<see cref="ModuleCompiler.Report"/>), all of it as far as it can be told, and the method is then left
+    /// without code.
+    /// </summary>
     public void Compile(MethodDef method)
     {
+        // What no analysis gets past is found first, so that all of it is reported and not the first of it
+        if (!CheckValues())
+        {
+            return;
+        }
+
         PlanAddresses();
         Analyze();
 
@@ -141,17 +152,38 @@ internal sealed partial class FunctionCompiler
             _labels[i] = _il.DefineLabel();
         }
 
+        bool failed = false;
         foreach (var block in _function.Blocks)
         {
             _il.MarkLabel(_labels[block.Index]);
             foreach (var instruction in block.Instructions)
             {
                 // A value kept on the stack is emitted where it is used
-                if (!_inlined[instruction.Id] && !IsDead(instruction))
+                if (_inlined[instruction.Id] || IsDead(instruction))
+                {
+                    continue;
+                }
+
+                try
                 {
                     EmitInstruction(instruction);
                 }
+                catch (CompileException e)
+                {
+                    // The code is of no use any more; the instructions that follow are still looked at
+                    _module.Report(_function, e.Message, instruction.Line);
+                    failed = true;
+                }
+                catch (Exception) when (failed)
+                {
+                    // (what an instruction left undone can make a later one stumble: that is no finding)
+                }
             }
+        }
+
+        if (failed)
+        {
+            return;
         }
 
         EmitPrologue();
@@ -166,6 +198,77 @@ internal sealed partial class FunctionCompiler
 
             method.LocalsSignature = Signature.Locals(types);
         }
+    }
+
+    // ---- What is not compiled ----
+
+    /// <summary>
+    /// Looks at every instruction for what the analysis of the function could not get past: an instruction, a type
+    /// of value or inline assembly that is not supported. Reports all of it, and returns whether there was none.
+    /// </summary>
+    private bool CheckValues()
+    {
+        bool ok = true;
+        void Report(string message, Instruction at)
+        {
+            _module.Report(_function, message, at.Line);
+            ok = false;
+        }
+
+        void CheckType(IRType type, Instruction at)
+        {
+            if (type.Kind is TypeKind.Void or TypeKind.Label or TypeKind.Metadata or TypeKind.Function)
+            {
+                return;
+            }
+
+            foreach (var leaf in CilTypes.Leaves(type))
+            {
+                try
+                {
+                    CilTypes.Of(leaf);
+                }
+                catch (CompileException e)
+                {
+                    Report(e.Message, at);
+                }
+            }
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is UnsupportedInst unsupported)
+                {
+                    Report($"the instruction '{unsupported.Description}' is not supported", instruction);
+                    continue;
+                }
+
+                CheckType(instruction.Type, instruction);
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is not (BasicBlock or MetadataValue or Function))
+                    {
+                        CheckType(operand.Type, instruction);
+                    }
+                }
+
+                if (instruction is CallInst { Callee: InlineAsm asm } && InlineAssembly.TryParse(asm) is null)
+                {
+                    try
+                    {
+                        InlineAssembly.Parse(asm);
+                    }
+                    catch (CompileException e)
+                    {
+                        Report(e.Message, instruction);
+                    }
+                }
+            }
+        }
+
+        return ok;
     }
 
     // ---- Analysis ----

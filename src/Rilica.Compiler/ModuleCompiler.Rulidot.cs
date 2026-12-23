@@ -52,6 +52,7 @@ internal sealed partial class ModuleCompiler
     private void CompileForRulidot(Stream output)
     {
         var timer = Stopwatch.StartNew();
+        CheckSignatures();
         var rulidot = Options.Rulidot!;
         var description = new ModuleDescription
         {
@@ -133,7 +134,7 @@ internal sealed partial class ModuleCompiler
         foreach (var import in Program.Imports)
         {
             int number = imports.Count;
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             var delegateType = DelegateOf(signature)
                 ?? throw new CompileException($"the import {import.ImportModule}.{import.ImportName} has a signature that a host cannot bind ({signature.Key})");
             var field = AddStateField($"I{number}", delegateType.Sig);
@@ -177,7 +178,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             functionNumbers[functions[i]] = imports.Count + i;
-            description.Functions.Add(TypeId(CilTypes.Lower(functions[i].Type)));
+            description.Functions.Add(TypeId(Lower(functions[i].Type)));
             description.FunctionNames.Add(_methods[functions[i].Function].Name);
         }
 
@@ -227,7 +228,7 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             MethodDef? entry = null;
             if (HasStateArgument)
             {
@@ -454,7 +455,7 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
             for (int i = 1; i <= signature.Parameters.Length; i++)
             {
