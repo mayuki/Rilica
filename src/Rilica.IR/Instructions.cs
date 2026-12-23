@@ -143,8 +143,11 @@ public class Instruction : Value
     public Value[] Operands { get; set; } = [];
     public BasicBlock Parent { get; set; } = null!;
 
+    /// <summary>Where in the source the instruction is from, or null when the IR does not say.</summary>
+    public DebugLocation? Location { get; set; }
+
     /// <summary>The source line the instruction was compiled from, or 0 when there is no debug information.</summary>
-    public int Line { get; set; }
+    public int Line => Location?.Line ?? 0;
 
     /// <summary>The position of the instruction in its function, set by <see cref="Function"/> numbering.</summary>
     public int Id { get; set; } = -1;
