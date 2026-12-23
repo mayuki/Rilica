@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Rilica.Linker;
 using Rilica.TestSupport;
+using Rilica.Wasm;
 
 namespace Rilica.Compiler.Tests;
 
@@ -32,6 +33,25 @@ public class ConstructorTests
 
         __attribute__((constructor(101))) static void early_too(void) { order[count++] = 2; }
         """;
+
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.Triple32)]
+    public void CallsTheConstructorsOfAnObjectOfWebAssemblyToo(string triple)
+    {
+        // An object lists its constructors with their priorities, where bitcode has llvm.global_ctors
+        string[] options = ["-O2", "-ffreestanding", "-fno-builtin", "-nostdlib"];
+        using var program = CompiledProgram.Build(
+            [
+                WasmObjectReader.Read(Clang.Run(First, "first.c", options, triple), "first.o"),
+                Clang.CompileToModule(Second, triple, []),
+            ],
+            new CompiledProgram.Options { Triple = triple });
+
+        Assert.Equal(0, program.Call<int>("at", 0));
+        Assert.Equal(4, program.Call<int>("start"));
+        Assert.Equal([1, 2, 3, 4], Enumerable.Range(0, 4).Select(i => program.Call<int>("at", i)));
+    }
 
     [Theory]
     [InlineData(Clang.Triple)]

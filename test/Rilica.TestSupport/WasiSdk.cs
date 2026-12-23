@@ -48,8 +48,14 @@ public static class WasiSdk
             .Order(StringComparer.Ordinal).Last();
 
     /// <summary>Compiles a C program against the library's headers and reads the module.</summary>
-    public static Module Compile(string source, params string[] options) =>
-        ModuleLoader.Load(Clang.Run(source, "program.c", [$"--sysroot={Sysroot}", "-O2", "-emit-llvm", .. options], Triple), "program.c");
+    public static Module Compile(string source, params string[] options) => Compile(source, "program.c", options);
+
+    /// <summary>
+    /// Compiles a program against the library's headers and reads the module. The file's name says what language
+    /// it is of: <c>program.cpp</c> is C++, which is compiled without exceptions, as the sysroot's libc++ is.
+    /// </summary>
+    public static Module Compile(string source, string fileName, string[] options) =>
+        ModuleLoader.Load(Clang.Run(source, fileName, [$"--sysroot={Sysroot}", "-O2", "-emit-llvm", .. options], Triple), fileName);
 
     /// <summary>Reads an object of the library (<c>crt1-command.o</c>: the program's start).</summary>
     public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(Path.Combine(Libraries, name)), name);

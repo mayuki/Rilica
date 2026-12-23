@@ -17,7 +17,7 @@ The projects are in `src` and `test` under the repository root.
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
-		- Rilica.Wasm: reads the objects an assembler makes of files of assembly
+		- Rilica.Wasm: reads objects of WebAssembly (files of assembly, a library's member that is no bitcode)
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in

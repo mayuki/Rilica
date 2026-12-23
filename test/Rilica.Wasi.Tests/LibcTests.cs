@@ -64,6 +64,225 @@ public sealed class LibcTests : IDisposable
     }
 
     [Fact]
+    public void RunsWhatIsRegisteredForTheProgramsEnd()
+    {
+        using var program = WasiProgram.BuildWithLibc(
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+
+            int __cxa_atexit(void (*function)(void *), void *argument, void *dso);
+
+            static void last(void) { puts("registered first, run last"); }
+            static void numbered(void *argument) { printf("%d ", (int)(long)argument); }
+            static void late(void) { puts("registered while the others ran"); }
+            static void middle(void) { printf("\n"); atexit(late); }
+
+            int main(void)
+            {
+                atexit(last);
+                atexit(middle);
+
+                // More of them than the library has room for without the heap
+                for (long i = 1; i <= 40; i++) __cxa_atexit(numbered, (void *)i, 0);
+                printf("main returns\n");
+                return 5;
+            }
+            """);
+
+        Assert.Equal(5, program.Run());
+        Assert.Equal(
+            "main returns\n" + string.Concat(Enumerable.Range(1, 40).Reverse().Select(static n => $"{n} "))
+            + "\nregistered while the others ran\nregistered first, run last\n",
+            program.Output);
+    }
+
+    [Fact]
+    public void RunsWhatIsRegisteredWhenExitIsCalledAndNotWhenTheProgramIsLeftAtOnce()
+    {
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+
+            static void bye(void) { puts("bye"); }
+            static void leave(int at_once) { if (at_once) _Exit(3); else exit(7); }
+
+            int main(int argc, char **argv)
+            {
+                atexit(bye);
+                fputs("leaving\n", stderr);
+                leave(argc > 1);
+                return 0;
+            }
+            """;
+
+        using (var program = WasiProgram.BuildWithLibc(Source))
+        {
+            Assert.Equal(7, program.Run());
+            Assert.Equal("bye\n", program.Output);
+            Assert.Equal("leaving\n", program.Error);
+        }
+
+        using (var program = WasiProgram.BuildWithLibc(Source))
+        {
+            program.Host.Arguments.Add("at once");
+            Assert.Equal(3, program.Run());
+            Assert.Equal("", program.Output);
+        }
+    }
+
+    [Fact]
+    public void MakesTheStaticObjectsOfCxxAndDestroysThemAtTheEnd()
+    {
+        using var program = WasiProgram.BuildCxxWithLibc(
+            """
+            #include <cstdio>
+
+            struct Named
+            {
+                const char *name;
+                explicit Named(const char *n) : name(n) { std::printf("%s is made\n", name); }
+                ~Named() { std::printf("%s is gone\n", name); }
+            };
+
+            static Named first("first");
+            static Named second("second");
+
+            int main()
+            {
+                std::puts("main runs");
+                return 0;
+            }
+            """);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("first is made\nsecond is made\nmain runs\nsecond is gone\nfirst is gone\n", program.Output);
+    }
+
+    [Fact]
+    public void RunsAProgramOfCxxWithItsLibrary()
+    {
+        // libc++ and libc++abi are archives of bitcode too, before the C library: containers and strings on the
+        // heap, classes with virtual functions, a static object in a function (made where it is first come to),
+        // streams, and the destructors of what is static at the end, the last made first
+        using var program = WasiProgram.BuildCxxWithLibc(
+            """
+            #include <algorithm>
+            #include <cstdio>
+            #include <iomanip>
+            #include <iostream>
+            #include <map>
+            #include <memory>
+            #include <numeric>
+            #include <sstream>
+            #include <string>
+            #include <vector>
+
+            struct Shape
+            {
+                virtual ~Shape() { std::printf("a shape of area %.2f is gone\n", area()); }
+                virtual double area() const { return 0; }
+                virtual const char *name() const = 0;
+            };
+
+            struct Square : Shape
+            {
+                double side;
+                explicit Square(double s) : side(s) {}
+                double area() const override { return side * side; }
+                const char *name() const override { return "square"; }
+            };
+
+            struct Circle : Shape
+            {
+                double radius;
+                explicit Circle(double r) : radius(r) {}
+                double area() const override { return 3.14159265358979 * radius * radius; }
+                const char *name() const override { return "circle"; }
+            };
+
+            static std::map<std::string, int> counts;
+
+            struct Report
+            {
+                ~Report()
+                {
+                    for (const auto &[word, count] : counts) std::printf("%s: %d\n", word.c_str(), count);
+                }
+            };
+
+            static Report report;
+
+            template <typename T>
+            T twice(T value) { return value + value; }
+
+            int main(int argc, char **argv)
+            {
+                static std::vector<std::unique_ptr<Shape>> shapes;
+                shapes.push_back(std::make_unique<Square>(2));
+                shapes.push_back(std::make_unique<Circle>(1));
+                shapes.push_back(std::make_unique<Square>(0.5));
+                std::sort(shapes.begin(), shapes.end(), [](const auto &a, const auto &b) { return a->area() < b->area(); });
+                for (const auto &shape : shapes) std::printf("%s %.3f\n", shape->name(), shape->area());
+
+                std::string text = "the quick brown fox jumps over the lazy dog and the cat";
+                std::size_t start = 0;
+                while (start < text.size())
+                {
+                    std::size_t end = text.find(' ', start);
+                    if (end == std::string::npos) end = text.size();
+                    counts[text.substr(start, end - start)]++;
+                    start = end + 1;
+                }
+
+                std::vector<int> numbers(10);
+                std::iota(numbers.begin(), numbers.end(), 1);
+                int sum = std::accumulate(numbers.begin(), numbers.end(), 0);
+                std::string joined = twice(std::string("ab")) + std::to_string(twice(sum)) + std::to_string(argc);
+                std::printf("%s %zu words\n", joined.c_str(), counts.size());
+
+                std::ostringstream line;
+                line << "pi is about " << std::fixed << std::setprecision(4) << 3.14159265 << " and " << std::hex << 255;
+                std::cout << line.str() << std::endl;
+                std::istringstream input("12 30");
+                int a = 0, b = 0;
+                input >> a >> b;
+                std::cout << a + b << "\n";
+                return 0;
+            }
+            """,
+            "libc++.a",
+            "libc++abi.a");
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+            """
+            square 0.250
+            circle 3.142
+            square 4.000
+            abab1101 10 words
+            pi is about 3.1416 and ff
+            42
+            a shape of area 0.00 is gone
+            a shape of area 0.00 is gone
+            a shape of area 0.00 is gone
+            and: 1
+            brown: 1
+            cat: 1
+            dog: 1
+            fox: 1
+            jumps: 1
+            lazy: 1
+            over: 1
+            quick: 1
+            the: 3
+
+            """,
+            program.Output);
+    }
+
+    [Fact]
     public void AllocatesMoreMemoryThanItBeganWith()
     {
         using var program = WasiProgram.BuildWithLibc(

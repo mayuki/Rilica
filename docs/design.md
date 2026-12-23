@@ -34,24 +34,41 @@ structure's elements).
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack.
 
-## Objects of assembly (`Rilica.Wasm`)
+## Objects of WebAssembly (`Rilica.Wasm`)
 
-A kernel port has a few files of assembly, which clang's assembler makes WebAssembly objects of. They are read
-into modules of the IR like everything else, so the kernel's sources and build need no change for them:
+What is no bitcode in a link is an object of WebAssembly: the few files of assembly of a kernel port, which
+clang's assembler makes objects of, and what a library was shipped as (wasi-sdk's `libc.a` has one object among
+its bitcode, `atexit.o`). They are read into modules of the IR like everything else, so the kernel's sources and
+build need no change for them, and a library is linked as it is:
 
 - A data segment (an `.incbin`, a table) becomes a variable in the segment's section; a symbol inside it is the
   variable or an alias of a place in it; a relocation becomes a constant that names its symbol.
-- A routine of straight-line code (`_start`, `wasm_arch_switch`, `ret_from_fork`: set the stack pointer and
-  `current`, call on) becomes a function. An access to a global of the WebAssembly module becomes a call of
-  `rilica.global.get.NAME` or `rilica.global.set.NAME`.
-- Control flow, or an instruction outside the small set, makes the function one that is not compiled: the object
-  is read all the same, and the compiler tells of the function with everything else it does not compile if the
-  function is in the program. An archive may have such a member that no link needs (wasi-libc built as bitcode
-  has one object of WebAssembly, `atexit.o`). This is no compiler of WebAssembly.
+- A function's code is translated in one pass. WebAssembly's code is for a stack and its control flow is nested
+  (blocks, loops, ifs, and branches out of them); the IR has values and basic blocks. The pass keeps the stack and
+  the locals as values of the IR. Where two ways meet (the end of a block, of an if) a local that is not the same
+  value on each of them becomes a phi, and so does the value that the block leaves. At the start of a loop the
+  locals that the loop sets are phis, which get their values at the loop's end, when the branches back to the
+  start are known. Code that is not reached (what follows a branch, up to the end of its block) is passed over.
+- An access to a global of the WebAssembly module (`__stack_pointer`, a port's `current`) becomes a call of
+  `rilica.global.get.NAME` or `rilica.global.set.NAME`. A call through the table is a call through a pointer: a
+  function's address is its number in the table for both.
+- The instructions are those of WebAssembly 1.0, the sign extensions, the conversions that do not trap and the
+  copying and filling of memory: what clang's back end writes of C and C++ for the features it has by default.
+  WebAssembly's meaning is kept where the IR's is less: the count of a shift is taken modulo the width, the
+  remainder of a division by -1 is zero, the smaller and the larger of two numbers with a fraction are the IR's
+  `minimum` and `maximum`. A conversion to an integer of a number that the integer cannot hold does not trap, as it
+  does not in code from bitcode.
+- A function with anything else (vectors, threads, exceptions, references, a block that takes values or leaves
+  more than one) is one that is not compiled: the object is read all the same, and the compiler tells of the
+  function with everything else it does not compile if the function is in the program.
+- The constructors that the object lists become the module's `llvm.global_ctors`, which the linker reads.
 - The object's memory says whether its addresses are of 64 bits or of 32.
 
-It is a bridge. The study's direction is C with built-ins in place of the assembly, and the same register globals
-serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
+The conformance programs are run from objects too (compiled by clang's back end in place of read as bitcode) and
+held against the same native runs.
+
+For a port's assembly it is a bridge. The study's direction is C with built-ins in place of the assembly, and the
+same register globals serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
 
 ## The linker (`Rilica.Linker`)
 
@@ -74,7 +91,8 @@ because the compiler runs afterwards and has every address as a constant.
   sections with input descriptions (`KEEP`, `SORT`, patterns with character classes), `ALIGN`, `ADDR`, `SIZEOF`,
   `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants, data, zeroed
   data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under the names
-  wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`).
+  wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and `__dso_handle`,
+  the address by which C++ names the program when it registers a destructor).
 - **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
   where the two could differ: the variables of one module that name a section are one chunk; a description takes
   its chunks pattern by pattern in the order of the link; what one description matches is aligned as its most
@@ -467,9 +485,13 @@ tool's. Its `sinl`, `cosl` or `sqrtl` compute all 113 bits; its `expl`, `logl` a
 double under another name, in any runtime.
 
 wasi-sdk's `libc.a` has one member that is no bitcode: `atexit.o`, which is kept out of LTO on purpose, since LLVM's
-WebAssembly back end makes calls of `__cxa_atexit` after it. A program that registers something to run at its exit
-(`atexit`, a C++ static object with a destructor) takes that member, and is told that its functions are not
-compiled; such a program links a bitcode `atexit` of its own before `libc.a`.
+WebAssembly back end makes calls of `__cxa_atexit` after it. It is read as the object it is (Objects of
+WebAssembly, above), so what a program registers for its end (`atexit`, the destructor of a C++ static object)
+runs when `main` returns or `exit` is called, the last registered first.
+
+A program of C++ is linked the same way, with `libc++.a` and `libc++abi.a` before `libc.a`, and compiled with
+`-fno-exceptions`, as the sysroot's libraries are: containers, strings, streams, classes with virtual functions
+and static objects work. An exception that is thrown is not there yet (below).
 
 ## What is not there yet
 
@@ -480,6 +502,4 @@ compiled; such a program links a bitcode `atexit` of its own before `libc.a`.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
-  and they are reported as not compiled.
-- **What a C library runs at its exit** with wasi-sdk's `libc.a`, and translating an object of WebAssembly that has
-  control flow (The host of WASI, above).
+  and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.

@@ -3,17 +3,18 @@ using Rilica.IR;
 namespace Rilica.Wasm;
 
 /// <summary>
-/// Reads a relocatable WebAssembly object, as clang's assembler makes one of a file of assembly, into a module of
-/// the IR, so that the few routines and blobs of data a program has in assembly are linked and compiled like the
-/// rest of it.
+/// Reads a relocatable WebAssembly object into a module of the IR, so that what a program has that is no bitcode
+/// (the few files of assembly of a kernel port, a member of a library that was compiled to an object) is linked and
+/// compiled like the rest of it.
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is no compiler of WebAssembly. It takes what hand-written assembly of a kernel port is: data (an
-/// <c>.incbin</c>, a table), and routines of straight-line code that set the stack pointer or another global and
-/// call on. A routine with control flow, or an instruction outside the small set below, is read as a function of
-/// one instruction that is not supported, which the compiler tells of when the function is in the program: a member
-/// of an archive that no one needs (wasi-libc's <c>atexit.o</c> among its bitcode) is none of a link's concern.
+/// Data (an <c>.incbin</c>, a table) becomes variables, and a function's code is translated to the IR where it is
+/// of the instructions that clang's back end writes of C: those of WebAssembly 1.0, the sign extensions, the
+/// conversions that do not trap and the copying and filling of memory. A function with anything else (vectors,
+/// threads, exceptions, references) is read as a function of one instruction that is not supported, which the
+/// compiler tells of when the function is in the program: a member of an archive that no one needs is none of a
+/// link's concern.
 /// </para>
 /// <para>
 /// The object's memory says how wide its addresses are: 64 bits (wasm64), or 32.
@@ -23,7 +24,7 @@ namespace Rilica.Wasm;
 /// <c>rilica.global.get.NAME</c> and <c>rilica.global.set.NAME</c>, which the compiler knows as its register globals.
 /// </para>
 /// </remarks>
-public static class WasmObjectReader
+public static partial class WasmObjectReader
 {
     public const string GlobalGetPrefix = "rilica.global.get.", GlobalSetPrefix = "rilica.global.set.";
 
@@ -68,7 +69,7 @@ public static class WasmObjectReader
 
     private sealed record Segment(string Name, int Align, int DataOffset, int Length);
 
-    private sealed class Translation(string name)
+    private sealed partial class Translation(string name)
     {
         private readonly List<FunctionShape> _types = [];
         private readonly List<(string Module, string Name, int Type)> _importedFunctions = [];
@@ -79,6 +80,7 @@ public static class WasmObjectReader
         private readonly List<Segment> _segments = [];
         private readonly List<(string Name, int Align)> _segmentInfo = [];
         private readonly List<Symbol> _symbols = [];
+        private readonly List<(uint Priority, int Symbol)> _constructors = [];
         private readonly Dictionary<int, Relocation> _codeRelocations = [];
         private readonly Dictionary<int, Relocation> _dataRelocations = [];
         private int _codeSection = -1, _dataSection = -1, _codeStart, _dataStart;
@@ -323,6 +325,15 @@ public static class WasmObjectReader
                             _segmentInfo.Add((segment, align));
                         }
                     }
+                    else if (type == 6)
+                    {
+                        // The functions to run before anything else, each with its priority
+                        for (int count = section.ReadIndex(); count > 0; count--)
+                        {
+                            uint priority = (uint)section.ReadUnsigned();
+                            _constructors.Add((priority, section.ReadIndex()));
+                        }
+                    }
                     else if (type == 8)
                     {
                         ReadSymbols(ref section);
@@ -394,9 +405,17 @@ public static class WasmObjectReader
 
         // ---- Symbols ----
 
-        private FunctionType TypeOfFunction(int index)
+        private FunctionType TypeOfFunction(int index) =>
+            TypeOfShape(index < _importedFunctions.Count ? _importedFunctions[index].Type : _definedFunctions[index - _importedFunctions.Count]);
+
+        /// <summary>The type of a function from its number among the object's types, as a call through the table names it.</summary>
+        private FunctionType TypeOfShape(int type)
         {
-            int type = index < _importedFunctions.Count ? _importedFunctions[index].Type : _definedFunctions[index - _importedFunctions.Count];
+            if (type < 0 || type >= _types.Count)
+            {
+                throw new WasmObjectException($"the type {type}, where the object has {_types.Count}");
+            }
+
             var shape = _types[type];
             if (shape.Results.Length > 1)
             {
@@ -518,6 +537,44 @@ public static class WasmObjectReader
                     variable.Initializer = SegmentInitializer(data, _segments[s]);
                 }
             }
+
+            DeclareConstructors();
+        }
+
+        /// <summary>
+        /// The object's list of constructors (C's <c>constructor</c> attribute, the initializers of C++'s static
+        /// objects) as the variable that bitcode has them in, <c>llvm.global_ctors</c>, which the linker reads.
+        /// </summary>
+        private void DeclareConstructors()
+        {
+            if (_constructors.Count == 0)
+            {
+                return;
+            }
+
+            var entryType = _typesOf.Packed([_typesOf.I32, _typesOf.Pointer]);
+            var entries = new Constant[_constructors.Count];
+            for (int i = 0; i < entries.Length; i++)
+            {
+                var (priority, index) = _constructors[i];
+                if (index >= _symbols.Count || _symbols[index].Kind != KindFunction || !_functions.TryGetValue(_symbols[index].Index, out var function))
+                {
+                    throw new WasmObjectException($"a constructor that is symbol {index}, which is no function");
+                }
+
+                entries[i] = new ConstantAggregate { Type = entryType, Elements = [new ConstantInt { Type = _typesOf.I32, Value = priority }, function] };
+            }
+
+            long size = entryType.Size * entries.Length;
+            var listType = new ArrayType { Element = entryType, Count = entries.Length, Size = size, StoreSize = size, Align = 1 };
+            _module.Add(new GlobalVariable
+            {
+                Type = _typesOf.Pointer,
+                Name = "llvm.global_ctors",
+                ValueType = listType,
+                Linkage = Linkage.Appending,
+                Initializer = new ConstantAggregate { Type = listType, Elements = entries },
+            });
         }
 
         /// <summary>The content of a segment: its bytes, with an address where a relocation asks for one.</summary>
@@ -615,264 +672,8 @@ public static class WasmObjectReader
             return function;
         }
 
-        private void TranslateBody(ReadOnlySpan<byte> data, Function function, (int Start, int End) body)
-        {
-            var reader = new WasmReader(data[..body.End], body.Start);
-            var block = function.AddBlock(new BasicBlock { Type = _typesOf.Label });
-            var stack = new List<Value>();
-            var locals = new List<Value>(function.Arguments);
-            for (int groups = reader.ReadIndex(); groups > 0; groups--)
-            {
-                int count = reader.ReadIndex();
-                var type = _typesOf.Of(reader.ReadByte());
-                for (int i = 0; i < count; i++)
-                {
-                    locals.Add(type is IntType integer ? new ConstantInt { Type = integer, Value = 0 } : new ConstantZero { Type = type });
-                }
-            }
-
-            Value Pop() => stack.Count > 0 ? Take(stack) : throw new WasmObjectException($"function '{function.Name}': the stack is empty where a value is used");
-
-            T Append<T>(T instruction)
-                where T : Instruction
-            {
-                instruction.Parent = block;
-                block.Instructions.Add(instruction);
-                return instruction;
-            }
-
-            Relocation? RelocationHere(ref WasmReader r) =>
-                _codeRelocations.TryGetValue(r.Position - _codeStart, out var relocation) ? relocation : null;
-
-            void Return()
-            {
-                var result = function.FunctionType.Return.IsVoid ? null : Pop();
-                Append(new Instruction { Type = _typesOf.Void, Op = Opcode.Ret, Operands = result is null ? [] : [result] });
-            }
-
-            Value Address(ref WasmReader r)
-            {
-                // The alignment, then the offset, which a relocation may make the address of a symbol
-                r.ReadUnsigned();
-                var relocation = RelocationHere(ref r);
-                long offset = (long)r.ReadUnsigned();
-                Value address = Pop();
-                Value? displacement = relocation is { } known
-                    ? RelocatedConstant(known, _typesOf.Address)
-                    : offset != 0 ? new ConstantInt { Type = _typesOf.Address, Value = (ulong)offset & _typesOf.AddressMask } : null;
-                return displacement is null
-                    ? address
-                    : Append(new Instruction { Type = _typesOf.Address, Op = Opcode.Add, Operands = [address, displacement] });
-            }
-
-            while (true)
-            {
-                if (reader.AtEnd)
-                {
-                    throw new WasmObjectException($"function '{function.Name}' does not end");
-                }
-
-                byte opcode = reader.ReadByte();
-                switch (opcode)
-                {
-                    case 0x00:
-                        Append(new Instruction { Type = _typesOf.Void, Op = Opcode.Unreachable });
-                        return;
-
-                    case 0x01:
-                        break;
-
-                    case 0x0B or 0x0F:
-                        Return();
-                        return;
-
-                    case 0x10:
-                    {
-                        var relocation = RelocationHere(ref reader);
-                        int index = reader.ReadIndex();
-                        Value callee = relocation is { } known ? _symbolValues[known.SymbolIndex] : _functions[index];
-                        var type = callee is Function target ? target.FunctionType : TypeOfFunction(_symbols[relocation!.Value.SymbolIndex].Index);
-                        var arguments = new Value[type.Params.Length];
-                        for (int i = arguments.Length - 1; i >= 0; i--)
-                        {
-                            arguments[i] = Pop();
-                        }
-
-                        var call = Append(new CallInst
-                        {
-                            Type = type.Return,
-                            Op = Opcode.Call,
-                            Callee = callee,
-                            FunctionType = type,
-                            Operands = arguments,
-                            ArgumentAttributes = new ParameterAttributes[arguments.Length],
-                        });
-                        if (!type.Return.IsVoid)
-                        {
-                            stack.Add(call);
-                        }
-
-                        break;
-                    }
-
-                    case 0x1A:
-                        Pop();
-                        break;
-
-                    case 0x20:
-                        stack.Add(locals[reader.ReadIndex()]);
-                        break;
-                    case 0x21:
-                        locals[reader.ReadIndex()] = Pop();
-                        break;
-                    case 0x22:
-                        locals[reader.ReadIndex()] = stack[^1];
-                        break;
-
-                    case 0x23 or 0x24:
-                    {
-                        var relocation = RelocationHere(ref reader);
-                        int index = reader.ReadIndex();
-                        var accessor = GlobalAccessor(index, relocation, isSet: opcode == 0x24);
-                        Value[] arguments = opcode == 0x24 ? [Pop()] : [];
-                        var call = Append(new CallInst
-                        {
-                            Type = accessor.FunctionType.Return,
-                            Op = Opcode.Call,
-                            Callee = accessor,
-                            FunctionType = accessor.FunctionType,
-                            Operands = arguments,
-                            ArgumentAttributes = new ParameterAttributes[arguments.Length],
-                        });
-                        if (opcode == 0x23)
-                        {
-                            stack.Add(call);
-                        }
-
-                        break;
-                    }
-
-                    // i32.load, i64.load and the loads of fewer bits, extended
-                    case >= 0x28 and <= 0x35 when opcode is not (0x2A or 0x2B):
-                    {
-                        var (result, loaded, signed) = opcode switch
-                        {
-                            0x28 => (_typesOf.I32, _typesOf.I32, false),
-                            0x29 => (_typesOf.I64, _typesOf.I64, false),
-                            0x2C => (_typesOf.I32, _typesOf.I8, true),
-                            0x2D => (_typesOf.I32, _typesOf.I8, false),
-                            0x2E => (_typesOf.I32, _typesOf.I16, true),
-                            0x2F => (_typesOf.I32, _typesOf.I16, false),
-                            0x30 => (_typesOf.I64, _typesOf.I8, true),
-                            0x31 => (_typesOf.I64, _typesOf.I8, false),
-                            0x32 => (_typesOf.I64, _typesOf.I16, true),
-                            0x33 => (_typesOf.I64, _typesOf.I16, false),
-                            0x34 => (_typesOf.I64, _typesOf.I32, true),
-                            _ => (_typesOf.I64, _typesOf.I32, false),
-                        };
-                        Value value = Append(new LoadInst { Type = loaded, Op = Opcode.Load, Align = 1, Operands = [Address(ref reader)] });
-                        if (loaded != result)
-                        {
-                            value = Append(new Instruction { Type = result, Op = signed ? Opcode.SExt : Opcode.ZExt, Operands = [value] });
-                        }
-
-                        stack.Add(value);
-                        break;
-                    }
-
-                    // i32.store, i64.store and the stores of fewer bits
-                    case 0x36 or 0x37 or (>= 0x3A and <= 0x3E):
-                    {
-                        var stored = opcode switch
-                        {
-                            0x36 => _typesOf.I32,
-                            0x37 => _typesOf.I64,
-                            0x3A or 0x3C => _typesOf.I8,
-                            0x3B or 0x3D => _typesOf.I16,
-                            _ => _typesOf.I32,
-                        };
-                        Value value = Pop();
-                        var address = Address(ref reader);
-                        if (value.Type != stored)
-                        {
-                            value = Append(new Instruction { Type = stored, Op = Opcode.Trunc, Operands = [value] });
-                        }
-
-                        Append(new StoreInst { Type = _typesOf.Void, Op = Opcode.Store, Align = 1, Operands = [value, address] });
-                        break;
-                    }
-
-                    case 0x41:
-                    {
-                        // The address of a symbol, where addresses are of 32 bits
-                        var relocation = RelocationHere(ref reader);
-                        int value = (int)reader.ReadSigned();
-                        stack.Add(relocation is { } known ? RelocatedConstant(known, _typesOf.I32) : new ConstantInt { Type = _typesOf.I32, Value = (uint)value });
-                        break;
-                    }
-
-                    case 0x42:
-                    {
-                        var relocation = RelocationHere(ref reader);
-                        long value = reader.ReadSigned();
-                        stack.Add(relocation is { } known ? RelocatedConstant(known, _typesOf.I64) : _typesOf.Int64(value));
-                        break;
-                    }
-
-                    case 0xA7:
-                        stack.Add(Append(new Instruction { Type = _typesOf.I32, Op = Opcode.Trunc, Operands = [Pop()] }));
-                        break;
-                    case 0xAC:
-                        stack.Add(Append(new Instruction { Type = _typesOf.I64, Op = Opcode.SExt, Operands = [Pop()] }));
-                        break;
-                    case 0xAD:
-                        stack.Add(Append(new Instruction { Type = _typesOf.I64, Op = Opcode.ZExt, Operands = [Pop()] }));
-                        break;
-
-                    default:
-                    {
-                        if (BinaryOperation(opcode) is not { } operation)
-                        {
-                            throw new UntranslatedException(
-                                $"0x{opcode:x2} of WebAssembly: an object's code is translated where it is straight-line code of integers, as a port's assembly is, and control flow is not");
-                        }
-
-                        Value right = Pop(), left = Pop();
-                        stack.Add(Append(new Instruction { Type = left.Type, Op = operation, Operands = [left, right] }));
-                        break;
-                    }
-                }
-            }
-        }
-
         /// <summary>A function's code has an instruction that is not translated; the message names it.</summary>
         private sealed class UntranslatedException(string message) : Exception(message);
-
-        private static Value Take(List<Value> stack)
-        {
-            var value = stack[^1];
-            stack.RemoveAt(stack.Count - 1);
-            return value;
-        }
-
-        /// <summary>The operations of 32 and of 64 bits are 0x12 apart.</summary>
-        private static Opcode? BinaryOperation(byte opcode) => opcode switch
-        {
-            0x6A or 0x7C => Opcode.Add,
-            0x6B or 0x7D => Opcode.Sub,
-            0x6C or 0x7E => Opcode.Mul,
-            0x6D or 0x7F => Opcode.SDiv,
-            0x6E or 0x80 => Opcode.UDiv,
-            0x6F or 0x81 => Opcode.SRem,
-            0x70 or 0x82 => Opcode.URem,
-            0x71 or 0x83 => Opcode.And,
-            0x72 or 0x84 => Opcode.Or,
-            0x73 or 0x85 => Opcode.Xor,
-            0x74 or 0x86 => Opcode.Shl,
-            0x75 or 0x87 => Opcode.AShr,
-            0x76 or 0x88 => Opcode.LShr,
-            _ => null,
-        };
     }
 
     /// <summary>The types of a module read from an object, laid out as wasm64 or wasm32 has them.</summary>
@@ -880,6 +681,7 @@ public static class WasmObjectReader
     {
         public VoidType Void { get; } = new();
         public LabelType Label { get; } = new();
+        public IntType I1 { get; } = new() { Bits = 1, Size = 1, StoreSize = 1, Align = 1 };
         public IntType I8 { get; } = new() { Bits = 8, Size = 1, StoreSize = 1, Align = 1 };
         public IntType I16 { get; } = new() { Bits = 16, Size = 2, StoreSize = 2, Align = 2 };
         public IntType I32 { get; } = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };

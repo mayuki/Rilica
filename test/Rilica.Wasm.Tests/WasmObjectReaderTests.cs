@@ -148,14 +148,14 @@ public class WasmObjectReaderTests
     [Fact]
     public void ReadsAFunctionItDoesNotTranslateAndTheCompilerTellsOfIt()
     {
-        const string Looping =
+        const string Waking =
             """
-            	.globl	spin
-            spin:
-            	.functype	spin () -> ()
-            	loop
-            	br	0
-            	end_loop
+            	.globl	wake
+            wake:
+            	.functype	wake (i64) -> (i32)
+            	local.get	0
+            	i32.const	1
+            	memory.atomic.notify	0
             	end_function
 
             	.globl	three
@@ -165,13 +165,14 @@ public class WasmObjectReaderTests
             	end_function
             """;
 
-        // An archive may have such a member that no one needs: it is the link's concern only when the function is in it
-        var module = WasmObjectReader.Read(Clang.Assemble(Looping), "loop.S");
-        Assert.Contains(module.Functions, f => f.Name == "spin" && !f.IsDeclaration);
+        // An instruction of threads is none of what is translated. An archive may have a member with such a function
+        // that no one needs: it is the link's concern only when the function is in the program
+        var module = WasmObjectReader.Read(Clang.Run(Waking, "wake.S", ["-matomics"], Clang.Triple), "wake.S");
+        Assert.Contains(module.Functions, f => f.Name == "wake" && !f.IsDeclaration);
 
         var error = Assert.Throws<Rilica.Compiler.CompileException>(() => CompiledProgram.Build([module]));
         var problem = Assert.Single(error.Problems);
-        Assert.Equal("spin", problem.Function);
+        Assert.Equal("wake", problem.Function);
         Assert.Contains("WebAssembly", problem.Message);
     }
 

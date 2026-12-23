@@ -659,6 +659,7 @@ public sealed class Linker
         SECTIONS
         {
           . = {{_options.DefaultBase}};
+          __dso_handle = .;
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
           .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }

@@ -1,6 +1,11 @@
 // Integers of 128 bits.
 extern void emit(long long value);
 
+typedef __builtin_va_list va_list;
+#define va_start(list, last) __builtin_va_start(list, last)
+#define va_arg(list, type) __builtin_va_arg(list, type)
+#define va_end(list) __builtin_va_end(list)
+
 typedef unsigned __int128 u128;
 typedef __int128 s128;
 
@@ -62,6 +67,23 @@ static __attribute__((noinline)) long long nanoseconds_of(long long seconds, lon
     return (long long)(result >> 1);
 }
 
+// Among a variable number of arguments, one of 128 bits is aligned as it is in memory: to 16 bytes.
+static __attribute__((noinline)) long long sum_of(const char *kinds, ...)
+{
+    va_list list;
+    va_start(list, kinds);
+    long long sum = 0;
+    for (; *kinds; kinds++) {
+        switch (*kinds) {
+        case 'i': sum = sum * 3 + va_arg(list, int); break;
+        case 'l': sum = sum * 3 + va_arg(list, long long); break;
+        case 'x': { s128 x = va_arg(list, s128); sum = sum * 3 + (long long)(x >> 64) + (long long)x; break; }
+        }
+    }
+    va_end(list);
+    return sum;
+}
+
 void run(void)
 {
     s128 most = (s128)(((u128)1 << 127) - 1);
@@ -95,4 +117,9 @@ void run(void)
     show((u128)narrow);
     show((u128)(s128)(int)0x80000000);
     show((u128)(unsigned)0x80000000);
+
+    s128 wide = ((s128)77 << 64) | 5;
+    emit(sum_of("lxil", 9LL, wide, 4, -9LL));
+    emit(sum_of("ix", 1, wide));
+    emit(sum_of("x", wide));
 }

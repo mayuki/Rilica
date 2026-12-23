@@ -89,7 +89,14 @@ internal sealed class WasiProgram : IDisposable
     /// A program linked with wasi-libc and, before it, with other libraries of the sysroot: what a library before
     /// another defines is taken from it (<c>libc-printscan-long-double.a</c> has a printf that prints long doubles).
     /// </summary>
-    public static WasiProgram BuildWithLibc(string source, string[] libraries, string[] clangOptions)
+    public static WasiProgram BuildWithLibc(string source, string[] libraries, string[] clangOptions) =>
+        BuildWithLibc(source, "program.c", libraries, clangOptions);
+
+    /// <summary>A program of C++ linked with wasi-libc and, before it, with the libraries named (libc++, libc++abi).</summary>
+    public static WasiProgram BuildCxxWithLibc(string source, params string[] libraries) =>
+        BuildWithLibc(source, "program.cpp", libraries, ["-fno-exceptions"]);
+
+    private static WasiProgram BuildWithLibc(string source, string fileName, string[] libraries, string[] clangOptions)
     {
         Assert.SkipWhen(WasiSdk.Sysroot is null, "The sysroot of wasi-sdk is not there (eng/wasi/fetch-sysroot.sh fetches it).");
         var options = new CompiledProgram.Options
@@ -102,7 +109,7 @@ internal sealed class WasiProgram : IDisposable
         }
 
         options.Archives.Add(WasiSdk.ReadArchive("libc.a"));
-        return new WasiProgram(CompiledProgram.Build([WasiSdk.Compile(source, clangOptions), WasiSdk.ReadObject("crt1-command.o")], options));
+        return new WasiProgram(CompiledProgram.Build([WasiSdk.Compile(source, fileName, clangOptions), WasiSdk.ReadObject("crt1-command.o")], options));
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>

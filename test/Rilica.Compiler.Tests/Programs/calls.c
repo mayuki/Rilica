@@ -88,7 +88,6 @@ static __attribute__((noinline)) long long vformat(const char *format, va_list l
         case 'd': sum = sum * 3 + (long long)(va_arg(list, double) * 16); break;
         case 's': { struct pair p = va_arg(list, struct pair); sum = sum * 3 + p.first - p.second; break; }
         case 'b': { struct big b = va_arg(list, struct big); sum = sum * 3 + b.values[5] + b.tag; break; }
-        case 'x': { __int128 x = va_arg(list, __int128); sum = sum * 3 + (long long)(x >> 64) + (long long)x; break; }
         }
     }
     return sum;
@@ -136,9 +135,8 @@ void run(void)
     emit(sum_ints(1, 42));
     emit(sum_ints(7, 1, -2, 3, -4, 5, -6, 7));
     long long pointed = 1234;
-    __int128 wide = ((__int128)77 << 64) | 5;
     emit(format("iulpd", -5, 3000000000u, 1LL << 40, &pointed, 2.75));
     emit(format("isib", 1, p, 2, b));
-    emit(format("lxil", 9LL, wide, 4, -9LL));
+    emit(format("lil", 9LL, 4, -9LL));
     emit(format(""));
 }

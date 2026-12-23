@@ -31,9 +31,11 @@ from.
 - **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
   wasi-sdk ships it for LTO: archives of bitcode) and compiled with it to one assembly; `Rilica.Wasi` is the host of
   the WASI functions the library is written to (files, clocks, arguments, the standard streams). `printf`,
-  `malloc`, stdio on files, directories, the functions of `<math.h>` and `long double` (a number of 128 bits,
-  computed in software) work ([samples/WasiRun](samples/WasiRun) runs such an assembly). What a program has that
-  is not compiled yet is listed, function by function, instead of compiled wrongly.
+  `malloc`, stdio on files, directories, the functions of `<math.h>`, `long double` (a number of 128 bits,
+  computed in software) and what is registered with `atexit` work ([samples/WasiRun](samples/WasiRun) runs such an
+  assembly). So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
+  functions, static objects and their destructors. What a program has that is not compiled yet is listed,
+  function by function, instead of compiled wrongly.
 
 ## How it is used
 
@@ -68,6 +70,11 @@ A program with a C library is linked with it, and its host gives it what the lib
 clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --export _start \
     --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Hello.dll
+
+# C++: compiled without exceptions, with libc++ and libc++abi before the C library
+clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -fno-exceptions -c -emit-llvm shapes.cpp -o shapes.bc
+rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO/libc.a --export _start \
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Shapes.dll
 ```
 
 ```csharp
@@ -89,7 +96,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 |---|---|
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
 | `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp) |
-| `Rilica.Wasm` | Reads the objects that clang's assembler makes of a kernel port's few files of assembly |
+| `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |

@@ -169,6 +169,23 @@ public class LinkerTests
     }
 
     [Fact]
+    public void NamesTheProgramForWhatItRegistersForItsEnd()
+    {
+        // C++ registers the destructor of a static object with the address of __dso_handle, which names the program
+        // that the object is of. No module defines it: the layout does, as wasm-ld does, at the start of the data
+        var program = Link(
+            new LinkOptions { DefaultBase = 0x2000 },
+            """
+            extern char __dso_handle;
+            const char text[] = "constant";
+            char *const handle = &__dso_handle;
+            """);
+
+        Assert.Equal(0x2000, program.ScriptSymbols["__dso_handle"]);
+        Assert.Equal(0x2000, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "handle"), 8)));
+    }
+
+    [Fact]
     public void LaysDataOutByALinkerScript()
     {
         const string Script =

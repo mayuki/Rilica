@@ -176,7 +176,7 @@ rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
 | The final link | Links, so that an undefined symbol or a misplaced section stops the build, and writes the bundle |
 | `System.map` (`nm -n vmlinux`) | The bundle's symbol map: data and the script's symbols with their addresses; a function with its number in the table |
 | `vmlinux` from `vmlinux.unstripped` (`objcopy`) | A copy: a bundle has no section to strip |
-| The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([design.md](design.md), Objects of assembly) |
+| The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([design.md](design.md), Objects of WebAssembly) |
 | `global.get current` in inline assembly | A register global of the compiled program |
 | `--shared-memory` (the SMP kernel) | Kept in the bundle: atomic operations are compiled as such, and the link defines `__wasm_init_memory_flag`, the word that guards the memory's initialization, after the kernel's data (the kernel asks its host where it is, and reserves it) |
 | `--max-memory` | Kept in the bundle, for the description of the program that a host reads |

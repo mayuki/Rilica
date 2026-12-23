@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Rilica.TestSupport;
+using Rilica.Wasm;
 
 namespace Rilica.Compiler.Tests;
 
@@ -142,6 +143,53 @@ public class ConformanceTests
         {
             data.Add(program, Clang.Triple);
             data.Add(program, Clang.Triple32);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Compiled by clang to an object of WebAssembly in place of bitcode, and read from that, a program does what
+    /// it does natively. These are the programs whose objects call nothing they do not define: clang's back end
+    /// leaves the arithmetic of 128 bits and the functions of <c>math.h</c> to a library, and the copying and
+    /// filling of memory too unless it may use the instructions for them.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramsAsObjects))]
+    public void RunsTheSameReadFromAnObjectOfWebAssembly(string program, string optimization, string triple, string feature)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        string[] options = [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()];
+        var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path), "input.c", options, triple), program);
+        using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
+        {
+            Triple = triple,
+            Compile = options => options.ImportBindings["env"] =
+                new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string, string, string, string> ProgramsAsObjects()
+    {
+        var data = new TheoryData<string, string, string, string>();
+        foreach (string triple in new[] { Clang.Triple, Clang.Triple32 })
+        {
+            foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+            {
+                foreach (string program in new[] { "addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "control.c", "floats.c", "memory.c", "phi.c", "stack.c" })
+                {
+                    data.Add(program, level, triple, "");
+                }
+            }
+
+            // The conversions that do not trap are instructions of their own
+            data.Add("floats.c", "-O2", triple, "-mnontrapping-fptoint");
         }
 
         return data;
