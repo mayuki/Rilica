@@ -209,11 +209,12 @@ root.Add(nm);
 var mapInput = new Argument<string>("bundle") { Description = "A link bundle (what `rilica ld` wrote)" };
 var mapOutput = new Option<string?>("--output", "-o") { Description = "The file to write the map to (default: standard output)" };
 var mapImage = new Option<string?>("--image") { Description = "A file to write the program's initial memory to, from address 0 to the end of what the link placed" };
+var mapCompare = new Option<string?>("--compare") { Description = "The map of another linker's link of the same program (wasm-ld's -Map): instead of the map, say whether every piece of data and every symbol is at the address the other gave it (the exit code is 1 when not)" };
 var map = new Command("map", "Print what a kept link placed where, as a linker's map (what `rilica ld -Map=FILE` writes): every piece of data with its module and its symbols, in the columns of wasm-ld's map, and the table of functions")
 {
-    mapInput, mapOutput, mapImage,
+    mapInput, mapOutput, mapImage, mapCompare,
 };
-map.SetAction(result => MapCommand.Run(result.GetRequiredValue(mapInput), result.GetValue(mapOutput), result.GetValue(mapImage), Console.Out));
+map.SetAction(result => MapCommand.Run(result.GetRequiredValue(mapInput), result.GetValue(mapOutput), result.GetValue(mapImage), Console.Out, result.GetValue(mapCompare)));
 root.Add(map);
 
 // ---- section ----

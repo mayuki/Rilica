@@ -156,6 +156,19 @@ public sealed class LdCommandTests : IDisposable
         Assert.All(image[..0x20000], static b => Assert.Equal(0, b));
 
         Assert.Equal(1, MapCommand.Run(first, mapPath: null, imagePath: null, new StringWriter()));
+
+        // Against the map of another link of the program (wasm-ld's, which has the same columns): where the two agree
+        var same = new StringWriter();
+        Assert.Equal(0, MapCommand.Run(bundle, mapPath: null, imagePath: null, same, comparePath: At("a.map")));
+        Assert.Contains("pieces of data in both: 3; at the same address with the same size: 3, at another address: 0, of another size: 0", same.ToString());
+        Assert.DoesNotContain("Addr", same.ToString());
+
+        // ... and where they do not
+        File.WriteAllText(At("other.map"), map.Replace("   20008        -        8 ", "   2000c        -        8 "));
+        var other = new StringWriter();
+        Assert.Equal(1, MapCommand.Run(bundle, mapPath: null, imagePath: null, other, comparePath: At("other.map")));
+        Assert.Contains("at another address: 1", other.ToString());
+        Assert.Contains($"{first}:(.data.counter): 20008 here, 2000c there", other.ToString());
     }
 
     [Fact]
