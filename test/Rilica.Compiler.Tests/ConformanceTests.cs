@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Rilica.TestSupport;
+using Rilica.Wasm;
 
 namespace Rilica.Compiler.Tests;
 
@@ -23,20 +24,24 @@ public static class ConformanceHost
 /// <summary>
 /// The same C program run two ways: compiled by the host's clang to the host's own code, and compiled by clang to
 /// bitcode and by Rilica to CIL. Each program reports values through <c>emit</c>, and the two runs must report the
-/// same ones. The programs keep to what both targets define alike (LP64, little-endian).
+/// same ones. The programs keep to what the host and both targets of the toolkit define alike: an integer of 64 bits
+/// is a <c>long long</c>, since a <c>long</c> has 32 where pointers have 32, and nothing depends on a pointer's size.
 /// </summary>
 public class ConformanceTests
 {
     private static readonly ConcurrentDictionary<string, Lazy<long[]>> s_native = new();
 
-    public static TheoryData<string, string> Programs()
+    public static TheoryData<string, string, string> Programs()
     {
-        var data = new TheoryData<string, string>();
+        var data = new TheoryData<string, string, string>();
         foreach (string file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Order(StringComparer.Ordinal))
         {
-            foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+            foreach (string triple in new[] { Clang.Triple, Clang.Triple32 })
             {
-                data.Add(Path.GetFileName(file), level);
+                foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+                {
+                    data.Add(Path.GetFileName(file), level, triple);
+                }
             }
         }
 
@@ -45,7 +50,7 @@ public class ConformanceTests
 
     [Theory]
     [MemberData(nameof(Programs))]
-    public void RunsAsTheNativeProgramDoes(string program, string optimization)
+    public void RunsAsTheNativeProgramDoes(string program, string optimization, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         string source = File.ReadAllText(path);
@@ -55,6 +60,7 @@ public class ConformanceTests
         using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
         {
             ClangOptions = [optimization],
+            Triple = triple,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
         });
@@ -70,14 +76,15 @@ public class ConformanceTests
     /// fields.
     /// </summary>
     [Theory]
-    [MemberData(nameof(ProgramNames))]
-    public void RunsTheSameWithItsStateAsAnObject(string program)
+    [MemberData(nameof(ProgramsAndTriples))]
+    public void RunsTheSameWithItsStateAsAnObject(string program, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = ["-O1"],
+            Triple = triple,
             Compile = options =>
             {
                 options.StateMode = StateMode.Instance;
@@ -129,6 +136,65 @@ public class ConformanceTests
         return data;
     }
 
+    public static TheoryData<string, string> ProgramsAndTriples()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string program in ProgramNames())
+        {
+            data.Add(program, Clang.Triple);
+            data.Add(program, Clang.Triple32);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// Compiled by clang to an object of WebAssembly in place of bitcode, and read from that, a program does what
+    /// it does natively. These are the programs whose objects call nothing they do not define: clang's back end
+    /// leaves the arithmetic of 128 bits and the functions of <c>math.h</c> to a library, and the copying and
+    /// filling of memory too unless it may use the instructions for them.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramsAsObjects))]
+    public void RunsTheSameReadFromAnObjectOfWebAssembly(string program, string optimization, string triple, string feature)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        string[] options = [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()];
+        var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path), "input.c", options, triple), program);
+        using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
+        {
+            Triple = triple,
+            Compile = options => options.ImportBindings["env"] =
+                new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string, string, string, string> ProgramsAsObjects()
+    {
+        var data = new TheoryData<string, string, string, string>();
+        foreach (string triple in new[] { Clang.Triple, Clang.Triple32 })
+        {
+            foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+            {
+                foreach (string program in new[] { "addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "control.c", "floats.c", "memory.c", "phi.c", "stack.c" })
+                {
+                    data.Add(program, level, triple, "");
+                }
+            }
+
+            // The conversions that do not trap are instructions of their own
+            data.Add("floats.c", "-O2", triple, "-mnontrapping-fptoint");
+        }
+
+        return data;
+    }
+
     public static TheoryData<string> ProgramNames() =>
         [.. Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Select(static file => Path.GetFileName(file)!).Order(StringComparer.Ordinal)];
 
@@ -137,21 +203,27 @@ public class ConformanceTests
     /// values kept on the stack, and with locals shared.
     /// </summary>
     [Theory]
-    [InlineData("calls.c", false, false)]
-    [InlineData("calls.c", true, false)]
-    [InlineData("calls.c", false, true)]
-    [InlineData("builtins.c", false, false)]
-    [InlineData("builtins.c", true, false)]
-    [InlineData("builtins.c", false, true)]
-    [InlineData("phi.c", false, true)]
-    [InlineData("memory.c", true, false)]
-    public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals)
+    [InlineData("calls.c", false, false, Clang.Triple)]
+    [InlineData("calls.c", true, false, Clang.Triple)]
+    [InlineData("calls.c", false, true, Clang.Triple)]
+    [InlineData("builtins.c", false, false, Clang.Triple)]
+    [InlineData("builtins.c", true, false, Clang.Triple)]
+    [InlineData("builtins.c", false, true, Clang.Triple)]
+    [InlineData("phi.c", false, true, Clang.Triple)]
+    [InlineData("memory.c", true, false, Clang.Triple)]
+    [InlineData("calls.c", false, false, Clang.Triple32)]
+    [InlineData("calls.c", true, false, Clang.Triple32)]
+    [InlineData("calls.c", false, true, Clang.Triple32)]
+    [InlineData("memory.c", true, false, Clang.Triple32)]
+    [InlineData("stack.c", false, false, Clang.Triple32)]
+    public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = ["-O1"],
+            Triple = triple,
             Compile = options =>
             {
                 options.KeepValuesOnStack = keepOnStack;
@@ -172,15 +244,18 @@ public class ConformanceTests
     /// ones give when one thread runs it.
     /// </summary>
     [Theory]
-    [InlineData("-O0")]
-    [InlineData("-O2")]
-    public void RunsAtomicOperationsAsInterlockedOnes(string optimization)
+    [InlineData("-O0", Clang.Triple)]
+    [InlineData("-O2", Clang.Triple)]
+    [InlineData("-O0", Clang.Triple32)]
+    [InlineData("-O2", Clang.Triple32)]
+    public void RunsAtomicOperationsAsInterlockedOnes(string optimization, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", "atomics.c");
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = [optimization],
+            Triple = triple,
             Compile = options =>
             {
                 options.Atomics = true;
@@ -209,10 +284,10 @@ public class ConformanceTests
                 """
                 #include <stdio.h>
                 void run(void);
-                void emit(long value) { printf("%ld\n", value); }
+                void emit(long long value) { printf("%lld\n", value); }
                 int main(void) { run(); return 0; }
                 """);
-            Run(clang, ["-O1", "-w", "-o", executable, path, harness]);
+            Run(clang, ["-O1", "-w", "-o", executable, path, harness, "-lm"]);
             return [.. Run(executable, []).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(long.Parse)];
         }
         finally

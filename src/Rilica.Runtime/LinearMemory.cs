@@ -12,19 +12,28 @@ namespace Rilica.Runtime;
 /// and 4 GiB after it for the displacement. Only the memory itself is committed, so an access outside it faults
 /// instead of reaching anything else of the process. An unguarded memory has no mask and no reservation: a wild
 /// pointer of the program then reads and writes the host's memory.
+/// <para>
+/// A guarded memory can grow where it is, since the address space is its own already: a program asks for more
+/// (<c>memory.grow</c>, which a C library's allocator is built on) and gets it up to <see cref="Maximum"/>, which is
+/// the memory's size until the host says more. A kernel is given all of its memory at once and manages it itself.
+/// </para>
 /// </remarks>
 public sealed unsafe class LinearMemory : IDisposable
 {
     private const ulong GuardSize = 1UL << 32;
 
+    private const int PageShift = 16;
+
+    private readonly Lock _growing = new();
     private byte* _pointer;
     private readonly nuint _reserved;
+    private long _size, _maximum;
 
     private LinearMemory(byte* pointer, long size, long mask, nuint reserved)
     {
         _pointer = pointer;
         _reserved = reserved;
-        Size = size;
+        _size = _maximum = size;
         AddressMask = mask;
     }
 
@@ -32,7 +41,28 @@ public sealed unsafe class LinearMemory : IDisposable
     public nint Pointer => (nint)_pointer;
 
     /// <summary>The size of the memory in bytes.</summary>
-    public long Size { get; }
+    public long Size => Volatile.Read(ref _size);
+
+    /// <summary>The most bytes the memory can be made to have: what its addresses reach if it is guarded, and its size if not.</summary>
+    public long Capacity => _reserved != 0 ? AddressMask + 1 : Size;
+
+    /// <summary>
+    /// The size up to which the program may grow the memory. It is the memory's size, so that nothing grows, until
+    /// the host sets it; it cannot be more than <see cref="Capacity"/>.
+    /// </summary>
+    public long Maximum
+    {
+        get => Volatile.Read(ref _maximum);
+        set
+        {
+            lock (_growing)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(value, _size);
+                ArgumentOutOfRangeException.ThrowIfGreaterThan(value, Capacity);
+                Volatile.Write(ref _maximum, value);
+            }
+        }
+    }
 
     /// <summary>The mask generated code applies to an address before it adds the memory's address to it.</summary>
     public long AddressMask { get; }
@@ -75,6 +105,37 @@ public sealed unsafe class LinearMemory : IDisposable
         }
 
         return new LinearMemory(pointer, size, (long)(span - 1), reservation);
+    }
+
+    /// <summary>
+    /// Adds pages of 64 KiB, zeroed, after the memory's last (WebAssembly's <c>memory.grow</c>). Returns the size
+    /// before in pages, or -1 where the memory may not or cannot grow by so much. The memory stays where it is.
+    /// </summary>
+    public long Grow(long pages)
+    {
+        lock (_growing)
+        {
+            ObjectDisposedException.ThrowIf(_pointer is null, this);
+            long previous = _size >> PageShift;
+            if (pages == 0)
+            {
+                return previous;
+            }
+
+            if (pages < 0 || pages > (_maximum - _size) >> PageShift)
+            {
+                return -1;
+            }
+
+            long size = _size + (pages << PageShift);
+            if (!VirtualMemory.Commit(_pointer, (nuint)(((ulong)size + 65535) & ~65535UL)))
+            {
+                return -1;
+            }
+
+            Volatile.Write(ref _size, size);
+            return previous;
+        }
     }
 
     /// <summary>The bytes of a range of the memory, checked against its size.</summary>

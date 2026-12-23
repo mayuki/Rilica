@@ -39,7 +39,13 @@ public sealed class CompiledProgram : IDisposable
     public sealed class Options
     {
         public string[] ClangOptions { get; set; } = [];
+
+        /// <summary>The triple the sources are compiled for: <see cref="Clang.Triple"/> or <see cref="Clang.Triple32"/>.</summary>
+        public string Triple { get; set; } = Clang.Triple;
         public Action<LinkOptions>? Link { get; set; }
+
+        /// <summary>Archives (a C library): a member is part of the program where the program needs it.</summary>
+        public List<IR.Module[]> Archives { get; } = [];
         public Action<CompilerOptions>? Compile { get; set; }
         public long MemorySize { get; set; } = 8 << 20;
     }
@@ -49,7 +55,7 @@ public sealed class CompiledProgram : IDisposable
     public static CompiledProgram Build(string[] sources, Options? options = null)
     {
         options ??= new Options();
-        return Build(sources.Select(source => Clang.CompileToModule(source, options.ClangOptions)), options);
+        return Build(sources.Select(source => Clang.CompileToModule(source, options.Triple, options.ClangOptions)), options);
     }
 
     /// <summary>Links modules that were read already, compiles the program and loads it.</summary>
@@ -62,6 +68,11 @@ public sealed class CompiledProgram : IDisposable
         foreach (var module in modules)
         {
             linker.Add(module);
+        }
+
+        foreach (var archive in options.Archives)
+        {
+            linker.AddArchive(archive);
         }
 
         var linked = linker.Link();

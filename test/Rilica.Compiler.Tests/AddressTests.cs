@@ -75,6 +75,53 @@ public class AddressTests
     }
 
     [Fact]
+    public void APointerOf32BitsIsNotMasked()
+    {
+        // Taken as unsigned, it is below 4 GiB, which a guarded memory reserves whatever its size: the pointer is
+        // widened to an address of the host, + the memory, + 8, load
+        using var program = CompiledProgram.Build(Source32, new CompiledProgram.Options { ClangOptions = ["-O1"], Triple = Clang.Triple32 });
+        byte[] code = CodeOf(program, "second");
+        Assert.Empty(Find(code, And));
+        Assert.Single(Find(code, ConvU));
+        Assert.Single(Find(code, Add, Eight, Add, LoadInt64));
+        Assert.Empty(Find(CodeOf(program, "on_frame"), And));
+
+        // The stack pointer is a pointer, and the functions take pointers as what they are
+        Assert.Equal(typeof(int), program.Type("State").GetField("__stack_pointer")!.FieldType);
+        const int address = 0x40000;
+        program.Memory.WriteInt64(address + 8, 4242);
+        Assert.Equal(4242L, program.Call<long>("second", address));
+        program.Call("set_third", address, 77L);
+        Assert.Equal(77L, program.Memory.ReadInt64(address + 16));
+        Assert.Equal(42L, program.Call<long>("on_frame", 40L, 2L));
+    }
+
+    [Fact]
+    public void APointerOf32BitsReachesTheUpperHalfOfItsMemory()
+    {
+        // An address from 2 GiB on is a negative number as CIL has it, and an offset of the memory all the same
+        using var program = CompiledProgram.Build(
+            Source32, new CompiledProgram.Options { ClangOptions = ["-O1"], Triple = Clang.Triple32, MemorySize = 0x9000_0000 });
+        if (!program.Memory.IsGuarded)
+        {
+            return;
+        }
+
+        const long address = 0x8800_0000;
+        program.Memory.WriteInt64(address + 8, 4242);
+        Assert.Equal(4242L, program.Call<long>("second", unchecked((int)address)));
+        program.Call("set_third", unchecked((int)address), 77L);
+        Assert.Equal(77L, program.Memory.ReadInt64(address + 16));
+    }
+
+    private const string Source32 = """
+        struct triple { long long first; long long second; long long third; };
+        long long second(struct triple *p) { return p->second; }
+        void set_third(struct triple *p, long long value) { p->third = value; }
+        long long on_frame(long long a, long long b) { volatile long long pair[2]; pair[0] = a; pair[1] = b; return pair[0] + pair[1]; }
+        """;
+
+    [Fact]
     public void TheFramesAddressIsMaskedOnceForAllItsVariables()
     {
         using var program = CompiledProgram.Build(Source, new CompiledProgram.Options { ClangOptions = ["-O1"] });

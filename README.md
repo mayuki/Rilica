@@ -28,11 +28,19 @@ from.
   place of a rewrite of the WebAssembly module (`eng/kernel/rulidot/build.sh --module`, `rilica modules`).
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
+- **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
+  wasi-sdk ships it for LTO: archives of bitcode) and compiled with it to one assembly; `Rilica.Wasi` is the host of
+  the WASI functions the library is written to (files, clocks, arguments, the standard streams). `printf`,
+  `malloc`, stdio on files, directories, the functions of `<math.h>`, `long double` (a number of 128 bits,
+  computed in software) and what is registered with `atexit` work ([samples/WasiRun](samples/WasiRun) runs such an
+  assembly). So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
+  functions, static objects and their destructors. What a program has that is not compiled yet is listed,
+  function by function, instead of compiled wrongly.
 
 ## How it is used
 
 ```sh
-# C to bitcode, for the target the toolkit compiles
+# C to bitcode, for a target the toolkit compiles: wasm64 (a kernel), or wasm32 (most other programs)
 clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -c -emit-llvm program.c -o program.bc
 
 # Link and compile to an assembly
@@ -55,6 +63,30 @@ Program.Module.Initialize(memory);
 int result = Program.Exports.add(2, 3);
 ```
 
+A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
+
+```sh
+# wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
+clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
+rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --export _start \
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Hello.dll
+
+# C++: compiled without exceptions, with libc++ and libc++abi before the C library
+clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -fno-exceptions -c -emit-llvm shapes.cpp -o shapes.bc
+rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO/libc.a --export _start \
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Shapes.dll
+```
+
+```csharp
+using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);
+memory.Maximum = memory.Capacity;               // malloc asks for more as it needs it
+Hello.Module.Initialize(memory);
+
+using var wasi = new WasiHost(memory) { Arguments = { "hello", "world" } };
+wasi.Preopen("/", Environment.CurrentDirectory);
+int exitCode = wasi.Run(Hello.Exports._start);
+```
+
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
 
@@ -64,10 +96,11 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 |---|---|
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
 | `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp) |
-| `Rilica.Wasm` | Reads the objects that clang's assembler makes of a kernel port's few files of assembly |
+| `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
+| `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
 | `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.
@@ -81,6 +114,8 @@ dotnet test
 
 It needs the .NET 10 SDK or later. The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`),
 which must have the WebAssembly target. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
+The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and are skipped
+without it.
 
 The tool can be compiled ahead of time:
 

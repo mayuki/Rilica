@@ -102,6 +102,41 @@ public class LinkerTests
     }
 
     [Fact]
+    public void WritesPointersOf32BitsIntoTheImage()
+    {
+        // The target wasm32: a pointer in the data is 4 bytes, and the program says how wide its pointers are
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule(
+            """
+            static int first(void) { return 1; }
+            int target[4] = { 10, 20, 30, 40 };
+            int *pointers[2] = { &target[2], &target[3] };
+            int (*handler)(void) = first;
+            """,
+            Clang.Triple32,
+            []));
+        var program = linker.Link();
+
+        Assert.Equal(32, program.PointerBits);
+        long target = Address(program, "target"), pointers = Address(program, "pointers");
+        Assert.Equal(target + 8, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, pointers, 4)));
+        Assert.Equal(target + 12, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, pointers + 4, 4)));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "handler"), 4)));
+        Assert.Equal(64, Link(null, "int value = 1;").PointerBits);
+    }
+
+    [Fact]
+    public void RefusesModulesThatDoNotAgreeOnTheWidthOfAPointer()
+    {
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("int wide(void) { return 64; }"));
+        linker.Add(Clang.CompileToModule("int narrow(void) { return 32; }", Clang.Triple32, []));
+        var error = Assert.Throws<LinkException>(linker.Link);
+        Assert.Contains("wasm32", error.Message);
+        Assert.Contains("wasm64", error.Message);
+    }
+
+    [Fact]
     public void LaysDataOutByTheDefaultLayout()
     {
         var program = Link(
@@ -124,6 +159,30 @@ public class LinkerTests
         Assert.Equal(0x1000, stackHigh - program.ScriptSymbols["__stack_low"]);
         Assert.True(stackHigh >= zeroed + 800);
         Assert.Equal(0, stackHigh % 16);
+
+        // What follows the stack is the heap's to begin with (a C library's allocator), up to the end of a page of
+        // WebAssembly, where the memory the program asks for ends
+        Assert.Equal(stackHigh, program.ScriptSymbols["__heap_base"]);
+        long heapEnd = program.ScriptSymbols["__heap_end"];
+        Assert.Equal(0x10000, heapEnd);
+        Assert.Equal(heapEnd, program.MemoryEnd);
+    }
+
+    [Fact]
+    public void NamesTheProgramForWhatItRegistersForItsEnd()
+    {
+        // C++ registers the destructor of a static object with the address of __dso_handle, which names the program
+        // that the object is of. No module defines it: the layout does, as wasm-ld does, at the start of the data
+        var program = Link(
+            new LinkOptions { DefaultBase = 0x2000 },
+            """
+            extern char __dso_handle;
+            const char text[] = "constant";
+            char *const handle = &__dso_handle;
+            """);
+
+        Assert.Equal(0x2000, program.ScriptSymbols["__dso_handle"]);
+        Assert.Equal(0x2000, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "handle"), 8)));
     }
 
     [Fact]
@@ -212,6 +271,28 @@ public class LinkerTests
         Assert.True(program.Definitions.ContainsKey("needed"));
         Assert.False(program.Definitions.ContainsKey("unused"));
         Assert.Empty(program.Imports);
+    }
+
+    [Fact]
+    public void TakesWhatTwoArchivesDefineFromTheFirstOfThem()
+    {
+        // A library before the C library that has another printf: the first archive to define a name is where the
+        // name is taken from, also when it is a member of the later archive that asks for it
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("extern int entry(void); int use(void) { return entry(); }"));
+        linker.AddArchive([Clang.CompileToModule("int helper(void) { return 1; }")]);
+        linker.AddArchive(
+        [
+            Clang.CompileToModule("extern int helper(void); int entry(void) { return helper(); }"),
+            Clang.CompileToModule("int helper(void) { return 2; } int other(void) { return 3; }"),
+        ]);
+
+        var program = linker.Link();
+        Assert.Equal(3, program.Modules.Count);
+        Assert.False(program.Definitions.ContainsKey("other"));
+        var helper = Assert.IsType<IR.Function>(program.Definitions["helper"]);
+        Assert.Same(program.Modules[2], helper.Parent);
+        Assert.DoesNotContain(program.Modules, static module => module.Functions.Any(static f => f.Name == "other"));
     }
 
     [Fact]

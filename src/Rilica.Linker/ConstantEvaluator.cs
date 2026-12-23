@@ -30,9 +30,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return Truncate(EvaluateExpression(expression), Bits(expression.Type));
 
             case ConstantFloat real:
-                return real.Type is FloatType { Bits: 32 }
-                    ? BitConverter.SingleToUInt32Bits((float)real.Value)
-                    : BitConverter.DoubleToUInt64Bits(real.Value);
+                return real.Type switch
+                {
+                    FloatType { Bits: 32 } => BitConverter.SingleToUInt32Bits((float)real.Value),
+                    FloatType { Bits: 128 } => real.QuadBits,
+                    _ => BitConverter.DoubleToUInt64Bits(real.Value),
+                };
 
             default:
                 throw new LinkException($"a constant of type {constant.Type} has no value as an integer");
@@ -227,7 +230,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 BinaryPrimitives.WriteSingleLittleEndian(destination, (float)real.Value);
                 return;
 
-            case ConstantFloat real:
+            case ConstantFloat real when real.Type is FloatType { Bits: 64 }:
                 BinaryPrimitives.WriteDoubleLittleEndian(destination, real.Value);
                 return;
 

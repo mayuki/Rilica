@@ -30,7 +30,11 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// globals of a WebAssembly module, which are the register globals here, and the empty templates that C code
     /// hides values from its compiler with. Anything else is an error: it cannot be compiled.
     /// </summary>
-    public static InlineAssembly Parse(InlineAsm asm)
+    public static InlineAssembly Parse(InlineAsm asm) =>
+        TryParse(asm) ?? throw new CompileException($"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints})");
+
+    /// <summary>Reads inline assembly, and returns null for what cannot be compiled.</summary>
+    public static InlineAssembly? TryParse(InlineAsm asm)
     {
         string[] words = asm.AsmString.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
@@ -62,6 +66,6 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             return new InlineAssembly(InlineAssemblyKind.GlobalSet, written);
         }
 
-        throw new CompileException($"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints})");
+        return null;
     }
 }

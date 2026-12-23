@@ -94,6 +94,12 @@ public sealed class LinkedProgram
     /// <summary>The first address after everything the layout placed.</summary>
     public long MemoryEnd { get; internal set; }
 
+    /// <summary>
+    /// The width of a pointer of the program in bits, which every module of it agrees on: 64 (the target
+    /// <c>wasm64</c>) or 32 (<c>wasm32</c>).
+    /// </summary>
+    public int PointerBits { get; internal set; } = 64;
+
     /// <summary>Whether several instances of the program run on one memory (<see cref="LinkOptions.SharedMemory"/>).</summary>
     public bool SharedMemory { get; internal set; }
 
@@ -146,6 +152,21 @@ public sealed class LinkedProgram
     /// symbol is weak and undefined or is defined as something that is no function.
     /// </summary>
     public FunctionTarget? ResolveFunction(Function function) => _targets.GetValueOrDefault(function);
+
+    /// <summary>
+    /// The function that a name of one stands for in the program (a C library's weak name of a default, its public
+    /// name of an internal function), or null when the alias is of something that is no function.
+    /// </summary>
+    public FunctionTarget? ResolveFunction(GlobalAlias alias)
+    {
+        GlobalValue? resolved = alias.Resolved ?? alias;
+        for (int depth = 0; resolved is GlobalAlias next && depth < 16; depth++)
+        {
+            resolved = Linker.AliasTarget(next);
+        }
+
+        return resolved is Function function ? ResolveFunction(function) : null;
+    }
 
     /// <summary>
     /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
