@@ -15,7 +15,22 @@ public static class Compiler
 {
     /// <summary>Writes the assembly of a program to a stream.</summary>
     public static void Compile(LinkedProgram program, CompilerOptions options, Stream output, ILogger? logger = null) =>
-        new ModuleCompiler(program, options, logger ?? NullLogger.Instance).Compile(output);
+        Compile(program, options, output, symbols: null, logger);
+
+    /// <summary>Writes the assembly of a program to a stream, and the lines of its source to another.</summary>
+    /// <param name="symbols">
+    /// Where the Portable PDB is written to with <see cref="DebugInformation.Portable"/>, which requires it; it is
+    /// not written to otherwise.
+    /// </param>
+    public static void Compile(LinkedProgram program, CompilerOptions options, Stream output, Stream? symbols, ILogger? logger = null)
+    {
+        if (options.DebugInformation == DebugInformation.Portable && symbols is null)
+        {
+            throw new ArgumentNullException(nameof(symbols), "a Portable PDB beside the assembly is written to a stream of its own");
+        }
+
+        new ModuleCompiler(program, options, logger ?? NullLogger.Instance).Compile(output, symbols);
+    }
 }
 
 /// <summary>A variable of the program's state that is no part of its memory: the stack pointer, <c>current</c>.</summary>
@@ -275,9 +290,15 @@ internal sealed partial class ModuleCompiler
     private const TypeAttributes StaticClass =
         TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
 
-    public void Compile(Stream output)
+    public void Compile(Stream output, Stream? symbols)
     {
         using var activity = s_activity.StartActivity("Compile");
+        _symbols = Options.DebugInformation switch
+        {
+            DebugInformation.None => null,
+            DebugInformation.Portable => new SymbolsOutput(SymbolsFileName, symbols),
+            _ => new SymbolsOutput(SymbolsFileName, Output: null),
+        };
         if (Options.Host == HostKind.Rulidot)
         {
             CompileForRulidot(output);
@@ -286,6 +307,32 @@ internal sealed partial class ModuleCompiler
         {
             CompileForRilica(output);
         }
+    }
+
+    private SymbolsOutput? _symbols;
+
+    private string SymbolsFileName => Options.SymbolsFileName ?? Options.AssemblyName + ".pdb";
+
+    /// <summary>True when the compiler writes which line of the source each method's code is from.</summary>
+    public bool WritesLines => Options.DebugInformation != DebugInformation.None;
+
+    /// <summary>Writes the assembly's file, with the lines of the source where they are asked for.</summary>
+    private void WriteAssembly(Stream output)
+    {
+        Writer.Write(output, _symbols);
+        if (_symbols is not { } symbols)
+        {
+            return;
+        }
+
+        if (symbols.Points == 0)
+        {
+            _logger.LogWarning("The program carries no debug information (clang -g): no method's lines are written");
+        }
+
+        _logger.LogInformation(
+            "Wrote the lines of {Methods} methods: {Points} sequence points in {Documents} files, a Portable PDB of {Bytes} bytes ({Where})",
+            symbols.Methods, symbols.Points, symbols.Documents, symbols.Bytes, symbols.Output is null ? "in the assembly" : symbols.FileName);
     }
 
     /// <summary>Declares the class of the program's state, with its constructor where the state is an object.</summary>
@@ -525,7 +572,7 @@ internal sealed partial class ModuleCompiler
             EmitInitialize(attach, fills, importsFill, imageField, image.Length, stateConstructor, loadImage: false);
         }
 
-        Writer.Write(output);
+        WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
             compiled, codeBytes, _classes.Count, _typeIds.Count, _inliningSummary.Inlined, _inliningSummary.Never, timer.ElapsedMilliseconds);

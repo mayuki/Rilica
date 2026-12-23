@@ -14,8 +14,16 @@ namespace Rilica.Compiler.Rulidot;
 /// into the program's afterwards: the host looks the type up there.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The assembly is read, not loaded: a reference is a name and a signature, and the tool need not be able to run
 /// what it compiles against.
+/// </para>
+/// <para>
+/// The object that <c>Open()</c> gives is of a class of the provider's own assembly, or of another assembly that
+/// is merged into the program's as well: the provider that is made of libraries of hooks
+/// (<see cref="KernelModules"/>) opens an object of the assembly those libraries are written against. That
+/// assembly is then read for the methods, and whoever reads the provider says where it is.
+/// </para>
 /// </remarks>
 public sealed class ImportProvider
 {
@@ -39,6 +47,14 @@ public sealed class ImportProvider
 
     /// <summary>The SHA-256 of the assembly's file: other code of the provider is another program for its host.</summary>
     public required byte[] AssemblyHash { get; init; }
+
+    /// <summary>The assembly that has the type <c>Open()</c> returns: the provider's own, or another.</summary>
+    public string OpenedAssemblyName { get; private init; } = "";
+
+    public Version OpenedAssemblyVersion { get; private init; } = new();
+
+    /// <summary>The SHA-256 of that assembly's file where it is another than the provider's; else null.</summary>
+    public byte[]? OpenedAssemblyHash { get; private init; }
 
     /// <summary>The type <c>Open()</c> returns: its namespace, then its name after those of the types it is nested in.</summary>
     internal string OpenedNamespace { get; private init; } = "";
@@ -72,8 +88,14 @@ public sealed class ImportProvider
     }
 
     /// <summary>The providers an assembly names in its metadata (<see cref="MetadataKey"/>).</summary>
+    /// <param name="assembly">The assembly's file.</param>
+    /// <param name="name">What the assembly is called in messages.</param>
+    /// <param name="resolve">
+    /// Gives the file of another assembly by its name, or null: asked where a provider opens an object of a class
+    /// that is not of its own assembly.
+    /// </param>
     /// <exception cref="CompileException">The file is no assembly, or names a provider that is not one.</exception>
-    public static IReadOnlyList<ImportProvider> ReadAll(byte[] assembly, string name = "the provider's assembly")
+    public static IReadOnlyList<ImportProvider> ReadAll(byte[] assembly, string name = "the provider's assembly", Func<string, byte[]?>? resolve = null)
     {
         try
         {
@@ -88,7 +110,7 @@ public sealed class ImportProvider
                     throw new CompileException($"{name}: the assembly metadata {MetadataKey} is \"{value}\", not MODULE=TYPE");
                 }
 
-                providers.Add(Read(metadata, assembly, value[..equals], value[(equals + 1)..], name));
+                providers.Add(Read(metadata, assembly, value[..equals], value[(equals + 1)..], name, resolve));
             }
 
             return providers;
@@ -100,12 +122,13 @@ public sealed class ImportProvider
     }
 
     /// <summary>A provider by the module it answers and its type's name, of an assembly that does not name it itself.</summary>
-    public static ImportProvider Read(byte[] assembly, string module, string typeName, string name = "the provider's assembly")
+    public static ImportProvider Read(
+        byte[] assembly, string module, string typeName, string name = "the provider's assembly", Func<string, byte[]?>? resolve = null)
     {
         try
         {
             using var pe = new PEReader([.. assembly]);
-            return Read(pe.GetMetadataReader(), assembly, module, typeName, name);
+            return Read(pe.GetMetadataReader(), assembly, module, typeName, name, resolve);
         }
         catch (Exception e) when (e is BadImageFormatException or InvalidOperationException)
         {
@@ -113,7 +136,7 @@ public sealed class ImportProvider
         }
     }
 
-    private static ImportProvider Read(MetadataReader metadata, byte[] assembly, string module, string typeName, string name)
+    private static ImportProvider Read(MetadataReader metadata, byte[] assembly, string module, string typeName, string name, Func<string, byte[]?>? resolve)
     {
         TypeDefinitionHandle providerHandle = default;
         foreach (var handle in metadata.TypeDefinitions)
@@ -131,8 +154,8 @@ public sealed class ImportProvider
             throw new CompileException($"{name} has no type {typeName}, which it is to answer the imports of \"{module}\" with");
         }
 
-        // public static T Open(), where T is a class of this assembly
-        TypeDefinitionHandle openedHandle = default;
+        // public static T Open(), where T is a class of this assembly or of one it refers to
+        EntityHandle openedHandle = default;
         foreach (var handle in metadata.GetTypeDefinition(providerHandle).GetMethods())
         {
             var method = metadata.GetMethodDefinition(handle);
@@ -149,18 +172,126 @@ public sealed class ImportProvider
                 continue;
             }
 
-            if (signature.ReadSignatureTypeCode() == SignatureTypeCode.TypeHandle && signature.ReadTypeHandle() is { Kind: HandleKind.TypeDefinition } opened)
+            if (signature.ReadSignatureTypeCode() == SignatureTypeCode.TypeHandle &&
+                signature.ReadTypeHandle() is { Kind: HandleKind.TypeDefinition or HandleKind.TypeReference } opened)
             {
-                openedHandle = (TypeDefinitionHandle)opened;
+                openedHandle = opened;
             }
         }
 
         if (openedHandle.IsNil)
         {
             throw new CompileException(
-                $"{typeName} of {name} has no public static method Open() that gives an object of a class of the same assembly with the functions of \"{module}\"");
+                $"{typeName} of {name} has no public static method Open() that gives an object of a class with the functions of \"{module}\"");
         }
 
+        var definition = metadata.GetAssemblyDefinition();
+        string assemblyName = metadata.GetString(definition.Name);
+        if (openedHandle.Kind == HandleKind.TypeDefinition)
+        {
+            return ReadOpened(metadata, (TypeDefinitionHandle)openedHandle, new ImportProvider
+            {
+                Module = module,
+                AssemblyName = assemblyName,
+                AssemblyVersion = definition.Version,
+                TypeName = typeName,
+                AssemblyHash = SHA256.HashData(assembly),
+                OpenedAssemblyName = assemblyName,
+                OpenedAssemblyVersion = definition.Version,
+            });
+        }
+
+        // A class of another assembly, by its name and the names of the types it is nested in: read there
+        var names = new List<string>();
+        var reference = metadata.GetTypeReference((TypeReferenceHandle)openedHandle);
+        while (true)
+        {
+            names.Insert(0, metadata.GetString(reference.Name));
+            if (reference.ResolutionScope.Kind != HandleKind.TypeReference)
+            {
+                break;
+            }
+
+            reference = metadata.GetTypeReference((TypeReferenceHandle)reference.ResolutionScope);
+        }
+
+        string openedName = (reference.Namespace.IsNil ? "" : metadata.GetString(reference.Namespace) + ".") + string.Join('.', names);
+        if (reference.ResolutionScope.Kind != HandleKind.AssemblyReference)
+        {
+            throw new CompileException($"{typeName} of {name} opens an object of {openedName}, which is of no assembly that a reference names");
+        }
+
+        string openedAssembly = metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)reference.ResolutionScope).Name);
+        byte[] other = resolve?.Invoke(openedAssembly) ?? throw new CompileException(
+            $"{typeName} of {name} opens an object of {openedName} of the assembly {openedAssembly}, which is not at hand: it is to be given as a provider's assembly too, or to lie beside {name}");
+        try
+        {
+            using var pe = new PEReader([.. other]);
+            var otherMetadata = pe.GetMetadataReader();
+            TypeDefinitionHandle found = default;
+            foreach (var handle in otherMetadata.TypeDefinitions)
+            {
+                if (IsNamed(otherMetadata, handle, metadata.GetString(reference.Namespace), names))
+                {
+                    found = handle;
+                    break;
+                }
+            }
+
+            if (found.IsNil)
+            {
+                throw new CompileException($"{typeName} of {name} opens an object of {openedName}, which the assembly {openedAssembly} does not have");
+            }
+
+            var otherDefinition = otherMetadata.GetAssemblyDefinition();
+            return ReadOpened(otherMetadata, found, new ImportProvider
+            {
+                Module = module,
+                AssemblyName = assemblyName,
+                AssemblyVersion = definition.Version,
+                TypeName = typeName,
+                AssemblyHash = SHA256.HashData(assembly),
+                OpenedAssemblyName = otherMetadata.GetString(otherDefinition.Name),
+                OpenedAssemblyVersion = otherDefinition.Version,
+                OpenedAssemblyHash = SHA256.HashData(other),
+            });
+        }
+        catch (Exception e) when (e is BadImageFormatException or InvalidOperationException)
+        {
+            throw new CompileException($"{openedAssembly}, of which {typeName} of {name} opens an object, is no assembly: {e.Message}");
+        }
+    }
+
+    /// <summary>Whether a type is the one of a namespace and of a name after those of the types it is nested in.</summary>
+    private static bool IsNamed(MetadataReader metadata, TypeDefinitionHandle handle, string @namespace, List<string> names)
+    {
+        var type = metadata.GetTypeDefinition(handle);
+        for (int i = names.Count - 1; i >= 0; i--)
+        {
+            if (!metadata.StringComparer.Equals(type.Name, names[i]))
+            {
+                return false;
+            }
+
+            if (i == 0)
+            {
+                return type.GetDeclaringType().IsNil && metadata.StringComparer.Equals(type.Namespace, @namespace);
+            }
+
+            if (type.GetDeclaringType().IsNil)
+            {
+                return false;
+            }
+
+            type = metadata.GetTypeDefinition(type.GetDeclaringType());
+        }
+
+        return false;
+    }
+
+    /// <summary>Completes a provider with the type of the object it opens: the type's names and its methods that an import can be.</summary>
+    private static ImportProvider ReadOpened(MetadataReader metadata, TypeDefinitionHandle openedHandle, ImportProvider identity)
+    {
         var openedType = metadata.GetTypeDefinition(openedHandle);
         var names = new List<string>();
         var outer = openedType;
@@ -175,14 +306,16 @@ public sealed class ImportProvider
             outer = metadata.GetTypeDefinition(outer.GetDeclaringType());
         }
 
-        var definition = metadata.GetAssemblyDefinition();
         var provider = new ImportProvider
         {
-            Module = module,
-            AssemblyName = metadata.GetString(definition.Name),
-            AssemblyVersion = definition.Version,
-            TypeName = typeName,
-            AssemblyHash = SHA256.HashData(assembly),
+            Module = identity.Module,
+            AssemblyName = identity.AssemblyName,
+            AssemblyVersion = identity.AssemblyVersion,
+            TypeName = identity.TypeName,
+            AssemblyHash = identity.AssemblyHash,
+            OpenedAssemblyName = identity.OpenedAssemblyName,
+            OpenedAssemblyVersion = identity.OpenedAssemblyVersion,
+            OpenedAssemblyHash = identity.OpenedAssemblyHash,
             OpenedNamespace = metadata.GetString(outer.Namespace),
             OpenedNames = [.. names],
             IsOpenedSealed = (openedType.Attributes & TypeAttributes.Sealed) != 0,

@@ -32,10 +32,52 @@ public enum HostKind
     Rulidot,
 }
 
+/// <summary>
+/// Whether the compiler writes which line of the source each method's code is from (a Portable PDB), and where: a
+/// stack trace then names the C file and the line of each of the program's functions on it. The program has to
+/// carry its debug information (<c>clang -g</c>); the code that is compiled is the same either way.
+/// </summary>
+public enum DebugInformation
+{
+    /// <summary>The lines are not written.</summary>
+    None,
+
+    /// <summary>To a file of its own beside the assembly, which the assembly names.</summary>
+    Portable,
+
+    /// <summary>Into the assembly's own file: wherever the assembly is taken, its lines go with it.</summary>
+    Embedded,
+}
+
+/// <summary>Which line the code of a function that the C compiler put into another (inlined) is said to be from.</summary>
+public enum InlinedLines
+{
+    /// <summary>
+    /// The line of the call that the code stands in place of, in the function the code is in: a frame of a stack
+    /// trace names a line of the function that it names, as the runtime has it for what its own JIT inlines.
+    /// </summary>
+    Caller,
+
+    /// <summary>The line the code was written at, in the function that was inlined, as a line table of DWARF has it.</summary>
+    Callee,
+}
+
 public sealed class CompilerOptions
 {
     /// <summary>The host the assembly is for.</summary>
     public HostKind Host { get; set; }
+
+    /// <summary>Whether, and where, the lines of the source are written.</summary>
+    public DebugInformation DebugInformation { get; set; }
+
+    /// <summary>
+    /// The name of the file of a Portable PDB that the assembly names, which a runtime looks for beside the assembly;
+    /// the assembly's name with <c>.pdb</c> when null.
+    /// </summary>
+    public string? SymbolsFileName { get; set; }
+
+    /// <summary>Which line the code of an inlined function is said to be from, where the lines are written.</summary>
+    public InlinedLines InlinedLines { get; set; }
 
     /// <summary>What an assembly for Rulidot's host is made with; required for <see cref="HostKind.Rulidot"/>.</summary>
     public Rulidot.RulidotOptions? Rulidot { get; set; }

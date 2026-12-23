@@ -46,6 +46,10 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
    `--smp` builds `kw_defconfig` with `kw_smp.config`, and compiles with the state as an object
    ([design.md](design.md), The state), so that a host can run each CPU as an instance on one memory.
 
+   `--debug portable` (or `embedded`) builds a kernel whose frames in a stack trace name their C file and line
+   ([design.md](design.md), The lines of the source): the C files are compiled with clang's `-g`, and the lines
+   are written beside the assembly (`OUT/unkernel.cil.pdb`) or into its file.
+
    The stamps of the banner (`KBUILD_BUILD_USER`, `_HOST`, `_VERSION`, `_TIMESTAMP`, `LOCALVERSION`) are taken from
    the environment, as Rulidot's script sets them. The result is `OUT/unkernel.cil.dll`
    (`OUT-SMP/unkernel.smp.cil.dll`), and `OUT/vmlinux`, the bundle it was compiled from.
@@ -67,6 +71,12 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 eng/kernel/rulidot/build.sh --rulidot RULIDOT --unkernel UNKERNEL --linux LINUX --out OUT --sections RULIDOT/kernel/unkernel.wasm
 rulidot --kernel OUT/kernel/unkernel.wasm            # a file that need not be there: the assembly beside it is the kernel
 rulidot --kernel OUT/kernel/unkernel.wasm --cpus 4
+
+# The same kernels with libraries of C# linked into them (Libraries of C#, below)
+eng/kernel/rulidot/build.sh ... --module Rulidot.Kernel.Samples.dll --module Other.dll
+
+# Kernels whose stack traces name the C file and line (With the lines of the source, below)
+eng/kernel/rulidot/build.sh ... --debug
 ```
 
 `OUT/kernel/unkernel.cil.dll` and `OUT/kernel/unkernel.smp.cil.dll` are what Rulidot's `kernel/` has under those
@@ -80,9 +90,10 @@ The script does what Rulidot's `eng/build-kernel.sh` and `eng/update-kernel.sh` 
 | Step | |
 |---|---|
 | Rulidot's side | `dotnet build eng/kernel-modules`: its runtime, its module linker, and the assemblies of the kernel's CPU for guest code and of the input, Ethernet and vsock drivers |
-| The CPU's imports | The module linker's `--emit-cpu`, compiled as one with [modules.c](../eng/kernel/rulidot/modules.c) to bitcode, for each kernel |
-| The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...`; the SMP kernel with `--state instance` |
-| The merge | ILRepack (Rulidot's own tool for it) puts the two provider assemblies and `Rilica.Runtime` into each kernel's assembly |
+| The libraries (`--module`) | `rilica modules`: the providers of their hooks and of their input driver, and the list of the hooks for the kernel's side |
+| The CPU's imports | The module linker's `--emit-cpu`, compiled as one with [modules.c](../eng/kernel/rulidot/modules.c) to bitcode, for each kernel; with libraries that have hooks, their list and [hooks.c](../eng/kernel/rulidot/hooks.c) too |
+| The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...` (and a `--provider` for each that the libraries have); the SMP kernel with `--state instance` |
+| The merge | ILRepack (Rulidot's own tool for it) puts the provider assemblies, the libraries and `Rilica.Runtime` into each kernel's assembly |
 
 What [design.md](design.md) says of the assembly's shape (An assembly for Rulidot's host) is what the host needs of
 it. Of the kernel, the host needs three things more, and none is a change of the kernel's sources:
@@ -102,6 +113,57 @@ it. Of the kernel, the host needs three things more, and none is a change of the
 The assemblies are made for the `Rulidot.Runtime` of the checkout as it is: its host takes a kernel's assembly only
 as one of its own compiler's source, whose hash the runtime carries. After a change of that source they are made
 again, which is the last two steps (`rilica compile OUT/up/vmlinux ...`, the merge) and takes seconds.
+
+### Libraries of C#
+
+Rulidot links libraries of C# into a kernel (its `docs/kernel-modules.md`). A public static method
+`int M(Span<byte> output, long monotonicNanoseconds)` with `[KernelInit]` runs once while the kernel initializes,
+and what it writes is a line of the kernel's log; one with `[ProcFile("name")]` is the content of the read-only
+file `/proc/name`; a class with `[KernelInput]` is the kernel's input driver in place of the standard one.
+Rulidot's module linker (`eng/kernel-modules --module FILE.dll`) rewrites the kernel's WebAssembly module for
+them. Here the same libraries, unchanged, are given to the build with `--module FILE.dll` (repeatable), and are
+linked by providers and by C:
+
+```sh
+rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
+```
+
+| It writes | |
+|---|---|
+| `DIR/Rulidot.Kernel.Hooks.dll` | The provider of the import module `rulidot_modules` (`Rulidot.Kernel.Generated.Hooks`): its `Open()` gives Rulidot's `ModuleImports` with a delegate for each hook. Written when a library has a hook |
+| `DIR/hooks.h` | The hooks for the kernel's side: the size of a hook's buffer, and a macro that names every hook with its number, a file with its name |
+| `DIR/Rulidot.Kernel.InputFactory.dll` | The provider of `rulidot_input` that opens Rulidot's `InputImports` with the library's driver (`Rulidot.Kernel.Generated.InputFactory`). Written when a library has the driver |
+
+- **What a library has is found as Rulidot's linker finds it**, so that a library has the same files whichever
+  way its kernel is made: the libraries in the order given, their types by name, a type's methods as they are
+  declared; a hook's number is its place in that order. The libraries are read, not loaded, and what cannot be
+  linked is an error that names it: a hook of another shape or on a type that code outside cannot name, a file's
+  name that procfs would not take or that is given twice, two drivers, a library with nothing to link.
+- **The providers are what Rulidot's linker generates**, by the same names, and they open classes of
+  `Rulidot.Kernel.Modules.dll`, not of their own assembly: a provider's `Open()` may give an object of a class of
+  another assembly, which is given as a provider's assembly too or lies beside the provider's. Each carries the
+  hashes of the libraries it was made of, so that other code in a library is another compilation
+  (`rulidot.modules`).
+- **The driver's provider follows the standard one's.** `Rulidot.Kernel.Modules.dll` names the provider of the
+  standard driver for `rulidot_input`; a later `--provider` answers a module in place of an earlier one, so the
+  factory is given after it and nothing else changes.
+- **The kernel's side is C** ([hooks.c](../eng/kernel/rulidot/hooks.c), compiled after `hooks.h` into the object
+  of the CPU's imports), where Rulidot's linker writes functions into the module and puts one of them in the
+  table in place of `proc_version_init`. It is an initcall of its own in `.initcall5s.init`
+  (`fs_initcall_sync`), which the kernel's linker script places like any other: after every initcall of the level
+  at which the kernel makes its own files of procfs, whatever the order of the link, and before the initramfs is
+  unpacked. It runs the hooks of the initialization in the order of their numbers
+  (`rulidot_modules.Invoke(number, buffer, ktime_get())` with a buffer on the stack, and `_printk("%s\n", buffer)`
+  for a line), then makes the files (`proc_create_single_data(name, 0444, ...)`); a file that is read calls its
+  hook and gives what it wrote to `seq_write`. Every file has a function of its own, so no structure of the
+  kernel is looked into, and no header of the kernel is read: the four functions are declared as the kernel
+  declares them. `rulidot_modules_words`, `_option`, `_text` and `_close` are there as for the other parts.
+- **A file's name is a string of the kernel's data.** Rulidot's linker has the kernel ask its host for it
+  (`rulidot_modules.Name`); the provider has the names all the same, and the kernel does not ask.
+- **The build number is the libraries'.** Rulidot's linker rewrites the number in the linked module's data. Here
+  it is given to Kbuild: `KBUILD_BUILD_VERSION` is twelve digits of a hash of the environment's value, the list of
+  the hooks and the libraries, so that the banner, by which a snapshot is matched, is another than that of the
+  kernel without libraries or with others.
 
 ## How the pieces of the build are answered
 
@@ -181,11 +243,78 @@ linked, compiled and merged in 20 seconds).
 - **Rulidot's runtime** opens the description and binds the assembly (`WasmCompiler.OpenKeptModule`, `Load`), finds
   every function's method by its number (23,538 and 25,213), has the types' numbers as their positions, and its
   JIT compiles every method of the generated types (23,637 and 25,398, none refused).
+- **Libraries of C#** (with Rulidot at `6a1170a`). Both kernels built with `--module Rulidot.Kernel.Samples.dll`,
+  Rulidot's own example (115 and 119 imports, 91 and 94 exports: the four of `rulidot_modules` more), boot on
+  Rulidot's CLI on one CPU and on two: `/proc/rulidot_hello` and `/proc/rulidot_clock` are there with mode 444
+  and are read, the clock goes on, and the kernel's log has `Rulidot C# example initialized` once. Rulidot's own
+  test of such a kernel (`KernelModuleTests.ProcFilesRunInTheSavedKernelAndSurviveRestore`, for one CPU and for
+  two) passes unchanged with the two assemblies at `artifacts/kernel-modules/`: what the assembly binds, the
+  files, a snapshot and its restore. The build number is `#21010b79fb4b` where the kernel without libraries has
+  `#1`, and that kernel refuses the snapshot (`saved by another kernel build`), while the kernel with the
+  library restores it. Linking the library into kernels whose C files are compiled takes a minute for both.
+  With a second library beside the example, one that has a hook of each kind and an input driver of its own (a
+  keyboard under another name), the files and the log's lines of both libraries are there, and a machine with
+  input has that one keyboard where the other kernels have Rulidot's keyboard, mouse and tablet; a key that the
+  host sends is read from its `/dev/input/event0`, on one CPU and on two.
 - **Native AOT.** Rulidot's CLI published as a native executable with the kernels linked into it
   (`dotnet publish src/Rulidot.Cli -r linux-x64 -p:RulidotAot=true`, in the copy of the checkout that has these
   assemblies in `kernel/`) builds, and runs machines of one CPU and of four with no file beside it. An
   application links a kernel by its assembly's name, which is its file's with the extension
   (`unkernel.cil.dll`): the merge names it so.
+
+## With the lines of the source
+
+`eng/kernel/rulidot/build.sh --debug` builds both kernels with their lines ([design.md](design.md), The lines of
+the source): the kernel's C files are compiled with clang's `-g`, `rilica compile --debug embedded` puts the PDB
+into the assembly's file, and ILRepack carries it into the merged assembly, with the lines of the C# parts. Rulidot
+is unchanged: the runtime's stack traces then name the C file and line of the kernel's frames. The kernel's own
+dump of its stack asks the host for one (`show_stack`, by the import `wasm_dump_stacktrace`). After
+`echo t > /proc/sysrq-trigger`, in `dmesg` (`LINUX` for the directory of the tree):
+
+```
+Call trace (host):
+   at System.Environment.get_StackTrace()
+   at Rulidot.Host.KernelHost.DumpStackTrace(Int64 buf, Int64 max) in RULIDOT/src/Rulidot.Host/KernelHost.cs:line 1397
+   at Wasm.State.wasm_dump_stacktrace(Int64, Int64)
+   at Wasm.F0.show_stack(Int64, Int64, Int64) in LINUX/arch/wasm/kernel/process.c:line 525
+   at Wasm.F0.sched_show_task(Int64) in LINUX/kernel/sched/core.c:line 8519
+   at Wasm.F0.show_state_filter(Int32) in LINUX/kernel/sched/core.c:line 8564
+   at Wasm.F5.sysrq_handle_showstate(Int32) in LINUX/drivers/tty/sysrq.c:line 305
+   at Wasm.F5.__handle_sysrq(Int32, Int32) in LINUX/drivers/tty/sysrq.c:line 611
+   at Wasm.F5.write_sysrq_trigger(Int64, Int64, Int64, Int64) in LINUX/drivers/tty/sysrq.c:line 1228
+   at Wasm.F3.proc_reg_write(Int64, Int64, Int64, Int64) in LINUX/fs/proc/inode.c:line 342
+   at Wasm.F2.vfs_write(Int64, Int64, Int64, Int64) in LINUX/fs/read_write.c:line 687
+   ...
+```
+
+Checked with Rulidot at `6a1170a`, clang 18.1.3 and .NET 11 on x64 Linux:
+
+| | UP | SMP |
+|---|---|---|
+| Methods with lines | 23,421 | 25,089 |
+| Points (a run of code of one line) | 271,783 | 295,978 |
+| Source files | 1,272 | 1,351 |
+| The PDB | 1.65 MB | 1.79 MB |
+| The assembly, merged: with the lines (without) | 16.8 MB (15.8 MB) | 18.4 MB (17.4 MB) |
+
+- Every line of the trace above is that of the call the frame is at: `sysrq.c:611` is `op_p->handler(key);`,
+  `core.c:8564` is `sched_show_task(p);`, `inode.c:342` is `rv = pde_write(pde, file, buf, count, ppos);`.
+- The trace is the same on the SMP kernel with two CPUs, and with the kernel precompiled by crossgen2
+  (`--precompile`), which keeps the lines.
+- The compiler does not change the kernel's code for it: of the same bitcode, the methods compiled with
+  `--debug` and without are the same bytes, all of them, and the compilation has the same identity.
+- What `-g` does to the C compiler's own output is another matter. With clang 22.1.8 the kernel's IR has the same
+  functions, blocks and instructions of each kind with `-g` and without (`rilica inspect vmlinux.a`). With clang
+  18.1.3 it has two functions and eleven instructions fewer: a dozen of 23,400 functions come out differently
+  (`add_grhead` is inlined into `add_grec`, the LZ4 decompressor's code is laid out another way), so a kernel
+  with lines built by clang 18 is not instruction for instruction the kernel without them. The data is the same,
+  every symbol at the same address.
+- The kernel's buffer for the host's trace is 2,000 bytes (`WASM_STACKTRACE_MAX_SIZE`), which the full paths fill
+  after about ten frames. clang's `-fdebug-prefix-map=LINUX=.` makes the paths relative to the tree (seen with a
+  small program; a kernel was not built so).
+- The lines are off by default. They are a megabyte in each assembly, and the bitcode the build keeps is ten
+  times the size (a bundle of 253 MB for 26 MB), which `rilica compile` takes 3 s longer to read (10.2 s for 7.2 s
+  for the UP kernel; writing the lines is at most 0.3 s of it).
 
 ## Speed
 
@@ -239,8 +368,7 @@ switch between processes (0.89) and opening a file (0.95). Four things were foun
   `kernel/unkernel.wasm` (`eng/update-kernel`, the tests of the kernel file) do not apply to these assemblies.
 - **An assembly is for one build of Rulidot.Runtime's source**, as Rulidot's own saved assemblies are, and is made
   again when that changes. The study's answer is helpers with a version of their own.
-- **The C# modules that Rulidot's module linker links into a kernel** (`eng/kernel-modules --module`, which hooks
-  them into the WebAssembly module) are not linked: the four built-in parts are, by C.
 - **The compiler.** The kernels were built by clang 18. Rulidot builds its own by clang 22, which was not tried,
   and the two kernels were not compared address for address.
-- **Debug information**, and the passes of LLVM over the whole program: see [design.md](design.md).
+- **The passes of LLVM over the whole program**, and debug information beyond the lines of the source: see
+  [design.md](design.md).
