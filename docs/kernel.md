@@ -46,6 +46,10 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
    `--smp` builds `kw_defconfig` with `kw_smp.config`, and compiles with the state as an object
    ([design.md](design.md), The state), so that a host can run each CPU as an instance on one memory.
 
+   `--debug portable` (or `embedded`) builds a kernel whose frames in a stack trace name their C file and line
+   ([design.md](design.md), The lines of the source): the C files are compiled with clang's `-g`, and the lines
+   are written beside the assembly (`OUT/unkernel.cil.pdb`) or into its file.
+
    The stamps of the banner (`KBUILD_BUILD_USER`, `_HOST`, `_VERSION`, `_TIMESTAMP`, `LOCALVERSION`) are taken from
    the environment, as Rulidot's script sets them. The result is `OUT/unkernel.cil.dll`
    (`OUT-SMP/unkernel.smp.cil.dll`), and `OUT/vmlinux`, the bundle it was compiled from.
@@ -67,6 +71,8 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 eng/kernel/rulidot/build.sh --rulidot RULIDOT --unkernel UNKERNEL --linux LINUX --out OUT --sections RULIDOT/kernel/unkernel.wasm
 rulidot --kernel OUT/kernel/unkernel.wasm            # a file that need not be there: the assembly beside it is the kernel
 rulidot --kernel OUT/kernel/unkernel.wasm --cpus 4
+
+eng/kernel/rulidot/build.sh ... --debug              # kernels whose stack traces name the C file and line (below)
 ```
 
 `OUT/kernel/unkernel.cil.dll` and `OUT/kernel/unkernel.smp.cil.dll` are what Rulidot's `kernel/` has under those
@@ -187,6 +193,60 @@ linked, compiled and merged in 20 seconds).
   application links a kernel by its assembly's name, which is its file's with the extension
   (`unkernel.cil.dll`): the merge names it so.
 
+## With the lines of the source
+
+`eng/kernel/rulidot/build.sh --debug` builds both kernels with their lines ([design.md](design.md), The lines of
+the source): the kernel's C files are compiled with clang's `-g`, `rilica compile --debug embedded` puts the PDB
+into the assembly's file, and ILRepack carries it into the merged assembly, with the lines of the C# parts. Rulidot
+is unchanged: the runtime's stack traces then name the C file and line of the kernel's frames. The kernel's own
+dump of its stack asks the host for one (`show_stack`, by the import `wasm_dump_stacktrace`). After
+`echo t > /proc/sysrq-trigger`, in `dmesg` (`LINUX` for the directory of the tree):
+
+```
+Call trace (host):
+   at System.Environment.get_StackTrace()
+   at Rulidot.Host.KernelHost.DumpStackTrace(Int64 buf, Int64 max) in RULIDOT/src/Rulidot.Host/KernelHost.cs:line 1397
+   at Wasm.State.wasm_dump_stacktrace(Int64, Int64)
+   at Wasm.F0.show_stack(Int64, Int64, Int64) in LINUX/arch/wasm/kernel/process.c:line 525
+   at Wasm.F0.sched_show_task(Int64) in LINUX/kernel/sched/core.c:line 8519
+   at Wasm.F0.show_state_filter(Int32) in LINUX/kernel/sched/core.c:line 8564
+   at Wasm.F5.sysrq_handle_showstate(Int32) in LINUX/drivers/tty/sysrq.c:line 305
+   at Wasm.F5.__handle_sysrq(Int32, Int32) in LINUX/drivers/tty/sysrq.c:line 611
+   at Wasm.F5.write_sysrq_trigger(Int64, Int64, Int64, Int64) in LINUX/drivers/tty/sysrq.c:line 1228
+   at Wasm.F3.proc_reg_write(Int64, Int64, Int64, Int64) in LINUX/fs/proc/inode.c:line 342
+   at Wasm.F2.vfs_write(Int64, Int64, Int64, Int64) in LINUX/fs/read_write.c:line 687
+   ...
+```
+
+Checked with Rulidot at `6a1170a`, clang 18.1.3 and .NET 11 on x64 Linux:
+
+| | UP | SMP |
+|---|---|---|
+| Methods with lines | 23,421 | 25,089 |
+| Points (a run of code of one line) | 271,783 | 295,978 |
+| Source files | 1,272 | 1,351 |
+| The PDB | 1.65 MB | 1.79 MB |
+| The assembly, merged: with the lines (without) | 16.8 MB (15.8 MB) | 18.4 MB (17.4 MB) |
+
+- Every line of the trace above is that of the call the frame is at: `sysrq.c:611` is `op_p->handler(key);`,
+  `core.c:8564` is `sched_show_task(p);`, `inode.c:342` is `rv = pde_write(pde, file, buf, count, ppos);`.
+- The trace is the same on the SMP kernel with two CPUs, and with the kernel precompiled by crossgen2
+  (`--precompile`), which keeps the lines.
+- The compiler does not change the kernel's code for it: of the same bitcode, the methods compiled with
+  `--debug` and without are the same bytes, all of them, and the compilation has the same identity.
+- What `-g` does to the C compiler's own output is another matter. With clang 22.1.8 the kernel's IR has the same
+  functions, blocks and instructions of each kind with `-g` and without (`rilica inspect vmlinux.a`). With clang
+  18.1.3 it has two functions and eleven instructions fewer: a dozen of 23,400 functions come out differently
+  (`add_grhead` is inlined into `add_grec`, the LZ4 decompressor's code is laid out another way), so a kernel
+  with lines built by clang 18 is not instruction for instruction the kernel without them. The data is the same,
+  every symbol at the same address.
+- The kernel's buffer for the host's trace is 2,000 bytes (`WASM_STACKTRACE_MAX_SIZE`), which the full paths fill
+  after about ten frames. clang's `-fdebug-prefix-map=LINUX=.` makes the paths relative to the tree (seen with a
+  small program; a kernel was not built so).
+- The lines are off by default. They are a megabyte in each assembly, and the bitcode the build keeps is ten
+  times the size (a bundle of 253 MB for 26 MB), which `rilica compile` takes 3 s longer to read (10.2 s for 7.2 s
+  for the UP kernel; writing the lines is at most 0.3 s of it).
+
 ## Speed
 
 Against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler), on the same machine.
@@ -235,4 +295,5 @@ says that the two kernels are as fast as each other, and no more. Three things w
   them into the WebAssembly module) are not linked: the four built-in parts are, by C.
 - **The compiler.** The kernels were built by clang 18. Rulidot builds its own by clang 22, which was not tried,
   and the two kernels were not compared address for address.
-- **Debug information**, and the passes of LLVM over the whole program: see [design.md](design.md).
+- **The passes of LLVM over the whole program**, and debug information beyond the lines of the source: see
+  [design.md](design.md).

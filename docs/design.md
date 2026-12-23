@@ -286,9 +286,12 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   of the call, as deep as that goes) and the line each function is defined at. Nothing else of the debug
   information is read: no types and no variables.
 - **The code is the same.** A line is a mark in the instructions that is no code, and the offsets of the marks
-  are known when the method is assembled. The methods of a kernel are the same bytes with the lines and without,
-  and without `--debug` the file is the same whether the C compiler wrote lines or not: what clang adds for `-g`
-  is beside the instructions, not among them.
+  are known when the method is assembled: the methods of a kernel are the same bytes with `--debug` and without.
+  What clang adds to the IR for `-g` is not among the instructions the reader is given either (libLLVM 22 has the
+  values of variables as records beside them), so the same instructions compile to the same file whether they
+  came with lines or not. Whether the C compiler writes the same instructions with `-g` is its own matter:
+  clang 22 does for the kernel (the same functions, blocks and instructions of each kind, by `rilica inspect`),
+  and clang 18 inlines and lays out a dozen of the UP kernel's 23,400 functions differently.
 - **A line for a statement.** A statement is the code from one place where the evaluation stack is empty to the
   next: an instruction that is not kept on the stack, with the operands that are. The runtime says where in a
   method a frame is by the last such place before it, not by the call itself, so a line for less than a statement

@@ -17,6 +17,9 @@
 #                     those three as files, each in place of the kernel file's
 #   --llvm-bin DIR    where clang and the LLVM tools are (default: where the clang on PATH is)
 #   --jobs N          parallel jobs (default: the number of processors)
+#   --debug           the lines of the C source, for stack traces (the kernel's own dump of its stack, an
+#                     exception that the host reports): the kernel is compiled with clang's -g, and the lines are
+#                     inside the assemblies' files, which are about a megabyte larger for them
 #
 # Kernel stamps (KBUILD_BUILD_USER, _HOST, _VERSION, _TIMESTAMP, LOCALVERSION) are taken from the environment.
 #
@@ -28,7 +31,7 @@
 # steps, seconds), as Rulidot's own are by its eng/update-kernel.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-rulidot= unkernel= linux= out= sections= initrd= cmdline= datadisk= llvm= jobs="$(nproc)"
+rulidot= unkernel= linux= out= sections= initrd= cmdline= datadisk= llvm= debug= jobs="$(nproc)"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rulidot) rulidot="$2"; shift 2 ;;
@@ -41,10 +44,11 @@ while [[ $# -gt 0 ]]; do
     --datadisk) datadisk="$2"; shift 2 ;;
     --llvm-bin) llvm="$2"; shift 2 ;;
     --jobs) jobs="$2"; shift 2 ;;
+    --debug) debug=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$rulidot" && -n "$unkernel" && -n "$linux" && -n "$out" ]] || { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[[ -n "$rulidot" && -n "$unkernel" && -n "$linux" && -n "$out" ]] || { sed -n '2,32p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 rulidot="$(realpath "$rulidot")"; unkernel="$(realpath "$unkernel")"; linux="$(realpath "$linux")"; out="$(realpath -m "$out")"
 llvm="$(realpath "${llvm:-$(dirname "$(readlink -f "$(command -v clang)")")}")"
 mkdir -p "$out/kernel" "$out/cpu/up" "$out/cpu/smp" "$out/parts"
@@ -69,7 +73,7 @@ helpers="$root/src/Rilica.Runtime/bin/Release/net10.0/Rilica.Runtime.dll"
 dotnet "$modules/KernelModules.dll" --emit-cpu "$unkernel/include/kw_emu.h" "$out/cpu/imports.c"
 cat "$out/cpu/imports.c" "$root/eng/kernel/rulidot/modules.c" > "$out/cpu/cpu.c"
 cc=("$llvm/clang" --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror
-  -I "$unkernel/include" -c -emit-llvm "$out/cpu/cpu.c")
+  -I "$unkernel/include" ${debug:+-g} -c -emit-llvm "$out/cpu/cpu.c")
 "${cc[@]}" -o "$out/cpu/up/cpu.o"
 "${cc[@]}" -matomics -mbulk-memory -o "$out/cpu/smp/cpu.o"
 for variant in up smp; do
@@ -96,7 +100,7 @@ runtime="$(dotnet --list-runtimes | sed -n 's/^Microsoft\.NETCore\.App \(10\.[^ 
 build() {
   local variant="$1" name="$2"; shift 2
   "$root/eng/kernel/build.sh" --linux "$linux" --fake-llvm "$unkernel/kernel/tools/fake-llvm" --out "$out/$variant" \
-    --kwemu "$out/cpu/$variant/libcpu.a" --llvm-bin "$llvm" --jobs "$jobs" "$@" --assembly "$out/$variant/$name.input.dll" -- \
+    --kwemu "$out/cpu/$variant/libcpu.a" --llvm-bin "$llvm" --jobs "$jobs" ${debug:+--debug embedded} "$@" --assembly "$out/$variant/$name.input.dll" -- \
     --host rulidot --rulidot-runtime "$modules/Rulidot.Runtime.dll" \
     --provider "${providers[0]}" --provider "${providers[1]}" "${custom[@]}"
   # ILRepack names the assembly after its output without the last extension. Rulidot's saved assemblies are named
@@ -105,6 +109,9 @@ build() {
   (cd "$rulidot" && dotnet tool run ilrepack "/out:$out/kernel/$name.cil.dll.tmp" "/lib:$runtime" "/lib:$modules" \
     "$out/$variant/$name.input.dll" "$helpers" "${providers[@]}" >/dev/null)
   mv "$out/kernel/$name.cil.dll.tmp" "$out/kernel/$name.cil.dll"
+
+  # (What ILRepack writes of the lines of the C# parts when the kernel has none in its file. With --debug the
+  # kernel's lines are inside its file, and ILRepack puts those of the parts there with them)
   rm -f "$out/kernel/$name.cil.dll.pdb" "$out/kernel/$name.cil.pdb"
   echo "built $out/kernel/$name.cil.dll"
 }
