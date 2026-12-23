@@ -329,6 +329,22 @@ gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says s
 address and mask into locals once. A program whose memory is never more than 4 GiB has no mask (The width of a
 pointer, below).
 
+**Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
+where its length is a constant and its ranges cannot overlap, and a call of the runtime's (`Ops.MemoryFill`,
+`Ops.MemoryCopy`) where not.
+
+**The first byte of a long block is written before the block.** .NET checks the address of a block that it hands
+to the C library by reading the destination's first byte: a clear of more than 1,024 bytes, and a copy of more
+than 2,048 on x64. So a page that a block is the first to touch is read before it is written, and that is the
+page a kernel has most of: its allocator hands out pages that nothing has touched, and a host that takes back
+what the kernel has free (Rulidot's does) makes them such again. Linux gives a page that is read the page of
+zeroes that all share, and the page's own only at the write: two faults for one. In memory that asked for large
+pages (Rulidot's does) it gives the large page of zeroes, which the write breaks into small ones (Linux 6.6), and
+each of the 512 then faults when it is written to, where the first write would have had one large page for all.
+With the byte written first (above 512 bytes: the byte that the block puts there, and for a move not where the
+destination begins inside the source) the first access is the write. A fill by a value that is computed is left
+as it is: the JIT fills by a loop that only writes. What it gained in a kernel is in [kernel.md](kernel.md), Speed.
+
 ### The width of a pointer
 
 A program is of one of two targets, and its modules say which (their data layout; `LinkedProgram.PointerBits`). The

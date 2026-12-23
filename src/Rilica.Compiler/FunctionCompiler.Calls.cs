@@ -378,6 +378,19 @@ internal sealed partial class FunctionCompiler
     {
         if (size <= int.MaxValue)
         {
+            if (size > FirstByteFirst)
+            {
+                // The first byte before the block (FirstByteFirst): the ranges do not overlap, so it is the byte
+                // that the block puts there
+                int source = AddressLocal;
+                _il.StoreLocal(source);
+                _il.Emit(ILOpCode.Dup);
+                _il.LoadLocal(source);
+                _il.Emit(ILOpCode.Ldind_u1);
+                _il.Emit(ILOpCode.Stind_i1);
+                _il.LoadLocal(source);
+            }
+
             _il.LoadConstant((int)size);
             _il.Unaligned(1);
             _il.Emit(ILOpCode.Cpblk);

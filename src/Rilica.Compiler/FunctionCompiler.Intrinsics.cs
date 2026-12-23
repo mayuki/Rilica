@@ -412,6 +412,13 @@ internal sealed partial class FunctionCompiler
 
     // ---- Blocks of memory ----
 
+    /// <summary>
+    /// The length above which the first byte of a block is written before the block is cleared or copied to, so
+    /// that a page which the block is the first to touch is written and not read first: what the runtime's own copy
+    /// does, which says why (<c>Rilica.Runtime.Ops.FirstByteFirst</c>).
+    /// </summary>
+    private const int FirstByteFirst = 512;
+
     private void EmitMemoryTransfer(CallInst call, bool mayOverlap)
     {
         var length = call.Operands[2];
@@ -448,6 +455,16 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitAddress(call.Operands[0]);
+        if (length is ConstantInt { ZExtValue: > FirstByteFirst and <= 1 << 20 } && call.Operands[1] is ConstantInt)
+        {
+            // The first byte before the block (FirstByteFirst). Not of a value that is computed, which would be
+            // computed twice: the JIT fills with one by a loop of the runtime's that only writes (it is zeroes
+            // that go to the C library)
+            _il.Emit(ILOpCode.Dup);
+            EmitValue(call.Operands[1], Extension.Zero);
+            _il.Emit(ILOpCode.Stind_i1);
+        }
+
         EmitValue(call.Operands[1], Extension.Zero);
         if (length is ConstantInt { ZExtValue: <= 1 << 20 } known)
         {

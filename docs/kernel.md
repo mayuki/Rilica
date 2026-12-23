@@ -471,6 +471,22 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   compiled: 2.6% fewer instructions over the twelve paths, and fewer in each ([Counted](#counted)). The kernel is
   40% more CIL and each of the two takes over a minute longer to compile, so it is asked for. It starts and runs
   the twelve paths on one CPU and on two; nothing else of it was tried.
+- **A page that is new is written to first** ([design.md](design.md), Memory). A page fault took 1.4 times as
+  long on this kernel as on Rulidot's own, with fewer instructions. The time was the host's own page faults: one
+  for every fourth page fault of the guest on this kernel, and one for two thousand on Rulidot's own. The kernel
+  clears a page before it maps it, and .NET reads the first byte of a block that long before it clears it, so
+  the host's kernel saw a page that nothing had touched read first: it gave the large page of zeroes for the
+  2 MiB around it, and then small pages one by one as each was written (Rulidot asks for large pages, and gives
+  the memory that the guest reports free back every two seconds, so the guest's free pages are new again and
+  again). With the first byte written before the block, the page fault takes 0.97 of the time on Rulidot's own
+  (599 ns for 616 ns, the least of nine runs; 874 ns before), and the host faults as seldom as for Rulidot's own.
+  A copy is checked the same way, and so was a page that is copied to first, which is how a file is written:
+  `dd` of 128 MiB from `/dev/zero` to a new file wrote 0.77 to 0.80 GB/s before and 1.7 to 1.8 GB/s with it (three
+  runs each; written again over the same pages, which are large ones now, 4.2 to 4.3 for 3.9 to 4.0 GB/s), with
+  16,000 page faults of the host over the run for 49,000. Rulidot's own kernel fills by a loop that only writes,
+  and copies as this kernel did: 0.61 to 0.73 GB/s, 54,000 faults. The copies that are long take a call more:
+  1.7% more instructions for the 32 KiB through a pipe and 0.6% for the page of a file, none for the other ten
+  paths. (The host was Linux 6.6 under WSL2; one that gives no large pages has two faults for one at each page.)
 - **Barriers** ([design.md](design.md), Atomic operations). `Interlocked.MemoryBarrier()` is twice as slow in a
   small function as the atomic operation on a word of the stack that the kernel writes its barriers as; a full
   barrier is now an atomic operation on a word of the state. The kernel can also be built without Rulidot's patch
@@ -519,9 +535,10 @@ this build's kernel, of the same kernel once more, and of Rulidot's own.
   in one run of the fourteen and about 500 ns in the others).
 - **Instructions are not the time.** Rulidot's own kernel runs 4.6% more instructions over the twelve paths, and
   31% more for a switch between two processes, which takes 3% longer on it (8,109 ns for 7,882 ns, the least of
-  seven runs that were not counted). The page fault is the other way: 876 ns on this kernel for 623 ns on
-  Rulidot's own, with 2% fewer instructions. Whatever makes it 1.4 times as slow on that machine is not in what
-  the host runs in user mode, and is not found yet.
+  seven runs that were not counted). The page fault was the other way: 876 ns on this kernel for 623 ns on
+  Rulidot's own, with 2% fewer instructions. What made it 1.4 times as slow was not in what the host runs in user
+  mode: it was the host's own page faults, of which the processor's counters for user mode show nothing and the
+  kernel's count of a thread's faults shows all (A page that is new is written to first, under Speed).
 - **The times of a counted run are longer**, and its table says that they are: counted, a switch between two
   processes took 52 µs for 8 µs, `fork` 108 µs for 25 µs and this kernel's page fault 1.6 µs for 0.9 µs. The
   processor's counters are saved and restored with each of the host's threads, which is presumably what is slow
@@ -538,7 +555,8 @@ this build's kernel, of the same kernel once more, and of Rulidot's own.
   before. A machine that sleeps runs about 25 million instructions a second (a run that sleeps for 8 s against one
   that sleeps for 4 s), so a rest is half a million of them, where a path is 160 to 2,000 million.
 
-**Three changes by the counts.** The same linked kernel compiled four ways, as a multiple of Rulidot's own kernel's
+**Three changes by the counts** (before the first byte of a long block was written first, which the pipe's and the
+file's rows are 1.7% and 0.6% more with). The same linked kernel compiled four ways, as a multiple of Rulidot's own kernel's
 instructions for an operation (five runs in turns, on that machine): as above; with the methods saying what to
 inline ([design.md](design.md), Inlining); with that for a memory of at most 4 GiB (`--max-memory 4294967296`:
 [design.md](design.md), The width of a pointer); and with both and LLVM's passes over the kernel as one module
