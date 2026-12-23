@@ -451,6 +451,67 @@ says that the two kernels are as fast as each other, and no more. Three things w
   `0012`: its fences are then compiled as what they are, and the read and write barriers cost nothing on x64. It
   boots and runs on four CPUs so; the twelve paths showed no difference.
 
+### Counted
+
+A change of a few percent is not told by those times. It is told by the instructions that the processor runs:
+`eng/bench/kbench.sh --count` runs each subject through [eng/bench/count.c](../eng/bench/count.c), which reads the
+processor's counters (`perf_event_open`: Linux, and a machine that lets a user read them, which many virtual
+machines do not) for every thread of the host, in user mode, and counts each line of the benchmark when it
+arrives. For each path it prints the instructions of an operation, its cycles, its branches and the branches
+mispredicted: every subject's median, how far its runs are apart (the most less the least, as a part of the
+median), and the ratio to the first subject.
+
+On another machine (a Ryzen 7 255 with 16 threads; Ubuntu 26.04 under WSL2, whose guests have the counters;
+Ubuntu's clang 22.1.2 and .NET 10.0.16), with Rulidot at `6a1170a` and the JIT's tiers off: seven runs in turns of
+this build's kernel, of the same kernel once more, and of Rulidot's own.
+
+| | Instructions for an operation | Its runs apart | The same kernel again | Rulidot's own |
+|---|---|---|---|---|
+| `getppid` | 783 | 0.01% | 1.000 | 1.012 |
+| `read` of a byte | 1,290 | 0.01% | 1.000 | 1.003 |
+| `write` of a byte | 1,008 | 0.01% | 1.000 | 1.003 |
+| `stat` | 5,400 | 0.01% | 1.000 | 1.033 |
+| `open` and `close` | 6,752 | 0.01% | 1.000 | 1.032 |
+| `mmap`, a touch and `munmap` | 18,082 | 0.09% | 1.000 | 1.094 |
+| A page fault | 4,957 | 0.05% | 1.000 | 1.025 |
+| A byte through a pipe | 3,664 | 0.01% | 1.000 | 0.999 |
+| 32 KiB through a pipe | 27,625 | 0.60% | 1.000 | 1.025 |
+| A switch between two processes | 24,642 | 0.51% | 1.000 | 1.308 |
+| `fork`, `exit` and `wait` | 152,531 | 4.77% | 1.001 | 1.059 |
+| A page of a file on tmpfs | 5,052 | 0.04% | 1.000 | 0.998 |
+| The geometric mean | | | 1.000 | 1.046 |
+| The whole run, with the start and the warm-up (millions) | 29,652 | 0.09% | 1.000 | 1.100 |
+
+- **What the counts tell.** The same kernel against itself is 1.000 in the instructions of every path but `fork`,
+  and so is another build of the same sources from nothing (three runs). A change of a tenth of a percent shows in
+  the instructions of nine paths, and one of a percent in those of the larger pipe and of the switch. `fork` is 3
+  to 5% apart from run to run on this kernel (0.4% on Rulidot's own). The branches are as steady as the
+  instructions. The cycles of a path are 1 to 69% apart and its mispredicted branches 6 to 74%: what a layout of
+  the code does to those takes many runs to see.
+- **What the times tell of the same two builds**, not counted and with the JIT as it is by default, in seven runs:
+  the medians of a path are 0.92 to 1.04 of each other, and `stat` and `open` have two speeds (`stat` took 288 ns
+  in one run of the fourteen and about 500 ns in the others).
+- **Instructions are not the time.** Rulidot's own kernel runs 4.6% more instructions over the twelve paths, and
+  31% more for a switch between two processes, which takes 3% longer on it (8,109 ns for 7,882 ns, the least of
+  seven runs that were not counted). The page fault is the other way: 876 ns on this kernel for 623 ns on
+  Rulidot's own, with 2% fewer instructions. Whatever makes it 1.4 times as slow on that machine is not in what
+  the host runs in user mode, and is not found yet.
+- **The times of a counted run are longer**, and its table says that they are: counted, a switch between two
+  processes took 52 µs for 8 µs, `fork` 108 µs for 25 µs and this kernel's page fault 1.6 µs for 0.9 µs. The
+  processor's counters are saved and restored with each of the host's threads, which is presumably what is slow
+  under WSL2; the paths that stay in one thread take what they took.
+- **The JIT's tiers are off when it counts** (`DOTNET_TieredCompilation=0`, unless the environment has the
+  variable). With them, five runs of a path were up to 68% apart in their instructions (`read` 37% and `write`
+  41% on Rulidot's own kernel, `stat` 68% on this one), and within 1% for three of the twelve paths on Rulidot's
+  own kernel and for five on this one: the JIT compiles a method again in the background when it has been called
+  for a while, and that work, and the slower code before it, fall into one path or another. With the tiers off a
+  method is compiled once, in full, when it is first called, which the warm-up has done. The times are not worse
+  for it, and some are better: `getppid` took 36 ns for 46 ns, and `stat` its faster speed in every run.
+- **The program rests after each line** (`kbench 20`: 20 ms). A line is counted when it has arrived, a moment
+  after it was written, and without the rest whatever the next path has done by then is counted with the path
+  before. A machine that sleeps runs about 25 million instructions a second (a run that sleeps for 8 s against one
+  that sleeps for 4 s), so a rest is half a million of them, where a path is 160 to 2,000 million.
+
 ## What is left
 
 - **There is no kernel file.** Whatever of Rulidot compiles a kernel when a machine starts has nothing to compile
