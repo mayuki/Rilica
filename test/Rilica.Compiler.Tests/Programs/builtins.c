@@ -1,4 +1,4 @@
-// What a C compiler turns into intrinsics: overflow checks, byte swaps, bit counts, rotations, minima.
+// What a C compiler turns into intrinsics: overflow checks, byte swaps, bit counts, rotations, minima, orderings.
 extern void emit(long long value);
 
 static __attribute__((noinline)) long long overflow32(int a, int b)
@@ -92,6 +92,40 @@ static __attribute__((noinline)) long long extremes(long long a, long long b)
     return sum;
 }
 
+// Which of two values is the lesser, as -1, 0 or 1: a comparison function of a sort. clang 19 and later make one
+// intrinsic of it (llvm.ucmp, llvm.scmp)
+struct span { unsigned long long start, end; };
+
+static __attribute__((noinline)) int order_spans(const struct span *a, const struct span *b)
+{
+    if (a->start < b->start) return -1;
+    if (a->start > b->start) return 1;
+    return 0;
+}
+
+static __attribute__((noinline)) long long orderings(long long a, long long b)
+{
+    unsigned long long ua = a, ub = b;
+    int ia = (int)a, ib = (int)b;
+    unsigned ja = (unsigned)a, jb = (unsigned)b;
+    short sa = (short)a, sb = (short)b;
+    unsigned char ca = (unsigned char)a, cb = (unsigned char)b;
+    struct span x = { ua, 0 }, y = { ub, 0 };
+    long long sum = order_spans(&x, &y);
+    sum += 2 * ((a < b) ? -1 : (a > b));
+    sum += 3 * ((ua < ub) ? -1 : (ua > ub));
+    sum += 5 * ((ia > ib) - (ia < ib));
+    sum += 7 * ((ja < jb) ? -1 : (ja > jb) ? 1 : 0);
+    sum += 11 * ((sa < sb) ? -1 : (sa > sb));
+    sum += 13 * ((ca < cb) ? -1 : (ca > cb));
+    // The result as a narrower and as a wider integer than the comparison's own
+    signed char narrow = (ua < ub) ? -1 : (ua > ub);
+    sum += 17LL * narrow;
+    long long wide = (ia < ib) ? -1LL : (long long)(ia > ib);
+    sum += 19 * wide;
+    return sum;
+}
+
 void run(void)
 {
     static const int ints[] = { 0, 1, -1, 2147483647, -2147483647 - 1, 65536, -65536, 46341, 123456789 };
@@ -112,4 +146,8 @@ void run(void)
     }
     emit(bits(0));
     emit(rotations(0x8000000000000001ULL, 0));
+    for (unsigned i = 0; i < 9; i++)
+        for (unsigned j = 0; j < 9; j++) emit(orderings(longs[i], longs[j]));
+    for (unsigned i = 0; i < 11; i++)
+        for (unsigned j = 0; j < 11; j++) emit(orderings(shorts[i], shorts[j] * 257LL));
 }

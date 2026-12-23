@@ -226,10 +226,20 @@ public sealed class Linker
             throw new LinkException($"the program's data ends at 0x{end:x}, which pointers of {pointerBits} bits do not reach");
         }
 
+        // A stable sort: chunks without a size keep the order they were placed in
+        var placed = chunks
+            .Where(static chunk => chunk.Address >= 0)
+            .Select(static chunk => new PlacedChunk(
+                chunk.Module, chunk.Section, chunk.Output!, chunk.Address, chunk.Size, chunk.Align,
+                [.. chunk.Members.Select(member => new PlacedVariable(member.Variable, chunk.Address + member.Offset))]))
+            .OrderBy(static chunk => chunk.Address)
+            .ToList();
+
         var program = new LinkedProgram(_modules, addresses, layout.Symbols, targets, definitions)
         {
             Imports = imports,
             OutputSections = layout.Sections,
+            Chunks = placed,
             MemoryEnd = end,
             PointerBits = pointerBits,
             SharedMemory = _options.SharedMemory,
@@ -594,7 +604,7 @@ public sealed class Linker
 
         // A private symbol has the assembler's prefix for local labels
         string name = variable.Linkage == Linkage.Private ? ".L" + variable.Name : variable.Name!;
-        bool isZero = variable.Initializer is ConstantZero or ConstantNull or ConstantInt { IsZero: true } or ConstantFloat { IsZeroBits: true };
+        bool isZero = variable.Initializer is { } initializer && IsZeroOrUndefined(initializer);
         if (variable.IsThreadLocal)
         {
             return (isZero ? ".tbss." : ".tdata.") + name;
@@ -607,6 +617,20 @@ public sealed class Linker
 
         return (variable.IsConstant ? ".rodata." : ".data.") + name;
     }
+
+    /// <summary>
+    /// Whether a value is all zero bits or has no value to keep, as a compiler's back end asks before it puts a
+    /// variable with the zeroed data: zero, null, undef, or an aggregate of nothing but those (an empty structure is
+    /// written as undef, alone or inside what holds it). Minus zero is not zero bits.
+    /// </summary>
+    private static bool IsZeroOrUndefined(Constant value) => value switch
+    {
+        ConstantZero or ConstantNull or ConstantUndef => true,
+        ConstantInt constant => constant.IsZero,
+        ConstantFloat constant => constant.IsZeroBits,
+        ConstantAggregate aggregate => Array.TrueForAll(aggregate.Elements, IsZeroOrUndefined),
+        _ => false,
+    };
 
     private List<InputChunk> CollectChunks()
     {

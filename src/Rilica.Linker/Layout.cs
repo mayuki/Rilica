@@ -19,6 +19,9 @@ internal sealed class InputChunk
 
     public long Address { get; set; } = -1;
     public bool IsPlaced { get; set; }
+
+    /// <summary>The output section of the script that the chunk was placed in.</summary>
+    public string? Output { get; set; }
     public bool IsDiscarded { get; set; }
 }
 
@@ -129,33 +132,36 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
 
     private long _lastPlacementStart;
 
+    /// <summary>The name that the data of sections the script does not place goes under.</summary>
+    public const string OrphanSection = ".orphans";
+
     /// <summary>Places the chunks an input description matches. False when it matches none.</summary>
     private bool Place(InputDescription input, OutputSection section)
     {
         var matched = new List<InputChunk>();
-        foreach (var pattern in input.Sections)
+        foreach (var patterns in input.Sections)
         {
-            // Each pattern takes, in the order of the link, the chunks that no pattern before it took
+            // The patterns that stand together take, in the order of the link, the chunks that nothing before them
+            // took: a chunk of the first module that matches the last of them lies before any of the second module
             int first = matched.Count;
             foreach (var chunk in chunks)
             {
-                if (!chunk.IsPlaced && !chunk.IsDiscarded && Glob.IsMatch(pattern.Pattern, chunk.Section) &&
-                    (input.FilePattern == "*" || Glob.IsMatch(input.FilePattern, chunk.Module.Name)))
+                if (!chunk.IsPlaced && !chunk.IsDiscarded && MatchesAny(patterns.Patterns, chunk.Section) &&
+                    (input.FilePattern == "*" || Glob.IsMatch(input.FilePattern, chunk.Module.Name)) &&
+                    !MatchesAny(patterns.ExcludedFiles, chunk.Module.Name))
                 {
                     chunk.IsPlaced = true;
                     matched.Add(chunk);
                 }
             }
 
-            if (pattern.Sort == SortOrder.ByName)
+            // The sorts are stable: chunks that compare equal keep the order of the link
+            if (patterns.Sort != SortOrder.None && matched.Count - first > 1)
             {
-                matched.Sort(first, matched.Count - first, Comparer<InputChunk>.Create(
-                    static (a, b) => string.CompareOrdinal(a.Section, b.Section)));
-            }
-            else if (pattern.Sort == SortOrder.ByAlignment)
-            {
-                // A stable sort, largest alignment first
-                var sorted = matched.Skip(first).OrderByDescending(static c => c.Align).ToList();
+                var taken = matched.Skip(first);
+                List<InputChunk> sorted = patterns.Sort == SortOrder.ByName
+                    ? [.. taken.OrderBy(static c => c.Section, StringComparer.Ordinal)]
+                    : [.. taken.OrderByDescending(static c => c.Align)];
                 matched.RemoveRange(first, matched.Count - first);
                 matched.AddRange(sorted);
             }
@@ -189,10 +195,24 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
         foreach (var chunk in matched)
         {
             chunk.Address = AlignUp(_dot, chunk.Align);
+            chunk.Output = section.Name;
             MoveTo(chunk.Address + chunk.Size);
         }
 
         return true;
+    }
+
+    private static bool MatchesAny(List<string> patterns, string name)
+    {
+        foreach (string pattern in patterns)
+        {
+            if (Glob.IsMatch(pattern, name))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void PlaceOrphans()
@@ -222,10 +242,11 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
         {
             chunk.Address = AlignUp(_dot, chunk.Align);
             chunk.IsPlaced = true;
+            chunk.Output = OrphanSection;
             MoveTo(chunk.Address + chunk.Size);
         }
 
-        _ranges.Add(new OutputSectionRange(".orphans", start, _dot - start));
+        _ranges.Add(new OutputSectionRange(OrphanSection, start, _dot - start));
     }
 
     private void Assign(Assignment assignment)

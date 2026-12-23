@@ -331,58 +331,148 @@ public sealed class ScriptParser
 
     private InputDescription ParseInputDescription(string filePattern, bool keep)
     {
-        var patterns = new List<SectionPattern>();
+        var patterns = new List<SectionPatterns>();
         if (TryRead("("))
         {
-            ParsePatterns(patterns, SortOrder.None);
+            // <sort>? ( <list> ), <list>, ... up to the parenthesis that closes the description
+            while (true)
+            {
+                SkipTrivia();
+                if (TryRead(")"))
+                {
+                    break;
+                }
+
+                if (AtEnd)
+                {
+                    throw Error("a list of section patterns is not closed");
+                }
+
+                if (PeekSort() is { } outer)
+                {
+                    ReadWord();
+                    Expect("(");
+
+                    // A sort inside a sort orders what the outer one leaves equal: the outer one is kept, unless it
+                    // asks for no order
+                    if (PeekSort() is { } inner)
+                    {
+                        ReadWord();
+                        Expect("(");
+                        ParsePatternList(patterns, outer == SortOrder.None ? inner : outer);
+                        Expect(")");
+                    }
+                    else
+                    {
+                        ParsePatternList(patterns, outer);
+                    }
+
+                    Expect(")");
+                }
+                else
+                {
+                    ParsePatternList(patterns, SortOrder.None);
+                }
+            }
         }
         else
         {
             // A file named alone stands for all of its sections
-            patterns.Add(new SectionPattern("*", SortOrder.None));
+            patterns.Add(new SectionPatterns { Patterns = ["*"] });
         }
 
         return new InputDescription { FilePattern = filePattern, Sections = patterns, Keep = keep };
     }
 
-    private void ParsePatterns(List<SectionPattern> patterns, SortOrder sort)
+    /// <summary>
+    /// Reads patterns up to a closing parenthesis or a sort, which are left to the caller. The patterns that stand
+    /// next to each other make one entry; <c>EXCLUDE_FILE</c> begins another, for the patterns that follow it.
+    /// </summary>
+    private void ParsePatternList(List<SectionPatterns> patterns, SortOrder sort)
     {
         while (true)
         {
             SkipTrivia();
-            if (TryRead(")"))
-            {
-                return;
-            }
-
             if (AtEnd)
             {
                 throw Error("a list of section patterns is not closed");
             }
 
-            string word = ReadWord();
-            switch (word)
+            var excluded = new List<string>();
+            if (PeekWord() == "EXCLUDE_FILE")
             {
-                case "SORT" or "SORT_BY_NAME":
-                    Expect("(");
-                    ParsePatterns(patterns, SortOrder.ByName);
+                ReadWord();
+                Expect("(");
+                while (!TryRead(")"))
+                {
+                    excluded.Add(ReadWord());
+                    SkipTrivia();
+                }
+            }
+
+            var together = new List<string>();
+            while (true)
+            {
+                SkipTrivia();
+                if (AtEnd || At(")") || PeekWord() == "EXCLUDE_FILE" || PeekSort() is not null)
+                {
                     break;
-                case "SORT_BY_ALIGNMENT":
-                    Expect("(");
-                    ParsePatterns(patterns, SortOrder.ByAlignment);
-                    break;
-                case "SORT_NONE" or "SORT_BY_INIT_PRIORITY":
-                    Expect("(");
-                    ParsePatterns(patterns, SortOrder.None);
-                    break;
-                case "EXCLUDE_FILE":
-                    SkipParenthesized();
-                    break;
-                default:
-                    patterns.Add(new SectionPattern(word, sort));
-                    break;
+                }
+
+                together.Add(ReadWord());
+            }
+
+            if (together.Count > 0)
+            {
+                patterns.Add(new SectionPatterns { Patterns = together, Sort = sort, ExcludedFiles = excluded });
+            }
+            else if (excluded.Count > 0)
+            {
+                throw Error("a section pattern was expected after EXCLUDE_FILE");
+            }
+            else
+            {
+                return;
             }
         }
+    }
+
+    /// <summary>The sort that the word at the position asks for, when it is one and opens a list; the word is not read.</summary>
+    private SortOrder? PeekSort()
+    {
+        int position = _position;
+        try
+        {
+            SortOrder? sort = PeekWord() switch
+            {
+                "SORT" or "SORT_BY_NAME" => SortOrder.ByName,
+                "SORT_BY_ALIGNMENT" => SortOrder.ByAlignment,
+                "SORT_NONE" or "SORT_BY_INIT_PRIORITY" => SortOrder.None,
+                _ => null,
+            };
+            if (sort is null)
+            {
+                return null;
+            }
+
+            ReadWord();
+            SkipTrivia();
+            return At("(") ? sort : null;
+        }
+        finally
+        {
+            _position = position;
+        }
+    }
+
+    /// <summary>The word at the position, which is not read; empty at the end of the script.</summary>
+    private string PeekWord()
+    {
+        int position = _position;
+        SkipTrivia();
+        string word = AtEnd ? "" : ReadWord();
+        _position = position;
+        return word;
     }
 
     // ---- Expressions ----

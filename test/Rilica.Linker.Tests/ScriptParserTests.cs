@@ -41,7 +41,9 @@ public class ScriptParserTests
                 var input = Assert.IsType<InputDescription>(Assert.Single(head.Commands));
                 Assert.True(input.Keep);
                 Assert.Equal("*", input.FilePattern);
-                Assert.Equal([new SectionPattern(".head.text", SortOrder.None)], input.Sections);
+                var only = Assert.Single(input.Sections);
+                Assert.Equal([".head.text"], only.Patterns);
+                Assert.Equal(SortOrder.None, only.Sort);
             },
             c => Assert.IsType<CallExpression>(Assert.IsType<Assignment>(c).Value),
             c =>
@@ -50,9 +52,11 @@ public class ScriptParserTests
                 Assert.Equal(".init.data", init.Name);
                 Assert.Equal(6, init.Commands.Count);
                 var sorted = Assert.IsType<InputDescription>(init.Commands[0]);
-                Assert.Equal([new SectionPattern("___kentry+*", SortOrder.ByName)], sorted.Sections);
+                Assert.Equal(["___kentry+*"], Assert.Single(sorted.Sections).Patterns);
+                Assert.Equal(SortOrder.ByName, sorted.Sections[0].Sort);
                 var plain = Assert.IsType<InputDescription>(init.Commands[1]);
-                Assert.Equal([".init.data", ".init.data.*"], plain.Sections.Select(s => s.Pattern));
+                // The patterns written next to each other are one: they take what they match together
+                Assert.Equal([".init.data", ".init.data.*"], Assert.Single(plain.Sections).Patterns);
                 Assert.Equal("__setup_start", Assert.IsType<Assignment>(init.Commands[3]).Symbol);
             },
             c =>
@@ -61,7 +65,7 @@ public class ScriptParserTests
                 Assert.Equal(".data", data.Name);
                 Assert.IsType<BinaryExpression>(Assert.IsType<Assignment>(data.Commands[0]).Value);
                 var input = Assert.IsType<InputDescription>(data.Commands[1]);
-                Assert.Equal([".data", ".data.[0-9a-zA-Z_]*", ".data..L*"], input.Sections.Select(s => s.Pattern));
+                Assert.Equal([".data", ".data.[0-9a-zA-Z_]*", ".data..L*"], Assert.Single(input.Sections).Patterns);
             },
             c =>
             {
@@ -75,6 +79,57 @@ public class ScriptParserTests
                 Assert.Equal("jiffies", jiffies.Symbol);
                 Assert.Equal("jiffies_64", Assert.IsType<SymbolExpression>(jiffies.Value).Name);
             });
+    }
+
+    [Fact]
+    public void TakesThePatternsThatStandTogetherAsOne()
+    {
+        var script = ScriptParser.Parse(
+            """
+            SECTIONS
+            {
+              .all : { *(.a .b SORT(.c.* .d.*) .e EXCLUDE_FILE(*crt.o "lib x.o") .f .g SORT_BY_ALIGNMENT(.h)) lone.o }
+            }
+            """);
+
+        var section = Assert.IsType<OutputSection>(Assert.Single(script.Commands));
+        Assert.Equal(2, section.Commands.Count);
+        var input = Assert.IsType<InputDescription>(section.Commands[0]);
+
+        // A sort and an exclusion of files each begin other patterns: what stands between them is taken as one
+        Assert.Collection(
+            input.Sections,
+            together =>
+            {
+                Assert.Equal([".a", ".b"], together.Patterns);
+                Assert.Equal(SortOrder.None, together.Sort);
+                Assert.Empty(together.ExcludedFiles);
+            },
+            sorted =>
+            {
+                Assert.Equal([".c.*", ".d.*"], sorted.Patterns);
+                Assert.Equal(SortOrder.ByName, sorted.Sort);
+            },
+            after => Assert.Equal([".e"], after.Patterns),
+            excluding =>
+            {
+                Assert.Equal([".f", ".g"], excluding.Patterns);
+                Assert.Equal(["*crt.o", "lib x.o"], excluding.ExcludedFiles);
+            },
+            aligned =>
+            {
+                Assert.Equal([".h"], aligned.Patterns);
+                Assert.Equal(SortOrder.ByAlignment, aligned.Sort);
+                Assert.Empty(aligned.ExcludedFiles);
+            });
+
+        // A file named alone stands for all of its sections
+        var lone = Assert.IsType<InputDescription>(section.Commands[1]);
+        Assert.Equal("lone.o", lone.FilePattern);
+        Assert.Equal(["*"], Assert.Single(lone.Sections).Patterns);
+
+        var unfinished = Assert.Throws<ScriptException>(() => ScriptParser.Parse("SECTIONS { .a : { *(EXCLUDE_FILE(a.o)) } }"));
+        Assert.Contains("pattern", unfinished.Message);
     }
 
     [Fact]

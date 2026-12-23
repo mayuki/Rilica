@@ -256,6 +256,211 @@ public class LinkerTests
     }
 
     [Fact]
+    public void TakesWhatTheNeighbouringPatternsMatchInTheOrderOfTheLink()
+    {
+        const string Script =
+            """
+            SECTIONS
+            {
+              . = 0x1000;
+              .one : { *(.one.b .one.a) }
+              .two : { *(.two.b) *(.two.a) }
+              .three : { *(.three.z SORT(.three.s.* .three.t.*) .three.y) }
+              .four : { *(EXCLUDE_FILE(*) .four.a) kept = .; *(.four.a) }
+            }
+            """;
+
+        var program = Link(
+            new LinkOptions { Script = ScriptParser.Parse(Script) },
+            """
+            #define IN(name) __attribute__((section(name), used))
+            int one_a1 IN(".one.a") = 1, one_b1 IN(".one.b") = 2;
+            int two_a1 IN(".two.a") = 3, two_b1 IN(".two.b") = 4;
+            int three_y1 IN(".three.y") = 5, three_t_a1 IN(".three.t.a") = 6, three_s_b1 IN(".three.s.b") = 7, three_z1 IN(".three.z") = 8;
+            int four_a1 IN(".four.a") = 9;
+            """,
+            """
+            #define IN(name) __attribute__((section(name), used))
+            int one_b2 IN(".one.b") = 1, one_a2 IN(".one.a") = 2;
+            int two_a2 IN(".two.a") = 3, two_b2 IN(".two.b") = 4;
+            int three_s_b2 IN(".three.s.b") = 5, three_s_a2 IN(".three.s.a") = 6, three_z2 IN(".three.z") = 7;
+            """);
+
+        string[] Order(params string[] names) => [.. names.OrderBy(name => Address(program, name))];
+
+        // Patterns in one list are one: each module's chunks stay together, whichever pattern they match
+        string[] one = ["one_a1", "one_b1", "one_b2", "one_a2"];
+        Assert.Equal(one, Order(one));
+        Assert.Equal(0x1000, Address(program, "one_a1"));
+        Assert.Equal(0x100c, Address(program, "one_a2"));
+
+        // Each description takes its own
+        string[] two = ["two_b1", "two_b2", "two_a1", "two_a2"];
+        Assert.Equal(two, Order(two));
+
+        // What a sort holds is sorted as one, by the sections' names; chunks of one name keep the order of the link
+        string[] three = ["three_z1", "three_z2", "three_s_a2", "three_s_b1", "three_s_b2", "three_t_a1", "three_y1"];
+        Assert.Equal(three, Order(three));
+
+        // The files that are excluded leave their sections to what follows
+        Assert.Equal(program.ScriptSymbols["kept"], Address(program, "four_a1"));
+    }
+
+    [Fact]
+    public void KeepsTheOrderOfTheLinkAmongSectionsOfOneNameThatAreSorted()
+    {
+        // (more chunks than a sort that is not stable would leave in their order)
+        const int Count = 40;
+        var linker = new Linker(new LinkOptions
+        {
+            Script = ScriptParser.Parse("SECTIONS { . = 0x1000; .sorted : { *(SORT(.sorted.*)) } }"),
+        });
+        var module = Clang.CompileToBitcode("""__attribute__((section(".sorted.same"), used)) int NAME = 1;""", "-DNAME=entry");
+        for (int i = 0; i < Count; i++)
+        {
+            var copy = Rilica.Llvm.ModuleLoader.Load(module, $"module{i}.o");
+            copy.Globals.Single(g => g.Name == "entry").Name = $"entry{i}";
+            linker.Add(copy);
+        }
+
+        var program = linker.Link();
+        for (int i = 0; i < Count; i++)
+        {
+            Assert.Equal(0x1000 + i * 4, Address(program, $"entry{i}"));
+        }
+    }
+
+    [Fact]
+    public void PutsWhatIsZeroOrUndefinedWithTheZeroedData()
+    {
+        const string Script =
+            """
+            SECTIONS
+            {
+              . = 0x1000;
+              .data : { *(.data .data.*) }
+              __bss_start = .;
+              .bss : { *(.bss .bss.*) }
+              _end = .;
+            }
+            """;
+
+        // An empty structure has no value to give: clang writes it as undef, alone or inside what holds it
+        var program = Link(
+            new LinkOptions { Script = ScriptParser.Parse(Script) },
+            """
+            typedef struct { } empty;
+            struct lock { empty raw; };
+            struct lock held = { { } };
+            struct holder { struct lock lock; long count; void *owner; double weight; } holder = { .lock = { { } } };
+            struct holder set = { .lock = { { } }, .count = 1 };
+            double minus_zero = -0.0;
+            long zero;
+            """);
+
+        long bss = program.ScriptSymbols["__bss_start"];
+        Assert.True(Address(program, "set") < bss);
+        Assert.True(Address(program, "minus_zero") < bss);
+        Assert.True(Address(program, "held") >= bss);
+        Assert.True(Address(program, "holder") >= bss);
+        Assert.True(Address(program, "zero") >= bss);
+        Assert.Equal(
+            [".bss.held", ".bss.holder", ".bss.zero"],
+            program.Chunks.Where(c => c.Output == ".bss").Select(c => c.Section).Order());
+        Assert.Equal([".data.minus_zero", ".data.set"], program.Chunks.Where(c => c.Output == ".data").Select(c => c.Section).Order());
+    }
+
+    [Fact]
+    public void ListsWhatItPlacedAsAMap()
+    {
+        var linker = new Linker(new LinkOptions
+        {
+            Script = ScriptParser.Parse(
+                """
+                SECTIONS
+                {
+                  . = 0x20000;
+                  .rodata : { *(.rodata .rodata.*) }
+                  . = ALIGN(0x1000);
+                  .data : { *(.data..first) *(.data .data.*) }
+                  .bss : { *(.bss .bss.*) }
+                  _end = .;
+                  /DISCARD/ : { *(.discard) }
+                }
+                """),
+        });
+        linker.Add(Llvm.ModuleLoader.Load(
+            Clang.CompileToBitcode(
+                """
+                extern long twice(long);
+                const char banner[] = "map";
+                long counter = 3;
+                static long hidden __attribute__((used)) = 4;
+                int zeroed[4];
+                static int dropped __attribute__((section(".discard"), used)) = 99;
+                const char *name(void) { return "a name"; }
+                long answer(void) { return twice(21) + counter; }
+                """),
+            "first.o"));
+        linker.Add(Llvm.ModuleLoader.Load(
+            Clang.CompileToBitcode(
+                """
+                long twice(long value) { return value * 2; }
+                static long local(long value) { return value + 1; }
+                long (*handlers[2])(long) = { local, twice };
+                short early __attribute__((section(".data..first"))) = 1;
+                short early_too __attribute__((section(".data..first"))) = 2;
+                __attribute__((weak)) long counter = 9;
+                """),
+            "second.o"));
+        var program = linker.Link();
+
+        // What has an address, in the order of the addresses; what the script discards is not there
+        Assert.Equal(
+            [".rodata.banner", ".rodata..L.str", ".data..first", ".data.counter", ".data.hidden", ".data.handlers", ".data.counter", ".bss.zeroed"],
+            program.Chunks.Select(static chunk => chunk.Section));
+        var first = program.Chunks[2];
+        Assert.Equal(("second.o", ".data", 0x21000L, 4L), (first.Module.Name, first.Output, first.Address, first.Size));
+        Assert.Equal([("early", 0x21000L), ("early_too", 0x21002L)], first.Members.Select(static member => (member.Variable.Name!, member.Address)));
+
+        var text = new StringWriter();
+        LinkMap.Write(program, text);
+        string[] lines = text.ToString().Split('\n');
+
+        // The columns of wasm-ld's map: an output section, the pieces of the modules in it, each piece's symbols.
+        // (What one description of the script matches begins where its most aligned piece could: the table of
+        // pointers is aligned to 16, so the second description's pieces begin at 0x21010.) A definition that lost to
+        // another of its name keeps its place, and the name is listed where it is defined.
+        Assert.Equal("    Addr      Off     Size Out     In      Symbol", lines[0]);
+        Assert.Equal(
+        [
+            "   20000        -        b .rodata",
+            "   20000        -        4         first.o:(.rodata.banner)",
+            "   20000        -        4                 banner",
+            "   20004        -        7         first.o:(.rodata..L.str)",
+            "   20004        -        7                 .L.str",
+            "   21000        -       38 .data",
+            "   21000        -        4         second.o:(.data..first)",
+            "   21000        -        2                 early",
+            "   21002        -        2                 early_too",
+            "   21010        -        8         first.o:(.data.counter)",
+            "   21010        -        8                 counter",
+            "   21018        -        8         first.o:(.data.hidden)",
+            "   21018        -        8                 hidden",
+            "   21020        -       10         second.o:(.data.handlers)",
+            "   21020        -       10                 handlers",
+            "   21030        -        8         second.o:(.data.counter)",
+            "   21040        -       10 .bss",
+            "   21040        -       10         first.o:(.bss.zeroed)",
+            "   21040        -       10                 zeroed",
+        ],
+        lines[1..20]);
+
+        // The table of functions whose address is taken, by their numbers
+        Assert.Equal(["", "   Table Function", "       1 second.o:(local)", "       2 second.o:(twice)", ""], lines[20..]);
+    }
+
+    [Fact]
     public void TakesAnArchiveMemberOnlyWhenItIsNeeded()
     {
         var linker = new Linker();

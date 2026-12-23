@@ -175,6 +175,7 @@ rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
 | `vmlinux.o` (`ld -r`) | An empty WebAssembly object. modpost and `nm` take it; the final link does not use it (no LTO) |
 | The final link | Links, so that an undefined symbol or a misplaced section stops the build, and writes the bundle |
 | `System.map` (`nm -n vmlinux`) | The bundle's symbol map: data and the script's symbols with their addresses; a function with its number in the table |
+| `vmlinux.map` (`-Map=`, with `CONFIG_VMLINUX_MAP`) | The map of the link, with the columns of wasm-ld's: every piece of data with its module and its symbols ([design.md](design.md), The map) |
 | `vmlinux` from `vmlinux.unstripped` (`objcopy`) | A copy: a bundle has no section to strip |
 | The files of assembly (`entry.S`, `head.S`, `usr/initramfs_data.S`, the vDSO's image) | Assembled as before; the linker reads the objects ([design.md](design.md), Objects of WebAssembly) |
 | `global.get current` in inline assembly | A register global of the compiled program |
@@ -200,8 +201,8 @@ patches of `6c645e2`.
 
 - The table's 7,646 functions and the 99 imports are what the WebAssembly kernel of the same sources has (its
   element segment, and its imports less the twelve that Rulidot's module linker adds). `.rodata` begins at 0x1c000 in
-  both. Other addresses differ by what another version of clang makes of the same sources; the same objects linked
-  by wasm-ld and by Rilica have not been compared.
+  both. Other addresses differ by what another version of clang makes of the same sources: with the same clang they
+  are the same ([Built by clang 22](#built-by-clang-22)).
 - The JIT compiles every method of both kernels. No method reaches a limit at which the JIT stops optimizing
   (60,000 bytes of IL, 2,000 locals), so none is split.
 - The tool compiled ahead of time and the tool run by the JIT write the same file, byte for byte, of either shape.
@@ -210,6 +211,72 @@ patches of `6c645e2`.
   state as an object and atomic operations as `Interlocked` ones, and boots on 1, 2 and 4 CPUs
   (`--cpus 4 --cmdline "console=hvc0 kw.smp=boot"`: `smp: Brought up 1 node, 4 CPUs`), each CPU an instance of
   the kernel's code on the one memory with tasks of its own, in 0.6 s; twelve boots of twelve on 4 CPUs got there.
+
+## Built by clang 22
+
+Rulidot builds its kernel by clang 22. The same was done here: clang 22.1.8 (apt.llvm.org's, the commit that
+unkernel pins for its own toolchain), `eng/kernel/rulidot/build.sh --llvm-bin /usr/lib/llvm-22/bin`, on the same
+machine, with unkernel `8a09fc1` and Rulidot at `6a1170a`.
+
+| | UP | SMP |
+|---|---|---|
+| Modules linked | 1,159 | 1,207 |
+| Pieces of data (of them placed; the others the script discards) | 22,423 (22,262) | 24,098 (23,922) |
+| Functions compiled | 23,438 | 25,109 |
+| Functions in the table | 7,646 | 8,145 |
+| Imports (of them the twelve of `modules.c`) | 111 | 115 |
+| Exports | 87 | 90 |
+| Data up to (`_end`) | 0x1e4fb0 | 0x27b730 |
+| CIL | 10.6 MB | 11.9 MB |
+| The assembly, merged | 15.9 MB | 17.4 MB |
+
+- **One thing of the compiler was missing**, and nothing of the kernel's: clang 19 and later write a three-way
+  comparison as one intrinsic (`llvm.ucmp`, `llvm.scmp`), of which the kernel has seven calls. Rilica's tests pass
+  with either clang (`RILICA_CLANG` names the one they compile with).
+- **Against Rulidot's own kernel file** (`kernel/unkernel.wasm`, built by Debian's clang 22): the same imports, the
+  same exports but the table's own, the same size of the memory and of the table, and the addresses that the
+  kernel exports are the same five (`linux_banner` 0xe80b0, `kw_tcp_relay_v1` 0xe67a8, `kw_prof` 0xf3d80,
+  `wasm_host_irqs` 0x193200, `_end` 0x1e4fb0).
+
+### Against wasm-ld
+
+The same sources were built twice with the same clang, the same configuration and the same stamps: by unkernel's
+own build (`kernel/build.sh`: WebAssembly objects, linked by its wasm-ld, LLVM 22.1.8 with the patches that give it
+linker scripts), and by Rilica's. Both links wrote a map (`CONFIG_VMLINUX_MAP=y`), and the two were compared:
+
+```sh
+rilica map OUT/up/vmlinux --compare WASM/kernel/vmlinux.map      # exits with 1 when the layouts differ
+```
+
+| | UP | SMP |
+|---|---|---|
+| Pieces of data in both maps (a module's section) | 22,262 | 23,922 |
+| ... at the same address with the same size | 22,262 | 23,922 |
+| Symbols in both maps | 24,004 | 25,988 |
+| ... at the same address | 24,004 | 25,988 |
+| The end of the memory that is laid out | 0x1e4fb0 | 0x27b734 |
+| Bytes of the memory before the kernel runs | 1,986,480 | 2,602,804 |
+| ... that differ | 6,119 | 6,533 |
+| ... in pointers to functions | 5,180 (5,092 pointers) | 5,594 (5,456) |
+| ... in the BPF interpreter's table of labels | 405 | 405 |
+| ... in the banners | 534 | 534 |
+
+- **Every piece of data and every symbol is where wasm-ld puts it**, in both kernels. Only wasm-ld lists a piece
+  without a size (`.globals` of `entry.o`) and the labels inside the two pieces that come from files of assembly
+  (`kw_vdso_start`, `__irf_start` and their ends), which Rilica lists under a name of its own.
+- **The memory is the same but for three things.** A pointer to a function is the function's number in the table,
+  and the two linkers number the same 7,646 (8,145) functions in another order
+  ([design.md](design.md), The function table): every pointer that differs names the same function in both. The
+  BPF interpreter's jump table holds the addresses of labels, which each compiler numbers for itself. The banners
+  name the linker. (The memory was compared by a script of the moment: wasm-ld's data segments at the addresses of
+  its map against `rilica map --image`.)
+- **The banner's length is part of the layout.** `linux_banner` names the linker, and wasm-ld's name is 71
+  characters longer than `Rilica 0.1.0 LLD 22.1.8`. For the comparison the host's name of Rilica's build
+  (`KBUILD_BUILD_HOST`) was made longer by as much; without that, what follows the banner lies elsewhere.
+- **Two differences were found by it and are gone** ([design.md](design.md), Sections, Layout as wasm-ld's). At
+  first 2,068 of the UP kernel's pieces were at other addresses: the patterns of one list
+  (`*(.init.rodata .init.rodata.*)`) were taken one after the other and not as one, and the kernel's empty locks,
+  which clang writes as undef, were data where LLVM's back end makes them zeroed data.
 
 ## On Rulidot's host
 
@@ -262,6 +329,38 @@ linked, compiled and merged in 20 seconds).
   application links a kernel by its assembly's name, which is its file's with the extension
   (`unkernel.cil.dll`): the merge names it so.
 
+### With the kernels of clang 22
+
+Checked again with Rulidot at `6a1170a` and the kernels of [Built by clang 22](#built-by-clang-22), on the same
+machine. Rulidot's own kernel (the checkout as it is) was run beside it.
+
+- **Rulidot's integration tests** (`tests/Rulidot.Test`, now 180). On Rulidot's own kernel: 160 pass, 20 are
+  skipped. On these kernels: **131 pass**, 15 fail, 34 are skipped: the same 131 and the same 15 as with the
+  kernels of clang 18, with the same four checks of the kernel file taken out of the copy.
+- **Rulidot's container tests** (`tests/Rulidot.Containers.Test`, 236: sandboxes, images, the Docker API and CLI,
+  Testcontainers, bundles, networks, storage, the resident agent). On Rulidot's own kernel 235 pass. On these
+  kernels **235 pass** and one is skipped (it compares with the kernel file), after one change of Rulidot: its
+  containers library takes the data disk's template and the kernel's release from the kernel file or from a kernel
+  linked into the application, and not yet from a saved assembly alone, so that every test that starts a sandbox
+  failed for want of `kernel/unkernel.wasm` (88 of 236). With `SandboxKernel.Module` and `Release` reading the
+  module that the saved assembly keeps (`KernelHost.KeptModule`, nine lines), they pass. One test that measures
+  time (a first container of two CPUs within 10 s) fails now and then when all run at once on the machine's four
+  cores, with either kernel, and passes alone.
+- **The distro images, with the network** (`rulidot --distro alpine|debian [--cpus 4]`, the images downloaded by
+  the CLI; Alpine 3.24 and Debian 13), each on one CPU and on four, and the same on Rulidot's own kernel:
+
+  | | |
+  |---|---|
+  | The address | DHCP gives `10.0.2.15/24`, the route and the name server |
+  | The host through the NAT | A file fetched from a server on the host's `127.0.0.1` (`wget http://10.0.2.2:PORT/`) |
+  | Names | `getent hosts example.com` through `10.0.2.3` |
+  | The world | `http://example.com`, and `https://example.com` over TLS with certificates from a mounted directory of the host (`--mount`, 9P) |
+  | A package | `apk add tree` and `apt-get update && apt-get install tree` from the distributions' repositories, and the program run |
+  | A forwarded port | A server in the guest answers the host on `--forward HOSTPORT:GUESTPORT` |
+
+  All of it works on these kernels as on Rulidot's own. A run of all of it took 3.0 s with Alpine on one CPU
+  (3.4 s on Rulidot's own kernel), 3.8 s on four (4.1 s), and 12 s and 15 s with Debian (11 s and 14 s); one run
+  each, most of it the network.
 ## With the lines of the source
 
 `eng/kernel/rulidot/build.sh --debug` builds both kernels with their lines ([design.md](design.md), The lines of
@@ -360,7 +459,9 @@ says that the two kernels are as fast as each other, and no more. Three things w
   `kernel/unkernel.wasm` (`eng/update-kernel`, the tests of the kernel file) do not apply to these assemblies.
 - **An assembly is for one build of Rulidot.Runtime's source**, as Rulidot's own saved assemblies are, and is made
   again when that changes. The study's answer is helpers with a version of their own.
-- **The compiler.** The kernels were built by clang 18. Rulidot builds its own by clang 22, which was not tried,
-  and the two kernels were not compared address for address.
+- **Rulidot's containers** need the nine lines of [With the kernels of clang 22](#with-the-kernels-of-clang-22)
+  in Rulidot to run on a saved assembly alone.
+- **The numbers of functions** are not wasm-ld's ([Against wasm-ld](#against-wasm-ld)). Nothing reads them from
+  outside; a memory that is byte for byte wasm-ld's but for the banner would need the order of its relocations.
 - **The passes of LLVM over the whole program**, and debug information beyond the lines of the source: see
   [design.md](design.md).

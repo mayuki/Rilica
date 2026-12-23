@@ -26,6 +26,13 @@ from.
 - The libraries of C# that Rulidot links into a kernel (methods that run in the kernel's initialization or are
   files of procfs, an input driver) are linked into these kernels too, unchanged, by C on the kernel's side in
   place of a rewrite of the WebAssembly module (`eng/kernel/rulidot/build.sh --module`, `rilica modules`).
+- **Built by clang 22, as Rulidot builds its own, the kernels are laid out as wasm-ld lays them out.** The same
+  sources compiled by the same clang 22.1.8 and linked by unkernel's wasm-ld and by Rilica have every piece of
+  data and every symbol at the same address (22,262 pieces of the UP kernel, 23,922 of the SMP kernel); their
+  memories differ in the numbers of functions and in the banner. On these kernels Rulidot's container tests pass
+  (235 of 236, the other reads the kernel file; with nine lines of Rulidot changed, so that its containers take
+  the kernel's description from a saved assembly), and Alpine and Debian boot from their images with the network,
+  on one CPU and on four.
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
 - **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
@@ -101,7 +108,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
 | `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
-| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
+| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.
 
