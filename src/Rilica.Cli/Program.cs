@@ -39,12 +39,14 @@ var host = new Option<string?>("--host") { Description = "rilica (default): an a
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
+var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
+var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, host, rulidotRuntime, providers, customSections, verbose,
+    maxMemory, unusedLowMemory, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -111,6 +113,33 @@ compile.SetAction(result =>
         Atomics = result.GetValue(atomics) || request.SharedMemory,
         UnusedLowMemory = result.GetValue(unusedLowMemory),
     };
+    switch (result.GetValue(debug))
+    {
+        case null or "none":
+            break;
+        case "portable":
+            options.DebugInformation = DebugInformation.Portable;
+            break;
+        case "embedded":
+            options.DebugInformation = DebugInformation.Embedded;
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --debug takes portable, embedded or none");
+            return 2;
+    }
+
+    switch (result.GetValue(debugInlined))
+    {
+        case null or "caller":
+            break;
+        case "callee":
+            options.InlinedLines = InlinedLines.Callee;
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --debug-inlined takes caller or callee");
+            return 2;
+    }
+
     switch (result.GetValue(stateMode))
     {
         case "static":

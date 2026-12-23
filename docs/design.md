@@ -274,6 +274,49 @@ The UP kernel has at most 165 locals in a method (8.6 on average), and no method
 stops optimizing, so no function is split. `KeepValuesOnStack` and `ShareLocals` turn the two off, for looking
 into the compiler.
 
+### The lines of the source
+
+With `--debug` (`CompilerOptions.DebugInformation`) the compiler writes a Portable PDB: for each method, which line
+of which C file its code is from. The runtime reads it for a stack trace, so a frame of the program names its file
+and line (`at Wasm.F5.__handle_sysrq(Int32, Int32) in .../drivers/tty/sysrq.c:line 611`): in the trace of an
+exception, and in `Environment.StackTrace`, by which Rulidot's host answers the kernel's dump of its stack.
+
+- **What is read.** The program is compiled with clang's `-g`. The reader takes each instruction's location (the
+  file, line and column of its `DILocation`, and for code of a function that the C compiler inlined, the location
+  of the call, as deep as that goes) and the line each function is defined at. Nothing else of the debug
+  information is read: no types and no variables.
+- **The code is the same.** A line is a mark in the instructions that is no code, and the offsets of the marks
+  are known when the method is assembled. The methods of a kernel are the same bytes with the lines and without,
+  and without `--debug` the file is the same whether the C compiler wrote lines or not: what clang adds for `-g`
+  is beside the instructions, not among them.
+- **A line for a statement.** A statement is the code from one place where the evaluation stack is empty to the
+  next: an instruction that is not kept on the stack, with the operands that are. The runtime says where in a
+  method a frame is by the last such place before it, not by the call itself, so a line for less than a statement
+  would not be looked up. The statement's line is that of the call in it (of the last, where it has several), and
+  of the instruction that ends it where it calls nothing. A frame is at a call or at what stopped the program,
+  and the two are seldom the same instruction: `err = f(x); return err;` is one statement, which ends at the
+  return on the next line. In the UP kernel 13,012 of 99,153 calls are inside a statement, 1,280 of them on
+  another line than its end.
+- **Inlined code** is said to be from the line of the call in the function that the method is (the outermost
+  `inlinedAt`). A frame names that function, and its line is then one of the function's own, as a trace of .NET
+  code has it for what the JIT inlined. `--debug-inlined callee` (`InlinedLines.Callee`) says the line the code
+  was written at instead, under the name of the function it was inlined into: more exact, harder to read, and
+  twice the PDB (in the UP kernel 523,433 points for 271,746).
+- **Code of no line.** The C compiler gives no line, or line 0, to code that it made one of what was on several
+  lines. Such code goes with the line before it, except where a block begins: a lookup takes the last line at or
+  before an offset, and the code before a block in the method is not what ran before it, so the answer would be a
+  wrong line that looks right. There it is the line the function is defined at, which says the function and no
+  more. In the UP kernel 31,610 of 751,473 statements have no line, 11,280 of them at the start of a block; of
+  the calls, 477 and 363.
+- **The PDB.** A document for each file, under the path the C compiler wrote (the name in the directory of its
+  `DIFile`; clang's `-fdebug-prefix-map` is what changes it), with C as its language and no hash of the file,
+  which the reader is not given. A row for every method, and a point for each run of code of one line, one column
+  wide: the IR says where code begins, not where it ends. The PDB's identity is a hash of its content, and the
+  assembly names the PDB by it with a checksum, so the same program gives the same files. `portable` is a file
+  beside the assembly; `embedded` is inside the assembly's file, compressed, which is the one to take for an
+  assembly that is copied or merged afterwards (ILRepack carries it over, and adds the lines of what it merges in).
+- **What a debugger has** is the lines to break and step by. It has no locals and no types of C.
+
 ## The runtime (`Rilica.Runtime`)
 
 - `LinearMemory`: the memory; guarded where the platform can reserve address space for it.
@@ -287,7 +330,8 @@ into the compiler.
 ## What is not there yet
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
-- **Debug information.** Lines are read from the IR (`Instruction.Line`); no PDB is written.
+- **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
+  source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
