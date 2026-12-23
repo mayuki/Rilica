@@ -47,6 +47,9 @@ done
 [[ -n "$linux" && -n "$fake" && -n "$out" ]] || { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 linux="$(realpath "$linux")"; fake="$(realpath "$fake")"; out="$(realpath -m "$out")"
 [[ -z "$kwemu" ]] || kwemu="$(realpath "$kwemu")"
+# Kbuild links the host's own tools with -fuse-ld=lld when LLVM is set, and gcc looks for ld.lld on PATH: where
+# --llvm-bin names the tools, that is where it is
+[[ -z "$llvm" ]] || export PATH="$(realpath "$llvm"):$PATH"
 
 case "$debug" in
   "") ;;
