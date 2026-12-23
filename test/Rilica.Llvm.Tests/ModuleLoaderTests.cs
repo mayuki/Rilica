@@ -40,6 +40,33 @@ public class ModuleLoaderTests
     }
 
     [Fact]
+    public void ReadsIrAsText()
+    {
+        var module = ModuleLoader.Load(
+            """
+            target datalayout = "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+            target triple = "wasm64-unknown-unknown"
+
+            @counter = global i64 40
+
+            define i64 @bump(i64 %by) {
+            entry:
+              %old = load i64, ptr @counter
+              %new = add i64 %old, %by
+              store i64 %new, ptr @counter
+              ret i64 %new
+            }
+            """u8,
+            "input.ll");
+
+        Assert.Contains("wasm64", module.TargetTriple);
+        var counter = Assert.Single(module.Globals, g => g.Name == "counter");
+        Assert.Equal(40UL, Assert.IsType<ConstantInt>(counter.Initializer).ZExtValue);
+        var bump = Assert.Single(module.Functions, f => f.Name == "bump");
+        Assert.Equal([Opcode.Load, Opcode.Add, Opcode.Store, Opcode.Ret], bump.Blocks[0].Instructions.Select(i => i.Op));
+    }
+
+    [Fact]
     public void ReadsControlFlowWithItsTargets()
     {
         var module = Clang.CompileToModule(

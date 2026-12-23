@@ -40,15 +40,15 @@ public static class ModuleLoader
         var context = LLVMContextRef.Create();
         try
         {
-            // The names of instructions and blocks are not read, and dropping them makes the parse cheaper
-            LLVM.ContextSetDiscardValueNames(context, 1);
-
             LLVMModuleRef module;
             string message;
             bool ok;
             var buffer = LLVMMemoryBufferRef.CreateWithMemoryRangeCopy(data, name);
             if (IsBitcode(data))
             {
+                // The names of instructions and blocks are not read, and dropping them makes the parse cheaper.
+                // (Not for text: its parser finds a value by its name, and refuses a context that drops them.)
+                LLVM.ContextSetDiscardValueNames(context, 1);
                 ok = context.TryParseBitcode(buffer, out module, out message);
 
                 // The bitcode parser leaves the buffer to its caller; the parser of text takes it
