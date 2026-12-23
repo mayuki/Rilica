@@ -19,7 +19,16 @@ internal sealed class TypeDef
 
     public List<FieldDef> Fields { get; } = [];
     public List<MethodDef> Methods { get; } = [];
+    public List<PropertyDef> Properties { get; } = [];
     public TypeDefinitionHandle Handle { get; set; }
+}
+
+/// <summary>A property that is read by a method of its type.</summary>
+internal sealed class PropertyDef
+{
+    public required string Name { get; init; }
+    public required byte[] Signature { get; init; }
+    public required MethodDef Getter { get; init; }
 }
 
 internal sealed class FieldDef
@@ -101,6 +110,7 @@ internal sealed class AssemblyWriter
     private readonly Dictionary<string, int> _standaloneSignatures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TypeSpecificationHandle> _typeSpecifications = new(StringComparer.Ordinal);
     private readonly List<(string Name, byte[] Content)> _resources = [];
+    private readonly List<(EntityHandle Constructor, string Key, string Value)> _assemblyMetadata = [];
     private readonly Dictionary<string, int> _userStrings = new(StringComparer.Ordinal);
     private bool _handlesAssigned;
     private int _nextMethodRow;
@@ -165,6 +175,17 @@ internal sealed class AssemblyWriter
 
             return handle;
         }
+    }
+
+    /// <summary>
+    /// Adds <c>[assembly: AssemblyMetadata(key, value)]</c>: what the assembly says of itself to whatever reads it.
+    /// </summary>
+    /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
+    public void AddAssemblyMetadata(AssemblyReferenceHandle framework, string key, string value)
+    {
+        var attribute = GetTypeReference(framework, "System.Reflection", "AssemblyMetadataAttribute");
+        int constructor = GetMemberReference(attribute, ".ctor", Signature.Method(SigType.Void, [SigType.String, SigType.String], hasThis: true));
+        _assemblyMetadata.Add((MetadataTokens.EntityHandle(constructor), key, value));
     }
 
     /// <summary>Adds a resource that the assembly's file holds (a manifest resource), public and by its name.</summary>
@@ -269,7 +290,18 @@ internal sealed class AssemblyWriter
             MetadataTokens.FieldDefinitionHandle(1),
             MetadataTokens.MethodDefinitionHandle(1));
 
-        int fieldRow = 1, methodRow = 1;
+        foreach (var (constructor, key, value) in _assemblyMetadata)
+        {
+            // A prolog, the two strings of the constructor, and the count of named arguments
+            var blob = new BlobBuilder();
+            blob.WriteUInt16(1);
+            blob.WriteSerializedString(key);
+            blob.WriteSerializedString(value);
+            blob.WriteUInt16(0);
+            _metadata.AddCustomAttribute(EntityHandle.AssemblyDefinition, constructor, _metadata.GetOrAddBlob(blob));
+        }
+
+        int fieldRow = 1, methodRow = 1, propertyRow = 1;
         foreach (var type in _types)
         {
             var handle = _metadata.AddTypeDefinition(
@@ -341,6 +373,17 @@ internal sealed class AssemblyWriter
 
                 methodRow++;
                 localSignatures.Add(locals.IsNil ? 0 : MetadataTokens.GetRowNumber(locals));
+            }
+
+            if (type.Properties.Count > 0)
+            {
+                _metadata.AddPropertyMap(handle, MetadataTokens.PropertyDefinitionHandle(propertyRow));
+                foreach (var property in type.Properties)
+                {
+                    var propertyHandle = _metadata.AddProperty(PropertyAttributes.None, _metadata.GetOrAddString(property.Name), _metadata.GetOrAddBlob(property.Signature));
+                    _metadata.AddMethodSemantics(propertyHandle, MethodSemanticsAttributes.Getter, property.Getter.Handle);
+                    propertyRow++;
+                }
             }
         }
 
