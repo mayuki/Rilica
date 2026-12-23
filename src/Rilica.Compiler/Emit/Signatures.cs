@@ -12,13 +12,16 @@ internal sealed class SigType
     private readonly SigType[]? _arguments;
     private readonly int _index;
 
-    private SigType(byte code, EntityHandle type = default, SigType? element = null, SigType[]? arguments = null, int index = 0)
+    private readonly bool _isValueType;
+
+    private SigType(byte code, EntityHandle type = default, SigType? element = null, SigType[]? arguments = null, int index = 0, bool isValueType = false)
     {
         _code = code;
         _type = type;
         _element = element;
         _arguments = arguments;
         _index = index;
+        _isValueType = isValueType;
     }
 
     public static readonly SigType Void = new(0x01);
@@ -47,6 +50,10 @@ internal sealed class SigType
     /// <summary>A class that is a generic type with its arguments (<c>Func&lt;long, int&gt;</c>).</summary>
     public static SigType Generic(EntityHandle definition, params SigType[] arguments) => new(0x15, definition, arguments: arguments);
 
+    /// <summary>A value type that is a generic type with its arguments (<c>Span&lt;byte&gt;</c>).</summary>
+    public static SigType GenericValueType(EntityHandle definition, params SigType[] arguments) =>
+        new(0x15, definition, arguments: arguments, isValueType: true);
+
     /// <summary>The n-th type parameter of the generic type a member belongs to, in the member's own signature.</summary>
     public static SigType TypeParameter(int index) => new(0x13, index: index);
 
@@ -59,7 +66,7 @@ internal sealed class SigType
         }
         else if (_code == 0x15)
         {
-            signature.Add(0x12);
+            signature.Add((byte)(_isValueType ? 0x11 : 0x12));
             Signature.WriteCompressed(signature, CodedIndex.TypeDefOrRefOrSpec(_type));
             Signature.WriteCompressed(signature, _arguments!.Length);
             foreach (var argument in _arguments)
@@ -99,6 +106,14 @@ internal static class Signature
     public static byte[] Type(SigType type)
     {
         var signature = new List<byte>(8);
+        type.Write(signature);
+        return [.. signature];
+    }
+
+    /// <summary>The signature of a static property that takes no index.</summary>
+    public static byte[] Property(SigType type)
+    {
+        var signature = new List<byte>(4) { 0x08, 0x00 };
         type.Write(signature);
         return [.. signature];
     }

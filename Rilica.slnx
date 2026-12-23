@@ -19,6 +19,7 @@
     <Project Path="test/Rilica.Runtime.Tests/Rilica.Runtime.Tests.csproj" />
     <Project Path="test/Rilica.TestSupport/Rilica.TestSupport.csproj" />
     <Project Path="test/Rilica.Wasm.Tests/Rilica.Wasm.Tests.csproj" />
+    <Project Path="test/Rulidot.Kernel.Modules.Double/Rulidot.Kernel.Modules.Double.csproj" />
     <Project Path="test/Rulidot.Runtime.Double/Rulidot.Runtime.Double.csproj" />
   </Folder>
 </Solution>
