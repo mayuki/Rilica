@@ -260,10 +260,15 @@ public static unsafe class Ops
     }
 
     /// <summary>
-    /// The answer to a request for more memory, in pages of 64 KiB: the size where nothing is asked for, and -1
-    /// otherwise, since a memory does not grow.
+    /// The answer to a request for more memory, in pages of 64 KiB, of a host whose memory does not grow: the size
+    /// where nothing is asked for, and -1 otherwise.
     /// </summary>
     public static long MemoryGrow(long delta, long size) => delta == 0 ? size >> 16 : -1;
+
+    /// <summary>
+    /// Asks a memory for more pages of 64 KiB: the size before in pages, or -1 where the memory does not grow so far.
+    /// </summary>
+    public static long MemoryGrow(long delta, LinearMemory memory) => memory.Grow(delta);
 
     /// <summary>
     /// Copies the image of a program's initial memory into the memory. The image is a sequence of segments, each an

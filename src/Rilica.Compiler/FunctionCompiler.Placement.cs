@@ -214,6 +214,11 @@ internal sealed partial class FunctionCompiler
                     case Function { IsRegisterAccessor: true } accessor:
                         return accessor.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal) ? Effects.Reads : Effects.Writes;
 
+                    // The size of a memory that can grow is read where the program reads it, not after a call
+                    // that may have grown it
+                    case Function { IsIntrinsic: true } intrinsic when _module.MemoryObjectField is not null && BaseName(intrinsic.Name!) == "wasm.memory.size":
+                        return Effects.Reads;
+
                     case Function { IsIntrinsic: true } intrinsic:
                         return IntrinsicEffects(intrinsic.Name!);
 

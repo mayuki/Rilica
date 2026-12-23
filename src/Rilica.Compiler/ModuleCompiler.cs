@@ -175,7 +175,19 @@ internal sealed partial class ModuleCompiler
 
     public FieldDef MemoryField { get; private set; } = null!;
     public FieldDef MaskField { get; private set; } = null!;
-    public FieldDef MemorySizeField { get; private set; } = null!;
+
+    /// <summary>The memory's size as a number in the state, where the state has it so (Rulidot's host).</summary>
+    public FieldDef? MemorySizeField { get; private set; }
+
+    /// <summary>
+    /// The memory itself, where the state has it: the program asks it how large it is and asks it for more, so
+    /// that every instance on a memory sees it grow.
+    /// </summary>
+    public FieldDef? MemoryObjectField { get; private set; }
+
+    /// <summary>The method that says how many bytes a memory has.</summary>
+    public int MemorySizeGetter => Writer.GetMemberReference(MemoryType, "get_Size", Signature.Method(SigType.Int64, [], hasThis: true));
+
     public FieldDef TableField { get; private set; } = null!;
     public FieldDef FunctionsField { get; private set; } = null!;
 
@@ -508,7 +520,7 @@ internal sealed partial class ModuleCompiler
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
         MaskField = AddStateField("MemoryMask", SigType.Int64);
-        MemorySizeField = AddStateField("MemorySize", SigType.Int64);
+        MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
         TableField = AddStateField("Table", SigType.NativeInt);
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
@@ -947,7 +959,7 @@ internal sealed partial class ModuleCompiler
 
         FromMemory(MemoryField, "get_Pointer", SigType.NativeInt);
         FromMemory(MaskField, "get_AddressMask", SigType.Int64);
-        FromMemory(MemorySizeField, "get_Size", SigType.Int64);
+        Store(MemoryObjectField!, () => il.LoadArgument(0));
 
         Store(FunctionsField, () =>
         {

@@ -79,6 +79,11 @@ because the compiler runs afterwards and has every address as a constant.
   holds them.
 - **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
   is zero where no segment lies.
+- **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
+  initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
+  and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
+  library) or its host, and a program with constructors that can do neither gets a warning. The functions of
+  `llvm.global_dtors` (C's `destructor` attribute) are not called, and the linker says so.
 - **Imports and exports.** A function that nothing defines is an import, of the module and name of its
   `"wasm-import-module"` and `"wasm-import-name"` attributes (`env` and the symbol without them). A variable that
   nothing defines is an error. Exports are what the command line names and the functions with a
@@ -90,7 +95,7 @@ because the compiler runs afterwards and has every address as a constant.
 
 | Type | |
 |---|---|
-| `State` | The memory's address, mask and size, the function table, and the register globals: in static fields, or in an object (below) |
+| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below) |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants |
@@ -332,7 +337,11 @@ into the compiler.
 
 ## The runtime (`Rilica.Runtime`)
 
-- `LinearMemory`: the memory; guarded where the platform can reserve address space for it.
+- `LinearMemory`: the memory; guarded where the platform can reserve address space for it. A guarded memory can
+  grow where it is, up to the `Maximum` its host sets: a program's `memory.grow` (what a C library's allocator is
+  built on) asks the memory, and `memory.size` reads its size, so every instance on it sees it grow. `Maximum` is
+  the memory's size until the host says more: a kernel is given all of its memory at once and gets no more. On
+  Rulidot's host the size is a number in the state, and a request for more is refused.
 - `FunctionTable`: 16-byte entries, a method's address and the number of its type.
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
   the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie

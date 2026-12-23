@@ -565,7 +565,7 @@ internal sealed partial class ModuleCompiler
         // SetMemory(state, memory, size, limit1, limit2, limit4, limit8, addressMask)
         {
             var il = new ILBuilder();
-            FieldDef[] fields = [MemoryField, MemorySizeField, .. limits, MaskField];
+            FieldDef[] fields = [MemoryField, MemorySizeField!, .. limits, MaskField];
             for (int i = 0; i < fields.Length; i++)
             {
                 State(il);
@@ -856,7 +856,7 @@ internal sealed partial class ModuleCompiler
             }
 
             Reset(MemoryField, ZeroNative);
-            Reset(MemorySizeField, Zero64);
+            Reset(MemorySizeField!, Zero64);
             foreach (var limit in limits)
             {
                 Reset(limit, Zero64);

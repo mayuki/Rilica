@@ -14,6 +14,20 @@ internal sealed partial class FunctionCompiler
         "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
     ];
 
+    /// <summary>The size of the memory in bytes: asked of the memory, or the number a host keeps in the state.</summary>
+    private void EmitMemorySize()
+    {
+        if (_module.MemoryObjectField is { } memory)
+        {
+            EmitLoadState(memory);
+            _il.EmitToken(ILOpCode.Callvirt, _module.MemorySizeGetter, 1, 1);
+        }
+        else
+        {
+            EmitLoadState(_module.MemorySizeField!);
+        }
+    }
+
     private void EmitIntrinsic(CallInst call)
     {
         string name = call.IntrinsicName!;
@@ -202,7 +216,7 @@ internal sealed partial class FunctionCompiler
 
             case "wasm.memory.size":
                 // In pages of 64 KiB, as a WebAssembly module asks for it
-                EmitLoadState(_module.MemorySizeField);
+                EmitMemorySize();
                 _il.LoadConstant(16);
                 _il.Emit(ILOpCode.Shr_un);
                 EmitConvert(CilType.I8, type, signed: false);
@@ -211,8 +225,19 @@ internal sealed partial class FunctionCompiler
             case "wasm.memory.grow":
                 EmitValue(arguments[1], Extension.Zero);
                 EmitConvert(CilTypes.Of(arguments[1].Type), CilType.I8, signed: false);
-                EmitLoadState(_module.MemorySizeField);
-                Ops("MemoryGrow", CilType.I8, CilType.I8, CilType.I8);
+                if (_module.MemoryObjectField is { } memory)
+                {
+                    // The memory grows where it is, as far as its host lets it: its address in the state stays
+                    EmitLoadState(memory);
+                    _il.EmitToken(
+                        ILOpCode.Call, _module.Ops("MemoryGrow", SigType.Int64, SigType.Int64, SigType.Class(_module.MemoryType)), 2, 1);
+                }
+                else
+                {
+                    EmitMemorySize();
+                    Ops("MemoryGrow", CilType.I8, CilType.I8, CilType.I8);
+                }
+
                 EmitConvert(CilType.I8, type, signed: false);
                 break;
 
