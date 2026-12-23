@@ -8,10 +8,10 @@ internal enum CilType : byte
 {
     Void,
 
-    /// <summary>An integer of up to 32 bits. The bits above the IR type's width are not defined.</summary>
+    /// <summary>An integer of up to 32 bits, or a pointer of 32. The bits above the IR type's width are not defined.</summary>
     I4,
 
-    /// <summary>An integer of 33 to 64 bits, or a pointer.</summary>
+    /// <summary>An integer of 33 to 64 bits, or a pointer of 64.</summary>
     I8,
     R4,
     R8,
@@ -61,9 +61,9 @@ internal static class CilTypes
 
     /// <summary>
     /// The method signature of a function type. A variadic function has one more parameter: the address of the
-    /// arguments that its caller stored for it.
+    /// arguments that its caller stored for it, of the type of the program's pointers.
     /// </summary>
-    public static FunctionSignature Lower(FunctionType type)
+    public static FunctionSignature Lower(FunctionType type, CilType pointer)
     {
         var parameters = new CilType[type.Params.Length + (type.IsVarArg ? 1 : 0)];
         for (int i = 0; i < type.Params.Length; i++)
@@ -73,7 +73,7 @@ internal static class CilTypes
 
         if (type.IsVarArg)
         {
-            parameters[^1] = CilType.I8;
+            parameters[^1] = pointer;
         }
 
         return new FunctionSignature(Of(type.Return), parameters);

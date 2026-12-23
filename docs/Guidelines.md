@@ -52,7 +52,8 @@ The projects are in `src` and `test` under the repository root.
 ## Coding rules
 - Practice test-driven development (always Red → Green)
   - A change of the compiler is a C program in `Programs` first: the conformance tests run each
-    natively and through Rilica, and compare
+    natively and through Rilica, for pointers of 64 and of 32 bits, and compare. A program there
+    writes `long long` for 64 bits and depends on no pointer's size
   - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
     ([kernel.md](kernel.md)): it is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
@@ -69,5 +70,5 @@ dotnet build
 dotnet test
 ```
 The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), for the
-target `wasm64-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
+targets `wasm64-unknown-unknown` and `wasm32-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
 (`apt-get install libz3-4`).

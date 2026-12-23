@@ -94,6 +94,12 @@ public sealed class LinkedProgram
     /// <summary>The first address after everything the layout placed.</summary>
     public long MemoryEnd { get; internal set; }
 
+    /// <summary>
+    /// The width of a pointer of the program in bits, which every module of it agrees on: 64 (the target
+    /// <c>wasm64</c>) or 32 (<c>wasm32</c>).
+    /// </summary>
+    public int PointerBits { get; internal set; } = 64;
+
     /// <summary>Whether several instances of the program run on one memory (<see cref="LinkOptions.SharedMemory"/>).</summary>
     public bool SharedMemory { get; internal set; }
 

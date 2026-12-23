@@ -102,6 +102,41 @@ public class LinkerTests
     }
 
     [Fact]
+    public void WritesPointersOf32BitsIntoTheImage()
+    {
+        // The target wasm32: a pointer in the data is 4 bytes, and the program says how wide its pointers are
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule(
+            """
+            static int first(void) { return 1; }
+            int target[4] = { 10, 20, 30, 40 };
+            int *pointers[2] = { &target[2], &target[3] };
+            int (*handler)(void) = first;
+            """,
+            Clang.Triple32,
+            []));
+        var program = linker.Link();
+
+        Assert.Equal(32, program.PointerBits);
+        long target = Address(program, "target"), pointers = Address(program, "pointers");
+        Assert.Equal(target + 8, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, pointers, 4)));
+        Assert.Equal(target + 12, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, pointers + 4, 4)));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "handler"), 4)));
+        Assert.Equal(64, Link(null, "int value = 1;").PointerBits);
+    }
+
+    [Fact]
+    public void RefusesModulesThatDoNotAgreeOnTheWidthOfAPointer()
+    {
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("int wide(void) { return 64; }"));
+        linker.Add(Clang.CompileToModule("int narrow(void) { return 32; }", Clang.Triple32, []));
+        var error = Assert.Throws<LinkException>(linker.Link);
+        Assert.Contains("wasm32", error.Message);
+        Assert.Contains("wasm64", error.Message);
+    }
+
+    [Fact]
     public void LaysDataOutByTheDefaultLayout()
     {
         var program = Link(

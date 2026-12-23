@@ -533,11 +533,12 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
+            // The offset is computed in the width of a pointer, whatever the width of the index
             EmitValue(index, Extension.Sign);
-            EmitConvert(CilTypes.Of(index.Type), CilType.I8, signed: true);
+            EmitConvert(CilTypes.Of(index.Type), _module.PointerType, signed: true);
             if (size != 1)
             {
-                _il.LoadConstant(size);
+                EmitPointerConstant(size);
                 _il.Emit(ILOpCode.Mul);
             }
 
@@ -548,7 +549,7 @@ internal sealed partial class FunctionCompiler
         long constant = OffsetOf(gep).Constant - _omittedConstant[gep.Id];
         if (constant != 0)
         {
-            _il.LoadConstant(constant);
+            EmitPointerConstant(constant);
             _il.Emit(ILOpCode.Add);
         }
     }

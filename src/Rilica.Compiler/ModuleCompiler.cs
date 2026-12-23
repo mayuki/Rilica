@@ -76,6 +76,12 @@ internal sealed partial class ModuleCompiler
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
+        PointerType = program.PointerBits switch
+        {
+            64 => CilType.I8,
+            32 => CilType.I4,
+            _ => throw new CompileException($"pointers of {program.PointerBits} bits are not supported"),
+        };
 
         // What stops a program and what makes a thread wait are the host's: its other code catches the one and
         // wakes the other
@@ -116,6 +122,18 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>How much of the memory's start no access of the program is in (<see cref="CompilerOptions.UnusedLowMemory"/>).</summary>
     public long UnusedLowMemory { get; }
+
+    /// <summary>
+    /// The type of the program's pointers: <see cref="CilType.I8"/>, or <see cref="CilType.I4"/> for a program of
+    /// 32-bit pointers. The stack pointer, a frame's address and the address of variadic arguments are of it.
+    /// </summary>
+    public CilType PointerType { get; }
+
+    /// <summary>
+    /// True for a program of 64-bit pointers, whose addresses are masked before they are used. A pointer of 32
+    /// bits reaches nothing outside what a guarded memory reserves, and is used as it is.
+    /// </summary>
+    public bool MasksAddresses => PointerType == CilType.I8;
 
     /// <summary>
     /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
@@ -284,13 +302,16 @@ internal sealed partial class ModuleCompiler
     {
         try
         {
-            return CilTypes.Lower(type);
+            return CilTypes.Lower(type, PointerType);
         }
         catch (CompileException)
         {
             return s_noSignature;
         }
     }
+
+    /// <summary>The signature of a function type, for code that is compiled: a type that is not supported is an error.</summary>
+    public FunctionSignature LowerStrictly(FunctionType type) => CilTypes.Lower(type, PointerType);
 
     /// <summary>Reports the functions and imports whose signatures have a type that is not supported.</summary>
     private void CheckSignatures()
@@ -299,7 +320,7 @@ internal sealed partial class ModuleCompiler
         {
             try
             {
-                CilTypes.Lower(type);
+                CilTypes.Lower(type, PointerType);
             }
             catch (CompileException e)
             {
@@ -637,7 +658,7 @@ internal sealed partial class ModuleCompiler
         }
 
         // The stack pointer is the compiler's own: every frame is made with it
-        Add(StackPointerName, CilType.I8);
+        Add(StackPointerName, PointerType);
 
         foreach (var module in Program.Modules)
         {
@@ -956,7 +977,17 @@ internal sealed partial class ModuleCompiler
         // Where the script (or the default layout) says the stack begins; a kernel sets its own
         if (Program.ScriptSymbols.TryGetValue(StackPointerName, out long stack))
         {
-            Store(StackPointer.Field, () => il.LoadConstant(stack));
+            Store(StackPointer.Field, () =>
+            {
+                if (PointerType == CilType.I4)
+                {
+                    il.LoadConstant(unchecked((int)stack));
+                }
+                else
+                {
+                    il.LoadConstant(stack);
+                }
+            });
         }
 
         il.Emit(ILOpCode.Ret);

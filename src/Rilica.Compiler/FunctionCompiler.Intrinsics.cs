@@ -44,14 +44,14 @@ internal sealed partial class FunctionCompiler
                 // The callee's last parameter is the address of the variadic arguments; a va_list is that address
                 EmitAddress(arguments[0]);
                 _il.LoadArgument(VarArgsParameter);
-                _il.Emit(ILOpCode.Stind_i8);
+                _il.Emit(_module.PointerType == CilType.I4 ? ILOpCode.Stind_i4 : ILOpCode.Stind_i8);
                 return;
 
             case "va_copy":
                 EmitAddress(arguments[0]);
                 EmitAddress(arguments[1]);
-                _il.Emit(ILOpCode.Ldind_i8);
-                _il.Emit(ILOpCode.Stind_i8);
+                _il.Emit(_module.PointerType == CilType.I4 ? ILOpCode.Ldind_i4 : ILOpCode.Ldind_i8);
+                _il.Emit(_module.PointerType == CilType.I4 ? ILOpCode.Stind_i4 : ILOpCode.Stind_i8);
                 return;
 
             case "trap" or "debugtrap" or "ubsantrap":
@@ -65,7 +65,7 @@ internal sealed partial class FunctionCompiler
 
             case "stackrestore":
                 EmitValue(arguments[0]);
-                EmitStoreState(_module.StackPointer.Field, CilType.I8);
+                EmitStoreState(_module.StackPointer.Field, _module.PointerType);
                 return;
 
             case "expect" or "expect.with.probability" or "ssa.copy" or "threadlocal.address" or "launder.invariant.group"
@@ -76,7 +76,7 @@ internal sealed partial class FunctionCompiler
             case "ptrmask":
                 EmitValue(arguments[0]);
                 EmitValue(arguments[1], Extension.Zero);
-                EmitConvert(CilTypes.Of(arguments[1].Type), CilType.I8, signed: false);
+                EmitConvert(CilTypes.Of(arguments[1].Type), _module.PointerType, signed: false);
                 _il.Emit(ILOpCode.And);
                 break;
 

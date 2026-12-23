@@ -29,7 +29,7 @@ from.
 ## How it is used
 
 ```sh
-# C to bitcode, for the target the toolkit compiles
+# C to bitcode, for a target the toolkit compiles: wasm64 (a kernel), or wasm32 (most other programs)
 clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -c -emit-llvm program.c -o program.bc
 
 # Link and compile to an assembly

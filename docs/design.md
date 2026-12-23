@@ -6,7 +6,7 @@ is built with it.
 
 ```text
 C files
-  │ clang --target=wasm64 -emit-llvm          (a front end and no more)
+  │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32)
   ▼
 *.o (LLVM bitcode), archives, and a few objects of assembly
   │ rilica ld      symbols, the linker script's layout, the function table, the data image
@@ -189,7 +189,8 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 | IR | CIL |
 |---|---|
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
-| An integer of 33 to 64 bits, a pointer | `int64` |
+| An integer of 33 to 64 bits | `int64` |
+| A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | `float`, `double` | `float32`, `float64` |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
@@ -205,6 +206,32 @@ A pointer is an offset into the program's memory. An access is
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
 address and mask into locals once.
+
+### The width of a pointer
+
+A program is of one of two targets, and its modules say which (their data layout; `LinkedProgram.PointerBits`). The
+linker refuses modules that do not agree: the layout of every structure with a pointer in it depends on the width.
+
+| | `wasm64` | `wasm32` |
+|---|---|---|
+| A pointer, the stack pointer, a frame's address | `int64` | `int32` |
+| An access | `Memory + (pointer & MemoryMask) + displacement` | `Memory + (native uint)pointer + displacement` |
+| What keeps an access from the host's memory | The mask, and the reservation it is of | The reservation alone |
+| What it is for | A kernel, whose address space is that of a 64-bit machine | Most other programs: 4 GiB are enough for them |
+
+A pointer of 32 bits, taken as unsigned, is below 4 GiB, and a guarded memory reserves at least 4 GiB and a guard
+of 4 GiB after them whatever its size (`LinearMemory.TryAllocateGuarded`): there is nothing to mask, which is one
+operation less for every access that is not through a constant address, and a pointer in the data is half the
+size. The displacement is added after the widening for the same reason as it is added after the mask (below): the
+sum then leaves the 4 GiB instead of wrapping to the memory's start, and ends in the guard.
+
+Everything the compiler computes with a pointer is of the pointer's width (`ModuleCompiler.PointerType`): the offset
+of a `getelementptr`, whatever the width of its indices, the frame, a variable of a size known only at run time,
+the address of variadic arguments. A function's number in the table is widened where a call through a pointer
+looks it up.
+
+An assembly for Rulidot's host is made of a program of 64-bit pointers: the description is written as the module of
+a 64-bit memory, which is what that host's kernels are.
 
 **The displacement** is what the IR adds to a pointer by a constant (`getelementptr` of constant indices: a
 field). The compiler takes the address of a load or a store apart into the pointer and that constant

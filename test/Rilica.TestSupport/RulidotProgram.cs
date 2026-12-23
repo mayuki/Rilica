@@ -97,6 +97,10 @@ public sealed unsafe class RulidotProgram : IDisposable
     public sealed class Options
     {
         public string[] ClangOptions { get; set; } = [];
+
+        /// <summary>The triple the sources are compiled for; Rulidot's host takes programs of <see cref="Clang.Triple"/>.</summary>
+        public string Triple { get; set; } = Clang.Triple;
+
         public Action<LinkOptions>? Link { get; set; }
         public Action<CompilerOptions>? Compile { get; set; }
 
@@ -119,7 +123,7 @@ public sealed unsafe class RulidotProgram : IDisposable
         var linker = new Linker.Linker(linkOptions);
         foreach (string source in sources)
         {
-            linker.Add(Clang.CompileToModule(source, options.ClangOptions));
+            linker.Add(Clang.CompileToModule(source, options.Triple, options.ClangOptions));
         }
 
         var linked = linker.Link();

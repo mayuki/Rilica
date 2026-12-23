@@ -52,6 +52,12 @@ internal sealed partial class ModuleCompiler
     private void CompileForRulidot(Stream output)
     {
         var timer = Stopwatch.StartNew();
+        if (PointerType != CilType.I8)
+        {
+            // (the description is written as the module of a 64-bit memory and table, which is what the host's kernels are)
+            throw new CompileException("an assembly for Rulidot's host is made of a program of 64-bit pointers (wasm64)");
+        }
+
         CheckSignatures();
         var rulidot = Options.Rulidot!;
         var description = new ModuleDescription

@@ -47,7 +47,7 @@ internal sealed partial class FunctionCompiler
                     break;
                 }
 
-                var signature = CilTypes.Lower(target.Type);
+                var signature = _module.LowerStrictly(target.Type);
                 EmitArguments(call, target.Type);
                 EmitStateArgument();
                 int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
@@ -68,7 +68,7 @@ internal sealed partial class FunctionCompiler
 
     private void EmitIndirectCall(CallInst call)
     {
-        var signature = CilTypes.Lower(call.FunctionType);
+        var signature = _module.LowerStrictly(call.FunctionType);
         int typeId = _module.TypeId(signature);
         EmitArguments(call, call.FunctionType);
 
@@ -83,6 +83,7 @@ internal sealed partial class FunctionCompiler
         var table = _module.TableField;
         EmitStateArgument();
         EmitValue(call.Callee);
+        EmitConvert(_module.PointerType, CilType.I8, signed: false);
         _il.StoreLocal(_indexLocal);
 
         EmitLoadState(table);
@@ -174,13 +175,16 @@ internal sealed partial class FunctionCompiler
 
     // ---- Arguments ----
 
+    /// <summary>The size of a pointer of the program in bytes.</summary>
+    private int PointerSize => _module.PointerType == CilType.I4 ? 4 : 8;
+
     /// <summary>The type and layout of what a variadic argument occupies in the caller's buffer.</summary>
-    private static (long Size, int Align) VariadicSlot(CallInst call, int argument)
+    private (long Size, int Align) VariadicSlot(CallInst call, int argument)
     {
         // A structure is passed as the address of a copy
         if (argument < call.ArgumentAttributes.Length && call.ArgumentAttributes[argument].ByValType is not null)
         {
-            return (8, 8);
+            return (PointerSize, PointerSize);
         }
 
         // Narrow integers are promoted to 32 bits before they are passed
@@ -189,7 +193,7 @@ internal sealed partial class FunctionCompiler
         return (size, (int)Math.Max(type.Align, 4));
     }
 
-    private static long VariadicSize(CallInst call, FunctionType calleeType)
+    private long VariadicSize(CallInst call, FunctionType calleeType)
     {
         if (!calleeType.IsVarArg)
         {
@@ -256,7 +260,7 @@ internal sealed partial class FunctionCompiler
         if (call.Operands.Length <= fixedCount)
         {
             // No variadic arguments: the callee has nothing to read
-            _il.LoadConstant(0L);
+            EmitPointerConstant(0);
             return;
         }
 
@@ -270,7 +274,7 @@ internal sealed partial class FunctionCompiler
             _il.LoadLocal(FrameLocal);
             if (offset != 0)
             {
-                _il.LoadConstant(offset);
+                EmitPointerConstant(offset);
                 _il.Emit(ILOpCode.Add);
             }
 
@@ -280,8 +284,8 @@ internal sealed partial class FunctionCompiler
             bool byValue = i < call.ArgumentAttributes.Length && call.ArgumentAttributes[i].ByValType is not null;
             if (byValue)
             {
-                EmitArgument(call, i, CilType.I8, ref copies);
-                _il.Emit(ILOpCode.Stind_i8);
+                EmitArgument(call, i, _module.PointerType, ref copies);
+                _il.Emit(_module.PointerType == CilType.I4 ? ILOpCode.Stind_i4 : ILOpCode.Stind_i8);
             }
             else if (value.Type.StoreSize < 4)
             {
@@ -311,7 +315,7 @@ internal sealed partial class FunctionCompiler
             if (type.Size > 0)
             {
                 _il.LoadLocal(FrameLocal);
-                _il.LoadConstant(copies);
+                EmitPointerConstant(copies);
                 _il.Emit(ILOpCode.Add);
                 EmitAddressOfOffset();
                 EmitAddress(value);
@@ -319,10 +323,10 @@ internal sealed partial class FunctionCompiler
             }
 
             _il.LoadLocal(FrameLocal);
-            _il.LoadConstant(copies);
+            EmitPointerConstant(copies);
             _il.Emit(ILOpCode.Add);
             copies += type.Size;
-            EmitConvert(CilType.I8, target, signed: false);
+            EmitConvert(_module.PointerType, target, signed: false);
             return;
         }
 

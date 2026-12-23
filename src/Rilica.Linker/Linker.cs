@@ -213,11 +213,18 @@ public sealed class Linker
             end = flag + 4;
         }
 
+        int pointerBits = PointerBits();
+        if (pointerBits < 64 && end > 1L << pointerBits)
+        {
+            throw new LinkException($"the program's data ends at 0x{end:x}, which pointers of {pointerBits} bits do not reach");
+        }
+
         var program = new LinkedProgram(_modules, addresses, layout.Symbols, targets, definitions)
         {
             Imports = imports,
             OutputSections = layout.Sections,
             MemoryEnd = end,
+            PointerBits = pointerBits,
             SharedMemory = _options.SharedMemory,
             MaxMemory = _options.MaxMemory,
         };
@@ -231,6 +238,26 @@ public sealed class Linker
             "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
             _modules.Count, chunks.Count, layout.End, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
         return program;
+    }
+
+    /// <summary>
+    /// The width of the program's pointers: that of its modules, which must be one. A program is of one target,
+    /// since the layout of every structure with a pointer in it depends on the width.
+    /// </summary>
+    private int PointerBits()
+    {
+        Module? first = null;
+        foreach (var module in _modules)
+        {
+            first ??= module;
+            if (module.PointerType.Bits != first.PointerType.Bits)
+            {
+                throw new LinkException(
+                    $"{first.Name} has pointers of {first.PointerType.Bits} bits ({first.TargetTriple}) and {module.Name} of {module.PointerType.Bits} ({module.TargetTriple}): a program is of one target");
+            }
+        }
+
+        return first?.PointerType.Bits ?? 64;
     }
 
     // ---- Symbols ----
