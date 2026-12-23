@@ -7,7 +7,8 @@ namespace Rilica.Compiler.Emit;
 internal readonly record struct ILLabel(int Id);
 
 /// <summary>The code of a method, assembled.</summary>
-internal sealed record ILBody(byte[] Code, int MaxStack);
+/// <param name="Marks">The offsets in the code of the places that were marked (<see cref="ILBuilder.Mark"/>), in the order of the code.</param>
+internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks);
 
 /// <summary>
 /// Collects the instructions of one method and assembles them: it picks the short form of a branch where the
@@ -27,6 +28,7 @@ internal sealed class ILBuilder
         Branch,
         Switch,
         Label,
+        Mark,
     }
 
     private struct Instruction
@@ -41,6 +43,7 @@ internal sealed class ILBuilder
 
     private readonly List<Instruction> _instructions = [];
     private int _labels;
+    private int _marks;
 
     /// <summary>The number of instructions emitted so far (labels included).</summary>
     public int Count => _instructions.Count;
@@ -48,6 +51,16 @@ internal sealed class ILBuilder
     public ILLabel DefineLabel() => new(_labels++);
 
     public void MarkLabel(ILLabel label) => _instructions.Add(new Instruction { Kind = Kind.Label, Operand = label.Id });
+
+    /// <summary>
+    /// Marks the place of the next instruction with a number of the caller's own: the assembled code says at which
+    /// offset each mark is (<see cref="ILBody.Marks"/>). A mark is no instruction and changes nothing of the code.
+    /// </summary>
+    public void Mark(int id)
+    {
+        _instructions.Add(new Instruction { Kind = Kind.Mark, Operand = id });
+        _marks++;
+    }
 
     /// <summary>Emits an instruction that has no operand.</summary>
     public void Emit(ILOpCode op)
@@ -200,6 +213,7 @@ internal sealed class ILBuilder
         }
 
         _instructions.InsertRange(0, prologue._instructions);
+        _marks += prologue._marks;
     }
 
     public ILBody Assemble()
@@ -249,11 +263,19 @@ internal sealed class ILBuilder
         }
 
         var code = new byte[offsets[instructions.Length]];
+        var marks = _marks == 0 ? [] : new (int Offset, int Id)[_marks];
+        int mark = 0;
         for (int i = 0; i < instructions.Length; i++)
         {
             ref var instruction = ref instructions[i];
             if (instruction.Kind == Kind.Label)
             {
+                continue;
+            }
+
+            if (instruction.Kind == Kind.Mark)
+            {
+                marks[mark++] = (offsets[i], (int)instruction.Operand);
                 continue;
             }
 
@@ -304,7 +326,7 @@ internal sealed class ILBuilder
             }
         }
 
-        return new ILBody(code, ComputeMaxStack(instructions));
+        return new ILBody(code, ComputeMaxStack(instructions), marks);
     }
 
     private int ComputeMaxStack(ReadOnlySpan<Instruction> instructions)
@@ -334,6 +356,11 @@ internal sealed class ILBuilder
                 }
 
                 reachable = true;
+                continue;
+            }
+
+            if (instruction.Kind == Kind.Mark)
+            {
                 continue;
             }
 

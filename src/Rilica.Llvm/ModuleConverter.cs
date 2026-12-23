@@ -28,6 +28,10 @@ internal sealed class ModuleConverter
 
     private MetadataValue? _metadata;
 
+    // Debug information, by LLVM's nodes: a location is one node however many instructions are from it
+    private readonly Dictionary<IntPtr, DebugLocation> _locations = [];
+    private readonly Dictionary<IntPtr, SourceFile?> _files = [];
+
     public ModuleConverter(LLVMModuleRef module, string name)
     {
         _module = module;
@@ -298,6 +302,7 @@ internal sealed class ModuleConverter
         }
 
         function.Arguments = arguments;
+        function.Location = DefinitionOf(f);
         _constants[f.Handle] = function;
         return function;
     }
@@ -472,6 +477,68 @@ internal sealed class ModuleConverter
 
     private static unsafe LLVMTypeRef SourceElementTypeOf(LLVMValueRef gep) => LLVM.GetGEPSourceElementType((LLVMOpaqueValue*)gep.Handle);
 
+    // ---- Debug information ----
+
+    /// <summary>Where an instruction is from: its <c>!dbg</c>, or null.</summary>
+    private unsafe DebugLocation? LocationOf(LLVMValueRef instruction)
+    {
+        var location = LLVM.InstructionGetDebugLoc((LLVMOpaqueValue*)instruction.Handle);
+        return location is null ? null : ConvertLocation(location);
+    }
+
+    /// <summary>Where a function is defined: the file and the line of its subprogram, or null.</summary>
+    private unsafe DebugLocation? DefinitionOf(LLVMValueRef function)
+    {
+        var subprogram = LLVM.GetSubprogram((LLVMOpaqueValue*)function.Handle);
+        if (subprogram is null)
+        {
+            return null;
+        }
+
+        return new DebugLocation { File = FileOf(LLVM.DIScopeGetFile(subprogram)), Line = (int)LLVM.DISubprogramGetLine(subprogram) };
+    }
+
+    private unsafe DebugLocation ConvertLocation(LLVMOpaqueMetadata* location)
+    {
+        if (_locations.TryGetValue((IntPtr)location, out var known))
+        {
+            return known;
+        }
+
+        // The file is that of the location's scope (a block of a function, or a part of one that is from another file)
+        var scope = LLVM.DILocationGetScope(location);
+        var inlinedAt = LLVM.DILocationGetInlinedAt(location);
+        var result = new DebugLocation
+        {
+            File = scope is null ? null : FileOf(LLVM.DIScopeGetFile(scope)),
+            Line = (int)LLVM.DILocationGetLine(location),
+            Column = (int)LLVM.DILocationGetColumn(location),
+            InlinedAt = inlinedAt is null ? null : ConvertLocation(inlinedAt),
+        };
+        _locations[(IntPtr)location] = result;
+        return result;
+    }
+
+    private unsafe SourceFile? FileOf(LLVMOpaqueMetadata* file)
+    {
+        if (file is null)
+        {
+            return null;
+        }
+
+        if (!_files.TryGetValue((IntPtr)file, out var known))
+        {
+            uint length;
+            sbyte* text = LLVM.DIFileGetFilename(file, &length);
+            string name = text is null ? "" : new string(text, 0, (int)length, System.Text.Encoding.UTF8);
+            text = LLVM.DIFileGetDirectory(file, &length);
+            string directory = text is null ? "" : new string(text, 0, (int)length, System.Text.Encoding.UTF8);
+            _files[(IntPtr)file] = known = name.Length == 0 ? null : new SourceFile { Name = name, Directory = directory };
+        }
+
+        return known;
+    }
+
     // ---- Function bodies ----
 
     private void ConvertBody(LLVMValueRef f, Function function)
@@ -493,7 +560,7 @@ internal sealed class ModuleConverter
                 var instruction = CreateInstruction(i);
                 instruction.Parent = block;
                 instruction.Id = id++;
-                instruction.Line = (int)i.DebugLocLine;
+                instruction.Location = LocationOf(i);
                 block.Instructions.Add(instruction);
                 _locals[i.Handle] = instruction;
                 created.Add((i, instruction));
