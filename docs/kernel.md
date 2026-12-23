@@ -67,6 +67,9 @@ clang with the WebAssembly target (and AArch64, for the vDSO of Rulidot's patch 
 eng/kernel/rulidot/build.sh --rulidot RULIDOT --unkernel UNKERNEL --linux LINUX --out OUT --sections RULIDOT/kernel/unkernel.wasm
 rulidot --kernel OUT/kernel/unkernel.wasm            # a file that need not be there: the assembly beside it is the kernel
 rulidot --kernel OUT/kernel/unkernel.wasm --cpus 4
+
+# The same kernels with libraries of C# linked into them (Libraries of C#, below)
+eng/kernel/rulidot/build.sh ... --module Rulidot.Kernel.Samples.dll --module Other.dll
 ```
 
 `OUT/kernel/unkernel.cil.dll` and `OUT/kernel/unkernel.smp.cil.dll` are what Rulidot's `kernel/` has under those
@@ -80,9 +83,10 @@ The script does what Rulidot's `eng/build-kernel.sh` and `eng/update-kernel.sh` 
 | Step | |
 |---|---|
 | Rulidot's side | `dotnet build eng/kernel-modules`: its runtime, its module linker, and the assemblies of the kernel's CPU for guest code and of the input, Ethernet and vsock drivers |
-| The CPU's imports | The module linker's `--emit-cpu`, compiled as one with [modules.c](../eng/kernel/rulidot/modules.c) to bitcode, for each kernel |
-| The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...`; the SMP kernel with `--state instance` |
-| The merge | ILRepack (Rulidot's own tool for it) puts the two provider assemblies and `Rilica.Runtime` into each kernel's assembly |
+| The libraries (`--module`) | `rilica modules`: the providers of their hooks and of their input driver, and the list of the hooks for the kernel's side |
+| The CPU's imports | The module linker's `--emit-cpu`, compiled as one with [modules.c](../eng/kernel/rulidot/modules.c) to bitcode, for each kernel; with libraries that have hooks, their list and [hooks.c](../eng/kernel/rulidot/hooks.c) too |
+| The kernels | `eng/kernel/build.sh` twice, with `rilica compile --host rulidot --rulidot-runtime Rulidot.Runtime.dll --provider Rulidot.Kernel.Cpu.dll --provider Rulidot.Kernel.Modules.dll --custom-section unkernel.initrd=...` (and a `--provider` for each that the libraries have); the SMP kernel with `--state instance` |
+| The merge | ILRepack (Rulidot's own tool for it) puts the provider assemblies, the libraries and `Rilica.Runtime` into each kernel's assembly |
 
 What [design.md](design.md) says of the assembly's shape (An assembly for Rulidot's host) is what the host needs of
 it. Of the kernel, the host needs three things more, and none is a change of the kernel's sources:
@@ -102,6 +106,57 @@ it. Of the kernel, the host needs three things more, and none is a change of the
 The assemblies are made for the `Rulidot.Runtime` of the checkout as it is: its host takes a kernel's assembly only
 as one of its own compiler's source, whose hash the runtime carries. After a change of that source they are made
 again, which is the last two steps (`rilica compile OUT/up/vmlinux ...`, the merge) and takes seconds.
+
+### Libraries of C#
+
+Rulidot links libraries of C# into a kernel (its `docs/kernel-modules.md`). A public static method
+`int M(Span<byte> output, long monotonicNanoseconds)` with `[KernelInit]` runs once while the kernel initializes,
+and what it writes is a line of the kernel's log; one with `[ProcFile("name")]` is the content of the read-only
+file `/proc/name`; a class with `[KernelInput]` is the kernel's input driver in place of the standard one.
+Rulidot's module linker (`eng/kernel-modules --module FILE.dll`) rewrites the kernel's WebAssembly module for
+them. Here the same libraries, unchanged, are given to the build with `--module FILE.dll` (repeatable), and are
+linked by providers and by C:
+
+```sh
+rilica modules LIBRARY.dll... --api Rulidot.Kernel.Modules.dll --output DIR
+```
+
+| It writes | |
+|---|---|
+| `DIR/Rulidot.Kernel.Hooks.dll` | The provider of the import module `rulidot_modules` (`Rulidot.Kernel.Generated.Hooks`): its `Open()` gives Rulidot's `ModuleImports` with a delegate for each hook. Written when a library has a hook |
+| `DIR/hooks.h` | The hooks for the kernel's side: the size of a hook's buffer, and a macro that names every hook with its number, a file with its name |
+| `DIR/Rulidot.Kernel.InputFactory.dll` | The provider of `rulidot_input` that opens Rulidot's `InputImports` with the library's driver (`Rulidot.Kernel.Generated.InputFactory`). Written when a library has the driver |
+
+- **What a library has is found as Rulidot's linker finds it**, so that a library has the same files whichever
+  way its kernel is made: the libraries in the order given, their types by name, a type's methods as they are
+  declared; a hook's number is its place in that order. The libraries are read, not loaded, and what cannot be
+  linked is an error that names it: a hook of another shape or on a type that code outside cannot name, a file's
+  name that procfs would not take or that is given twice, two drivers, a library with nothing to link.
+- **The providers are what Rulidot's linker generates**, by the same names, and they open classes of
+  `Rulidot.Kernel.Modules.dll`, not of their own assembly: a provider's `Open()` may give an object of a class of
+  another assembly, which is given as a provider's assembly too or lies beside the provider's. Each carries the
+  hashes of the libraries it was made of, so that other code in a library is another compilation
+  (`rulidot.modules`).
+- **The driver's provider follows the standard one's.** `Rulidot.Kernel.Modules.dll` names the provider of the
+  standard driver for `rulidot_input`; a later `--provider` answers a module in place of an earlier one, so the
+  factory is given after it and nothing else changes.
+- **The kernel's side is C** ([hooks.c](../eng/kernel/rulidot/hooks.c), compiled after `hooks.h` into the object
+  of the CPU's imports), where Rulidot's linker writes functions into the module and puts one of them in the
+  table in place of `proc_version_init`. It is an initcall of its own in `.initcall5s.init`
+  (`fs_initcall_sync`), which the kernel's linker script places like any other: after every initcall of the level
+  at which the kernel makes its own files of procfs, whatever the order of the link, and before the initramfs is
+  unpacked. It runs the hooks of the initialization in the order of their numbers
+  (`rulidot_modules.Invoke(number, buffer, ktime_get())` with a buffer on the stack, and `_printk("%s\n", buffer)`
+  for a line), then makes the files (`proc_create_single_data(name, 0444, ...)`); a file that is read calls its
+  hook and gives what it wrote to `seq_write`. Every file has a function of its own, so no structure of the
+  kernel is looked into, and no header of the kernel is read: the four functions are declared as the kernel
+  declares them. `rulidot_modules_words`, `_option`, `_text` and `_close` are there as for the other parts.
+- **A file's name is a string of the kernel's data.** Rulidot's linker has the kernel ask its host for it
+  (`rulidot_modules.Name`); the provider has the names all the same, and the kernel does not ask.
+- **The build number is the libraries'.** Rulidot's linker rewrites the number in the linked module's data. Here
+  it is given to Kbuild: `KBUILD_BUILD_VERSION` is twelve digits of a hash of the environment's value, the list of
+  the hooks and the libraries, so that the banner, by which a snapshot is matched, is another than that of the
+  kernel without libraries or with others.
 
 ## How the pieces of the build are answered
 
@@ -181,6 +236,19 @@ linked, compiled and merged in 20 seconds).
 - **Rulidot's runtime** opens the description and binds the assembly (`WasmCompiler.OpenKeptModule`, `Load`), finds
   every function's method by its number (23,538 and 25,213), has the types' numbers as their positions, and its
   JIT compiles every method of the generated types (23,637 and 25,398, none refused).
+- **Libraries of C#** (with Rulidot at `6a1170a`). Both kernels built with `--module Rulidot.Kernel.Samples.dll`,
+  Rulidot's own example (115 and 119 imports, 91 and 94 exports: the four of `rulidot_modules` more), boot on
+  Rulidot's CLI on one CPU and on two: `/proc/rulidot_hello` and `/proc/rulidot_clock` are there with mode 444
+  and are read, the clock goes on, and the kernel's log has `Rulidot C# example initialized` once. Rulidot's own
+  test of such a kernel (`KernelModuleTests.ProcFilesRunInTheSavedKernelAndSurviveRestore`, for one CPU and for
+  two) passes unchanged with the two assemblies at `artifacts/kernel-modules/`: what the assembly binds, the
+  files, a snapshot and its restore. The build number is `#21010b79fb4b` where the kernel without libraries has
+  `#1`, and that kernel refuses the snapshot (`saved by another kernel build`), while the kernel with the
+  library restores it. Linking the library into kernels whose C files are compiled takes a minute for both.
+  With a second library beside the example, one that has a hook of each kind and an input driver of its own (a
+  keyboard under another name), the files and the log's lines of both libraries are there, and a machine with
+  input has that one keyboard where the other kernels have Rulidot's keyboard, mouse and tablet; a key that the
+  host sends is read from its `/dev/input/event0`, on one CPU and on two.
 - **Native AOT.** Rulidot's CLI published as a native executable with the kernels linked into it
   (`dotnet publish src/Rulidot.Cli -r linux-x64 -p:RulidotAot=true`, in the copy of the checkout that has these
   assemblies in `kernel/`) builds, and runs machines of one CPU and of four with no file beside it. An
@@ -231,8 +299,6 @@ says that the two kernels are as fast as each other, and no more. Three things w
   `kernel/unkernel.wasm` (`eng/update-kernel`, the tests of the kernel file) do not apply to these assemblies.
 - **An assembly is for one build of Rulidot.Runtime's source**, as Rulidot's own saved assemblies are, and is made
   again when that changes. The study's answer is helpers with a version of their own.
-- **The C# modules that Rulidot's module linker links into a kernel** (`eng/kernel-modules --module`, which hooks
-  them into the WebAssembly module) are not linked: the four built-in parts are, by C.
 - **The compiler.** The kernels were built by clang 18. Rulidot builds its own by clang 22, which was not tried,
   and the two kernels were not compared address for address.
 - **Debug information**, and the passes of LLVM over the whole program: see [design.md](design.md).

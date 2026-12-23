@@ -139,7 +139,16 @@ the shape, with a description of the program in it, is a kernel that host starts
   types of the delegates the host gives. Or a type answers the import's module (`--provider`): its `Open()` gives
   an object for an instance of the program, and the code calls that object's methods with nothing in between, as
   Rulidot's kernels call their CPU for guest code and their drivers. A provider's assembly is read, not loaded,
-  and it names what it provides in its metadata (`Rulidot.ImportProvider`).
+  and it names what it provides in its metadata (`Rulidot.ImportProvider`). The object may be of a class of
+  another assembly, which is read for its methods the same way (one of the provider assemblies given, or the file
+  beside the provider's). A module is answered once: a later `--provider` takes an earlier one's place for it.
+- **Libraries of C# for a kernel** (`KernelModules`, `rilica modules`) are linked by such providers. Rulidot
+  links a library's methods into a kernel as hooks of its initialization and as files of procfs, and a library's
+  class as its input driver; the libraries are read with System.Reflection.Metadata, the hooks numbered as
+  Rulidot's own linker numbers them, and two small assemblies are written with the compiler's own writer: one
+  whose `Open()` gives Rulidot's object for the hooks with a delegate for each, one whose `Open()` gives Rulidot's
+  object for the input with the library's driver. What the kernel's side needs is C that is linked with the
+  kernel, and gets the hooks as a list ([kernel.md](kernel.md), Libraries of C#).
 - **The assembly is merged afterwards**, by ILRepack as Rulidot's own are, with the providers' assemblies and with
   `Rilica.Runtime`: the host looks a provider's type up in the kernel's assembly, and its load context finds no
   assembly for the kernel but its own runtime.
@@ -155,7 +164,8 @@ the shape, with a description of the program in it, is a kernel that host starts
 - **The identity.** The host takes an assembly for the program and the compiler it says it is of: `__compilation`
   is a hash of the hash of the compiler's source, the description's length and the SHA-256 of each mebibyte of
   it. The description carries a hash of the code (the custom section `rilica.code`) and of the providers
-  (`rulidot.modules`), so other code is another compilation. The compiler's source is Rulidot.Runtime's, whose
+  (`rulidot.modules`: their assemblies, and the assembly of the class a provider opens where that is another),
+  so other code is another compilation. The compiler's source is Rulidot.Runtime's, whose
   hash is read from the runtime the assembly is made for (`--rulidot-runtime`): an assembly is for one build of
   that source, and is compiled again when it changes, as Rulidot's own are saved again.
 - The assembly is for a guarded memory only (`__guardedMemory`), and has every function whole
