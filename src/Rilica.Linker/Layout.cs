@@ -19,6 +19,9 @@ internal sealed class InputChunk
 
     public long Address { get; set; } = -1;
     public bool IsPlaced { get; set; }
+
+    /// <summary>The output section of the script that the chunk was placed in.</summary>
+    public string? Output { get; set; }
     public bool IsDiscarded { get; set; }
 }
 
@@ -129,6 +132,9 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
 
     private long _lastPlacementStart;
 
+    /// <summary>The name that the data of sections the script does not place goes under.</summary>
+    public const string OrphanSection = ".orphans";
+
     /// <summary>Places the chunks an input description matches. False when it matches none.</summary>
     private bool Place(InputDescription input, OutputSection section)
     {
@@ -189,6 +195,7 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
         foreach (var chunk in matched)
         {
             chunk.Address = AlignUp(_dot, chunk.Align);
+            chunk.Output = section.Name;
             MoveTo(chunk.Address + chunk.Size);
         }
 
@@ -222,10 +229,11 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
         {
             chunk.Address = AlignUp(_dot, chunk.Align);
             chunk.IsPlaced = true;
+            chunk.Output = OrphanSection;
             MoveTo(chunk.Address + chunk.Size);
         }
 
-        _ranges.Add(new OutputSectionRange(".orphans", start, _dot - start));
+        _ranges.Add(new OutputSectionRange(OrphanSection, start, _dot - start));
     }
 
     private void Assign(Assignment assignment)

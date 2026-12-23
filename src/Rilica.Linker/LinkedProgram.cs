@@ -37,6 +37,16 @@ public sealed class ImportedFunction : FunctionTarget
 /// <summary>A run of bytes of the program's initial memory.</summary>
 public sealed record DataSegment(long Address, byte[] Bytes);
 
+/// <summary>A variable with the address the layout gave it.</summary>
+public sealed record PlacedVariable(GlobalVariable Variable, long Address);
+
+/// <summary>
+/// A piece of data as the layout placed it: what a data segment of an object file is to a linker of objects. Its
+/// section is the one the source names or the one LLVM's back end would name (<c>.rodata.NAME</c>), and
+/// <paramref name="Output"/> is the output section of the script it went to.
+/// </summary>
+public sealed record PlacedChunk(Module Module, string Section, string Output, long Address, long Size, int Align, IReadOnlyList<PlacedVariable> Members);
+
 /// <summary>A range of addresses an output section of the script covers.</summary>
 public sealed record OutputSectionRange(string Name, long Address, long Size);
 
@@ -88,6 +98,9 @@ public sealed class LinkedProgram
     public IReadOnlyList<ImportedFunction> Imports { get; internal set; } = [];
     public IReadOnlyList<DataSegment> DataSegments { get; internal set; } = [];
     public IReadOnlyList<OutputSectionRange> OutputSections { get; internal set; } = [];
+
+    /// <summary>Every piece of data that has an address, in the order of the addresses (<see cref="LinkMap"/> lists them).</summary>
+    public IReadOnlyList<PlacedChunk> Chunks { get; internal set; } = [];
     public IReadOnlyList<FunctionExport> FunctionExports { get; internal set; } = [];
     public IReadOnlyList<AddressExport> AddressExports { get; internal set; } = [];
 

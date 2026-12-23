@@ -51,7 +51,7 @@ internal static class LdCommand
     {
         var request = new LinkRequest();
         var paths = new List<(string Path, bool Whole)>();
-        string? output = null, scriptPath = null;
+        string? output = null, scriptPath = null, mapPath = null;
         bool relocatable = false, version = false, wholeArchive = false;
 
         for (int i = 0; i < arguments.Length; i++)
@@ -75,6 +75,9 @@ internal static class LdCommand
                     break;
                 case "-T" or "--script":
                     scriptPath = Value();
+                    break;
+                case "-Map" or "--Map":
+                    mapPath = Value();
                     break;
                 case "--whole-archive":
                     wholeArchive = true;
@@ -100,6 +103,9 @@ internal static class LdCommand
                     break;
                 case var _ when argument.StartsWith("-T", StringComparison.Ordinal) && argument.Length > 2:
                     scriptPath = argument[2..];
+                    break;
+                case var _ when argument.StartsWith("-Map=", StringComparison.Ordinal) || argument.StartsWith("--Map=", StringComparison.Ordinal):
+                    mapPath = argument[(argument.IndexOf('=') + 1)..];
                     break;
                 case var _ when argument.StartsWith("--max-memory=", StringComparison.Ordinal):
                     request.MaxMemory = long.TryParse(argument["--max-memory=".Length..], out long most) && most > 0
@@ -182,6 +188,11 @@ internal static class LdCommand
             .SetMinimumLevel(verbose ? LogLevel.Information : LogLevel.Warning));
         var program = request.Link(logging.CreateLogger("rilica ld"));
         LinkBundle.Write(output, request, program);
+        if (mapPath is not null)
+        {
+            MapCommand.WriteMap(program, mapPath);
+        }
+
         return 0;
     }
 

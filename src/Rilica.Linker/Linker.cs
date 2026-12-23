@@ -213,10 +213,20 @@ public sealed class Linker
             end = flag + 4;
         }
 
+        // A stable sort: chunks without a size keep the order they were placed in
+        var placed = chunks
+            .Where(static chunk => chunk.Address >= 0)
+            .Select(static chunk => new PlacedChunk(
+                chunk.Module, chunk.Section, chunk.Output!, chunk.Address, chunk.Size, chunk.Align,
+                [.. chunk.Members.Select(member => new PlacedVariable(member.Variable, chunk.Address + member.Offset))]))
+            .OrderBy(static chunk => chunk.Address)
+            .ToList();
+
         var program = new LinkedProgram(_modules, addresses, layout.Symbols, targets, definitions)
         {
             Imports = imports,
             OutputSections = layout.Sections,
+            Chunks = placed,
             MemoryEnd = end,
             SharedMemory = _options.SharedMemory,
             MaxMemory = _options.MaxMemory,

@@ -197,6 +197,96 @@ public class LinkerTests
     }
 
     [Fact]
+    public void ListsWhatItPlacedAsAMap()
+    {
+        var linker = new Linker(new LinkOptions
+        {
+            Script = ScriptParser.Parse(
+                """
+                SECTIONS
+                {
+                  . = 0x20000;
+                  .rodata : { *(.rodata .rodata.*) }
+                  . = ALIGN(0x1000);
+                  .data : { *(.data..first) *(.data .data.*) }
+                  .bss : { *(.bss .bss.*) }
+                  _end = .;
+                  /DISCARD/ : { *(.discard) }
+                }
+                """),
+        });
+        linker.Add(Llvm.ModuleLoader.Load(
+            Clang.CompileToBitcode(
+                """
+                extern long twice(long);
+                const char banner[] = "map";
+                long counter = 3;
+                static long hidden __attribute__((used)) = 4;
+                int zeroed[4];
+                static int dropped __attribute__((section(".discard"), used)) = 99;
+                const char *name(void) { return "a name"; }
+                long answer(void) { return twice(21) + counter; }
+                """),
+            "first.o"));
+        linker.Add(Llvm.ModuleLoader.Load(
+            Clang.CompileToBitcode(
+                """
+                long twice(long value) { return value * 2; }
+                static long local(long value) { return value + 1; }
+                long (*handlers[2])(long) = { local, twice };
+                short early __attribute__((section(".data..first"))) = 1;
+                short early_too __attribute__((section(".data..first"))) = 2;
+                __attribute__((weak)) long counter = 9;
+                """),
+            "second.o"));
+        var program = linker.Link();
+
+        // What has an address, in the order of the addresses; what the script discards is not there
+        Assert.Equal(
+            [".rodata.banner", ".rodata..L.str", ".data..first", ".data.counter", ".data.hidden", ".data.handlers", ".data.counter", ".bss.zeroed"],
+            program.Chunks.Select(static chunk => chunk.Section));
+        var first = program.Chunks[2];
+        Assert.Equal(("second.o", ".data", 0x21000L, 4L), (first.Module.Name, first.Output, first.Address, first.Size));
+        Assert.Equal([("early", 0x21000L), ("early_too", 0x21002L)], first.Members.Select(static member => (member.Variable.Name!, member.Address)));
+
+        var text = new StringWriter();
+        LinkMap.Write(program, text);
+        string[] lines = text.ToString().Split('\n');
+
+        // The columns of wasm-ld's map: an output section, the pieces of the modules in it, each piece's symbols.
+        // (What one description of the script matches begins where its most aligned piece could: the table of
+        // pointers is aligned to 16, so the second description's pieces begin at 0x21010.) A definition that lost to
+        // another of its name keeps its place, and the name is listed where it is defined.
+        Assert.Equal("    Addr      Off     Size Out     In      Symbol", lines[0]);
+        Assert.Equal(
+        [
+            "   20000        -        b .rodata",
+            "   20000        -        4         first.o:(.rodata.banner)",
+            "   20000        -        4                 banner",
+            "   20004        -        7         first.o:(.rodata..L.str)",
+            "   20004        -        7                 .L.str",
+            "   21000        -       38 .data",
+            "   21000        -        4         second.o:(.data..first)",
+            "   21000        -        2                 early",
+            "   21002        -        2                 early_too",
+            "   21010        -        8         first.o:(.data.counter)",
+            "   21010        -        8                 counter",
+            "   21018        -        8         first.o:(.data.hidden)",
+            "   21018        -        8                 hidden",
+            "   21020        -       10         second.o:(.data.handlers)",
+            "   21020        -       10                 handlers",
+            "   21030        -        8         second.o:(.data.counter)",
+            "   21040        -       10 .bss",
+            "   21040        -       10         first.o:(.bss.zeroed)",
+            "   21040        -       10                 zeroed",
+        ],
+        lines[1..20]);
+
+        // The table of functions whose address is taken, by their numbers
+        Assert.Equal(["", "   Table Function", "       1 second.o:(local)", "       2 second.o:(twice)", ""], lines[20..]);
+    }
+
+    [Fact]
     public void TakesAnArchiveMemberOnlyWhenItIsNeeded()
     {
         var linker = new Linker();

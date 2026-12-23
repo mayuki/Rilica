@@ -117,6 +117,48 @@ public sealed class LdCommandTests : IDisposable
     }
 
     [Fact]
+    public void WritesAMapOfTheLinkWhereOneIsAskedFor()
+    {
+        // What a kernel's build passes with CONFIG_VMLINUX_MAP, and what wasm-ld takes: -Map=FILE, -Map FILE, --Map=FILE
+        string first = Object("first.o", "const char banner[] = \"map\"; long counter = 3; long get(void) { return counter; }");
+        string second = Object("second.o", "static long one(void) { return 1; } long (*handler)(void) = one;");
+        string script = At("layout.lds");
+        File.WriteAllText(script, "SECTIONS { . = 0x20000; .rodata : { *(.rodata .rodata.*) } .data : { *(.data .data.*) } .bss : { *(.bss .bss.*) } _end = .; }");
+        string bundle = At("vmlinux");
+
+        foreach (string[] option in (string[][])[["-Map=" + At("a.map")], ["-Map", At("b.map")], ["--Map=" + At("c.map")]])
+        {
+            Assert.Equal(0, LdCommand.Run(["-mwasm64", $"--script={script}", .. option, "-o", bundle, first, second]));
+        }
+
+        string map = File.ReadAllText(At("a.map"));
+        Assert.Equal(map, File.ReadAllText(At("b.map")));
+        Assert.Equal(map, File.ReadAllText(At("c.map")));
+        Assert.StartsWith("    Addr      Off     Size Out     In      Symbol\n", map);
+        Assert.Contains($"   20000        -        4         {first}:(.rodata.banner)\n   20000        -        4                 banner\n", map);
+        Assert.Contains($"   20008        -        8         {first}:(.data.counter)\n", map);
+        Assert.Contains($"   20010        -        8         {second}:(.data.handler)\n", map);
+        Assert.EndsWith($"\n   Table Function\n       1 {second}:(one)\n", map);
+
+        // The same of a link that was kept, with the memory as it is before the program runs
+        var output = new StringWriter();
+        Assert.Equal(0, MapCommand.Run(bundle, mapPath: null, imagePath: At("image.bin"), output));
+        Assert.Equal(map, output.ToString());
+        Assert.Equal(0, MapCommand.Run(bundle, mapPath: At("d.map"), imagePath: null, output));
+        Assert.Equal(map, File.ReadAllText(At("d.map")));
+
+        // From address 0 to the end of what the layout placed: the constant, the counter, and the function's number
+        byte[] image = File.ReadAllBytes(At("image.bin"));
+        Assert.Equal(0x20018, image.Length);
+        Assert.Equal("map\0"u8, image.AsSpan(0x20000, 4));
+        Assert.Equal(3L, BitConverter.ToInt64(image, 0x20008));
+        Assert.Equal(1L, BitConverter.ToInt64(image, 0x20010));
+        Assert.All(image[..0x20000], static b => Assert.Equal(0, b));
+
+        Assert.Equal(1, MapCommand.Run(first, mapPath: null, imagePath: null, new StringWriter()));
+    }
+
+    [Fact]
     public void KeepsThatALinkIsOfASharedMemory()
     {
         string bundle = At("vmlinux");

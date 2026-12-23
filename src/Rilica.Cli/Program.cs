@@ -205,6 +205,17 @@ nm.SetAction(result =>
 });
 root.Add(nm);
 
+// ---- map ----
+var mapInput = new Argument<string>("bundle") { Description = "A link bundle (what `rilica ld` wrote)" };
+var mapOutput = new Option<string?>("--output", "-o") { Description = "The file to write the map to (default: standard output)" };
+var mapImage = new Option<string?>("--image") { Description = "A file to write the program's initial memory to, from address 0 to the end of what the link placed" };
+var map = new Command("map", "Print what a kept link placed where, as a linker's map (what `rilica ld -Map=FILE` writes): every piece of data with its module and its symbols, in the columns of wasm-ld's map, and the table of functions")
+{
+    mapInput, mapOutput, mapImage,
+};
+map.SetAction(result => MapCommand.Run(result.GetRequiredValue(mapInput), result.GetValue(mapOutput), result.GetValue(mapImage), Console.Out));
+root.Add(map);
+
 // ---- section ----
 var sectionModule = new Argument<string>("module") { Description = "A WebAssembly module" };
 var sectionName = new Argument<string?>("name") { Description = "The custom section's name (without one, the names of all are listed)", Arity = ArgumentArity.ZeroOrOne };
