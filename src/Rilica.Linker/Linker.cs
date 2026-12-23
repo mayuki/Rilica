@@ -435,7 +435,7 @@ public sealed class Linker
 
         // A private symbol has the assembler's prefix for local labels
         string name = variable.Linkage == Linkage.Private ? ".L" + variable.Name : variable.Name!;
-        bool isZero = variable.Initializer is ConstantZero or ConstantNull or ConstantInt { IsZero: true } or ConstantFloat { Value: 0.0 };
+        bool isZero = variable.Initializer is { } initializer && IsZeroOrUndefined(initializer);
         if (variable.IsThreadLocal)
         {
             return (isZero ? ".tbss." : ".tdata.") + name;
@@ -448,6 +448,20 @@ public sealed class Linker
 
         return (variable.IsConstant ? ".rodata." : ".data.") + name;
     }
+
+    /// <summary>
+    /// Whether a value is all zero bits or has no value to keep, as a compiler's back end asks before it puts a
+    /// variable with the zeroed data: zero, null, undef, or an aggregate of nothing but those (an empty structure is
+    /// written as undef, alone or inside what holds it). Minus zero is not zero bits.
+    /// </summary>
+    private static bool IsZeroOrUndefined(Constant value) => value switch
+    {
+        ConstantZero or ConstantNull or ConstantUndef => true,
+        ConstantInt constant => constant.IsZero,
+        ConstantFloat constant => BitConverter.DoubleToInt64Bits(constant.Value) == 0,
+        ConstantAggregate aggregate => Array.TrueForAll(aggregate.Elements, IsZeroOrUndefined),
+        _ => false,
+    };
 
     private List<InputChunk> CollectChunks()
     {

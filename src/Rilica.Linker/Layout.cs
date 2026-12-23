@@ -139,29 +139,29 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
     private bool Place(InputDescription input, OutputSection section)
     {
         var matched = new List<InputChunk>();
-        foreach (var pattern in input.Sections)
+        foreach (var patterns in input.Sections)
         {
-            // Each pattern takes, in the order of the link, the chunks that no pattern before it took
+            // The patterns that stand together take, in the order of the link, the chunks that nothing before them
+            // took: a chunk of the first module that matches the last of them lies before any of the second module
             int first = matched.Count;
             foreach (var chunk in chunks)
             {
-                if (!chunk.IsPlaced && !chunk.IsDiscarded && Glob.IsMatch(pattern.Pattern, chunk.Section) &&
-                    (input.FilePattern == "*" || Glob.IsMatch(input.FilePattern, chunk.Module.Name)))
+                if (!chunk.IsPlaced && !chunk.IsDiscarded && MatchesAny(patterns.Patterns, chunk.Section) &&
+                    (input.FilePattern == "*" || Glob.IsMatch(input.FilePattern, chunk.Module.Name)) &&
+                    !MatchesAny(patterns.ExcludedFiles, chunk.Module.Name))
                 {
                     chunk.IsPlaced = true;
                     matched.Add(chunk);
                 }
             }
 
-            if (pattern.Sort == SortOrder.ByName)
+            // The sorts are stable: chunks that compare equal keep the order of the link
+            if (patterns.Sort != SortOrder.None && matched.Count - first > 1)
             {
-                matched.Sort(first, matched.Count - first, Comparer<InputChunk>.Create(
-                    static (a, b) => string.CompareOrdinal(a.Section, b.Section)));
-            }
-            else if (pattern.Sort == SortOrder.ByAlignment)
-            {
-                // A stable sort, largest alignment first
-                var sorted = matched.Skip(first).OrderByDescending(static c => c.Align).ToList();
+                var taken = matched.Skip(first);
+                List<InputChunk> sorted = patterns.Sort == SortOrder.ByName
+                    ? [.. taken.OrderBy(static c => c.Section, StringComparer.Ordinal)]
+                    : [.. taken.OrderByDescending(static c => c.Align)];
                 matched.RemoveRange(first, matched.Count - first);
                 matched.AddRange(sorted);
             }
@@ -200,6 +200,19 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
         }
 
         return true;
+    }
+
+    private static bool MatchesAny(List<string> patterns, string name)
+    {
+        foreach (string pattern in patterns)
+        {
+            if (Glob.IsMatch(pattern, name))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void PlaceOrphans()

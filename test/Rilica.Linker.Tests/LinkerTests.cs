@@ -197,6 +197,121 @@ public class LinkerTests
     }
 
     [Fact]
+    public void TakesWhatTheNeighbouringPatternsMatchInTheOrderOfTheLink()
+    {
+        const string Script =
+            """
+            SECTIONS
+            {
+              . = 0x1000;
+              .one : { *(.one.b .one.a) }
+              .two : { *(.two.b) *(.two.a) }
+              .three : { *(.three.z SORT(.three.s.* .three.t.*) .three.y) }
+              .four : { *(EXCLUDE_FILE(*) .four.a) kept = .; *(.four.a) }
+            }
+            """;
+
+        var program = Link(
+            new LinkOptions { Script = ScriptParser.Parse(Script) },
+            """
+            #define IN(name) __attribute__((section(name), used))
+            int one_a1 IN(".one.a") = 1, one_b1 IN(".one.b") = 2;
+            int two_a1 IN(".two.a") = 3, two_b1 IN(".two.b") = 4;
+            int three_y1 IN(".three.y") = 5, three_t_a1 IN(".three.t.a") = 6, three_s_b1 IN(".three.s.b") = 7, three_z1 IN(".three.z") = 8;
+            int four_a1 IN(".four.a") = 9;
+            """,
+            """
+            #define IN(name) __attribute__((section(name), used))
+            int one_b2 IN(".one.b") = 1, one_a2 IN(".one.a") = 2;
+            int two_a2 IN(".two.a") = 3, two_b2 IN(".two.b") = 4;
+            int three_s_b2 IN(".three.s.b") = 5, three_s_a2 IN(".three.s.a") = 6, three_z2 IN(".three.z") = 7;
+            """);
+
+        string[] Order(params string[] names) => [.. names.OrderBy(name => Address(program, name))];
+
+        // Patterns in one list are one: each module's chunks stay together, whichever pattern they match
+        string[] one = ["one_a1", "one_b1", "one_b2", "one_a2"];
+        Assert.Equal(one, Order(one));
+        Assert.Equal(0x1000, Address(program, "one_a1"));
+        Assert.Equal(0x100c, Address(program, "one_a2"));
+
+        // Each description takes its own
+        string[] two = ["two_b1", "two_b2", "two_a1", "two_a2"];
+        Assert.Equal(two, Order(two));
+
+        // What a sort holds is sorted as one, by the sections' names; chunks of one name keep the order of the link
+        string[] three = ["three_z1", "three_z2", "three_s_a2", "three_s_b1", "three_s_b2", "three_t_a1", "three_y1"];
+        Assert.Equal(three, Order(three));
+
+        // The files that are excluded leave their sections to what follows
+        Assert.Equal(program.ScriptSymbols["kept"], Address(program, "four_a1"));
+    }
+
+    [Fact]
+    public void KeepsTheOrderOfTheLinkAmongSectionsOfOneNameThatAreSorted()
+    {
+        // (more chunks than a sort that is not stable would leave in their order)
+        const int Count = 40;
+        var linker = new Linker(new LinkOptions
+        {
+            Script = ScriptParser.Parse("SECTIONS { . = 0x1000; .sorted : { *(SORT(.sorted.*)) } }"),
+        });
+        var module = Clang.CompileToBitcode("""__attribute__((section(".sorted.same"), used)) int NAME = 1;""", "-DNAME=entry");
+        for (int i = 0; i < Count; i++)
+        {
+            var copy = Rilica.Llvm.ModuleLoader.Load(module, $"module{i}.o");
+            copy.Globals.Single(g => g.Name == "entry").Name = $"entry{i}";
+            linker.Add(copy);
+        }
+
+        var program = linker.Link();
+        for (int i = 0; i < Count; i++)
+        {
+            Assert.Equal(0x1000 + i * 4, Address(program, $"entry{i}"));
+        }
+    }
+
+    [Fact]
+    public void PutsWhatIsZeroOrUndefinedWithTheZeroedData()
+    {
+        const string Script =
+            """
+            SECTIONS
+            {
+              . = 0x1000;
+              .data : { *(.data .data.*) }
+              __bss_start = .;
+              .bss : { *(.bss .bss.*) }
+              _end = .;
+            }
+            """;
+
+        // An empty structure has no value to give: clang writes it as undef, alone or inside what holds it
+        var program = Link(
+            new LinkOptions { Script = ScriptParser.Parse(Script) },
+            """
+            typedef struct { } empty;
+            struct lock { empty raw; };
+            struct lock held = { { } };
+            struct holder { struct lock lock; long count; void *owner; double weight; } holder = { .lock = { { } } };
+            struct holder set = { .lock = { { } }, .count = 1 };
+            double minus_zero = -0.0;
+            long zero;
+            """);
+
+        long bss = program.ScriptSymbols["__bss_start"];
+        Assert.True(Address(program, "set") < bss);
+        Assert.True(Address(program, "minus_zero") < bss);
+        Assert.True(Address(program, "held") >= bss);
+        Assert.True(Address(program, "holder") >= bss);
+        Assert.True(Address(program, "zero") >= bss);
+        Assert.Equal(
+            [".bss.held", ".bss.holder", ".bss.zero"],
+            program.Chunks.Where(c => c.Output == ".bss").Select(c => c.Section).Order());
+        Assert.Equal([".data.minus_zero", ".data.set"], program.Chunks.Where(c => c.Output == ".data").Select(c => c.Section).Order());
+    }
+
+    [Fact]
     public void ListsWhatItPlacedAsAMap()
     {
         var linker = new Linker(new LinkOptions

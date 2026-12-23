@@ -62,14 +62,27 @@ public enum SortOrder
     ByAlignment,
 }
 
-/// <summary>One pattern of an input description, with how what it matches is sorted.</summary>
-public sealed record SectionPattern(string Pattern, SortOrder Sort);
+/// <summary>
+/// The patterns of an input description that stand next to each other, as in <c>*(.data .data.*)</c>. They are one:
+/// together they take, in the order of the link, the chunks that match any of them, and what they took is sorted as
+/// one. A sort and an exclusion of files each begin other patterns, as in <c>*(.a SORT(.b.*) EXCLUDE_FILE(x.o) .c)</c>.
+/// </summary>
+public sealed class SectionPatterns
+{
+    public required List<string> Patterns { get; init; }
+
+    /// <summary>How what the patterns took is ordered.</summary>
+    public SortOrder Sort { get; init; }
+
+    /// <summary>Patterns of the files that <c>EXCLUDE_FILE</c> keeps these patterns from.</summary>
+    public List<string> ExcludedFiles { get; init; } = [];
+}
 
 /// <summary><c>*(.data .data.*)</c>: input sections of the files matching a pattern.</summary>
 public sealed class InputDescription : ScriptCommand
 {
     public required string FilePattern { get; init; }
-    public required List<SectionPattern> Sections { get; init; }
+    public required List<SectionPatterns> Sections { get; init; }
     public bool Keep { get; init; }
 }
 
