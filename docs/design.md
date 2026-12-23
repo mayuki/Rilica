@@ -58,21 +58,36 @@ because the compiler runs afterwards and has every address as a constant.
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
 - **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
-  named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`.
+  named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`. A variable is
+  zeroed data (`.bss.NAME`) when the back end would make it so: its value is zero or undef, or an aggregate of
+  nothing but those. clang writes an empty structure as undef, alone or inside what holds it, and the locks of a
+  kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
-  sections with input descriptions (`KEEP`, `SORT`, patterns with character classes), `ALIGN`, `ADDR`, `SIZEOF`,
-  `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants, data, zeroed
-  data, a stack.
+  sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
+  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
+  data, zeroed data, a stack.
 - **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
-  where the two could differ: the variables of one module that name a section are one chunk; a description takes
-  its chunks pattern by pattern in the order of the link; what one description matches is aligned as its most
-  aligned chunk; a symbol the program defines itself keeps its definition. A section that the script does not
-  place is placed after everything else with a warning, as wasm-ld does (`LinkOptions.PlaceOrphans`).
+  where the two could differ: the variables of one module that name a section are one chunk; the patterns of a
+  description that stand next to each other (`*(.data .data.*)`) are one, and take the chunks that match any of
+  them in the order of the link, where a sort and `EXCLUDE_FILE` begin other patterns (`*(.a SORT(.b.*) .c)` is
+  three); what a sort holds is sorted as one, and chunks of one name keep the order of the link; what one
+  description matches is aligned as its most aligned chunk; a symbol the program defines itself keeps its
+  definition. A section that the script does not place is placed after everything else with a warning, as wasm-ld
+  does (`LinkOptions.PlaceOrphans`). With this the kernels have every piece of data at the address wasm-ld gives
+  it ([kernel.md](kernel.md), Against wasm-ld).
+- **The map.** The link keeps every chunk it placed with its module, its section and its members
+  (`LinkedProgram.Chunks`), and `LinkMap` writes them with the columns of wasm-ld's `-Map`: an output section, the
+  pieces in it, each piece's symbols (a name where it is defined: a definition that lost to another keeps its place
+  and has no symbol), then the table of functions by their numbers. `rilica ld -Map=FILE` writes it at the link
+  (what Kbuild passes with `CONFIG_VMLINUX_MAP`), and `rilica map BUNDLE` of a link that was kept, with the memory
+  the program starts with (`--image`) and a comparison with another linker's map (`--compare`).
 - **Text has no address.** Functions are in no section: the symbols that bound text bound empty ranges, as with
   wasm-ld.
 - **The function table.** A function whose address is taken gets a number, from 1, in the order the program names
   them (module by module, data before code). The same program gets the same numbers: a snapshot of the memory
-  holds them.
+  holds them. They are not wasm-ld's numbers, which follow the relocations of each object (its code before its
+  data, in the order of the machine code): the two tables hold the same functions in another order, and nothing
+  outside a link reads a number.
 - **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
   is zero where no segment lies.
 - **Imports and exports.** A function that nothing defines is an import, of the module and name of its

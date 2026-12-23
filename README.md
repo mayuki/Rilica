@@ -23,6 +23,13 @@ from.
   kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
   boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take the same time with both
   (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
+- **Built by clang 22, as Rulidot builds its own, the kernels are laid out as wasm-ld lays them out.** The same
+  sources compiled by the same clang 22.1.8 and linked by unkernel's wasm-ld and by Rilica have every piece of
+  data and every symbol at the same address (22,262 pieces of the UP kernel, 23,922 of the SMP kernel); their
+  memories differ in the numbers of functions and in the banner. On these kernels Rulidot's container tests pass
+  (235 of 236, the other reads the kernel file; with nine lines of Rulidot changed, so that its containers take
+  the kernel's description from a saved assembly), and Alpine and Debian boot from their images with the network,
+  on one CPU and on four.
 - Without Rulidot, both kernels boot on the sample host ([samples/KernelBoot](samples/KernelBoot)) until they
   start their first process, in an assembly of Rilica's own shape on Rilica's own runtime.
 
@@ -60,7 +67,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
-| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `section` |
+| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section` |
 
 [docs/design.md](docs/design.md) says how each works and why.
 
