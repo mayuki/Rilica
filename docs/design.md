@@ -360,6 +360,58 @@ size known only at run time, keeps the stack pointer of entry to restore it.
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
 
+### Inlining
+
+The JIT inlines next to none of a program's functions into each other by itself. In a kernel it inlined at 6% of the
+places where one function calls another, 1% of the calls made: it takes a method of up to 100 bytes of CIL if its
+estimate finds that worth it, and an access of memory alone is a dozen bytes here. Five in six calls go to a
+function that is too large for it, and most of the rest to one it finds not worth it (`mutex_lock`, 66 bytes).
+The C compiler has inlined what it could see, which is a file at a time; what is left is what a linker's
+whole-program pass would do, and what Binaryen does for a WebAssembly kernel.
+
+So the methods say (`InliningPlan`, `CompilerOptions.Inlining`, off with `--no-inlining`):
+
+| | The method | |
+|---|---|---|
+| A function the IR says not to inline (`noinline`) or says seldom runs (`cold`) | `NoInlining` | The JIT would inline the smallest of them by itself, and what it inlines counts against what else it can |
+| A function of up to 100 bytes of CIL, that stays under 300 with what is inlined into it | `AggressiveInlining` | Wherever it is called |
+| A function of up to 1,000 bytes with one call, that nothing points to and the host does not call, and stays under 3,000 | `AggressiveInlining` | No second copy of it is made |
+| Any other | | The JIT chooses, as before |
+
+A function that calls itself, directly or through others, is left to the JIT. The sizes are those of the CIL,
+which is what the JIT goes by, so the plan is made once every body is compiled.
+
+**The JIT's limits** are what the plan keeps away from, since a method that is told to be inlined is inlined until
+one of them stops the JIT:
+
+- A method with more than 32 locals is not inlined at all (33 were refused, and the same is taken to hold for
+  parameters), so it is not asked for.
+- A method that the JIT compiles may come to 512 locals, counting what it inlines: the locals of each method
+  inlined and temporaries for its arguments. Past that it inlines *nothing* more into that method, the runtime's
+  helpers included, so a `select` becomes a call. This is the limit that was reached; the time the JIT allows
+  itself for inlining ("inline exceeds budget") never was.
+
+What a method comes to is estimated as the JIT's events showed it (`MethodJitInliningFailed` with its reason, in a
+run with `DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1010:5`): its own locals and parameters, 3 for
+each helper it inlines, four tenths of the locals and parameters of each function inlined. The JIT stopped at 540
+to 620 by that estimate. A method is kept under 400 (`InliningOptions.RootLocals`): where it would come to more, the
+functions with one call that take most are left out of it, which changes nothing anywhere else. A small function
+with several callers is not given up for one of them; a method that stays over is named in a warning (in a
+kernel, one or two of some 23,000, of a Bluetooth protocol).
+
+With this, in a kernel: 5,058 functions are to be inlined and 1,234 never; the JIT inlines at 4,963 places instead
+of 948 in the same run, stops for its count of locals nowhere new, and the code it makes for the methods that run
+is 12% larger. Larger sizes (200 and 2,000 bytes) were measured and gained nothing more: the code was 55% larger,
+the limit was reached in the paths of `fork` and `ioctl`, helpers included; with 400 bytes the machine (16 GB) went
+down while the Native AOT compiler generated code.
+
+What the methods say is part of what an assembly for Rulidot's host is identified by (the hash of its code): code
+that a host compiled ahead of time for one must not be taken for the other's.
+
+A function that the JIT inlines has no frame of its own in a stack trace, as a method of .NET that it inlines has
+none: the frame is its caller's, at the line of the call (The lines of the source). `--no-inlining` keeps the
+frames that the functions have by themselves.
+
 ### Register globals
 
 A variable of the program's state that is no part of its memory: the stack pointer, `current`, a CPU's interrupt
@@ -514,7 +566,8 @@ and static objects work. An exception that is thrown is not there yet (below).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
-- **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
+- **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them; what is
+  inlined from one into another is what the JIT is told to (Inlining).
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
   and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.

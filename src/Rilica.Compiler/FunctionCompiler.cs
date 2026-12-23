@@ -211,6 +211,7 @@ internal sealed partial class FunctionCompiler
             }
 
             method.LocalsSignature = Signature.Locals(types);
+            method.LocalCount = types.Length;
         }
     }
 

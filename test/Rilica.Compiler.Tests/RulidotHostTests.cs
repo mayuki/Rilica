@@ -371,6 +371,21 @@ public class RulidotHostTests
         Assert.Equal(program.Description.Functions.Count, other.Description.Functions.Count);
     }
 
+    [Fact]
+    public void WhatTheMethodsSayOfInliningIsPartOfTheCompilation()
+    {
+        // The code is the same and the native code made of it is not: what a host keeps by the compilation (code
+        // it compiled ahead of time) must not be taken for the other's
+        const string Source = "__attribute__((noinline)) int four(void) { return 4; } int answer(void) { return four() * 10 + 2; }";
+        using var program = RulidotProgram.Build(Source, new RulidotProgram.Options { ClangOptions = ["-O1"] });
+        using var other = RulidotProgram.Build(Source, new RulidotProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Compile = options => options.Inlining.Enabled = false,
+        });
+        Assert.NotEqual(program.CompilationId, other.CompilationId);
+    }
+
     private const string SharedSource = """
         int counter = 5;
         char text[] = "shared";

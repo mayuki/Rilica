@@ -263,15 +263,26 @@ internal sealed partial class ModuleCompiler
     /// <summary>The number of arguments a call of a method of the program pushes.</summary>
     public int ArgumentCount(FunctionSignature signature) => signature.Parameters.Length + (HasStateArgument ? 1 : 0);
 
-    /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>.</summary>
-    public int Ops(string name, SigType returns, params SigType[] parameters) =>
-        Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+    /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>, for a call of it.</summary>
+    public int Ops(string name, SigType returns, params SigType[] parameters)
+    {
+        NoteHelperCall();
+        return Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+    }
 
-    /// <summary>The token of the method a defined function is compiled to.</summary>
-    public int MethodToken(DefinedFunction target) => _methods[target.Function].Token;
+    /// <summary>The token of the method a defined function is compiled to, for a call of it.</summary>
+    public int MethodToken(DefinedFunction target)
+    {
+        NoteCall(target.Function);
+        return _methods[target.Function].Token;
+    }
 
     /// <summary>The token of the method a call of an import calls.</summary>
-    public int ImportToken(ImportedFunction import) => _importTokens[import];
+    public int ImportToken(ImportedFunction import)
+    {
+        NoteHelperCall();
+        return _importTokens[import];
+    }
 
     /// <summary>The token of the signature of a call through a pointer.</summary>
     public int CalliToken(FunctionSignature signature) => Writer.GetStandaloneSignature(MethodSignature(signature));
@@ -492,9 +503,11 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             var target = functions[i];
-            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), Lower(target.Type));
+            var signature = Lower(target.Type);
+            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), signature);
             _classes[^1].Functions.Add((target, method));
             _methods[target.Function] = method;
+            DeclareForInlining(target.Function, method, ArgumentCount(signature));
         }
     }
 
@@ -541,12 +554,17 @@ internal sealed partial class ModuleCompiler
             {
                 try
                 {
+                    _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     var compiler = new FunctionCompiler(this, target.Function);
                     compiler.Compile(method);
                 }
                 catch (CompileException e)
                 {
                     Report(target.Function, e.Message);
+                }
+                finally
+                {
+                    _compiling = null;
                 }
 
                 compiled++;
@@ -556,6 +574,7 @@ internal sealed partial class ModuleCompiler
 
         // Every function was looked at: what any of them has that is not compiled is said at once
         ThrowIfProblems();
+        PlanInlining();
         return (compiled, codeBytes);
     }
 
@@ -667,8 +686,8 @@ internal sealed partial class ModuleCompiler
 
         WriteAssembly(output);
         _logger.LogInformation(
-            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, in {Elapsed} ms",
-            compiled, codeBytes, _classes.Count, _typeIds.Count, timer.ElapsedMilliseconds);
+            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
+            compiled, codeBytes, _classes.Count, _typeIds.Count, _inliningSummary.Inlined, _inliningSummary.Never, timer.ElapsedMilliseconds);
     }
 
     private FieldDef AddStateField(string name, SigType type)

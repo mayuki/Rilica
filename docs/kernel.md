@@ -420,8 +420,9 @@ Checked with Rulidot at `6a1170a`, clang 18.1.3 and .NET 11 on x64 Linux:
 Against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler), on the same machine.
 
 **Start.** A machine booted to the base shell and one program run (`--exec true`, the median of seven or nine
-runs): 0.93 s with this kernel and 1.09 s with Rulidot's own where the JIT compiles them (1.49 s and 1.84 s on four
-CPUs); 62 ms and 61 ms as Native AOT executables (121 ms and 119 ms on four CPUs).
+runs): 1.01 s with this kernel and 1.13 s with Rulidot's own where the JIT compiles them (1.60 s and 1.88 s on four
+CPUs); 71 ms and 66 ms as Native AOT executables (133 ms and 144 ms on four CPUs), which is what one run differs
+from the next by.
 
 **The kernel's own work** is measured by [eng/bench/kbench.sh](../eng/bench/kbench.sh): a program for the guest
 without a C library that times twelve paths (`getppid`, `read` and `write` of a byte, `stat`, `open` and `close`,
@@ -429,15 +430,22 @@ without a C library that times twelve paths (`getppid`, `read` and `write` of a 
 each subject in turns. The time of this kernel as a multiple of Rulidot's own (the geometric mean over the twelve;
 of the least of nine runs, and of their medians):
 
-| | Least | Median |
-|---|---|---|
-| Native AOT with a profile of each kernel, one CPU | 0.85 | 0.97 |
-| Native AOT with a profile of each kernel, two CPUs | 0.91 | 0.98 |
-| Native AOT without profiles, one CPU | 0.92 | 0.97 |
+| | Least | Median | Before functions were inlined |
+|---|---|---|---|
+| Native AOT with a profile of each kernel, one CPU | 0.97 | 0.96 | 0.98, 0.98 |
+| Native AOT with a profile of each kernel, two CPUs | 0.98 | 0.98 | 0.99, 0.98 |
+| Native AOT without profiles, one CPU | 0.96 | 0.96 | 1.00, 1.00 |
 
-One run differs from the next by several percent, and one build of an executable from another by as much, so this
-says that the two kernels are as fast as each other, and no more. Three things were found on the way:
+A run differs from the next by a few percent on a quiet machine and by more on a busy one (an earlier round of
+these numbers had 0.85 for a least and 0.97 for its median), and one build of an executable from another by as
+much. So: this kernel is as fast as Rulidot's own, and a few percent faster in page faults (0.84), `mmap` (0.95), a
+switch between processes (0.89) and opening a file (0.95). Four things were found on the way:
 
+- **Functions are inlined when the methods say so** ([design.md](design.md), Inlining). The JIT inlined 1% of the
+  calls from one function of the kernel to another. With small functions and those with one call marked to be
+  inlined, the twelve paths take 4% less without a profile (page faults 13%, `open` and `close` 9%, `fork` 8%) and
+  1 to 2% less with one (`fork` and `open` 7%), since a profile lets the JIT inline more of what runs often by
+  itself. A start under the JIT is 3 to 11% shorter. The executable with both kernels is 5 MB larger (56 MB).
 - **The profile is the kernel's.** Rulidot compiles its Native AOT executables with a profile of what the code
   does (`eng/aot-pgo.mibc`), counted on its own kernel's methods. With that profile this kernel was 8 to 15%
   slower than Rulidot's own, which the profile makes 8% faster. Rulidot's `eng/aot-pgo.cs` makes the profile of
