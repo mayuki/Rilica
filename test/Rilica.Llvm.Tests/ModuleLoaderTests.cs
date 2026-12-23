@@ -84,4 +84,23 @@ public class ModuleLoaderTests
         var asm = Assert.Single(run.Blocks.SelectMany(b => b.Instructions).OfType<CallInst>(), c => c.Callee is InlineAsm);
         Assert.Contains("global.get current", ((InlineAsm)asm.Callee).AsmString);
     }
+
+    [Fact]
+    public void ReadsIRAsText()
+    {
+        var module = ModuleLoader.Load(
+            """
+            target triple = "wasm64-unknown-unknown"
+
+            define i64 @twice(i64 %value) {
+            entry:
+              %sum = add i64 %value, %value
+              ret i64 %sum
+            }
+            """u8,
+            "twice.ll");
+
+        var twice = Assert.Single(module.Functions, f => f.Name == "twice");
+        Assert.Equal([Opcode.Add, Opcode.Ret], twice.Blocks[0].Instructions.Select(i => i.Op));
+    }
 }
