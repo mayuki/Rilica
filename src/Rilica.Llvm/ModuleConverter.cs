@@ -24,6 +24,8 @@ internal sealed class ModuleConverter
     private readonly uint _zeroExt = AttributeKind("zeroext");
     private readonly uint _signExt = AttributeKind("signext");
     private readonly uint _noReturn = AttributeKind("noreturn");
+    private readonly uint _noInline = AttributeKind("noinline");
+    private readonly uint _cold = AttributeKind("cold");
     private readonly uint _align = AttributeKind("align");
 
     private MetadataValue? _metadata;
@@ -252,7 +254,7 @@ internal sealed class ModuleConverter
     {
         var type = (FunctionType)ConvertType(f.GlobalValueType);
         string section = f.Section;
-        bool noReturn = false;
+        bool noReturn = false, noInline = false, cold = false;
         var attributes = new List<(string, string)>();
         foreach (var attribute in f.GetAttributesAtIndex(LLVMAttributeIndex.LLVMAttributeFunctionIndex))
         {
@@ -260,9 +262,12 @@ internal sealed class ModuleConverter
             {
                 attributes.Add((attribute.KindAsString, attribute.ValueAsString));
             }
-            else if (attribute.IsEnumAttribute && attribute.KindAsEnum == _noReturn)
+            else if (attribute.IsEnumAttribute)
             {
-                noReturn = true;
+                uint kind = attribute.KindAsEnum;
+                noReturn |= kind == _noReturn;
+                noInline |= kind == _noInline;
+                cold |= kind == _cold;
             }
         }
 
@@ -275,6 +280,8 @@ internal sealed class ModuleConverter
             Visibility = ConvertVisibility(f.Visibility),
             Section = string.IsNullOrEmpty(section) ? null : section,
             IsNoReturn = noReturn,
+            IsNoInline = noInline,
+            IsCold = cold,
             ReturnAttributes = ReadParameterAttributes(
                 f.GetAttributeCountAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex),
                 kind => f.GetEnumAttributeAtIndex(LLVMAttributeIndex.LLVMAttributeReturnIndex, kind)),

@@ -42,11 +42,14 @@ internal sealed class MethodDef
 {
     public required string Name { get; init; }
     public required MethodAttributes Attributes { get; init; }
-    public MethodImplAttributes ImplAttributes { get; init; } = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+    public MethodImplAttributes ImplAttributes { get; set; } = MethodImplAttributes.IL | MethodImplAttributes.Managed;
     public required byte[] Signature { get; init; }
 
     public ILBody? Body { get; set; }
     public byte[]? LocalsSignature { get; set; }
+
+    /// <summary>How many locals <see cref="LocalsSignature"/> has.</summary>
+    public int LocalCount { get; set; }
 
     public MethodDefinitionHandle Handle { get; set; }
     public int Token => MetadataTokens.GetToken(Handle);

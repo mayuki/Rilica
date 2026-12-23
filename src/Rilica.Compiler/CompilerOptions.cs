@@ -50,6 +50,9 @@ public sealed class CompilerOptions
 
     public StateMode StateMode { get; set; }
 
+    /// <summary>Which functions the JIT is told to inline, and which not to.</summary>
+    public InliningOptions Inlining { get; } = new();
+
     /// <summary>
     /// Whether several threads run the program's code at once. When they do not (a kernel for one CPU, whose tasks
     /// take turns), an atomic operation is compiled as the plain one and a fence as nothing.

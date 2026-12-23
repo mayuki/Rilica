@@ -34,6 +34,7 @@ var atomics = new Option<bool>("--atomics") { Description = "Several threads run
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB)" };
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
+var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no method says to inline it or not to" };
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount)" };
 var host = new Option<string?>("--host") { Description = "rilica (default): an assembly for a host of Rilica's runtime; rulidot: one that Rulidot's host starts (with --rulidot-runtime)" };
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
@@ -44,7 +45,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, host, rulidotRuntime, providers, customSections, verbose,
+    maxMemory, unusedLowMemory, noInlining, host, rulidotRuntime, providers, customSections, verbose,
 };
 compile.SetAction(result =>
 {
@@ -111,6 +112,7 @@ compile.SetAction(result =>
         Atomics = result.GetValue(atomics) || request.SharedMemory,
         UnusedLowMemory = result.GetValue(unusedLowMemory),
     };
+    options.Inlining.Enabled = !result.GetValue(noInlining);
     switch (result.GetValue(stateMode))
     {
         case "static":

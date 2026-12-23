@@ -243,6 +243,12 @@ public sealed class Function : GlobalValue
     public string? Section { get; init; }
     public bool IsNoReturn { get; init; }
 
+    /// <summary>The IR says not to inline the function (<c>noinline</c>).</summary>
+    public bool IsNoInline { get; init; }
+
+    /// <summary>The IR says the function seldom runs (<c>cold</c>).</summary>
+    public bool IsCold { get; init; }
+
     /// <summary>What the IR says of the value returned (<c>zeroext</c>, <c>signext</c>).</summary>
     public ParameterAttributes ReturnAttributes { get; init; }
 

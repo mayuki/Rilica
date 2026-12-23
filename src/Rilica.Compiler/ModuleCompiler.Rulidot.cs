@@ -917,8 +917,8 @@ internal sealed partial class ModuleCompiler
 
         Writer.Write(output);
         _logger.LogInformation(
-            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
-            compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, module.Length, id, timer.ElapsedMilliseconds);
+            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, {Inlined} to inline and {Never} not to, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
+            compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, _inliningSummary.Inlined, _inliningSummary.Never, module.Length, id, timer.ElapsedMilliseconds);
     }
 
     /// <summary>The signature of a method that takes a function's own parameters and nothing of the program's state.</summary>
@@ -1085,7 +1085,10 @@ internal sealed partial class ModuleCompiler
         method.Body = il.Assemble();
     }
 
-    /// <summary>A hash of every method's name, signature and code, in the order of the classes.</summary>
+    /// <summary>
+    /// A hash of every method's name, signature, code and what it says of how it is compiled (to inline it, or not
+    /// to), in the order of the classes.
+    /// </summary>
     private byte[] HashOfCode()
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -1095,6 +1098,7 @@ internal sealed partial class ModuleCompiler
             foreach (var method in type.Methods)
             {
                 hash.AppendData(Encoding.UTF8.GetBytes(method.Name));
+                hash.AppendData(BitConverter.GetBytes((int)method.ImplAttributes));
                 hash.AppendData(method.Signature);
                 if (method.Body is { } body)
                 {
