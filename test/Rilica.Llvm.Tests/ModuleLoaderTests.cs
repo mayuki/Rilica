@@ -24,9 +24,15 @@ public class ModuleLoaderTests
         var origin = Assert.Single(module.Globals, g => g.Name == "origin");
         var point = Assert.IsType<StructType>(origin.ValueType);
         Assert.Equal(24, point.Size);
-        Assert.Equal([0L, 8L, 16L], point.Offsets);
+
+        // The members are at 0, 8 and 16. clang 20 and later write the padding between them as elements of the
+        // initializer's type ({ i8, [7 x i8], i64, i32, [4 x i8] }), earlier ones leave it to the layout
+        // ({ i8, i64, i32 }): the members are looked up by their offsets, which are the same in both
+        Assert.Equal([0L, 8L, 16L], point.Offsets.Where(offset => offset is 0 or 8 or 16));
+        Assert.All(point.Offsets, offset => Assert.Contains(offset, new[] { 0L, 1L, 8L, 16L, 20L }));
         var initializer = Assert.IsType<ConstantAggregate>(origin.Initializer);
-        Assert.Equal(2UL, Assert.IsType<ConstantInt>(initializer.Elements[1]).ZExtValue);
+        int x = Array.IndexOf(point.Offsets, 8L);
+        Assert.Equal(2UL, Assert.IsType<ConstantInt>(initializer.Elements[x]).ZExtValue);
 
         var add = Assert.Single(module.Functions, f => f.Name == "add");
         Assert.False(add.IsDeclaration);
