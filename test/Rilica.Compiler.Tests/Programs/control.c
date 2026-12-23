@@ -1,5 +1,5 @@
 // Loops, switches of every shape, gotos and computed gotos.
-extern void emit(long value);
+extern void emit(long long value);
 
 static __attribute__((noinline)) int dense(int v)
 {
@@ -29,17 +29,17 @@ static __attribute__((noinline)) int sparse(int v)
     }
 }
 
-static __attribute__((noinline)) int wide(long v)
+static __attribute__((noinline)) int wide(long long v)
 {
     switch (v) {
-    case 0x100000000L: return 1;
-    case 0x100000001L: return 2;
-    case 0x100000002L: return 3;
-    case 0x100000003L: return 4;
-    case 0x100000004L: return 5;
-    case -1L: return 6;
-    case 1L: return 7;
-    case 0x7FFFFFFFFFFFFFFFL: return 8;
+    case 0x100000000LL: return 1;
+    case 0x100000001LL: return 2;
+    case 0x100000002LL: return 3;
+    case 0x100000003LL: return 4;
+    case 0x100000004LL: return 5;
+    case -1LL: return 6;
+    case 1LL: return 7;
+    case 0x7FFFFFFFFFFFFFFFLL: return 8;
     default: return 0;
     }
 }
@@ -57,9 +57,9 @@ static __attribute__((noinline)) int narrow(unsigned char v)
     }
 }
 
-static __attribute__((noinline)) long fallthrough(int v)
+static __attribute__((noinline)) long long fallthrough(int v)
 {
-    long sum = 0;
+    long long sum = 0;
     switch (v & 7) {
     case 0: sum += 1;
     case 1: sum += 10;
@@ -72,9 +72,9 @@ static __attribute__((noinline)) long fallthrough(int v)
     return sum;
 }
 
-static __attribute__((noinline)) long loops(int n)
+static __attribute__((noinline)) long long loops(int n)
 {
-    long sum = 0;
+    long long sum = 0;
     for (int i = 0; i < n; i++) {
         if (i % 3 == 0) continue;
         for (int j = i; j > 0; j /= 2) {
@@ -90,7 +90,7 @@ out:
     return sum;
 }
 
-static __attribute__((noinline)) long interpreter(const unsigned char *code, long value)
+static __attribute__((noinline)) long long interpreter(const unsigned char *code, long long value)
 {
     static void *const table[] = { &&op_add, &&op_double, &&op_negate, &&op_skip, &&op_halt };
     int pc = 0;
@@ -124,7 +124,7 @@ void run(void)
     for (int i = -2; i < 10; i++) emit(dense(i));
     static const int keys[] = { -1000000, -5, 0, 17, 1000, 65536, 2000000000, 1, -6, 999, 65537 };
     for (unsigned i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) emit(sparse(keys[i]));
-    static const long wides[] = { 0x100000000L, 0x100000001L, 0x100000004L, 0x100000005L, -1L, 1L, 0L, 0x7FFFFFFFFFFFFFFFL, 4L, 0x200000003L };
+    static const long long wides[] = { 0x100000000LL, 0x100000001LL, 0x100000004LL, 0x100000005LL, -1LL, 1LL, 0LL, 0x7FFFFFFFFFFFFFFFLL, 4LL, 0x200000003LL };
     for (unsigned i = 0; i < sizeof(wides) / sizeof(wides[0]); i++) emit(wide(wides[i]));
     for (int i = 0; i < 256; i += 3) emit(narrow((unsigned char)i));
     emit(narrow(200) + narrow(255) + narrow(0));

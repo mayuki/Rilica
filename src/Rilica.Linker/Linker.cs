@@ -68,6 +68,12 @@ public sealed class Linker
     /// </summary>
     public const string InitFlagSymbol = "__wasm_init_memory_flag";
 
+    /// <summary>
+    /// The symbol of the function that calls the program's constructors, as wasm-ld names it. The linker makes the
+    /// function; a C library's start (<c>_start</c>, <c>_initialize</c>) calls it before anything else.
+    /// </summary>
+    public const string CallConstructorsSymbol = "__wasm_call_ctors";
+
     private readonly LinkOptions _options;
     private readonly ILogger _logger;
     private readonly List<Module> _modules = [];
@@ -147,6 +153,7 @@ public sealed class Linker
         var timer = Stopwatch.StartNew();
 
         ExtractArchiveMembers();
+        AddConstructors();
         var definitions = Resolve();
         var targets = ResolveFunctions(out var imports);
 
@@ -213,6 +220,12 @@ public sealed class Linker
             end = flag + 4;
         }
 
+        int pointerBits = PointerBits();
+        if (pointerBits < 64 && end > 1L << pointerBits)
+        {
+            throw new LinkException($"the program's data ends at 0x{end:x}, which pointers of {pointerBits} bits do not reach");
+        }
+
         // A stable sort: chunks without a size keep the order they were placed in
         var placed = chunks
             .Where(static chunk => chunk.Address >= 0)
@@ -228,6 +241,7 @@ public sealed class Linker
             OutputSections = layout.Sections,
             Chunks = placed,
             MemoryEnd = end,
+            PointerBits = pointerBits,
             SharedMemory = _options.SharedMemory,
             MaxMemory = _options.MaxMemory,
         };
@@ -243,6 +257,26 @@ public sealed class Linker
         return program;
     }
 
+    /// <summary>
+    /// The width of the program's pointers: that of its modules, which must be one. A program is of one target,
+    /// since the layout of every structure with a pointer in it depends on the width.
+    /// </summary>
+    private int PointerBits()
+    {
+        Module? first = null;
+        foreach (var module in _modules)
+        {
+            first ??= module;
+            if (module.PointerType.Bits != first.PointerType.Bits)
+            {
+                throw new LinkException(
+                    $"{first.Name} has pointers of {first.PointerType.Bits} bits ({first.TargetTriple}) and {module.Name} of {module.PointerType.Bits} ({module.TargetTriple}): a program is of one target");
+            }
+        }
+
+        return first?.PointerType.Bits ?? 64;
+    }
+
     // ---- Symbols ----
 
     private static bool IsSymbol(GlobalValue value) =>
@@ -252,6 +286,19 @@ public sealed class Linker
     {
         foreach (var value in AllValues(module))
         {
+            if (value is Function { IsIntrinsic: true } intrinsic && Libcalls.NameOf(intrinsic.Name!) is { } function)
+            {
+                // A call of a C library's function, by another name: a library that has the function is asked for
+                // it, and a program without one is not wrong for that
+                if (!_symbols.TryGetValue(function, out var called))
+                {
+                    _symbols[function] = called = new Symbol();
+                }
+
+                called.IsReferenced = true;
+                continue;
+            }
+
             if (!IsSymbol(value))
             {
                 continue;
@@ -303,6 +350,21 @@ public sealed class Linker
     private void ExtractArchiveMembers()
     {
         var pending = _archives.SelectMany(static a => a).ToList();
+
+        // A name that members of two archives define is taken from the first of them, whichever member asks for it
+        // and wherever that one is: a library that is put before another replaces what it defines of the other's
+        var first = new Dictionary<string, Module>(StringComparer.Ordinal);
+        foreach (var member in pending)
+        {
+            foreach (var value in AllValues(member))
+            {
+                if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
+                {
+                    first.TryAdd(value.Name!, member);
+                }
+            }
+        }
+
         bool changed = true;
         while (changed && pending.Count > 0)
         {
@@ -312,7 +374,8 @@ public sealed class Linker
                 var member = pending[i];
                 bool needed = AllValues(member).Any(value =>
                     IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
-                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced);
+                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced &&
+                    first[value.Name!] == member);
                 if (needed)
                 {
                     pending.RemoveAt(i--);
@@ -321,6 +384,112 @@ public sealed class Linker
                 }
             }
         }
+    }
+
+    // ---- Constructors ----
+
+    /// <summary>
+    /// Makes <see cref="CallConstructorsSymbol"/>: a function that calls what the modules list in
+    /// <c>llvm.global_ctors</c> (C's <c>constructor</c> attribute, the initializers of C++'s static objects), by
+    /// priority and then in the order of the link. A linker of objects makes this function too, since only it sees
+    /// every module's list; nothing calls it but the program (its C library's start) or the host.
+    /// </summary>
+    private void AddConstructors()
+    {
+        var constructors = new List<(ulong Priority, Function Function)>();
+        int destructors = 0;
+        foreach (var module in _modules)
+        {
+            foreach (var variable in module.Globals)
+            {
+                if (variable.Linkage != Linkage.Appending || variable.Initializer is not ConstantAggregate list)
+                {
+                    continue;
+                }
+
+                if (variable.Name == "llvm.global_dtors")
+                {
+                    destructors += list.Elements.Length;
+                    continue;
+                }
+
+                if (variable.Name != "llvm.global_ctors")
+                {
+                    continue;
+                }
+
+                foreach (var entry in list.Elements)
+                {
+                    if (entry is ConstantAggregate { Elements: [ConstantInt priority, Function function, ..] })
+                    {
+                        constructors.Add(((ulong)priority.Value, function));
+                    }
+                    else if (entry is not (ConstantZero or ConstantAggregate { Elements: [_, ConstantNull or ConstantZero, ..] }))
+                    {
+                        throw new LinkException($"{module.Name}: an entry of llvm.global_ctors that names no function");
+                    }
+                }
+            }
+        }
+
+        if (destructors > 0)
+        {
+            // (clang makes these of C's destructor attribute alone: C++ registers its destructors with __cxa_atexit)
+            _logger.LogWarning(
+                "{Count} function(s) of llvm.global_dtors (C's destructor attribute) are not called when the program ends: this is not supported", destructors);
+        }
+
+        _symbols.TryGetValue(CallConstructorsSymbol, out var symbol);
+        if (symbol?.Definition is not null || _modules.Count == 0)
+        {
+            return;
+        }
+
+        bool isReferenced = symbol is { IsReferenced: true };
+        bool isExported = _options.ExportAllFunctions || _options.Exports.Contains(CallConstructorsSymbol) || _options.ExportsIfDefined.Contains(CallConstructorsSymbol);
+        if (constructors.Count == 0 && !isReferenced && !_options.Exports.Contains(CallConstructorsSymbol))
+        {
+            return;
+        }
+
+        if (!isReferenced && !isExported)
+        {
+            _logger.LogWarning(
+                "The program has {Count} constructor(s), and it neither calls {Symbol} nor exports it: nothing can run them",
+                constructors.Count, CallConstructorsSymbol);
+        }
+
+        var first = _modules[0];
+        var made = new Module { Name = "<constructors>", TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
+        var nothing = new VoidType();
+        var caller = new Function
+        {
+            Type = first.PointerType,
+            Name = CallConstructorsSymbol,
+            FunctionType = new FunctionType { Return = nothing, Params = [] },
+            Linkage = Linkage.External,
+        };
+        var block = caller.AddBlock(new BasicBlock { Type = new LabelType() });
+        foreach (var (_, constructor) in constructors.OrderBy(static c => c.Priority))
+        {
+            if (constructor.FunctionType.Params.Length != 0)
+            {
+                throw new LinkException($"{constructor.Parent.Name}: the constructor '{constructor.Name}' takes arguments");
+            }
+
+            block.Instructions.Add(new CallInst
+            {
+                Type = constructor.FunctionType.Return,
+                Op = Opcode.Call,
+                Callee = constructor,
+                FunctionType = constructor.FunctionType,
+                Parent = block,
+            });
+        }
+
+        block.Instructions.Add(new Instruction { Type = nothing, Op = Opcode.Ret, Parent = block });
+        made.Add(caller);
+        Add(made);
     }
 
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
@@ -412,7 +581,7 @@ public sealed class Linker
     }
 
     /// <summary>What an alias names, when that is a symbol and nothing computed from one.</summary>
-    private static GlobalValue? AliasTarget(GlobalAlias alias)
+    internal static GlobalValue? AliasTarget(GlobalAlias alias)
     {
         Constant aliasee = alias.Aliasee;
         while (aliasee is ConstantExpr { Op: Opcode.BitCast or Opcode.AddrSpaceCast } cast)
@@ -458,7 +627,7 @@ public sealed class Linker
     {
         ConstantZero or ConstantNull or ConstantUndef => true,
         ConstantInt constant => constant.IsZero,
-        ConstantFloat constant => BitConverter.DoubleToInt64Bits(constant.Value) == 0,
+        ConstantFloat constant => constant.IsZeroBits,
         ConstantAggregate aggregate => Array.TrueForAll(aggregate.Elements, IsZeroOrUndefined),
         _ => false,
     };
@@ -514,6 +683,7 @@ public sealed class Linker
         SECTIONS
         {
           . = {{_options.DefaultBase}};
+          __dso_handle = .;
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
           .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }
@@ -526,6 +696,8 @@ public sealed class Linker
           __stack_high = .;
           {{_options.StackPointerSymbol}} = .;
           __heap_base = .;
+          . = ALIGN(65536);
+          __heap_end = .;
         }
         """,
         "<default layout>");

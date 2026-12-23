@@ -28,8 +28,9 @@ internal enum Extension
 /// them (<see cref="Extension"/>), and not before.
 /// </para>
 /// <para>
-/// A pointer is an offset into the program's memory. An access adds the memory's address to the pointer after
-/// masking it, so that no pointer of the program reaches outside what the memory reserves.
+/// A pointer is an offset into the program's memory. An access adds the memory's address to the pointer: after
+/// masking it where pointers have 64 bits, and as it is where they have 32, so that no pointer of the program reaches
+/// outside what the memory reserves.
 /// </para>
 /// <para>
 /// Variables whose address is taken (<c>alloca</c>) are in a frame on the program's own stack, which is in the
@@ -131,8 +132,19 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>
+    /// Compiles the function to the method's code. What the function has that is not compiled is reported to the
+    /// module (<see cref="ModuleCompiler.Report"/>), all of it as far as it can be told, and the method is then left
+    /// without code.
+    /// </summary>
     public void Compile(MethodDef method)
     {
+        // What no analysis gets past is found first, so that all of it is reported and not the first of it
+        if (!CheckValues())
+        {
+            return;
+        }
+
         PlanAddresses();
         Analyze();
 
@@ -141,6 +153,8 @@ internal sealed partial class FunctionCompiler
         {
             _labels[i] = _il.DefineLabel();
         }
+
+        bool failed = false;
 
         // The code begins as that of the line the function is defined at, which the prologue is of
         _markedLine = IsLine(_function.Location) ? _function.Location : null;
@@ -151,7 +165,12 @@ internal sealed partial class FunctionCompiler
             foreach (var instruction in block.Instructions)
             {
                 // A value kept on the stack is emitted where it is used
-                if (!_inlined[instruction.Id] && !IsDead(instruction))
+                if (_inlined[instruction.Id] || IsDead(instruction))
+                {
+                    continue;
+                }
+
+                try
                 {
                     if (instruction is not PhiInst)
                     {
@@ -161,7 +180,23 @@ internal sealed partial class FunctionCompiler
 
                     EmitInstruction(instruction);
                 }
+                catch (Exception e) when (e is CompileException or LinkException)
+                {
+                    // The code is of no use any more; the instructions that follow are still looked at. (A constant
+                    // that the linked program has no value for is the linker's to tell, and is one more finding.)
+                    _module.Report(_function, e.Message, instruction.Line);
+                    failed = true;
+                }
+                catch (Exception) when (failed)
+                {
+                    // (what an instruction left undone can make a later one stumble: that is no finding)
+                }
             }
+        }
+
+        if (failed)
+        {
+            return;
         }
 
         EmitPrologue();
@@ -177,6 +212,77 @@ internal sealed partial class FunctionCompiler
 
             method.LocalsSignature = Signature.Locals(types);
         }
+    }
+
+    // ---- What is not compiled ----
+
+    /// <summary>
+    /// Looks at every instruction for what the analysis of the function could not get past: an instruction, a type
+    /// of value or inline assembly that is not supported. Reports all of it, and returns whether there was none.
+    /// </summary>
+    private bool CheckValues()
+    {
+        bool ok = true;
+        void Report(string message, Instruction at)
+        {
+            _module.Report(_function, message, at.Line);
+            ok = false;
+        }
+
+        void CheckType(IRType type, Instruction at)
+        {
+            if (type.Kind is TypeKind.Void or TypeKind.Label or TypeKind.Metadata or TypeKind.Function)
+            {
+                return;
+            }
+
+            foreach (var leaf in CilTypes.Leaves(type))
+            {
+                try
+                {
+                    CilTypes.Of(leaf);
+                }
+                catch (CompileException e)
+                {
+                    Report(e.Message, at);
+                }
+            }
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is UnsupportedInst unsupported)
+                {
+                    Report($"the instruction '{unsupported.Description}' is not supported", instruction);
+                    continue;
+                }
+
+                CheckType(instruction.Type, instruction);
+                foreach (var operand in instruction.Operands)
+                {
+                    if (operand is not (BasicBlock or MetadataValue or Function))
+                    {
+                        CheckType(operand.Type, instruction);
+                    }
+                }
+
+                if (instruction is CallInst { Callee: InlineAsm asm } && InlineAssembly.TryParse(asm) is null)
+                {
+                    try
+                    {
+                        InlineAssembly.Parse(asm);
+                    }
+                    catch (CompileException e)
+                    {
+                        Report(e.Message, instruction);
+                    }
+                }
+            }
+        }
+
+        return ok;
     }
 
     // ---- Analysis ----
@@ -298,7 +404,21 @@ internal sealed partial class FunctionCompiler
 
     private int MaskLocal => _maskLocal >= 0 ? _maskLocal : _maskLocal = NewLocal(CilType.I8);
 
-    private int FrameLocal => _frameLocal >= 0 ? _frameLocal : _frameLocal = NewLocal(CilType.I8);
+    private int FrameLocal => _frameLocal >= 0 ? _frameLocal : _frameLocal = NewLocal(_module.PointerType);
+
+    /// <summary>Pushes a constant of the type of the program's pointers: an offset, a size, a mask.</summary>
+    private void EmitPointerConstant(long value, ILBuilder? il = null)
+    {
+        il ??= _il;
+        if (_module.PointerType == CilType.I4)
+        {
+            il.LoadConstant(unchecked((int)value));
+        }
+        else
+        {
+            il.LoadConstant(value);
+        }
+    }
 
     /// <summary>The local with the frame's address in the host, which the prologue computes from the three before it.</summary>
     private int FrameAddressLocal
@@ -308,7 +428,11 @@ internal sealed partial class FunctionCompiler
             if (_frameAddressLocal < 0)
             {
                 _ = MemoryLocal;
-                _ = MaskLocal;
+                if (_module.MasksAddresses)
+                {
+                    _ = MaskLocal;
+                }
+
                 _ = FrameLocal;
                 _frameAddressLocal = NewLocal(CilType.Ptr);
             }
@@ -390,13 +514,13 @@ internal sealed partial class FunctionCompiler
 
             if (_frameSize > 0)
             {
-                prologue.LoadConstant(_frameSize);
+                EmitPointerConstant(_frameSize, prologue);
                 prologue.Emit(ILOpCode.Sub);
             }
 
             if (_frameAlign > 16)
             {
-                prologue.LoadConstant(-(long)_frameAlign);
+                EmitPointerConstant(-(long)_frameAlign, prologue);
                 prologue.Emit(ILOpCode.And);
             }
 
@@ -404,19 +528,15 @@ internal sealed partial class FunctionCompiler
             if (_callsOut || _needsEntryStack)
             {
                 prologue.Emit(ILOpCode.Dup);
-                EmitStoreState(stack, CilType.I8, prologue);
+                EmitStoreState(stack, _module.PointerType, prologue);
             }
 
             prologue.StoreLocal(FrameLocal);
             if (_frameAddressLocal >= 0)
             {
-                // The frame is masked once, here, for every access of a variable in it
+                // The frame's address is made once, here, for every access of a variable in it
                 prologue.LoadLocal(_frameLocal);
-                prologue.LoadLocal(_maskLocal);
-                prologue.Emit(ILOpCode.And);
-                prologue.Emit(ILOpCode.Conv_u);
-                prologue.LoadLocal(_memoryLocal);
-                prologue.Emit(ILOpCode.Add);
+                EmitAddressOfOffset(prologue);
                 prologue.StoreLocal(_frameAddressLocal);
             }
         }
@@ -436,18 +556,18 @@ internal sealed partial class FunctionCompiler
         if (_needsEntryStack)
         {
             _il.LoadLocal(EntryStackLocal);
-            EmitStoreState(stack, CilType.I8);
+            EmitStoreState(stack, _module.PointerType);
         }
         else if (_callsOut)
         {
             _il.LoadLocal(FrameLocal);
-            _il.LoadConstant(_frameSize);
+            EmitPointerConstant(_frameSize);
             _il.Emit(ILOpCode.Add);
-            EmitStoreState(stack, CilType.I8);
+            EmitStoreState(stack, _module.PointerType);
         }
     }
 
-    private int EntryStackLocal => _entryStackLocal >= 0 ? _entryStackLocal : _entryStackLocal = NewLocal(CilType.I8);
+    private int EntryStackLocal => _entryStackLocal >= 0 ? _entryStackLocal : _entryStackLocal = NewLocal(_module.PointerType);
 
     // ---- Values ----
 
@@ -464,7 +584,7 @@ internal sealed partial class FunctionCompiler
                 _il.LoadLocal(FrameLocal);
                 if (offset != 0)
                 {
-                    _il.LoadConstant(offset);
+                    EmitPointerConstant(offset);
                     _il.Emit(ILOpCode.Add);
                 }
 
@@ -602,7 +722,7 @@ internal sealed partial class FunctionCompiler
     private void EmitConstant(Constant constant, bool signExtend)
     {
         var type = CilTypes.Of(constant.Type);
-        if (constant is ConstantFloat real)
+        if (constant is ConstantFloat real && type != CilType.I128)
         {
             if (type == CilType.R4)
             {
@@ -863,7 +983,9 @@ internal sealed partial class FunctionCompiler
 
         if (pointer is Constant constant)
         {
-            long address = (long)(ulong)_program.Evaluate(constant) + displacement;
+            // (a constant is evaluated in more bits than a pointer of 32 has)
+            ulong value = (ulong)_program.Evaluate(constant);
+            long address = (long)(_module.MasksAddresses ? value : (uint)value) + displacement;
             if (address is >= 0 and <= int.MaxValue)
             {
                 // An address the layout gave is inside the memory: nothing to mask
@@ -899,14 +1021,23 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Add);
     }
 
-    /// <summary>Turns the offset on the stack into an address in the host.</summary>
-    private void EmitAddressOfOffset()
+    /// <summary>
+    /// Turns the pointer on the stack into an address in the host. A pointer of 64 bits is masked to the span the
+    /// memory reserves. One of 32 bits needs no mask: taken as unsigned it is below 4 GiB, which a guarded memory
+    /// reserves whatever its size.
+    /// </summary>
+    private void EmitAddressOfOffset(ILBuilder? il = null)
     {
-        _il.LoadLocal(MaskLocal);
-        _il.Emit(ILOpCode.And);
-        _il.Emit(ILOpCode.Conv_u);
-        _il.LoadLocal(MemoryLocal);
-        _il.Emit(ILOpCode.Add);
+        il ??= _il;
+        if (_module.MasksAddresses)
+        {
+            il.LoadLocal(MaskLocal);
+            il.Emit(ILOpCode.And);
+        }
+
+        il.Emit(ILOpCode.Conv_u);
+        il.LoadLocal(MemoryLocal);
+        il.Emit(ILOpCode.Add);
     }
 
     // ---- Instructions ----
@@ -1021,18 +1152,14 @@ internal sealed partial class FunctionCompiler
         var stack = _module.StackPointer.Field;
         EmitLoadState(stack);
         EmitValue(alloca.Operands[0], Extension.Zero);
-        if (CilTypes.Of(alloca.Operands[0].Type) == CilType.I4)
-        {
-            _il.Emit(ILOpCode.Conv_u8);
-        }
-
-        _il.LoadConstant(alloca.AllocatedType.Size);
+        EmitConvert(CilTypes.Of(alloca.Operands[0].Type), _module.PointerType, signed: false);
+        EmitPointerConstant(alloca.AllocatedType.Size);
         _il.Emit(ILOpCode.Mul);
         _il.Emit(ILOpCode.Sub);
-        _il.LoadConstant(-(long)Math.Max(16, alloca.Align));
+        EmitPointerConstant(-(long)Math.Max(16, alloca.Align));
         _il.Emit(ILOpCode.And);
         _il.Emit(ILOpCode.Dup);
-        EmitStoreState(stack, CilType.I8);
+        EmitStoreState(stack, _module.PointerType);
         StoreResult(alloca);
     }
 
@@ -1331,13 +1458,13 @@ internal sealed partial class FunctionCompiler
         // The address of a block is its number in the function (ConstantEvaluator.BlockNumber)
         var block = instruction.Parent;
         var stubs = new List<(ILLabel, BasicBlock)>();
-        int address = NewLocal(CilType.I8);
+        int address = NewLocal(_module.PointerType);
         EmitValue(instruction.Operands[0]);
         _il.StoreLocal(address);
         foreach (var destination in instruction.Destinations.Distinct())
         {
             _il.LoadLocal(address);
-            _il.LoadConstant((long)(destination.Index + 1));
+            EmitPointerConstant(destination.Index + 1);
             _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
         }
 

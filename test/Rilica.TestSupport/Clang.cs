@@ -7,8 +7,11 @@ namespace Rilica.TestSupport;
 /// <summary>Runs the host's clang for the tests: C to LLVM bitcode for the target the toolkit compiles.</summary>
 public static class Clang
 {
-    /// <summary>The triple of the front end, as the kernel is built.</summary>
+    /// <summary>The triple of the front end, as the kernel is built: pointers of 64 bits.</summary>
     public const string Triple = "wasm64-unknown-unknown";
+
+    /// <summary>The triple of a program of 32-bit pointers, as most programs other than a kernel are built.</summary>
+    public const string Triple32 = "wasm32-unknown-unknown";
 
     private static readonly Lazy<string?> s_path = new(Find);
 
@@ -39,13 +42,17 @@ public static class Clang
     }
 
     /// <summary>Compiles C source to bitcode and returns the file's bytes.</summary>
-    public static byte[] CompileToBitcode(string source, params string[] options) =>
-        Run(source, "input.c", ["-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-emit-llvm", .. options]);
+    public static byte[] CompileToBitcode(string source, params string[] options) => CompileToBitcode(source, Triple, options);
+
+    /// <summary>Compiles C source to bitcode for a triple and returns the file's bytes.</summary>
+    public static byte[] CompileToBitcode(string source, string triple, string[] options) =>
+        Run(source, "input.c", ["-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-emit-llvm", .. options], triple);
 
     /// <summary>Assembles a file of WebAssembly assembly to an object, as a kernel's build does its .S files.</summary>
-    public static byte[] Assemble(string source) => Run(source, "input.S", []);
+    public static byte[] Assemble(string source, string triple = Triple) => Run(source, "input.S", [], triple);
 
-    private static byte[] Run(string source, string inputName, string[] options)
+    /// <summary>Runs clang on a source file for a triple with the options given and no others, and returns the object's bytes.</summary>
+    public static byte[] Run(string source, string inputName, string[] options, string triple)
     {
         string clang = Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)");
         string directory = Directory.CreateTempSubdirectory("rilica-test-").FullName;
@@ -61,7 +68,7 @@ public static class Clang
                 RedirectStandardOutput = true,
                 UseShellExecute = false,
             };
-            foreach (string argument in (string[])[$"--target={Triple}", "-c", .. options, "-o", output, input])
+            foreach (string argument in (string[])[$"--target={triple}", "-c", .. options, "-o", output, input])
             {
                 start.ArgumentList.Add(argument);
             }
@@ -83,6 +90,9 @@ public static class Clang
     }
 
     /// <summary>Compiles C source and reads the module.</summary>
-    public static Module CompileToModule(string source, params string[] options) =>
-        ModuleLoader.Load(CompileToBitcode(source, options), "input.c");
+    public static Module CompileToModule(string source, params string[] options) => CompileToModule(source, Triple, options);
+
+    /// <summary>Compiles C source for a triple and reads the module.</summary>
+    public static Module CompileToModule(string source, string triple, string[] options) =>
+        ModuleLoader.Load(CompileToBitcode(source, triple, options), "input.c");
 }

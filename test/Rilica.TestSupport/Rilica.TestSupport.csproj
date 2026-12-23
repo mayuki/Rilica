@@ -14,6 +14,7 @@
     <ProjectReference Include="..\..\src\Rilica.Linker\Rilica.Linker.csproj" />
     <ProjectReference Include="..\..\src\Rilica.Llvm\Rilica.Llvm.csproj" />
     <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.Wasm\Rilica.Wasm.csproj" />
     <ProjectReference Include="..\Rulidot.Kernel.Modules.Double\Rulidot.Kernel.Modules.Double.csproj" />
     <ProjectReference Include="..\Rulidot.Runtime.Double\Rulidot.Runtime.Double.csproj" />
   </ItemGroup>

@@ -318,6 +318,15 @@ public class RulidotHostTests
     }
 
     [Fact]
+    public void AProgramOf32BitPointersIsNotForRulidotsHost()
+    {
+        // The host's programs are kernels of wasm64, and the description is written as such a module's
+        var error = Assert.Throws<CompileException>(() => RulidotProgram.Build(
+            "int twice(int v) { return v * 2; }", new RulidotProgram.Options { Triple = Clang.Triple32 }));
+        Assert.Contains("64-bit pointers", error.Message);
+    }
+
+    [Fact]
     public void ReadsTheProvidersAnAssemblyNames()
     {
         byte[] assembly = File.ReadAllBytes(typeof(TestDevice).Assembly.Location);

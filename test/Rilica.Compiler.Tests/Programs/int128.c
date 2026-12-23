@@ -1,13 +1,18 @@
 // Integers of 128 bits.
-extern void emit(long value);
+extern void emit(long long value);
+
+typedef __builtin_va_list va_list;
+#define va_start(list, last) __builtin_va_start(list, last)
+#define va_arg(list, type) __builtin_va_arg(list, type)
+#define va_end(list) __builtin_va_end(list)
 
 typedef unsigned __int128 u128;
 typedef __int128 s128;
 
 static __attribute__((noinline)) void show(u128 value)
 {
-    emit((long)(value >> 64));
-    emit((long)value);
+    emit((long long)(value >> 64));
+    emit((long long)value);
 }
 
 static __attribute__((noinline)) u128 mix(u128 a, u128 b, int shift)
@@ -27,20 +32,76 @@ static __attribute__((noinline)) int order(s128 a, s128 b, u128 c, u128 d)
     return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a == b) + 16 * (c < d) + 32 * (c >= d) + 64 * (c != d);
 }
 
-static __attribute__((noinline)) unsigned long high_product(unsigned long a, unsigned long b)
+static __attribute__((noinline)) unsigned long long high_product(unsigned long long a, unsigned long long b)
 {
-    return (unsigned long)(((u128)a * b) >> 64);
+    return (unsigned long long)(((u128)a * b) >> 64);
 }
 
-static __attribute__((noinline)) long signed_high(long a, long b)
+static __attribute__((noinline)) long long signed_high(long long a, long long b)
 {
-    return (long)(((s128)a * b) >> 64);
+    return (long long)(((s128)a * b) >> 64);
+}
+
+// Arithmetic that says whether its result fits: of 128 bits, and of the 65 that the exact result of operands of
+// 64 bits with different signs has (a time in seconds as a count of nanoseconds without a sign, as a C library does)
+static __attribute__((noinline)) long long checked(s128 a, s128 b, u128 c, u128 d)
+{
+    s128 r;
+    u128 u;
+    long long flags = 0;
+    flags |= __builtin_add_overflow(a, b, &r) ? 1 : 0;
+    flags |= __builtin_sub_overflow(a, b, &r) ? 2 : 0;
+    flags |= __builtin_mul_overflow(a, b, &r) ? 4 : 0;
+    flags |= __builtin_add_overflow(c, d, &u) ? 8 : 0;
+    flags |= __builtin_sub_overflow(c, d, &u) ? 16 : 0;
+    flags |= __builtin_mul_overflow(c, d, &u) ? 32 : 0;
+    if (!__builtin_mul_overflow(a, b, &r)) flags ^= (long long)r << 8;
+    if (!__builtin_add_overflow(c, d, &u)) flags ^= (long long)(u >> 61) << 8;
+    return flags;
+}
+
+static __attribute__((noinline)) long long nanoseconds_of(long long seconds, long long nanoseconds)
+{
+    unsigned long long result;
+    if (__builtin_mul_overflow(seconds, 1000000000, &result) || __builtin_add_overflow(result, nanoseconds, &result)) return -1;
+    return (long long)(result >> 1);
+}
+
+// Among a variable number of arguments, one of 128 bits is aligned as it is in memory: to 16 bytes.
+static __attribute__((noinline)) long long sum_of(const char *kinds, ...)
+{
+    va_list list;
+    va_start(list, kinds);
+    long long sum = 0;
+    for (; *kinds; kinds++) {
+        switch (*kinds) {
+        case 'i': sum = sum * 3 + va_arg(list, int); break;
+        case 'l': sum = sum * 3 + va_arg(list, long long); break;
+        case 'x': { s128 x = va_arg(list, s128); sum = sum * 3 + (long long)(x >> 64) + (long long)x; break; }
+        }
+    }
+    va_end(list);
+    return sum;
 }
 
 void run(void)
 {
-    u128 a = ((u128)0x0123456789ABCDEFUL << 64) | 0xFEDCBA9876543210UL;
-    u128 b = ((u128)0x1111111122222222UL << 64) | 0x3333333344444444UL;
+    s128 most = (s128)(((u128)1 << 127) - 1);
+    emit(checked(5, 7, 5, 7));
+    emit(checked(most, 1, (u128)-1, 1));
+    emit(checked(-most - 1, 1, 0, 1));
+    emit(checked(-most - 1, -1, (u128)1 << 64, (u128)1 << 64));
+    emit(checked((s128)1 << 63, (s128)1 << 63, (u128)1 << 63, (u128)1 << 64));
+    emit(checked(-((s128)1 << 64), (s128)1 << 63, ((u128)1 << 127) + 5, ((u128)1 << 127) - 5));
+    emit(nanoseconds_of(1766451723, 999999999));
+    emit(nanoseconds_of(-1, 0));
+    emit(nanoseconds_of(1, -5));
+    emit(nanoseconds_of(18446744073, 709551615));
+    emit(nanoseconds_of(18446744073, 709551616));
+    emit(nanoseconds_of(0x7FFFFFFFFFFFFFFFLL, 0));
+
+    u128 a = ((u128)0x0123456789ABCDEFULL << 64) | 0xFEDCBA9876543210ULL;
+    u128 b = ((u128)0x1111111122222222ULL << 64) | 0x3333333344444444ULL;
     for (int shift = 0; shift < 128; shift += 13) show(mix(a, b, shift));
     show(udivide(a, b));
     show(udivide(a, 12345));
@@ -48,12 +109,17 @@ void run(void)
     show((u128)divide((s128)a, -(s128)3));
     emit(order(-1, 1, (u128)-1, 1));
     emit(order((s128)a, (s128)a, a, b));
-    emit((long)high_product(0xFFFFFFFFFFFFFFFFUL, 0xFFFFFFFFFFFFFFFFUL));
-    emit((long)high_product(0x123456789UL, 0xABCDEF0123456789UL));
-    emit(signed_high(-5, 1L << 62));
-    emit(signed_high(0x7FFFFFFFFFFFFFFFL, 0x7FFFFFFFFFFFFFFFL));
+    emit((long long)high_product(0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL));
+    emit((long long)high_product(0x123456789ULL, 0xABCDEF0123456789ULL));
+    emit(signed_high(-5, 1LL << 62));
+    emit(signed_high(0x7FFFFFFFFFFFFFFFLL, 0x7FFFFFFFFFFFFFFFLL));
     s128 narrow = (signed char)-3;
     show((u128)narrow);
     show((u128)(s128)(int)0x80000000);
     show((u128)(unsigned)0x80000000);
+
+    s128 wide = ((s128)77 << 64) | 5;
+    emit(sum_of("lxil", 9LL, wide, 4, -9LL));
+    emit(sum_of("ix", 1, wide));
+    emit(sum_of("x", wide));
 }

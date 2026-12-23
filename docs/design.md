@@ -6,13 +6,14 @@ is built with it.
 
 ```text
 C files
-  │ clang --target=wasm64 -emit-llvm          (a front end and no more)
+  │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32)
   ▼
 *.o (LLVM bitcode), archives, and a few objects of assembly
   │ rilica ld      symbols, the linker script's layout, the function table, the data image
   │ rilica compile every function to a method; the assembly
   ▼
 Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
+                and, for a program with a C library, Rilica.Wasi (the host of WASI, below)
                 or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
 ```
 
@@ -33,21 +34,41 @@ structure's elements).
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack.
 
-## Objects of assembly (`Rilica.Wasm`)
+## Objects of WebAssembly (`Rilica.Wasm`)
 
-A kernel port has a few files of assembly, which clang's assembler makes WebAssembly objects of. They are read
-into modules of the IR like everything else, so the kernel's sources and build need no change for them:
+What is no bitcode in a link is an object of WebAssembly: the few files of assembly of a kernel port, which
+clang's assembler makes objects of, and what a library was shipped as (wasi-sdk's `libc.a` has one object among
+its bitcode, `atexit.o`). They are read into modules of the IR like everything else, so the kernel's sources and
+build need no change for them, and a library is linked as it is:
 
 - A data segment (an `.incbin`, a table) becomes a variable in the segment's section; a symbol inside it is the
   variable or an alias of a place in it; a relocation becomes a constant that names its symbol.
-- A routine of straight-line code (`_start`, `wasm_arch_switch`, `ret_from_fork`: set the stack pointer and
-  `current`, call on) becomes a function. An access to a global of the WebAssembly module becomes a call of
-  `rilica.global.get.NAME` or `rilica.global.set.NAME`.
-- Control flow, or an instruction outside the small set, is an error that names the function. This is no compiler
-  of WebAssembly.
+- A function's code is translated in one pass. WebAssembly's code is for a stack and its control flow is nested
+  (blocks, loops, ifs, and branches out of them); the IR has values and basic blocks. The pass keeps the stack and
+  the locals as values of the IR. Where two ways meet (the end of a block, of an if) a local that is not the same
+  value on each of them becomes a phi, and so does the value that the block leaves. At the start of a loop the
+  locals that the loop sets are phis, which get their values at the loop's end, when the branches back to the
+  start are known. Code that is not reached (what follows a branch, up to the end of its block) is passed over.
+- An access to a global of the WebAssembly module (`__stack_pointer`, a port's `current`) becomes a call of
+  `rilica.global.get.NAME` or `rilica.global.set.NAME`. A call through the table is a call through a pointer: a
+  function's address is its number in the table for both.
+- The instructions are those of WebAssembly 1.0, the sign extensions, the conversions that do not trap and the
+  copying and filling of memory: what clang's back end writes of C and C++ for the features it has by default.
+  WebAssembly's meaning is kept where the IR's is less: the count of a shift is taken modulo the width, the
+  remainder of a division by -1 is zero, the smaller and the larger of two numbers with a fraction are the IR's
+  `minimum` and `maximum`. A conversion to an integer of a number that the integer cannot hold does not trap, as it
+  does not in code from bitcode.
+- A function with anything else (vectors, threads, exceptions, references, a block that takes values or leaves
+  more than one) is one that is not compiled: the object is read all the same, and the compiler tells of the
+  function with everything else it does not compile if the function is in the program.
+- The constructors that the object lists become the module's `llvm.global_ctors`, which the linker reads.
+- The object's memory says whether its addresses are of 64 bits or of 32.
 
-It is a bridge. The study's direction is C with built-ins in place of the assembly, and the same register globals
-serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
+The conformance programs are run from objects too (compiled by clang's back end in place of read as bitcode) and
+held against the same native runs.
+
+For a port's assembly it is a bridge. The study's direction is C with built-ins in place of the assembly, and the
+same register globals serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
 
 ## The linker (`Rilica.Linker`)
 
@@ -57,6 +78,13 @@ because the compiler runs afterwards and has every address as a constant.
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
+  A name that members of two archives define is taken from the first archive, whichever member asks for it, as
+  wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
+  of long doubles is such a library).
+- **The functions an intrinsic calls.** A compiler makes `llvm.sin.f64` of a call of `sin`, and a target with no
+  instruction for it calls `sin` again. The intrinsics that are such calls (`Libcalls`: the trigonometric and
+  exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
+  with a C library has the library's function to call. A program without one is not wrong for that.
 - **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
   named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`. A variable is
   zeroed data (`.bss.NAME`) when the back end would make it so: its value is zero or undef, or an aggregate of
@@ -65,7 +93,9 @@ because the compiler runs afterwards and has every address as a constant.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
   `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
-  data, zeroed data, a stack.
+  data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
+  the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
+  `__dso_handle`, the address by which C++ names the program when it registers a destructor).
 - **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
   where the two could differ: the variables of one module that name a section are one chunk; the patterns of a
   description that stand next to each other (`*(.data .data.*)`) are one, and take the chunks that match any of
@@ -90,6 +120,11 @@ because the compiler runs afterwards and has every address as a constant.
   outside a link reads a number.
 - **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
   is zero where no segment lies.
+- **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
+  initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
+  and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
+  library) or its host, and a program with constructors that can do neither gets a warning. The functions of
+  `llvm.global_dtors` (C's `destructor` attribute) are not called, and the linker says so.
 - **Imports and exports.** A function that nothing defines is an import, of the module and name of its
   `"wasm-import-module"` and `"wasm-import-name"` attributes (`env` and the symbol without them). A variable that
   nothing defines is an error. Exports are what the command line names and the functions with a
@@ -101,7 +136,7 @@ because the compiler runs afterwards and has every address as a constant.
 
 | Type | |
 |---|---|
-| `State` | The memory's address, mask and size, the function table, and the register globals: in static fields, or in an object (below) |
+| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below) |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants |
@@ -186,19 +221,63 @@ the shape, with a description of the program in it, is a kernel that host starts
 - The assembly is for a guarded memory only (`__guardedMemory`), and has every function whole
   (`__splitFunctions` is false: no method is past the JIT's limits, and crossgen2 takes them as they are).
 
+### What is not compiled
+
+A program that has something the compiler does not compile gets no assembly, and the compiler says everything it
+found, not the first thing: what a new kind of program lacks is known from one run.
+
+```text
+rilica: error: 3 functions have what is not supported (3 kinds):
+  a value of type <4 x i32> is not supported
+      in twice (vector.c), narrow (vector.c:3)
+  the intrinsic 'llvm.thread.pointer.p0' is not supported
+      in where (tls.c:6)
+```
+
+- Every function is looked at (`ModuleCompiler.CompileBodies`), and every instruction of it: an instruction that
+  fails is noted with its function and its source line (`CompileProblem`), and the next one is compiled. The same
+  thing in one function is noted once.
+- An instruction, a type of value or inline assembly that is not supported would stop the analysis of its function
+  before any code: `FunctionCompiler.CheckValues` finds those first, with the code that compiles them (`CilTypes.Of`,
+  `InlineAssembly.TryParse`), so that nothing says twice what is supported.
+- A function whose signature has such a type is declared as a function of nothing, so that the functions that call
+  it are still compiled and report what they have themselves.
+- `CompileException.Problems` has the list; its message groups it by what is not supported, the most frequent first.
+
 ### Values
 
 | IR | CIL |
 |---|---|
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
-| An integer of 33 to 64 bits, a pointer | `int64` |
+| An integer of 33 to 64 bits | `int64` |
+| A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | `float`, `double` | `float32`, `float64` |
+| `fp128` (a `long double` for WebAssembly) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
 
 A narrow integer is extended where an operation needs it and not before (`Extension`): a comparison, a division, a
 right shift, a widening conversion, an argument or result that the IR marks `zeroext` or `signext`. What is known
 without looking (a load, a comparison, an extension) is not extended again.
+
+**A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
+operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
+rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
+a quotient, where a double takes a nanosecond), and it is all of IEEE 754's arithmetic: the four operations, the
+remainder, the square root, `fma`, the roundings to an integer, comparisons, and conversions to and from every other
+number. wasi-libc itself converts and prints doubles without a long double, so a program meets the cost only where
+its own source has one. It is checked against libgcc's and glibc's (the conformance program
+`quad.c`), and the same code, given the format of a double, against the processor's own doubles. The target's back
+end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. `half` and the long
+doubles of other targets are not supported.
+
+**The functions of `<math.h>`.** What is exact is compiled to .NET's: `sqrt`, `fabs`, `fma`, the roundings,
+`copysign`, the lesser and greater, `ldexp`, `lrint`, the conversions that saturate (`llvm.fptosi.sat`), a number's
+kind (`llvm.is.fpclass`). `llvm.powi` multiplies in the order of compiler-rt's function, so that its last digit is
+that one's. The functions that are not exact (`sin`, `exp`, `log`, `pow`, ...) are the program's own where it is
+linked with a C library (The linker, above): the digits are then the library's, the same on every host and as a
+WebAssembly runtime has them. Without a library they are .NET's `Math`, whose last digit is the host's. For a
+number of 128 bits only the library's are there, and without it the intrinsic is reported as not compiled.
 
 ### Memory
 
@@ -207,6 +286,32 @@ A pointer is an offset into the program's memory. An access is
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
 address and mask into locals once.
+
+### The width of a pointer
+
+A program is of one of two targets, and its modules say which (their data layout; `LinkedProgram.PointerBits`). The
+linker refuses modules that do not agree: the layout of every structure with a pointer in it depends on the width.
+
+| | `wasm64` | `wasm32` |
+|---|---|---|
+| A pointer, the stack pointer, a frame's address | `int64` | `int32` |
+| An access | `Memory + (pointer & MemoryMask) + displacement` | `Memory + (native uint)pointer + displacement` |
+| What keeps an access from the host's memory | The mask, and the reservation it is of | The reservation alone |
+| What it is for | A kernel, whose address space is that of a 64-bit machine | Most other programs: 4 GiB are enough for them |
+
+A pointer of 32 bits, taken as unsigned, is below 4 GiB, and a guarded memory reserves at least 4 GiB and a guard
+of 4 GiB after them whatever its size (`LinearMemory.TryAllocateGuarded`): there is nothing to mask, which is one
+operation less for every access that is not through a constant address, and a pointer in the data is half the
+size. The displacement is added after the widening for the same reason as it is added after the mask (below): the
+sum then leaves the 4 GiB instead of wrapping to the memory's start, and ends in the guard.
+
+Everything the compiler computes with a pointer is of the pointer's width (`ModuleCompiler.PointerType`): the offset
+of a `getelementptr`, whatever the width of its indices, the frame, a variable of a size known only at run time,
+the address of variadic arguments. A function's number in the table is widened where a call through a pointer
+looks it up.
+
+An assembly for Rulidot's host is made of a program of 64-bit pointers: the description is written as the module of
+a 64-bit memory, which is what that host's kernels are.
 
 **The displacement** is what the IR adds to a pointer by a constant (`getelementptr` of constant indices: a
 field). The compiler takes the address of a load or a store apart into the pointer and that constant
@@ -247,6 +352,8 @@ size known only at run time, keeps the stack pointer of entry to restore it.
 
 - A call of a function the program defines is a `call`. Where the call's type is not the callee's own (C allows
   it), an argument too many is dropped, one too few is zero, and an integer of another width is converted.
+- A call of another name of a function (an alias: a C library's public name of an internal function, its weak
+  name of a default) is a call of the function.
 - A call of an import is a call of a static method of the host's type bound to the import's module
   (`CompilerOptions.ImportBindings`), or of the pointer the host stored for it.
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
@@ -347,13 +454,59 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
 
 ## The runtime (`Rilica.Runtime`)
 
-- `LinearMemory`: the memory; guarded where the platform can reserve address space for it.
+- `LinearMemory`: the memory; guarded where the platform can reserve address space for it. A guarded memory can
+  grow where it is, up to the `Maximum` its host sets: a program's `memory.grow` (what a C library's allocator is
+  built on) asks the memory, and `memory.size` reads its size, so every instance on it sees it grow. `Maximum` is
+  the memory's size until the host says more: a kernel is given all of its memory at once and gets no more. On
+  Rulidot's host the size is a number in the state, and a request for more is refused.
 - `FunctionTable`: 16-byte entries, a method's address and the number of its type.
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
   the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
   guard, and a longer one could reach the host's own memory.
 - `TrapException`, `AtomicWaiters`.
+
+## The host of WASI (`Rilica.Wasi`)
+
+A C program needs a C library, and a C library needs an operating system. wasi-libc is written to WASI
+(`wasi_snapshot_preview1`), 45 functions that a WebAssembly module imports, and wasi-sdk ships it as archives of
+bitcode (the sysroot's `lib/wasm32-wasip1/llvm-lto`), which are linked and compiled with the program like its own
+files: `crt1-command.o` is the start, `libc.a` the rest. What is left of the program's needs is those imports, and
+`Rilica.Wasi` answers them.
+
+- **The imports are static methods** of `WasiSnapshotPreview1`, named as the imports, which the program is
+  compiled to call (`--import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi`). They find
+  their `WasiHost` by the thread: the one that `WasiHost.Run` (or `Enter`) made the thread's, or `WasiHost.Default`.
+  A static method has nothing else to find it by, and a program compiled with its state in static fields is one
+  instance to an assembly anyway.
+- **What the host gives** is what it is told: arguments, environment, the three standard streams (the process's
+  unless set), a `TimeProvider` for the clocks, a source of random bytes, how to sleep. With all of them set a run
+  can be repeated exactly.
+- **Files** are under the directories the host opens for the program (`Preopen`), each under the name the program
+  knows it by; wasi-libc finds a path's directory by the longest such name. A path is followed name by name and
+  one that leaves its directory is refused (`ENOTCAPABLE`). A symbolic link of the host's file system is followed
+  wherever it leads, and none is made: the host is no sandbox against a directory that has links out of it.
+- **An error** of the host's own work (a file that is not there, a pointer outside the memory) is the number the
+  program expects (`WasiErrno`). There are no sockets and no signals: those functions answer `ENOTSUP`.
+- **The end.** `proc_exit` is an exception (`WasiExitException`) that `WasiHost.Run` turns into the code it
+  returns: nothing of the program runs after it, and nothing of the process ends.
+
+A program without `main` (a library) is linked with `crt1-reactor.o` instead; its host calls `_initialize` once and
+then what it exports, inside `WasiHost.Enter`.
+
+A `long double` is a number of 128 bits there (Values, above). wasi-libc's `printf` and `scanf` do not convert one
+unless `libc-printscan-long-double.a` is linked before `libc.a`, which is the library's own arrangement and not this
+tool's. Its `sinl`, `cosl` or `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a
+double under another name, in any runtime.
+
+wasi-sdk's `libc.a` has one member that is no bitcode: `atexit.o`, which is kept out of LTO on purpose, since LLVM's
+WebAssembly back end makes calls of `__cxa_atexit` after it. It is read as the object it is (Objects of
+WebAssembly, above), so what a program registers for its end (`atexit`, the destructor of a C++ static object)
+runs when `main` returns or `exit` is called, the last registered first.
+
+A program of C++ is linked the same way, with `libc++.a` and `libc++abi.a` before `libc.a`, and compiled with
+`-fno-exceptions`, as the sysroot's libraries are: containers, strings, streams, classes with virtual functions
+and static objects work. An exception that is thrown is not there yet (below).
 
 ## What is not there yet
 
@@ -363,4 +516,5 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **Floating point of more than 64 bits, vectors, exceptions**: the kernel has none, and they are errors.
+- **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
+  and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.

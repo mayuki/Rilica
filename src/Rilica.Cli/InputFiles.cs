@@ -48,22 +48,36 @@ internal static class InputFiles
         }
 
         var modules = new Module?[members.Count];
+        var errors = new Exception?[members.Count];
         Parallel.For(0, members.Count, n =>
         {
             var (name, data) = members[n].Member;
-            if (WasmObjectReader.IsWasm(data.Span))
+            try
             {
-                // What the assembler made of a file of assembly; an object without anything in it is nothing
-                if (data.Length > 8)
+                if (WasmObjectReader.IsWasm(data.Span))
                 {
-                    modules[n] = WasmObjectReader.Read(data.Span, name);
+                    // What the assembler made of a file of assembly; an object without anything in it is nothing
+                    if (data.Length > 8)
+                    {
+                        modules[n] = WasmObjectReader.Read(data.Span, name);
+                    }
+                }
+                else if (IsIR(data.Span))
+                {
+                    modules[n] = ModuleLoader.Load(data.Span, name);
                 }
             }
-            else if (IsIR(data.Span))
+            catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
             {
-                modules[n] = ModuleLoader.Load(data.Span, name);
+                errors[n] = e;
             }
         });
+
+        // The first file that cannot be read is the error, whichever thread came to one first
+        if (errors.FirstOrDefault(static e => e is not null) is { } error)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        }
 
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();
         for (int n = 0; n < members.Count; n++)

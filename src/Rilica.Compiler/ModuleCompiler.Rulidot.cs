@@ -52,6 +52,13 @@ internal sealed partial class ModuleCompiler
     private void CompileForRulidot(Stream output)
     {
         var timer = Stopwatch.StartNew();
+        if (PointerType != CilType.I8)
+        {
+            // (the description is written as the module of a 64-bit memory and table, which is what the host's kernels are)
+            throw new CompileException("an assembly for Rulidot's host is made of a program of 64-bit pointers (wasm64)");
+        }
+
+        CheckSignatures();
         var rulidot = Options.Rulidot!;
         var description = new ModuleDescription
         {
@@ -133,7 +140,7 @@ internal sealed partial class ModuleCompiler
         foreach (var import in Program.Imports)
         {
             int number = imports.Count;
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             var delegateType = DelegateOf(signature)
                 ?? throw new CompileException($"the import {import.ImportModule}.{import.ImportName} has a signature that a host cannot bind ({signature.Key})");
             var field = AddStateField($"I{number}", delegateType.Sig);
@@ -177,7 +184,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             functionNumbers[functions[i]] = imports.Count + i;
-            description.Functions.Add(TypeId(CilTypes.Lower(functions[i].Type)));
+            description.Functions.Add(TypeId(Lower(functions[i].Type)));
             description.FunctionNames.Add(_methods[functions[i].Function].Name);
         }
 
@@ -227,7 +234,7 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             MethodDef? entry = null;
             if (HasStateArgument)
             {
@@ -454,7 +461,7 @@ internal sealed partial class ModuleCompiler
                 continue;
             }
 
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
             for (int i = 1; i <= signature.Parameters.Length; i++)
             {
@@ -558,7 +565,7 @@ internal sealed partial class ModuleCompiler
         // SetMemory(state, memory, size, limit1, limit2, limit4, limit8, addressMask)
         {
             var il = new ILBuilder();
-            FieldDef[] fields = [MemoryField, MemorySizeField, .. limits, MaskField];
+            FieldDef[] fields = [MemoryField, MemorySizeField!, .. limits, MaskField];
             for (int i = 0; i < fields.Length; i++)
             {
                 State(il);
@@ -849,7 +856,7 @@ internal sealed partial class ModuleCompiler
             }
 
             Reset(MemoryField, ZeroNative);
-            Reset(MemorySizeField, Zero64);
+            Reset(MemorySizeField!, Zero64);
             foreach (var limit in limits)
             {
                 Reset(limit, Zero64);

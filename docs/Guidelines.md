@@ -13,13 +13,15 @@ The projects are in `src` and `test` under the repository root.
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
+		- WasiRun: a host that runs a compiled C program with its C library
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
-		- Rilica.Wasm: reads the objects an assembler makes of files of assembly
+		- Rilica.Wasm: reads objects of WebAssembly (files of assembly, a library's member that is no bitcode)
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
+		- Rilica.Wasi: what a program built for WASI asks of its host (wasi-libc's files, clocks, arguments)
 		- Rilica.Cli: the `rilica` command
 	- test
 		- Rilica.*.Tests
@@ -53,7 +55,8 @@ The projects are in `src` and `test` under the repository root.
 ## Coding rules
 - Practice test-driven development (always Red → Green)
   - A change of the compiler is a C program in `Programs` first: the conformance tests run each
-    natively and through Rilica, and compare
+    natively and through Rilica, for pointers of 64 and of 32 bits, and compare. A program there
+    writes `long long` for 64 bits and depends on no pointer's size
   - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
     ([kernel.md](kernel.md)): it is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
@@ -70,5 +73,10 @@ dotnet build
 dotnet test
 ```
 The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), for the
-target `wasm64-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
+targets `wasm64-unknown-unknown` and `wasm32-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
 (`apt-get install libz3-4`).
+
+The tests of whole C programs (`Rilica.Wasi.Tests`) link wasi-libc as wasi-sdk ships it for LTO, which is no part
+of the repository: `eng/wasi/fetch-sysroot.sh` fetches the sysroot to `artifacts/wasi-sysroot` (or
+`RILICA_WASI_SYSROOT` names one). Without it those tests are skipped, so fetch it before a change that could
+matter to a C library.

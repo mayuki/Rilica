@@ -225,8 +225,11 @@ public sealed class FCmpInst : Instruction
 
 public sealed class PhiInst : Instruction
 {
-    /// <summary>The block each operand comes from, in the order of the operands.</summary>
-    public required BasicBlock[] IncomingBlocks { get; init; }
+    /// <summary>
+    /// The block each operand comes from, in the order of the operands. (Set with the operands where the ways to a
+    /// block are known after the phi is made, as those back to the start of a loop are.)
+    /// </summary>
+    public required BasicBlock[] IncomingBlocks { get; set; }
 }
 
 /// <summary><c>call</c>: the operands are the arguments.</summary>

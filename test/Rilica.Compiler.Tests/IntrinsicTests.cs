@@ -5,103 +5,267 @@ using Rilica.TestSupport;
 namespace Rilica.Compiler.Tests;
 
 /// <summary>
-/// Intrinsics that only some versions of clang write, given as IR: the library that reads it is of one version
-/// whatever the host's clang is, so these run the same everywhere. (What a C compiler makes of C is in
-/// <c>Programs/builtins.c</c>.)
+/// The intrinsics that the conformance programs do not reach: those that the clang of the tests does not make of C
+/// (a later one does, and so does a compiler of another language), written as IR; and those that are calls of a C
+/// library's functions, with a library to call.
 /// </summary>
 public class IntrinsicTests
 {
-    private const string Prologue =
+    private const string Header =
         """
-        target datalayout = "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
-        target triple = "wasm64-unknown-unknown"
+        target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20"
+        target triple = "wasm32-unknown-unknown"
 
         """;
 
-    private static CompiledProgram Build(string ir) =>
-        CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(Prologue + ir), "intrinsics.ll")]);
+    private static CompiledProgram Build(string ir, CompiledProgram.Options? options = null) =>
+        CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + ir), "intrinsics.ll")], options);
 
-    /// <summary>
-    /// <c>llvm.ucmp</c> and <c>llvm.scmp</c> (LLVM 19): -1, 0 or 1 as the first value is below, equal to or above the
-    /// second. clang 22 makes them of a kernel's comparison functions.
-    /// </summary>
     [Fact]
-    public void OrdersTwoValuesAsMinusOneZeroOrOne()
+    public void AFunctionOfALibraryIsTheHostsWhereTheProgramHasNone()
+    {
+        var ir = new StringBuilder();
+        string[] unary = ["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "exp2", "exp10", "log", "log2", "log10"];
+        foreach (string name in unary)
+        {
+            ir.AppendLine($"declare double @llvm.{name}.f64(double)");
+            ir.AppendLine($"declare float @llvm.{name}.f32(float)");
+            ir.AppendLine($"define double @d_{name}(double %x) {{ %r = call double @llvm.{name}.f64(double %x) ret double %r }}");
+            ir.AppendLine($"define float @f_{name}(float %x) {{ %r = call float @llvm.{name}.f32(float %x) ret float %r }}");
+        }
+
+        foreach (string name in (string[])["pow", "atan2"])
+        {
+            ir.AppendLine($"declare double @llvm.{name}.f64(double, double)");
+            ir.AppendLine($"declare float @llvm.{name}.f32(float, float)");
+            ir.AppendLine($"define double @d_{name}(double %x, double %y) {{ %r = call double @llvm.{name}.f64(double %x, double %y) ret double %r }}");
+            ir.AppendLine($"define float @f_{name}(float %x, float %y) {{ %r = call float @llvm.{name}.f32(float %x, float %y) ret float %r }}");
+        }
+
+        using var program = Build(ir.ToString());
+        var expected = new Dictionary<string, Func<double, double>>
+        {
+            ["sin"] = Math.Sin, ["cos"] = Math.Cos, ["tan"] = Math.Tan, ["asin"] = Math.Asin, ["acos"] = Math.Acos, ["atan"] = Math.Atan,
+            ["sinh"] = Math.Sinh, ["cosh"] = Math.Cosh, ["tanh"] = Math.Tanh, ["exp"] = Math.Exp, ["exp2"] = static x => Math.Pow(2, x),
+            ["exp10"] = static x => Math.Pow(10, x), ["log"] = Math.Log, ["log2"] = Math.Log2, ["log10"] = Math.Log10,
+        };
+        foreach (string name in unary)
+        {
+            foreach (double x in (double[])[0.25, 0.5, 0.9])
+            {
+                Assert.Equal(expected[name](x), program.Call<double>("d_" + name, x), 12);
+                Assert.Equal(expected[name](x), program.Call<float>("f_" + name, (float)x), 5);
+            }
+        }
+
+        Assert.Equal(Math.Pow(1.5, 2.5), program.Call<double>("d_pow", 1.5, 2.5), 12);
+        Assert.Equal(Math.Pow(1.5, 2.5), program.Call<float>("f_pow", 1.5f, 2.5f), 5);
+        Assert.Equal(Math.Atan2(1.5, -2.5), program.Call<double>("d_atan2", 1.5, -2.5), 12);
+        Assert.Equal(Math.Atan2(1.5, -2.5), program.Call<float>("f_atan2", 1.5f, -2.5f), 5);
+    }
+
+    [Fact]
+    public void AFunctionOfALibraryIsTheProgramsOwnWhereItHasOne()
+    {
+        // What a library has: each function in a member of its own, taken where the program calls it. The functions
+        // answer what no host's would, so that it shows whose they are.
+        string[] members =
+        [
+            "double sin(double x) { return x + 1000; }",
+            "float powf(float x, float y) { return x * 100 + y; }",
+            "long double sinl(long double x) { return x + 2; } long double powl(long double x, long double y) { return x * y; }",
+            "double cos(double x) { return -1000; } double unused(void) { return 5; }",
+            "double ldexp(double x, int n) { return x - n; }",
+        ];
+        var options = new CompiledProgram.Options { Triple = Clang.Triple32 };
+        options.Archives.Add([.. members.Select(static member => Clang.CompileToModule(member, Clang.Triple32, ["-O2", "-fno-builtin"]))]);
+        using var program = CompiledProgram.Build(
+            """
+            double d(double x) { return __builtin_sin(x); }
+            float f(float x, float y) { return __builtin_powf(x, y); }
+            double q(double x) { return (double)(__builtin_sinl(x) + __builtin_powl(x, 3)); }
+            double scaled(double x, int n) { return __builtin_ldexp(x, n); }
+            double host(double x) { return __builtin_exp2(x); }
+            """,
+            options);
+
+        Assert.Equal(1001.5, program.Call<double>("d", 1.5));
+        Assert.Equal(253f, program.Call<float>("f", 2.5f, 3f));
+        Assert.Equal(1.5 + 2 + 4.5, program.Call<double>("q", 1.5));
+        Assert.Equal(7.0, program.Call<double>("scaled", 10.0, 3));
+        Assert.Equal(8.0, program.Call<double>("host", 3.0));
+
+        // A member that nothing calls stays out of the program
+        Assert.True(program.Linked.Definitions.ContainsKey("sin"));
+        Assert.False(program.Linked.Definitions.ContainsKey("cos"));
+    }
+
+    [Fact]
+    public void AFunctionOfALibraryOfLongDoublesIsNotCompiledWithoutTheLibrary()
+    {
+        var e = Assert.Throws<CompileException>(() => CompiledProgram.Build(
+            "double q(double x) { return (double)__builtin_sinl(x); }",
+            new CompiledProgram.Options { Triple = Clang.Triple32 }));
+        var problem = Assert.Single(e.Problems);
+        Assert.Contains("llvm.sin.f128", problem.Message, StringComparison.Ordinal);
+        Assert.Contains("'sinl'", problem.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConvertsToAnIntegerThatHasNoRoomForTheNumberAsTheNearestItHas()
     {
         using var program = Build(
             """
-            define i32 @ucmp64(i64 %a, i64 %b) {
-              %r = call i32 @llvm.ucmp.i32.i64(i64 %a, i64 %b)
-              ret i32 %r
+            declare i32 @llvm.fptosi.sat.i32.f64(double)
+            declare i32 @llvm.fptoui.sat.i32.f64(double)
+            declare i64 @llvm.fptosi.sat.i64.f64(double)
+            declare i64 @llvm.fptoui.sat.i64.f64(double)
+            declare i8 @llvm.fptosi.sat.i8.f32(float)
+            declare i16 @llvm.fptoui.sat.i16.f32(float)
+            declare i128 @llvm.fptosi.sat.i128.f64(double)
+            declare i128 @llvm.fptoui.sat.i128.f32(float)
+            declare i32 @llvm.fptosi.sat.i32.f128(fp128)
+            declare i64 @llvm.fptoui.sat.i64.f128(fp128)
+            define i32 @s32(double %x) { %r = call i32 @llvm.fptosi.sat.i32.f64(double %x) ret i32 %r }
+            define i32 @u32(double %x) { %r = call i32 @llvm.fptoui.sat.i32.f64(double %x) ret i32 %r }
+            define i64 @s64(double %x) { %r = call i64 @llvm.fptosi.sat.i64.f64(double %x) ret i64 %r }
+            define i64 @u64(double %x) { %r = call i64 @llvm.fptoui.sat.i64.f64(double %x) ret i64 %r }
+            define i32 @s8(float %x) { %r = call i8 @llvm.fptosi.sat.i8.f32(float %x) %e = sext i8 %r to i32 ret i32 %e }
+            define i32 @u16(float %x) { %r = call i16 @llvm.fptoui.sat.i16.f32(float %x) %e = zext i16 %r to i32 ret i32 %e }
+            define i64 @s128(double %x, i32 %half) {
+              %r = call i128 @llvm.fptosi.sat.i128.f64(double %x)
+              %amount = zext i32 %half to i128
+              %shifted = lshr i128 %r, %amount
+              %t = trunc i128 %shifted to i64
+              ret i64 %t
             }
-            define i32 @scmp64(i64 %a, i64 %b) {
-              %r = call i32 @llvm.scmp.i32.i64(i64 %a, i64 %b)
-              ret i32 %r
+            define i64 @u128(float %x, i32 %half) {
+              %r = call i128 @llvm.fptoui.sat.i128.f32(float %x)
+              %amount = zext i32 %half to i128
+              %shifted = lshr i128 %r, %amount
+              %t = trunc i128 %shifted to i64
+              ret i64 %t
             }
-            define i32 @ucmp32(i32 %a, i32 %b) {
-              %r = call i32 @llvm.ucmp.i32.i32(i32 %a, i32 %b)
-              ret i32 %r
-            }
-            define i32 @scmp32(i32 %a, i32 %b) {
-              %r = call i32 @llvm.scmp.i32.i32(i32 %a, i32 %b)
-              ret i32 %r
-            }
-            ; Operands narrower than a register: what is above their width is not theirs
-            define i64 @ucmp8(i8 %a, i8 %b) {
-              %r = call i64 @llvm.ucmp.i64.i8(i8 %a, i8 %b)
-              ret i64 %r
-            }
-            define i64 @scmp16(i16 %a, i16 %b) {
-              %r = call i64 @llvm.scmp.i64.i16(i16 %a, i16 %b)
-              ret i64 %r
-            }
-            ; A result narrower than a register
-            define i32 @scmp_narrow(i64 %a, i64 %b) {
-              %r = call i2 @llvm.scmp.i2.i64(i64 %a, i64 %b)
-              %wide = sext i2 %r to i32
-              ret i32 %wide
-            }
-            define i32 @ucmp_narrow(i32 %a, i32 %b) {
-              %r = call i8 @llvm.ucmp.i8.i32(i32 %a, i32 %b)
-              %wide = sext i8 %r to i32
-              ret i32 %wide
-            }
-            declare i32 @llvm.ucmp.i32.i64(i64, i64)
-            declare i32 @llvm.scmp.i32.i64(i64, i64)
-            declare i32 @llvm.ucmp.i32.i32(i32, i32)
-            declare i32 @llvm.scmp.i32.i32(i32, i32)
-            declare i64 @llvm.ucmp.i64.i8(i8, i8)
-            declare i64 @llvm.scmp.i64.i16(i16, i16)
-            declare i2 @llvm.scmp.i2.i64(i64, i64)
-            declare i8 @llvm.ucmp.i8.i32(i32, i32)
+            define i32 @qs32(double %x) { %q = fpext double %x to fp128 %r = call i32 @llvm.fptosi.sat.i32.f128(fp128 %q) ret i32 %r }
+            define i64 @qu64(double %x) { %q = fpext double %x to fp128 %r = call i64 @llvm.fptoui.sat.i64.f128(fp128 %q) ret i64 %r }
             """);
 
-        Assert.Equal(-1, program.Call<int>("ucmp64", 1L, -1L));
-        Assert.Equal(1, program.Call<int>("ucmp64", -1L, 1L));
-        Assert.Equal(0, program.Call<int>("ucmp64", long.MinValue, long.MinValue));
-        Assert.Equal(1, program.Call<int>("scmp64", 1L, -1L));
-        Assert.Equal(-1, program.Call<int>("scmp64", long.MinValue, long.MaxValue));
-        Assert.Equal(0, program.Call<int>("scmp64", -7L, -7L));
+        Assert.Equal(-7, program.Call<int>("s32", -7.9));
+        Assert.Equal(int.MaxValue, program.Call<int>("s32", 3e9));
+        Assert.Equal(int.MinValue, program.Call<int>("s32", double.NegativeInfinity));
+        Assert.Equal(0, program.Call<int>("s32", double.NaN));
+        Assert.Equal(unchecked((int)3_000_000_000), program.Call<int>("u32", 3e9));
+        Assert.Equal(-1, program.Call<int>("u32", 5e9));
+        Assert.Equal(0, program.Call<int>("u32", -5.0));
+        Assert.Equal(0, program.Call<int>("u32", double.NaN));
+        Assert.Equal(long.MaxValue, program.Call<long>("s64", 1e19));
+        Assert.Equal(long.MinValue, program.Call<long>("s64", -1e19));
+        Assert.Equal(-123456789012, program.Call<long>("s64", -123456789012.5));
+        Assert.Equal(unchecked((long)10_000_000_000_000_000_000), program.Call<long>("u64", 1e19));
+        Assert.Equal(-1, program.Call<long>("u64", 1e20));
+        Assert.Equal(0, program.Call<long>("u64", -1.0));
+        Assert.Equal(127, program.Call<int>("s8", 300f));
+        Assert.Equal(-128, program.Call<int>("s8", -300f));
+        Assert.Equal(-100, program.Call<int>("s8", -100.9f));
+        Assert.Equal(0, program.Call<int>("s8", float.NaN));
+        Assert.Equal(65535, program.Call<int>("u16", 1e6f));
+        Assert.Equal(0, program.Call<int>("u16", -3f));
+        Assert.Equal(40000, program.Call<int>("u16", 40000.7f));
+        Assert.Equal(long.MaxValue, program.Call<long>("s128", 1e40, 64));
+        Assert.Equal(-1, program.Call<long>("s128", 1e40, 0));
+        Assert.Equal(long.MinValue, program.Call<long>("s128", -1e40, 64));
+        Assert.Equal(0, program.Call<long>("s128", -1e40, 0));
+        Assert.Equal(1L << 36, program.Call<long>("s128", Math.ScaleB(1.0, 100), 64));
+        Assert.Equal(-1, program.Call<long>("u128", float.PositiveInfinity, 64));
+        Assert.Equal(0, program.Call<long>("u128", -1f, 64));
+        Assert.Equal(1L << 26, program.Call<long>("u128", MathF.ScaleB(1f, 90), 64));
+        Assert.Equal(int.MaxValue, program.Call<int>("qs32", 1e300));
+        Assert.Equal(-12, program.Call<int>("qs32", -12.75));
+        Assert.Equal(0, program.Call<int>("qs32", double.NaN));
+        Assert.Equal(-1, program.Call<long>("qu64", 1e300));
+        Assert.Equal(0, program.Call<long>("qu64", -1e300));
+    }
 
-        Assert.Equal(-1, program.Call<int>("ucmp32", 1, -1));
-        Assert.Equal(1, program.Call<int>("ucmp32", int.MinValue, int.MaxValue));
-        Assert.Equal(0, program.Call<int>("ucmp32", 5, 5));
-        Assert.Equal(1, program.Call<int>("scmp32", 1, -1));
-        Assert.Equal(-1, program.Call<int>("scmp32", int.MinValue, int.MaxValue));
-        Assert.Equal(0, program.Call<int>("scmp32", -5, -5));
+    [Fact]
+    public void TheLesserAndTheGreaterOfTwoNumbersAsEachIntrinsicSaysOfWhatIsNotANumber()
+    {
+        using var program = Build(
+            """
+            declare double @llvm.minimum.f64(double, double)
+            declare double @llvm.maximum.f64(double, double)
+            declare double @llvm.minimumnum.f64(double, double)
+            declare double @llvm.maximumnum.f64(double, double)
+            declare float @llvm.minimum.f32(float, float)
+            declare double @llvm.canonicalize.f64(double)
+            define double @minimum(double %x, double %y) { %r = call double @llvm.minimum.f64(double %x, double %y) ret double %r }
+            define double @maximum(double %x, double %y) { %r = call double @llvm.maximum.f64(double %x, double %y) ret double %r }
+            define double @minimumnum(double %x, double %y) { %r = call double @llvm.minimumnum.f64(double %x, double %y) ret double %r }
+            define double @maximumnum(double %x, double %y) { %r = call double @llvm.maximumnum.f64(double %x, double %y) ret double %r }
+            define float @minimumf(float %x, float %y) { %r = call float @llvm.minimum.f32(float %x, float %y) ret float %r }
+            define double @canonical(double %x) { %r = call double @llvm.canonicalize.f64(double %x) ret double %r }
+            """);
 
-        // 0x180 and 0x7F as bytes are 0x80 and 0x7F; 0x18000 and 0x7FFF as 16 bits are -32768 and 32767
-        Assert.Equal(1L, program.Call<long>("ucmp8", 0x180, 0x7F));
-        Assert.Equal(-1L, program.Call<long>("ucmp8", 0x100, 0x01));
-        Assert.Equal(0L, program.Call<long>("ucmp8", 0x1FF, 0xFF));
-        Assert.Equal(-1L, program.Call<long>("scmp16", 0x18000, 0x7FFF));
-        Assert.Equal(1L, program.Call<long>("scmp16", 0x10001, 0xFFFF));
-        Assert.Equal(0L, program.Call<long>("scmp16", 0x1FFFF, -1));
+        Assert.Equal(1.0, program.Call<double>("minimum", 1.0, 2.0));
+        Assert.Equal(2.0, program.Call<double>("maximum", 1.0, 2.0));
+        Assert.True(double.IsNaN(program.Call<double>("minimum", double.NaN, 2.0)));
+        Assert.True(double.IsNaN(program.Call<double>("maximum", 1.0, double.NaN)));
+        Assert.True(double.IsNegative(program.Call<double>("minimum", 0.0, -0.0)));
+        Assert.False(double.IsNegative(program.Call<double>("maximum", -0.0, 0.0)));
+        Assert.Equal(2.0, program.Call<double>("minimumnum", double.NaN, 2.0));
+        Assert.Equal(1.0, program.Call<double>("maximumnum", 1.0, double.NaN));
+        Assert.Equal(-3.0, program.Call<double>("minimumnum", -3.0, 2.0));
+        Assert.Equal(-1.5f, program.Call<float>("minimumf", -1.5f, 2f));
+        Assert.Equal(-2.5, program.Call<double>("canonical", -2.5));
+    }
 
-        Assert.Equal(-1, program.Call<int>("scmp_narrow", -2L, 3L));
-        Assert.Equal(1, program.Call<int>("scmp_narrow", 3L, -2L));
-        Assert.Equal(0, program.Call<int>("scmp_narrow", 3L, 3L));
-        Assert.Equal(-1, program.Call<int>("ucmp_narrow", 3, -2));
-        Assert.Equal(1, program.Call<int>("ucmp_narrow", -2, 3));
+    [Fact]
+    public void ComparesTwoIntegersThreeWays()
+    {
+        using var program = Build(
+            """
+            declare i32 @llvm.scmp.i32.i64(i64, i64)
+            declare i8 @llvm.ucmp.i8.i32(i32, i32)
+            declare i8 @llvm.scmp.i8.i8(i8, i8)
+            declare i32 @llvm.ucmp.i32.i128(i128, i128)
+            declare i64 @llvm.scmp.i64.i128(i128, i128)
+            define i32 @s64(i64 %x, i64 %y) { %r = call i32 @llvm.scmp.i32.i64(i64 %x, i64 %y) ret i32 %r }
+            define i32 @u32(i32 %x, i32 %y) { %r = call i8 @llvm.ucmp.i8.i32(i32 %x, i32 %y) %e = sext i8 %r to i32 ret i32 %e }
+            define i32 @s8(i32 %x, i32 %y) {
+              %a = trunc i32 %x to i8
+              %b = trunc i32 %y to i8
+              %r = call i8 @llvm.scmp.i8.i8(i8 %a, i8 %b)
+              %e = sext i8 %r to i32
+              ret i32 %e
+            }
+            define i32 @u128(i64 %x, i64 %y) {
+              %a = sext i64 %x to i128
+              %b = sext i64 %y to i128
+              %r = call i32 @llvm.ucmp.i32.i128(i128 %a, i128 %b)
+              ret i32 %r
+            }
+            define i64 @s128(i64 %x, i64 %y) {
+              %a = sext i64 %x to i128
+              %b = sext i64 %y to i128
+              %r = call i64 @llvm.scmp.i64.i128(i128 %a, i128 %b)
+              ret i64 %r
+            }
+            """);
+
+        Assert.Equal(-1, program.Call<int>("s64", -5L, 3L));
+        Assert.Equal(1, program.Call<int>("s64", long.MaxValue, long.MinValue));
+        Assert.Equal(0, program.Call<int>("s64", 7L, 7L));
+        Assert.Equal(1, program.Call<int>("u32", -5, 3));
+        Assert.Equal(-1, program.Call<int>("u32", 3, -5));
+        Assert.Equal(0, program.Call<int>("u32", 3, 3));
+
+        // Of an integer narrower than what holds it, the bits above it say nothing
+        Assert.Equal(-1, program.Call<int>("s8", 0x180, 0x17f));
+        Assert.Equal(1, program.Call<int>("s8", 0x17f, 0x180));
+        Assert.Equal(0, program.Call<int>("s8", 0x105, 0x205));
+        Assert.Equal(1, program.Call<int>("u128", -1L, 1L));
+        Assert.Equal(-1, program.Call<int>("u128", 1L, -1L));
+        Assert.Equal(-1, program.Call<long>("s128", -1L, 1L));
+        Assert.Equal(1, program.Call<long>("s128", 1L, -1L));
+        Assert.Equal(0, program.Call<long>("s128", -1L, -1L));
     }
 }

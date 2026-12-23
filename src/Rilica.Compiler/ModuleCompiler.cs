@@ -65,6 +65,8 @@ internal sealed partial class ModuleCompiler
     private readonly List<FunctionSignature> _types = [];
     private readonly List<RegisterGlobal> _registerGlobalOrder = [];
     private readonly Lock _lock = new();
+    private readonly List<CompileProblem> _problems = [];
+    private readonly HashSet<(Function Function, string Message)> _reported = [];
     private readonly List<(TypeDef Class, List<(DefinedFunction Target, MethodDef Method)> Functions)> _classes = [];
     private TypeDef _state = null!;
     private TypeDef _imports = null!;
@@ -89,6 +91,12 @@ internal sealed partial class ModuleCompiler
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
+        PointerType = program.PointerBits switch
+        {
+            64 => CilType.I8,
+            32 => CilType.I4,
+            _ => throw new CompileException($"pointers of {program.PointerBits} bits are not supported"),
+        };
 
         // What stops a program and what makes a thread wait are the host's: its other code catches the one and
         // wakes the other
@@ -131,6 +139,18 @@ internal sealed partial class ModuleCompiler
     public long UnusedLowMemory { get; }
 
     /// <summary>
+    /// The type of the program's pointers: <see cref="CilType.I8"/>, or <see cref="CilType.I4"/> for a program of
+    /// 32-bit pointers. The stack pointer, a frame's address and the address of variadic arguments are of it.
+    /// </summary>
+    public CilType PointerType { get; }
+
+    /// <summary>
+    /// True for a program of 64-bit pointers, whose addresses are masked before they are used. A pointer of 32
+    /// bits reaches nothing outside what a guarded memory reserves, and is used as it is.
+    /// </summary>
+    public bool MasksAddresses => PointerType == CilType.I8;
+
+    /// <summary>
     /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
     /// the layout begins, whether or not the first of them has anything in it). At most 64 KiB are taken for it,
     /// and nothing of a program that begins in its first page.
@@ -170,7 +190,19 @@ internal sealed partial class ModuleCompiler
 
     public FieldDef MemoryField { get; private set; } = null!;
     public FieldDef MaskField { get; private set; } = null!;
-    public FieldDef MemorySizeField { get; private set; } = null!;
+
+    /// <summary>The memory's size as a number in the state, where the state has it so (Rulidot's host).</summary>
+    public FieldDef? MemorySizeField { get; private set; }
+
+    /// <summary>
+    /// The memory itself, where the state has it: the program asks it how large it is and asks it for more, so
+    /// that every instance on a memory sees it grow.
+    /// </summary>
+    public FieldDef? MemoryObjectField { get; private set; }
+
+    /// <summary>The method that says how many bytes a memory has.</summary>
+    public int MemorySizeGetter => Writer.GetMemberReference(MemoryType, "get_Size", Signature.Method(SigType.Int64, [], hasThis: true));
+
     public FieldDef TableField { get; private set; } = null!;
     public FieldDef FunctionsField { get; private set; } = null!;
 
@@ -268,6 +300,80 @@ internal sealed partial class ModuleCompiler
             : throw new CompileException($"the register global '{name}' was not found when the program was scanned");
 
     public RegisterGlobal StackPointer => GetRegisterGlobal(StackPointerName);
+
+    // ---- What is not compiled ----
+
+    /// <summary>
+    /// Notes something of a function that is not compiled. The program is looked at to its end all the same, and
+    /// everything that was noted is what the compilation fails with (<see cref="CompileException.Problems"/>).
+    /// </summary>
+    public void Report(Function function, string message, int line = 0)
+    {
+        lock (_lock)
+        {
+            if (_reported.Add((function, message)))
+            {
+                _problems.Add(new CompileProblem(function.SourceFile ?? function.Parent.Name, function.Name ?? "", message, line));
+            }
+        }
+    }
+
+    private static readonly FunctionSignature s_noSignature = new(CilType.Void, []);
+
+    /// <summary>
+    /// The signature a function is declared with. One that has a type that is not supported is declared as a
+    /// function of nothing, so that the rest of the program can still be looked at: <see cref="CheckSignatures"/>
+    /// has reported it, and no assembly is written.
+    /// </summary>
+    public FunctionSignature Lower(FunctionType type)
+    {
+        try
+        {
+            return CilTypes.Lower(type, PointerType);
+        }
+        catch (CompileException)
+        {
+            return s_noSignature;
+        }
+    }
+
+    /// <summary>The signature of a function type, for code that is compiled: a type that is not supported is an error.</summary>
+    public FunctionSignature LowerStrictly(FunctionType type) => CilTypes.Lower(type, PointerType);
+
+    /// <summary>Reports the functions and imports whose signatures have a type that is not supported.</summary>
+    private void CheckSignatures()
+    {
+        void Check(Function function, FunctionType type)
+        {
+            try
+            {
+                CilTypes.Lower(type, PointerType);
+            }
+            catch (CompileException e)
+            {
+                Report(function, e.Message);
+            }
+        }
+
+        foreach (var function in DefinedFunctions())
+        {
+            Check(function.Function, function.Type);
+        }
+
+        foreach (var import in Program.Imports)
+        {
+            Check(import.Declaration, import.Type);
+        }
+    }
+
+    /// <summary>Fails with everything that was reported, if anything was.</summary>
+    private void ThrowIfProblems()
+    {
+        if (_problems.Count > 0)
+        {
+            throw new CompileException([.. _problems]);
+        }
+    }
 
     public const string StackPointerName = "__stack_pointer";
 
@@ -386,7 +492,7 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             var target = functions[i];
-            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), CilTypes.Lower(target.Type));
+            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), Lower(target.Type));
             _classes[^1].Functions.Add((target, method));
             _methods[target.Function] = method;
         }
@@ -421,7 +527,10 @@ internal sealed partial class ModuleCompiler
         return method;
     }
 
-    /// <summary>Compiles every function's body, and returns how many there were and how many bytes of CIL they are.</summary>
+    /// <summary>
+    /// Compiles every function's body, and returns how many there were and how many bytes of CIL they are. A
+    /// function that has something that is not compiled is reported and left without code.
+    /// </summary>
     private (int Functions, long CodeBytes) CompileBodies()
     {
         int compiled = 0;
@@ -437,25 +546,28 @@ internal sealed partial class ModuleCompiler
                 }
                 catch (CompileException e)
                 {
-                    throw new CompileException($"{target.Function.Parent.Name}: function '{target.Name}': {e.Message}");
+                    Report(target.Function, e.Message);
                 }
 
                 compiled++;
-                codeBytes += method.Body!.Code.Length;
+                codeBytes += method.Body?.Code.Length ?? 0;
             }
         }
 
+        // Every function was looked at: what any of them has that is not compiled is said at once
+        ThrowIfProblems();
         return (compiled, codeBytes);
     }
 
     private void CompileForRilica(Stream output)
     {
         var timer = Stopwatch.StartNew();
+        CheckSignatures();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
         MaskField = AddStateField("MemoryMask", SigType.Int64);
-        MemorySizeField = AddStateField("MemorySize", SigType.Int64);
+        MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
         TableField = AddStateField("Table", SigType.NativeInt);
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
@@ -605,7 +717,7 @@ internal sealed partial class ModuleCompiler
         }
 
         // The stack pointer is the compiler's own: every frame is made with it
-        Add(StackPointerName, CilType.I8);
+        Add(StackPointerName, PointerType);
 
         foreach (var module in Program.Modules)
         {
@@ -633,7 +745,8 @@ internal sealed partial class ModuleCompiler
                 {
                     foreach (var instruction in block.Instructions)
                     {
-                        if (instruction is CallInst { Callee: InlineAsm asm } call && InlineAssembly.Parse(asm) is { Global: { } name } parsed)
+                        // (assembly that is not supported is reported when its function is compiled)
+                        if (instruction is CallInst { Callee: InlineAsm asm } call && InlineAssembly.TryParse(asm) is { Global: { } name } parsed)
                         {
                             Add(name, CilTypes.Of(parsed.IsGet ? call.Type : call.Operands[0].Type));
                         }
@@ -650,7 +763,7 @@ internal sealed partial class ModuleCompiler
         var assemblies = new Dictionary<string, AssemblyReferenceHandle>(StringComparer.Ordinal);
         foreach (var import in Program.Imports)
         {
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             int hostMethod = 0;
             if (Options.ImportBindings.TryGetValue(import.ImportModule, out var binding))
             {
@@ -703,7 +816,7 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (import, slot, hostMethod, thunk) in _importThunks)
         {
-            var signature = CilTypes.Lower(import.Type);
+            var signature = Lower(import.Type);
             var il = new ILBuilder();
             if (slot is not null)
             {
@@ -766,7 +879,7 @@ internal sealed partial class ModuleCompiler
             {
                 Name = export.Name,
                 Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = MethodSignature(CilTypes.Lower(export.Target.Type)),
+                Signature = MethodSignature(Lower(export.Target.Type)),
             };
             exports.Methods.Add(method);
             methods.Add((export, method));
@@ -787,7 +900,7 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var (export, method) in exports)
         {
-            var signature = CilTypes.Lower(export.Target.Type);
+            var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
             int arguments = ArgumentCount(signature);
             for (int i = 0; i < arguments; i++)
@@ -819,7 +932,7 @@ internal sealed partial class ModuleCompiler
             il.LoadArgument(0);
             il.LoadConstant(target.TableIndex);
             il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
-            il.LoadConstant(TypeId(CilTypes.Lower(target.Type)));
+            il.LoadConstant(TypeId(Lower(target.Type)));
             il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
         }
 
@@ -893,7 +1006,7 @@ internal sealed partial class ModuleCompiler
 
         FromMemory(MemoryField, "get_Pointer", SigType.NativeInt);
         FromMemory(MaskField, "get_AddressMask", SigType.Int64);
-        FromMemory(MemorySizeField, "get_Size", SigType.Int64);
+        Store(MemoryObjectField!, () => il.LoadArgument(0));
 
         Store(FunctionsField, () =>
         {
@@ -923,7 +1036,17 @@ internal sealed partial class ModuleCompiler
         // Where the script (or the default layout) says the stack begins; a kernel sets its own
         if (Program.ScriptSymbols.TryGetValue(StackPointerName, out long stack))
         {
-            Store(StackPointer.Field, () => il.LoadConstant(stack));
+            Store(StackPointer.Field, () =>
+            {
+                if (PointerType == CilType.I4)
+                {
+                    il.LoadConstant(unchecked((int)stack));
+                }
+                else
+                {
+                    il.LoadConstant(stack);
+                }
+            });
         }
 
         il.Emit(ILOpCode.Ret);
