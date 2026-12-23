@@ -17,4 +17,9 @@
     <None Include="Programs\*.c" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- The C that goes into a kernel for Rulidot's host, which the tests compile into a kernel of their own -->
+  <ItemGroup>
+    <None Include="..\..\eng\kernel\rulidot\*.c" Link="Rulidot\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

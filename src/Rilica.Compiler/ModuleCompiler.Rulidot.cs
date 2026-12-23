@@ -902,6 +902,10 @@ internal sealed partial class ModuleCompiler
             foreach (var (_, (provider, _, _, _)) in providerFields)
             {
                 modules.AppendData(provider.AssemblyHash);
+                if (provider.OpenedAssemblyHash is { } openedAssembly)
+                {
+                    modules.AppendData(openedAssembly);
+                }
             }
 
             description.CustomSections.Add(new CustomSection("rulidot.modules", modules.GetHashAndReset()));
@@ -915,7 +919,7 @@ internal sealed partial class ModuleCompiler
         moduleDigests.Constant = digests;
         Writer.AddResource("Wasm.Module", module);
 
-        Writer.Write(output);
+        WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
             compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, module.Length, id, timer.ElapsedMilliseconds);
@@ -997,16 +1001,24 @@ internal sealed partial class ModuleCompiler
     /// <summary>References to a provider's type and to the type of the object it opens.</summary>
     private (EntityHandle Type, EntityHandle Opened) ProviderTypes(ImportProvider provider)
     {
-        if (!_providerAssemblies.TryGetValue(provider.AssemblyName, out var assembly))
+        AssemblyReferenceHandle Assembly(string name, Version version)
         {
-            _providerAssemblies[provider.AssemblyName] = assembly = Writer.AddAssemblyReference(provider.AssemblyName, provider.AssemblyVersion);
+            if (!_providerAssemblies.TryGetValue(name, out var assembly))
+            {
+                _providerAssemblies[name] = assembly = Writer.AddAssemblyReference(name, version);
+            }
+
+            return assembly;
         }
 
         int split = provider.TypeName.LastIndexOf('.');
-        var type = Writer.GetTypeReference(assembly, split < 0 ? "" : provider.TypeName[..split], provider.TypeName[(split + 1)..]);
+        var type = Writer.GetTypeReference(
+            Assembly(provider.AssemblyName, provider.AssemblyVersion), split < 0 ? "" : provider.TypeName[..split], provider.TypeName[(split + 1)..]);
 
-        // A nested type is named within the type it is nested in
-        EntityHandle opened = Writer.GetTypeReference(assembly, provider.OpenedNamespace, provider.OpenedNames[0]);
+        // The object's class is of the provider's assembly or of another. A nested type is named within the type it
+        // is nested in
+        EntityHandle opened = Writer.GetTypeReference(
+            Assembly(provider.OpenedAssemblyName, provider.OpenedAssemblyVersion), provider.OpenedNamespace, provider.OpenedNames[0]);
         for (int i = 1; i < provider.OpenedNames.Length; i++)
         {
             opened = Writer.GetTypeReference(opened, "", provider.OpenedNames[i]);

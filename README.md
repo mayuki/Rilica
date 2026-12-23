@@ -23,6 +23,9 @@ from.
   kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
   boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take the same time with both
   (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
+- The libraries of C# that Rulidot links into a kernel (methods that run in the kernel's initialization or are
+  files of procfs, an input driver) are linked into these kernels too, unchanged, by C on the kernel's side in
+  place of a rewrite of the WebAssembly module (`eng/kernel/rulidot/build.sh --module`, `rilica modules`).
 - **Built by clang 22, as Rulidot builds its own, the kernels are laid out as wasm-ld lays them out.** The same
   sources compiled by the same clang 22.1.8 and linked by unkernel's wasm-ld and by Rilica have every piece of
   data and every symbol at the same address (22,262 pieces of the UP kernel, 23,922 of the SMP kernel); their
@@ -44,6 +47,11 @@ rilica compile program.bc --export-all -o Program.dll
 
 # What a program's IR is made of
 rilica inspect program.bc
+
+# With the lines of the source, so that a stack trace names the C file and line: clang -g, and a PDB beside the
+# assembly (Program.pdb), or inside its file with --debug embedded
+clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -g -c -emit-llvm program.c -o program.bc
+rilica compile program.bc --export-all --debug portable -o Program.dll
 ```
 
 A host loads the assembly, gives it a memory and calls what it exports:
@@ -67,7 +75,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
-| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section` |
+| `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.
 
@@ -93,5 +101,5 @@ Rilica is under the [MIT License](LICENSE).
 
 An assembly that Rilica makes of a program is a translation of that program, and is under the program's license:
 a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host
-([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c)) is under the MIT License like the rest, which the
-kernel's license lets it be linked under.
+([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
+MIT License like the rest, which the kernel's license lets it be linked under.

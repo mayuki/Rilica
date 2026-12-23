@@ -15,6 +15,9 @@
 #   --jobs N         parallel jobs (default: the number of processors)
 #   --import M=T,A   passed to `rilica compile`: bind an import module to a type of the host (repeatable)
 #   --assembly FILE  the assembly to write (default: DIR/unkernel.cil.dll, or DIR/unkernel.smp.cil.dll)
+#   --debug KIND     the lines of the C source, for stack traces: the kernel is compiled with clang's -g, and
+#                    `rilica compile --debug KIND` writes the lines (portable: a .pdb beside the assembly;
+#                    embedded: inside the assembly's file). The kernel's code is the same with it and without
 #   -- ARGS          everything after it is passed to `rilica compile` (--host rulidot ..., eng/kernel/rulidot/build.sh)
 #
 # Kernel stamps (KBUILD_BUILD_USER, _HOST, _VERSION, _TIMESTAMP, LOCALVERSION) are taken from the environment.
@@ -23,7 +26,7 @@
 # wrapper), clang with the WebAssembly target, and the .NET SDK.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-linux= fake= out= smp= kwemu= llvm= assembly= jobs="$(nproc)"
+linux= fake= out= smp= kwemu= llvm= assembly= debug= jobs="$(nproc)"
 imports=() compile=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,13 +39,23 @@ while [[ $# -gt 0 ]]; do
     --jobs) jobs="$2"; shift 2 ;;
     --import) imports+=(--import "$2"); shift 2 ;;
     --assembly) assembly="$2"; shift 2 ;;
+    --debug) debug="$2"; shift 2 ;;
     --) shift; compile=("$@"); break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$linux" && -n "$fake" && -n "$out" ]] || { sed -n '2,26p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[[ -n "$linux" && -n "$fake" && -n "$out" ]] || { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 linux="$(realpath "$linux")"; fake="$(realpath "$fake")"; out="$(realpath -m "$out")"
 [[ -z "$kwemu" ]] || kwemu="$(realpath "$kwemu")"
+
+case "$debug" in
+  "") ;;
+  portable|embedded)
+    # In the environment, where the architecture's Makefile adds its own flags to it: on make's command line it
+    # would be in their place. And not CONFIG_DEBUG_INFO, which is for DWARF in an ELF file and what reads that
+    export KCFLAGS="${KCFLAGS:+$KCFLAGS }-g" ;;
+  *) echo "--debug takes portable or embedded" >&2; exit 2 ;;
+esac
 
 mkdir -p "$out"
 toolchain="$("$root/eng/kbuild/setup-toolchain.sh" "$out/.rilica-toolchain" ${llvm:+"$llvm"})"
@@ -61,5 +74,5 @@ fi
 [[ -n "$assembly" ]] || assembly="$out/unkernel${smp:+.smp}.cil.dll"
 assembly="$(realpath -m "$assembly")"
 $rilica compile "$out/vmlinux" -o "$assembly" --assembly-name "unkernel${smp:+.smp}.cil" --namespace Kernel \
-  ${smp:+--state instance} "${imports[@]}" "${compile[@]}" --verbose
+  ${smp:+--state instance} ${debug:+--debug "$debug"} "${imports[@]}" "${compile[@]}" --verbose
 echo "built $assembly"

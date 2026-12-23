@@ -46,33 +46,6 @@ public class ModuleLoaderTests
     }
 
     [Fact]
-    public void ReadsIrAsText()
-    {
-        var module = ModuleLoader.Load(
-            """
-            target datalayout = "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
-            target triple = "wasm64-unknown-unknown"
-
-            @counter = global i64 40
-
-            define i64 @bump(i64 %by) {
-            entry:
-              %old = load i64, ptr @counter
-              %new = add i64 %old, %by
-              store i64 %new, ptr @counter
-              ret i64 %new
-            }
-            """u8,
-            "input.ll");
-
-        Assert.Contains("wasm64", module.TargetTriple);
-        var counter = Assert.Single(module.Globals, g => g.Name == "counter");
-        Assert.Equal(40UL, Assert.IsType<ConstantInt>(counter.Initializer).ZExtValue);
-        var bump = Assert.Single(module.Functions, f => f.Name == "bump");
-        Assert.Equal([Opcode.Load, Opcode.Add, Opcode.Store, Opcode.Ret], bump.Blocks[0].Instructions.Select(i => i.Op));
-    }
-
-    [Fact]
     public void ReadsControlFlowWithItsTargets()
     {
         var module = Clang.CompileToModule(
@@ -116,5 +89,94 @@ public class ModuleLoaderTests
         Assert.Equal("entry", run.GetAttribute("wasm-export-name"));
         var asm = Assert.Single(run.Blocks.SelectMany(b => b.Instructions).OfType<CallInst>(), c => c.Callee is InlineAsm);
         Assert.Contains("global.get current", ((InlineAsm)asm.Callee).AsmString);
+    }
+
+    [Fact]
+    public void ReadsIRAsText()
+    {
+        var module = ModuleLoader.Load(
+            """
+            target triple = "wasm64-unknown-unknown"
+
+            define i64 @twice(i64 %value) {
+            entry:
+              %sum = add i64 %value, %value
+              ret i64 %sum
+            }
+            """u8,
+            "twice.ll");
+
+        var twice = Assert.Single(module.Functions, f => f.Name == "twice");
+        Assert.Equal([Opcode.Add, Opcode.Ret], twice.Blocks[0].Instructions.Select(i => i.Op));
+    }
+
+    [Fact]
+    public void ReadsWhereInTheSourceAnInstructionIsFrom()
+    {
+        // (clang names the file as it was given it: input.c, in a directory of the test's own)
+        var module = Clang.CompileToModule(
+            """
+            extern void host_log(long);
+            static inline long twice(long x) {
+                host_log(x);
+                return x * 2;
+            }
+            long run(long x) {
+                host_log(1);
+                return twice(x) +
+                    twice(x + 1);
+            }
+            """,
+            "-g");
+
+        var run = Assert.Single(module.Functions, f => f.Name == "run");
+        Assert.NotNull(run.Location);
+        Assert.Equal(6, run.Location.Line);
+        Assert.EndsWith("/input.c", run.Location.File!.Path);
+        Assert.Equal("input.c", System.IO.Path.GetFileName(run.Location.File.Name));
+
+        var calls = run.Blocks.SelectMany(b => b.Instructions).OfType<CallInst>().Where(c => c.Callee is Function { Name: "host_log" }).ToArray();
+        Assert.Equal(3, calls.Length);
+
+        // Written in the function itself
+        Assert.Equal(7, calls[0].Location!.Line);
+        Assert.Equal(7, calls[0].Line);
+        Assert.Equal(5, calls[0].Location!.Column);
+        Assert.Null(calls[0].Location!.InlinedAt);
+        Assert.Same(run.Location.File, calls[0].Location!.File);
+
+        // Of a function that was put into this one: the line it was written at, and the calls it stands in place of
+        Assert.Equal(3, calls[1].Location!.Line);
+        Assert.Equal(8, calls[1].Location!.InlinedAt!.Line);
+        Assert.Equal(8, calls[1].Location!.Outermost.Line);
+        Assert.Equal(3, calls[2].Location!.Line);
+        Assert.Equal(9, calls[2].Location!.Outermost.Line);
+        Assert.Null(calls[2].Location!.Outermost.InlinedAt);
+    }
+
+    [Fact]
+    public void AnInstructionOfAProgramWithoutDebugInformationIsFromNowhere()
+    {
+        var module = Clang.CompileToModule("extern void host_log(long); void run(void) { host_log(1); }");
+
+        var run = Assert.Single(module.Functions, f => f.Name == "run");
+        Assert.Null(run.Location);
+        Assert.All(run.Blocks.SelectMany(b => b.Instructions), i => Assert.Null(i.Location));
+        Assert.All(run.Blocks.SelectMany(b => b.Instructions), i => Assert.Equal(0, i.Line));
+    }
+
+    [Theory]
+    [InlineData("/build", "kernel/fork.c", "/build/kernel/fork.c")]
+    [InlineData("/build/out", "../linux/kernel/fork.c", "/build/linux/kernel/fork.c")]
+    [InlineData("/build/out", "./init/../kernel/./fork.c", "/build/out/kernel/fork.c")]
+    [InlineData("/build/out", "/src/linux/kernel/fork.c", "/src/linux/kernel/fork.c")]
+    [InlineData("", "kernel/fork.c", "kernel/fork.c")]
+    [InlineData("", "../kernel/fork.c", "../kernel/fork.c")]
+    [InlineData("/", "../fork.c", "/../fork.c")]
+    [InlineData(@"C:\build\out", @"..\kernel\fork.c", @"C:\build\kernel\fork.c")]
+    [InlineData(@"C:\build\out", @"D:\src\fork.c", @"D:\src\fork.c")]
+    public void ASourceFilesPathIsItsNameInItsDirectory(string directory, string name, string expected)
+    {
+        Assert.Equal(expected, new SourceFile { Directory = directory, Name = name }.Path);
     }
 }

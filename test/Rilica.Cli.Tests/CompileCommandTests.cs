@@ -1,0 +1,119 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using Rilica.TestSupport;
+
+namespace Rilica.Cli.Tests;
+
+/// <summary>The <c>compile</c> command as its command line is given.</summary>
+public sealed class CompileCommandTests : IDisposable
+{
+    private const string Source =
+        """
+        extern long imported(long);
+        static inline long doubled(long value) {
+            return imported(value) * 2;
+        }
+        long twice(long value) {
+            return doubled(value) + 1;
+        }
+        """;
+
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-compile-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private string At(string name) => Path.Combine(_directory, name);
+
+    /// <summary>Runs the tool with a command line.</summary>
+    private static int Rilica(params string[] arguments) => (int)typeof(CompileCommand).Assembly.EntryPoint!.Invoke(null, [arguments])!;
+
+    /// <summary>Compiles the program, which was compiled with its lines (clang -g), and returns the tool's exit code.</summary>
+    private int Compile(string output, params string[] options)
+    {
+        string input = At("input.bc");
+        File.WriteAllBytes(input, Clang.CompileToBitcode(Source, "-g"));
+        return Rilica(["compile", input, "-o", At(output), "--export-all", .. options]);
+    }
+
+    private static DebugDirectoryEntryType[] DebugEntriesOf(string assembly)
+    {
+        using var image = new PEReader(File.OpenRead(assembly));
+        return [.. image.ReadDebugDirectory().Select(entry => entry.Type)];
+    }
+
+    [Fact]
+    public void WritesNoLinesUnlessItIsAskedTo()
+    {
+        Assert.Equal(0, Compile("plain.dll"));
+        Assert.Equal(0, Compile("none.dll", "--debug", "none"));
+
+        Assert.Equal(["input.bc", "none.dll", "plain.dll"], Directory.GetFiles(_directory).Select(Path.GetFileName).Order());
+        Assert.DoesNotContain(DebugDirectoryEntryType.CodeView, DebugEntriesOf(At("plain.dll")));
+        Assert.DoesNotContain(DebugDirectoryEntryType.EmbeddedPortablePdb, DebugEntriesOf(At("plain.dll")));
+        Assert.Equal(File.ReadAllBytes(At("plain.dll")).Length, File.ReadAllBytes(At("none.dll")).Length);
+    }
+
+    [Fact]
+    public void WritesAPdbBesideTheAssemblyThatTheAssemblyNames()
+    {
+        Assert.Equal(0, Compile("program.dll", "--debug", "portable"));
+
+        // What the runtime does for a stack trace, and a debugger: the file beside the assembly, by the name and the
+        // identity the assembly has for it
+        using var image = new PEReader(File.OpenRead(At("program.dll")));
+        Assert.True(image.TryOpenAssociatedPortablePdb(At("program.dll"), File.OpenRead, out var provider, out string? path));
+        using (provider)
+        {
+            Assert.Equal(At("program.pdb"), path);
+            var pdb = provider!.GetMetadataReader();
+            Assert.Equal("input.c", Path.GetFileName(pdb.GetString(pdb.GetDocument(Assert.Single(pdb.Documents)).Name)));
+        }
+    }
+
+    [Fact]
+    public void PutsThePdbIntoTheAssemblysFile()
+    {
+        Assert.Equal(0, Compile("program.dll", "--debug", "embedded"));
+
+        Assert.False(File.Exists(At("program.pdb")));
+        Assert.Contains(DebugDirectoryEntryType.EmbeddedPortablePdb, DebugEntriesOf(At("program.dll")));
+    }
+
+    /// <summary>The lines that the PDB inside an assembly's file has for a function of the program.</summary>
+    private static int[] LinesOf(string assembly, string function)
+    {
+        using var image = new PEReader(File.OpenRead(assembly));
+        var metadata = image.GetMetadataReader();
+        using var provider = image.ReadEmbeddedPortablePdbDebugDirectoryData(
+            image.ReadDebugDirectory().Single(entry => entry.Type == DebugDirectoryEntryType.EmbeddedPortablePdb));
+        var method = metadata.MethodDefinitions.Single(handle =>
+        {
+            var definition = metadata.GetMethodDefinition(handle);
+            return metadata.GetString(definition.Name) == function && metadata.GetString(metadata.GetTypeDefinition(definition.GetDeclaringType()).Name) == "F0";
+        });
+        var points = provider.GetMetadataReader().GetMethodDebugInformation(method.ToDebugInformationHandle()).GetSequencePoints();
+        return [.. points.Select(point => point.StartLine).Distinct().Order()];
+    }
+
+    [Fact]
+    public void TakesWhichLineInlinedCodeIsSaidToBeFrom()
+    {
+        Assert.Equal(0, Compile("default.dll", "--debug", "embedded"));
+        Assert.Equal(0, Compile("caller.dll", "--debug", "embedded", "--debug-inlined", "caller"));
+        Assert.Equal(0, Compile("callee.dll", "--debug", "embedded", "--debug-inlined", "callee"));
+
+        // The call of `imported` is code of `doubled` (line 3), which the C compiler put into `twice` at line 6
+        Assert.Equal([6], LinesOf(At("default.dll"), "twice"));
+        Assert.Equal([6], LinesOf(At("caller.dll"), "twice"));
+        Assert.Equal([3], LinesOf(At("callee.dll"), "twice"));
+    }
+
+    [Theory]
+    [InlineData("--debug", "full")]
+    [InlineData("--debug-inlined", "both")]
+    public void RefusesAValueOfAnOptionThatItDoesNotKnow(string option, string value)
+    {
+        Assert.Equal(2, Compile("program.dll", option, value));
+        Assert.False(File.Exists(At("program.dll")));
+    }
+}
