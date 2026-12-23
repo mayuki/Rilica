@@ -6,6 +6,8 @@
     <!-- libLLVM reads the bitcode: its version must be at least that of the clang that wrote it -->
     <PackageVersion Include="libLLVM" Version="22.1.8" />
     <PackageVersion Include="LLVMSharp.Interop" Version="22.1.8" />
+    <!-- The tests compile libraries of C# hooks, as they compile C with clang -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
     <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.16" />
