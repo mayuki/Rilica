@@ -24,6 +24,10 @@
 #   --debug           the lines of the C source, for stack traces (the kernel's own dump of its stack, an
 #                     exception that the host reports): the kernel is compiled with clang's -g, and the lines are
 #                     inside the assemblies' files, which are about a megabyte larger for them
+#   --max-memory N    the most memory, in bytes, that a machine of these kernels has (default: what the kernel's
+#                     link says, 1 TiB). With 4294967296 (4 GiB) or less the kernels take the low 32 bits of a
+#                     pointer for the address and have no mask to apply, which is a few percent fewer
+#                     instructions (docs/kernel.md, Speed); Rulidot gives such a kernel no more (`--mem`)
 #
 # Kernel stamps (KBUILD_BUILD_USER, _HOST, _VERSION, _TIMESTAMP, LOCALVERSION) are taken from the environment. With
 # --module the build number (KBUILD_BUILD_VERSION) is made of the environment's and of the libraries, so that a
@@ -37,7 +41,7 @@
 # steps, seconds), as Rulidot's own are by its eng/update-kernel.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-rulidot= unkernel= linux= out= sections= initrd= cmdline= datadisk= llvm= debug= jobs="$(nproc)"
+rulidot= unkernel= linux= out= sections= initrd= cmdline= datadisk= llvm= debug= most= jobs="$(nproc)"
 libraries=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -53,10 +57,11 @@ while [[ $# -gt 0 ]]; do
     --llvm-bin) llvm="$2"; shift 2 ;;
     --jobs) jobs="$2"; shift 2 ;;
     --debug) debug=1; shift ;;
+    --max-memory) most="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[[ -n "$rulidot" && -n "$unkernel" && -n "$linux" && -n "$out" ]] || { sed -n '2,37p' "${BASH_SOURCE[0]}" >&2; exit 2; }
+[[ -n "$rulidot" && -n "$unkernel" && -n "$linux" && -n "$out" ]] || { sed -n '2,41p' "${BASH_SOURCE[0]}" >&2; exit 2; }
 rulidot="$(realpath "$rulidot")"; unkernel="$(realpath "$unkernel")"; linux="$(realpath "$linux")"; out="$(realpath -m "$out")"
 llvm="$(realpath "${llvm:-$(dirname "$(readlink -f "$(command -v clang)")")}")"
 mkdir -p "$out/kernel" "$out/cpu/up" "$out/cpu/smp" "$out/parts"
@@ -134,7 +139,7 @@ build() {
   "$root/eng/kernel/build.sh" --linux "$linux" --fake-llvm "$unkernel/kernel/tools/fake-llvm" --out "$out/$variant" \
     --kwemu "$out/cpu/$variant/libcpu.a" --llvm-bin "$llvm" --jobs "$jobs" ${debug:+--debug embedded} "$@" --assembly "$out/$variant/$name.input.dll" -- \
     --host rulidot --rulidot-runtime "$modules/Rulidot.Runtime.dll" \
-    "${provide[@]}" "${custom[@]}"
+    "${provide[@]}" "${custom[@]}" ${most:+--max-memory "$most"}
   # ILRepack names the assembly after its output without the last extension. Rulidot's saved assemblies are named
   # as their files, the extension included (unkernel.cil.dll): an application that links a kernel in refers to it
   # by that name. So the output has one extension more, and is renamed

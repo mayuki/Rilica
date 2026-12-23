@@ -1024,8 +1024,9 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// Turns the pointer on the stack into an address in the host. A pointer of 64 bits is masked to the span the
-    /// memory reserves. One of 32 bits needs no mask: taken as unsigned it is below 4 GiB, which a guarded memory
-    /// reserves whatever its size.
+    /// memory reserves, or cut to its low 32 bits where the memory is never more than 4 GiB, which is the same
+    /// address without a mask to load. One of 32 bits needs neither: taken as unsigned it is below 4 GiB, which a
+    /// guarded memory reserves whatever its size.
     /// </summary>
     private void EmitAddressOfOffset(ILBuilder? il = null)
     {
@@ -1034,6 +1035,10 @@ internal sealed partial class FunctionCompiler
         {
             il.LoadLocal(MaskLocal);
             il.Emit(ILOpCode.And);
+        }
+        else if (_module.CutsAddresses)
+        {
+            il.Emit(ILOpCode.Conv_u4);
         }
 
         il.Emit(ILOpCode.Conv_u);

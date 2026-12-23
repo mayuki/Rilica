@@ -386,6 +386,41 @@ public class RulidotHostTests
         Assert.NotEqual(program.CompilationId, other.CompilationId);
     }
 
+    [Fact]
+    public unsafe void AKernelOfAtMost4GiBTakesItsPointersAs32BitsAndNoMemoryAboveThat()
+    {
+        const string Source = """
+            struct pair { long first; long second; };
+            long second(struct pair *p) { return p->second; }
+            """;
+        using var masked = RulidotProgram.Build(Source, new RulidotProgram.Options { ClangOptions = ["-O1"] });
+        using var program = RulidotProgram.Build(Source, new RulidotProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = link => link.MaxMemory = 1L << 32,
+        });
+
+        // The description says how much memory the host may give, and the code has no mask
+        Assert.Equal(65536, program.Description.Memory.Maximum);
+        byte[] CodeOf(RulidotProgram of) => of.Assembly.GetType("Wasm.F0")!.GetMethod("second")!.GetMethodBody()!.GetILAsByteArray()!;
+        Assert.Contains((byte)0x5F, CodeOf(masked));
+        Assert.DoesNotContain((byte)0x5F, CodeOf(program));
+        Assert.NotEqual(masked.CompilationId, program.CompilationId);
+
+        var instance = program.Instantiate();
+        instance.Memory.WriteInt64(0x40008, 4242);
+        Assert.Equal(4242L, instance.Call<long>("second", 0x40000L));
+
+        // A memory of more would have addresses that the code cuts short: the binding does not take it, whatever
+        // the host made of the description
+        var binding = program.Binding;
+        const ulong Size = (1UL << 32) + 65536;
+        var error = Assert.Throws<InvalidOperationException>(
+            () => binding.SetMemory(binding.NewState(), (byte*)instance.Memory.Pointer, Size, Size - 1, Size - 2, Size - 4, Size - 8, (1UL << 33) - 1));
+        Assert.Contains("4 GiB", error.Message);
+        masked.Binding.SetMemory(masked.Binding.NewState(), (byte*)instance.Memory.Pointer, Size, Size - 1, Size - 2, Size - 4, Size - 8, (1UL << 33) - 1);
+    }
+
     private const string SharedSource = """
         int counter = 5;
         char text[] = "shared";

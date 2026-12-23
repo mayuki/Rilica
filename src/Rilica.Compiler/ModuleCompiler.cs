@@ -144,11 +144,24 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public CilType PointerType { get; }
 
+    /// <summary>What a pointer of 32 bits reaches, and what a guarded memory reserves whatever its size: 4 GiB.</summary>
+    public const long ReachOf32Bits = 1L << 32;
+
     /// <summary>
-    /// True for a program of 64-bit pointers, whose addresses are masked before they are used. A pointer of 32
-    /// bits reaches nothing outside what a guarded memory reserves, and is used as it is.
+    /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
+    /// they are used. A pointer of 32 bits reaches nothing outside what a guarded memory reserves, and is used as
+    /// it is.
     /// </summary>
-    public bool MasksAddresses => PointerType == CilType.I8;
+    public bool MasksAddresses => PointerType == CilType.I8 && !CutsAddresses;
+
+    /// <summary>
+    /// True for a program of 64-bit pointers whose memory is never more than 4 GiB (the link's
+    /// <c>--max-memory</c>): the mask of such a memory is the low 32 bits, so the code takes those of a pointer
+    /// and has no mask to load and to keep in a register. The memory it is given is checked instead
+    /// (<see cref="EmitInitialize"/>, the binding's <c>SetMemory</c>), since on a larger one the same code would
+    /// reach the wrong bytes.
+    /// </summary>
+    public bool CutsAddresses => PointerType == CilType.I8 && Program.MaxMemory is { } most && most <= ReachOf32Bits;
 
     /// <summary>
     /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
@@ -981,8 +994,16 @@ internal sealed partial class ModuleCompiler
         int Getter(TypeReferenceHandle type, string name, SigType returns) =>
             Writer.GetMemberReference(type, name, Signature.Method(returns, [], hasThis: true));
 
-        // The state: the static fields, or a new object, which is on the stack while its fields are set
         var il = new ILBuilder();
+        if (CutsAddresses)
+        {
+            // Before anything is made of it: a memory with bytes that the pointers are cut short of is not taken
+            il.LoadArgument(0);
+            il.LoadConstant(ReachOf32Bits);
+            il.EmitToken(ILOpCode.Call, Ops("CheckMemoryReach", SigType.Void, SigType.Class(MemoryType), SigType.Int64), 2, 0);
+        }
+
+        // The state: the static fields, or a new object, which is on the stack while its fields are set
         bool isObject = stateConstructor is not null;
         if (isObject)
         {

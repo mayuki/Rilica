@@ -565,6 +565,25 @@ internal sealed partial class ModuleCompiler
         // SetMemory(state, memory, size, limit1, limit2, limit4, limit8, addressMask)
         {
             var il = new ILBuilder();
+            if (CutsAddresses)
+            {
+                // The host gives a memory within what the description says. One of more is refused here as well:
+                // the code would cut its pointers short of the bytes above 4 GiB, and nothing would say so
+                var reached = il.DefineLabel();
+                il.LoadArgument(3);
+                il.LoadConstant(ReachOf32Bits);
+                il.Branch(ILOpCode.Ble_un, reached);
+                il.EmitToken(ILOpCode.Ldstr, Writer.GetUserString("this program was compiled for a memory of at most 4 GiB (its pointers are taken as 32 bits), and is given more"), 0, 1);
+                il.EmitToken(
+                    ILOpCode.Newobj,
+                    Writer.GetMemberReference(
+                        Writer.GetTypeReference(_systemRuntime, "System", "InvalidOperationException"), ".ctor", Signature.Method(SigType.Void, [SigType.String], hasThis: true)),
+                    1,
+                    1);
+                il.Emit(ILOpCode.Throw);
+                il.MarkLabel(reached);
+            }
+
             FieldDef[] fields = [MemoryField, MemorySizeField!, .. limits, MaskField];
             for (int i = 0; i < fields.Length; i++)
             {

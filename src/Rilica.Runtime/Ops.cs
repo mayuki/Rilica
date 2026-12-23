@@ -37,6 +37,23 @@ public static unsafe class Ops
             : new TrapException($"a call through a pointer: function {index} has type #{actual}, and the call is of type #{expectedType}");
     }
 
+    // ---- The memory an instance is made on ----
+
+    /// <summary>
+    /// Refuses a memory that has, or can grow to have, bytes that the program's pointers do not reach. A program
+    /// compiled for a memory of at most 4 GiB takes the low 32 bits of a pointer for the address: on a larger
+    /// memory it would read and write the wrong bytes, and nothing would say so.
+    /// </summary>
+    public static void CheckMemoryReach(LinearMemory memory, long reach)
+    {
+        if (memory.Capacity > reach)
+        {
+            throw new ArgumentException(
+                $"the program was compiled for a memory of at most {reach >> 20} MiB, and this one {(memory.IsGuarded ? "can grow to" : "has")} {memory.Capacity >> 20} MiB",
+                nameof(memory));
+        }
+    }
+
     // ---- Selection without a branch ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

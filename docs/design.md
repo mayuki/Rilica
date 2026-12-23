@@ -285,7 +285,8 @@ A pointer is an offset into the program's memory. An access is
 `Memory + (pointer & MemoryMask) + displacement`, checked by nothing: the memory reserves the address space that
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
-address and mask into locals once.
+address and mask into locals once. A program whose memory is never more than 4 GiB has no mask (The width of a
+pointer, below).
 
 ### The width of a pointer
 
@@ -312,6 +313,30 @@ looks it up.
 
 An assembly for Rulidot's host is made of a program of 64-bit pointers: the description is written as the module of
 a 64-bit memory, which is what that host's kernels are.
+
+**A program of 64-bit pointers whose memory is never more than 4 GiB** needs no mask either. The link says how much
+memory a program may be given (`--max-memory`, which `rilica compile --max-memory` says in its place;
+`LinkedProgram.MaxMemory`). A guarded memory of up to 4 GiB reserves 4 GiB, so its mask is the low 32 bits, and the
+code takes those of a pointer instead (`ModuleCompiler.CutsAddresses`):
+
+```text
+p->second                     ldarg p; conv.u4; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
+```
+
+The address is the same as with the mask. What is gone is the mask itself: it is not read from the state when a
+function is entered, it holds no register over the function's calls, and where the mask was an `and`, the cut is
+a move between 32-bit registers that the JIT often makes a part of the instruction before. A kernel compiled so
+runs 3.9% fewer instructions over the twelve paths of its benchmark, and its CIL is 7% smaller
+([kernel.md](kernel.md), Counted). The pointers are as wide as before, in the data and in the registers: the
+program is the same one, and only what is done to a pointer where it is used differs.
+
+What it costs is the memory. On one of more than 4 GiB the same code would cut a pointer short of the bytes above
+and reach others, inside the reservation, where nothing faults. So the memory is checked where the program is
+given it, and not only where the host is asked to: `Module.Initialize` and `Attach` refuse a memory that has more,
+or that can grow to more (`Ops.CheckMemoryReach`, by `LinearMemory.Capacity`); an assembly for Rulidot's host says
+the maximum in its description, by which that host refuses to make the machine, and its binding's `SetMemory`
+throws for a larger memory whatever was made of the description. A maximum above 4 GiB, or none, changes nothing:
+a kernel's own link says 1 TiB, and its kernels mask unless they are built for less.
 
 **The displacement** is what the IR adds to a pointer by a constant (`getelementptr` of constant indices: a
 field). The compiler takes the address of a load or a store apart into the pointer and that constant
