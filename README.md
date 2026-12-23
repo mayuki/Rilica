@@ -1,6 +1,6 @@
 # Rilica
 
-Rilica compiles LLVM IR to CIL (.NET IL). It is a toolkit of a linker and a compiler: C is compiled by clang to
+Rilica (**A**ssorted tools for **CIL** and **IR**, spelled backwards) compiles LLVM IR to CIL (.NET IL). It is a toolkit of a linker and a compiler: C is compiled by clang to
 LLVM bitcode, `rilica` links the bitcode by a linker script and compiles the linked program to a .NET assembly, with
 nothing in between.
 
