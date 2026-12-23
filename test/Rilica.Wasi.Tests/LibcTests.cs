@@ -170,7 +170,7 @@ public sealed class LibcTests : IDisposable
                 struct tm *utc = gmtime(&now);
                 char date[32];
                 strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S", utc);
-                printf("\n%s %s\n", getenv("GREETING"), date);
+                printf("\n%s %s %.3f\n", getenv("GREETING"), date, strtod("2.5e3", NULL));
                 return 0;
             }
             """);
@@ -179,11 +179,93 @@ public sealed class LibcTests : IDisposable
         program.Host.TimeProvider = new FixedTime(new DateTimeOffset(2026, 12, 23, 1, 2, 3, TimeSpan.Zero));
 
         Assert.Equal(0, program.Run());
-        Assert.Equal("a bb ccc \nhi 2026-12-23 01:02:03\n", program.Output);
+        Assert.Equal("a bb ccc \nhi 2026-12-23 01:02:03 2500.000\n", program.Output);
     }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
+    public void CallsTheLibrarysOwnFunctionsOfMath()
+    {
+        // A compiler makes intrinsics of these calls, and the library's functions are what they call again: the
+        // digits are the library's, the same on every host
+        using var program = WasiProgram.BuildWithLibc(
+            """
+            #include <math.h>
+            #include <stdio.h>
+
+            int main(int argc, char **argv)
+            {
+                double x = argc, y = argc + 1;
+                printf("%.17g %.17g %.17g\n", sin(x), cos(x), tan(x));
+                printf("%.17g %.17g %.17g\n", exp(x), log(y), pow(y, 0.3));
+                printf("%.17g %.17g %.17g\n", atan2(x, y), cbrt(y), hypot(x, y));
+                printf("%.9g %.9g %.9g\n", sinf(x), expf(x), powf(y, 0.3f));
+                printf("%.17g %.17g %.17g %ld\n", sqrt(y), fma(x, y, 0.5), ldexp(x, 10), lround(2.5 * x));
+                return 0;
+            }
+            """,
+            "-O2");
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+            """
+            0.8414709848078965 0.54030230586813977 1.5574077246549023
+            2.7182818284590451 0.69314718055994529 1.2311444133449163
+            0.46364760900080609 1.2599210498948732 2.2360679774997898
+            0.841470957 2.71828175 1.23114443
+            1.4142135623730951 2.5 1024 3
+
+            """,
+            program.Output);
+        Assert.True(program.Program.Linked.Definitions.ContainsKey("sin"));
+        Assert.True(program.Program.Linked.Definitions.ContainsKey("powf"));
+    }
+
+    [Fact]
+    public void PrintsAndReadsLongDoubles()
+    {
+        // The printf and the scanf of long doubles are a library of their own, before the C library
+        using var program = WasiProgram.BuildWithLibc(
+            """
+            #include <math.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+
+            int main(int argc, char **argv)
+            {
+                long double one = argc;
+                long double third = one / 3;
+                printf("%.36Lf\n%.33Lf\n", third, sqrtl(one + one));
+                printf("%Lg %Le %.3La\n", 1e4000L * one, -third, one);
+                long double parsed = strtold("3.14159265358979323846264338327950288", NULL);
+                printf("%.34Lf %d\n", parsed, parsed == 3.14159265358979323846264338327950288L);
+                long double scanned = 0;
+                sscanf("-1.5e-4000", "%Lf", &scanned);
+                printf("%Lg %d\n", scanned, scanned == -1.5e-4000L);
+                printf("%.30Lf %.30Lf\n", sinl(one), cosl(one));
+                printf("%.3f %d %Lg\n", strtod("2.5e3", NULL), (int)lrintl(floorl(-2.5L * one) + roundl(2.5L * one)), fmodl(10 * one, third));
+                return 0;
+            }
+            """,
+            ["libc-printscan-long-double.a"],
+            ["-O2"]);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+            """
+            0.333333333333333333333333333333333317
+            1.414213562373095048801688724209698
+            1e+4000 -3.333333e-01 0x1.000p+0
+            3.1415926535897932384626433832795028 1
+            -1.5e-4000 1
+            0.841470984807896506652502321630 0.540302305868139717400936607443
+            2500.000 0 4.81482e-34
+
+            """,
+            program.Output);
     }
 }

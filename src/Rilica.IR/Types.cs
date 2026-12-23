@@ -81,12 +81,12 @@ public sealed class IntType : IRType
     public override string ToString() => $"i{Bits}";
 }
 
-/// <summary>A binary floating point number: float (32 bits) or double (64 bits).</summary>
+/// <summary>A binary floating point number of IEEE 754: float (32 bits), double (64 bits) or fp128 (128 bits).</summary>
 public sealed class FloatType : IRType
 {
     public override TypeKind Kind => TypeKind.Float;
     public required int Bits { get; init; }
-    public override string ToString() => Bits == 32 ? "float" : "double";
+    public override string ToString() => Bits switch { 32 => "float", 64 => "double", _ => $"fp{Bits}" };
 }
 
 /// <summary>An opaque pointer. Its width is that of the address space in the data layout.</summary>

@@ -96,8 +96,16 @@ public sealed class ConstantInt : Constant
 
 public sealed class ConstantFloat : Constant
 {
+    /// <summary>The number, or the double nearest to it where the type has more digits than a double (fp128).</summary>
     public required double Value { get; init; }
-    public override string ToString() => $"{Type} {Value:R}";
+
+    /// <summary>The bits of a number of 128 bits, which <see cref="Value"/> does not hold.</summary>
+    public UInt128 QuadBits { get; init; }
+
+    /// <summary>Whether every bit of the number is zero: the zero that is not negative.</summary>
+    public bool IsZeroBits => Type is FloatType { Bits: 128 } ? QuadBits == UInt128.Zero : BitConverter.DoubleToUInt64Bits(Value) == 0;
+
+    public override string ToString() => Type is FloatType { Bits: 128 } ? $"{Type} 0x{QuadBits:X32}" : $"{Type} {Value:R}";
 }
 
 /// <summary>The null pointer.</summary>

@@ -276,6 +276,19 @@ public sealed class Linker
     {
         foreach (var value in AllValues(module))
         {
+            if (value is Function { IsIntrinsic: true } intrinsic && Libcalls.NameOf(intrinsic.Name!) is { } function)
+            {
+                // A call of a C library's function, by another name: a library that has the function is asked for
+                // it, and a program without one is not wrong for that
+                if (!_symbols.TryGetValue(function, out var called))
+                {
+                    _symbols[function] = called = new Symbol();
+                }
+
+                called.IsReferenced = true;
+                continue;
+            }
+
             if (!IsSymbol(value))
             {
                 continue;
@@ -327,6 +340,21 @@ public sealed class Linker
     private void ExtractArchiveMembers()
     {
         var pending = _archives.SelectMany(static a => a).ToList();
+
+        // A name that members of two archives define is taken from the first of them, whichever member asks for it
+        // and wherever that one is: a library that is put before another replaces what it defines of the other's
+        var first = new Dictionary<string, Module>(StringComparer.Ordinal);
+        foreach (var member in pending)
+        {
+            foreach (var value in AllValues(member))
+            {
+                if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
+                {
+                    first.TryAdd(value.Name!, member);
+                }
+            }
+        }
+
         bool changed = true;
         while (changed && pending.Count > 0)
         {
@@ -336,7 +364,8 @@ public sealed class Linker
                 var member = pending[i];
                 bool needed = AllValues(member).Any(value =>
                     IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
-                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced);
+                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced &&
+                    first[value.Name!] == member);
                 if (needed)
                 {
                     pending.RemoveAt(i--);
@@ -565,7 +594,7 @@ public sealed class Linker
 
         // A private symbol has the assembler's prefix for local labels
         string name = variable.Linkage == Linkage.Private ? ".L" + variable.Name : variable.Name!;
-        bool isZero = variable.Initializer is ConstantZero or ConstantNull or ConstantInt { IsZero: true } or ConstantFloat { Value: 0.0 };
+        bool isZero = variable.Initializer is ConstantZero or ConstantNull or ConstantInt { IsZero: true } or ConstantFloat { IsZeroBits: true };
         if (variable.IsThreadLocal)
         {
             return (isZero ? ".tbss." : ".tdata.") + name;

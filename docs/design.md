@@ -61,6 +61,13 @@ because the compiler runs afterwards and has every address as a constant.
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
+  A name that members of two archives define is taken from the first archive, whichever member asks for it, as
+  wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
+  of long doubles is such a library).
+- **The functions an intrinsic calls.** A compiler makes `llvm.sin.f64` of a call of `sin`, and a target with no
+  instruction for it calls `sin` again. The intrinsics that are such calls (`Libcalls`: the trigonometric and
+  exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
+  with a C library has the library's function to call. A program without one is not wrong for that.
 - **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
   named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
@@ -203,11 +210,31 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | `float`, `double` | `float32`, `float64` |
+| `fp128` (a `long double` for WebAssembly) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
 
 A narrow integer is extended where an operation needs it and not before (`Extension`): a comparison, a division, a
 right shift, a widening conversion, an argument or result that the IR marks `zeroext` or `signext`. What is known
 without looking (a load, a comparison, an extension) is not extended again.
+
+**A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
+operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
+rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
+a quotient, where a double takes a nanosecond), and it is all of IEEE 754's arithmetic: the four operations, the
+remainder, the square root, `fma`, the roundings to an integer, comparisons, and conversions to and from every other
+number. wasi-libc itself converts and prints doubles without a long double, so a program meets the cost only where
+its own source has one. It is checked against libgcc's and glibc's (the conformance program
+`quad.c`), and the same code, given the format of a double, against the processor's own doubles. The target's back
+end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. `half` and the long
+doubles of other targets are not supported.
+
+**The functions of `<math.h>`.** What is exact is compiled to .NET's: `sqrt`, `fabs`, `fma`, the roundings,
+`copysign`, the lesser and greater, `ldexp`, `lrint`, the conversions that saturate (`llvm.fptosi.sat`), a number's
+kind (`llvm.is.fpclass`). `llvm.powi` multiplies in the order of compiler-rt's function, so that its last digit is
+that one's. The functions that are not exact (`sin`, `exp`, `log`, `pow`, ...) are the program's own where it is
+linked with a C library (The linker, above): the digits are then the library's, the same on every host and as a
+WebAssembly runtime has them. Without a library they are .NET's `Math`, whose last digit is the host's. For a
+number of 128 bits only the library's are there, and without it the intrinsic is reported as not compiled.
 
 ### Memory
 
@@ -378,6 +405,11 @@ files: `crt1-command.o` is the start, `libc.a` the rest. What is left of the pro
 A program without `main` (a library) is linked with `crt1-reactor.o` instead; its host calls `_initialize` once and
 then what it exports, inside `WasiHost.Enter`.
 
+A `long double` is a number of 128 bits there (Values, above). wasi-libc's `printf` and `scanf` do not convert one
+unless `libc-printscan-long-double.a` is linked before `libc.a`, which is the library's own arrangement and not this
+tool's. Its `sinl`, `cosl` or `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a
+double under another name, in any runtime.
+
 wasi-sdk's `libc.a` has one member that is no bitcode: `atexit.o`, which is kept out of LTO on purpose, since LLVM's
 WebAssembly back end makes calls of `__cxa_atexit` after it. A program that registers something to run at its exit
 (`atexit`, a C++ static object with a destructor) takes that member, and is told that its functions are not
@@ -390,4 +422,7 @@ compiled; such a program links a bitcode `atexit` of its own before `libc.a`.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **Floating point of more than 64 bits, vectors, exceptions**: the kernel has none, and they are errors.
+- **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
+  and they are reported as not compiled.
+- **What a C library runs at its exit** with wasi-sdk's `libc.a`, and translating an object of WebAssembly that has
+  control flow (The host of WASI, above).

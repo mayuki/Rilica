@@ -46,7 +46,10 @@ internal static class CilTypes
         PointerType { Bits: <= 32 } => CilType.I4,
         PointerType => CilType.I8,
         FloatType { Bits: 32 } => CilType.R4,
-        FloatType => CilType.R8,
+        FloatType { Bits: 64 } => CilType.R8,
+
+        // A number of 128 bits is its bits, and its arithmetic is the runtime's: CIL has no such number
+        FloatType { Bits: 128 } => CilType.I128,
         _ => throw new CompileException($"a value of type {type} is not supported"),
     };
 

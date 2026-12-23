@@ -249,6 +249,8 @@ internal sealed partial class FunctionCompiler
                 or "usub.with.overflow" or "umul.with.overflow" or "sadd.with.overflow" or "ssub.with.overflow"
                 or "smul.with.overflow" or "fmuladd" or "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint"
                 or "nearbyint" or "round" or "copysign" or "minnum" or "maxnum" or "frameaddress" or "returnaddress"
+                or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
+                or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" => Effects.None,
             "stacksave" => Effects.Reads,
             _ => Effects.Reads | Effects.Writes,

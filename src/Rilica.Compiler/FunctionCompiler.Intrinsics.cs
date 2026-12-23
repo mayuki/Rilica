@@ -1,6 +1,7 @@
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
 using Rilica.Compiler.Emit;
 using Rilica.IR;
+using Rilica.Linker;
 
 namespace Rilica.Compiler;
 
@@ -36,6 +37,23 @@ internal sealed partial class FunctionCompiler
             if (name.StartsWith(ignored, StringComparison.Ordinal))
             {
                 return;
+            }
+        }
+
+        // A function of a C library: the program's own, as a target without an instruction for it would call it
+        if (Libcalls.NameOf(name) is { } function)
+        {
+            if (LibraryFunction(function, call) is { } target)
+            {
+                EmitDirectCall(call, target);
+                return;
+            }
+
+            // Of the functions for a number of 128 bits the runtime has the one that is exact, and no other
+            if (IsQuad(call.Type) && BaseName(name) != "ldexp")
+            {
+                throw new CompileException(
+                    $"the intrinsic '{name}' is a call of '{function}' of a C library, and the program has no such function");
             }
         }
 
@@ -254,6 +272,14 @@ internal sealed partial class FunctionCompiler
                 _il.EmitToken(ILOpCode.Call, _module.AtomicNotifyToken, 2, 1);
                 break;
 
+            case "fmuladd" when type == CilType.I128:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                Ops("MultiplyF128", type, type, type);
+                EmitValue(arguments[2]);
+                Ops("AddF128", type, type, type);
+                break;
+
             case "fmuladd":
                 // A product and a sum that may be fused; here they are not
                 EmitValue(arguments[0]);
@@ -263,9 +289,88 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(ILOpCode.Add);
                 break;
 
-            case "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint" or "nearbyint" or "round" or "copysign" or "minnum" or "maxnum":
+            case "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint" or "nearbyint" or "round" or "roundeven" or "copysign"
+                or "minnum" or "maxnum" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma"
+                or "sin" or "cos" or "tan" or "asin" or "acos" or "atan" or "atan2" or "sinh" or "cosh" or "tanh"
+                or "exp" or "exp2" or "exp10" or "log" or "log2" or "log10" or "pow":
                 EmitFloatIntrinsic(call, BaseName(name), type);
                 break;
+
+            case "canonicalize":
+                EmitValue(arguments[0]);
+                break;
+
+            case "powi" or "ldexp" when CilTypes.Of(arguments[1].Type) == CilType.I4:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1], Extension.Sign);
+                Ops((BaseName(name) == "powi" ? "Power" : "Scale") + FloatSuffix(type), type, type, CilType.I4);
+                break;
+
+            case "lrint" or "llrint" or "lround" or "llround":
+            {
+                // To the nearest integer, a tie to the even one or away from zero; then the integer of that
+                var from = CilTypes.Of(arguments[0].Type);
+                EmitValue(arguments[0]);
+                Ops((BaseName(name).EndsWith("rint", StringComparison.Ordinal) ? "RoundToEven" : "RoundAwayFromZero") + FloatSuffix(from), from, from);
+                if (from == CilType.I128)
+                {
+                    Ops("F128ToInt64", CilType.I8, CilType.I128);
+                }
+                else
+                {
+                    _il.Emit(ILOpCode.Conv_i8);
+                }
+
+                EmitConvert(CilType.I8, type, signed: true);
+                break;
+            }
+
+            case "fptosi.sat" or "fptoui.sat":
+            {
+                // The number's own type or a double, which holds every float: then the nearest integer of the width
+                var from = CilTypes.Of(arguments[0].Type);
+                EmitValue(arguments[0]);
+                if (from == CilType.R4)
+                {
+                    _il.Emit(ILOpCode.Conv_r8);
+                    from = CilType.R8;
+                }
+
+                _il.LoadConstant(bits);
+                _il.LoadConstant(BaseName(name) == "fptosi.sat" ? 1 : 0);
+                if (type == CilType.I128)
+                {
+                    Ops("SaturateWide" + FloatSuffix(from), CilType.I128, from, CilType.I4, CilType.I4);
+                }
+                else
+                {
+                    Ops("Saturate" + FloatSuffix(from), CilType.I8, from, CilType.I4, CilType.I4);
+                    EmitConvert(CilType.I8, type, signed: true);
+                }
+
+                break;
+            }
+
+            case "is.fpclass":
+            {
+                var from = CilTypes.Of(arguments[0].Type);
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                Ops("IsClass" + FloatSuffix(from), CilType.I4, from, CilType.I4);
+                break;
+            }
+
+            case "scmp" or "ucmp":
+            {
+                // Less, equal or greater as -1, 0 or 1
+                bool signed = BaseName(name) == "scmp";
+                var from = CilTypes.Of(arguments[0].Type);
+                EmitValue(arguments[0], signed ? Extension.Sign : Extension.Zero);
+                EmitValue(arguments[1], signed ? Extension.Sign : Extension.Zero);
+                Ops((signed ? "CompareSigned" : "CompareUnsigned") + CilTypes.BitsOf(from), CilType.I4, from, from);
+                EmitConvert(CilType.I4, type, signed: true);
+                break;
+            }
 
             default:
                 throw Unsupported(name);
@@ -541,9 +646,32 @@ internal sealed partial class FunctionCompiler
         _il.StoreLocal(overflow);
     }
 
+    /// <summary>
+    /// The function of the program that an intrinsic is a call of, where the program has one that takes what the
+    /// intrinsic passes: a C library's. Null where it has none, or has something else by that name.
+    /// </summary>
+    private FunctionTarget? LibraryFunction(string name, CallInst call)
+    {
+        if (!_program.Definitions.TryGetValue(name, out var definition))
+        {
+            return null;
+        }
+
+        var target = definition switch
+        {
+            Function function => _program.ResolveFunction(function),
+            GlobalAlias alias => _program.ResolveFunction(alias),
+            _ => null,
+        };
+        return target is DefinedFunction && _module.LowerStrictly(target.Type).Equals(_module.LowerStrictly(call.FunctionType)) ? target : null;
+    }
+
+    /// <summary>What the runtime's helpers for a floating point type are named with.</summary>
+    private static string FloatSuffix(CilType type) => type switch { CilType.R4 => "F32", CilType.R8 => "F64", _ => "F128" };
+
     private void EmitFloatIntrinsic(CallInst call, string operation, CilType type)
     {
-        string suffix = type == CilType.R4 ? "F32" : "F64";
+        string suffix = FloatSuffix(type);
         foreach (var argument in call.Operands)
         {
             EmitValue(argument);
@@ -559,11 +687,18 @@ internal sealed partial class FunctionCompiler
                 "floor" => "Floor",
                 "ceil" => "Ceiling",
                 "trunc" => "Truncate",
-                "rint" or "nearbyint" => "RoundToEven",
+                "rint" or "nearbyint" or "roundeven" => "RoundToEven",
                 "round" => "RoundAwayFromZero",
                 "copysign" => "CopySign",
-                "minnum" => "MinNumber",
-                _ => "MaxNumber",
+                "minnum" or "minimumnum" => "MinNumber",
+                "maxnum" or "maximumnum" => "MaxNumber",
+                "minimum" => "Minimum",
+                "maximum" => "Maximum",
+                "fma" => "MultiplyAdd",
+                "pow" => "Pow",
+
+                // The rest are named as C names them: "sin" is "Sin", "atan2" is "Atan2"
+                _ => char.ToUpperInvariant(operation[0]) + operation[1..],
             } + suffix,
             type,
             parameters);

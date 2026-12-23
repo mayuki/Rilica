@@ -40,8 +40,9 @@ public static class ModuleLoader
         var context = LLVMContextRef.Create();
         try
         {
-            // The names of instructions and blocks are not read, and dropping them makes the parse cheaper
-            LLVM.ContextSetDiscardValueNames(context, 1);
+            // The names of instructions and blocks are not read, and dropping them makes the parse cheaper. Text
+            // refers to its values by those names, and is not parsed without them.
+            LLVM.ContextSetDiscardValueNames(context, IsBitcode(data) ? 1 : 0);
 
             LLVMModuleRef module;
             string message;

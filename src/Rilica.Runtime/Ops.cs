@@ -632,4 +632,347 @@ public static unsafe class Ops
     public static float MaxNumberF32(float left, float right) => float.MaxNumber(left, right);
 
     public static double MaxNumberF64(double left, double right) => double.MaxNumber(left, right);
+
+    // The lesser and the greater as IEEE 754 of 2019 has them (llvm.minimum, llvm.maximum): what is not a number
+    // where either is not, and the negative zero below the other
+
+    public static float MinimumF32(float left, float right) => float.Min(left, right);
+
+    public static double MinimumF64(double left, double right) => double.Min(left, right);
+
+    public static float MaximumF32(float left, float right) => float.Max(left, right);
+
+    public static double MaximumF64(double left, double right) => double.Max(left, right);
+
+    /// <summary>A product and a sum, rounded once (<c>llvm.fma</c>).</summary>
+    public static float MultiplyAddF32(float left, float right, float addend) => MathF.FusedMultiplyAdd(left, right, addend);
+
+    public static double MultiplyAddF64(double left, double right, double addend) => Math.FusedMultiplyAdd(left, right, addend);
+
+    /// <summary>
+    /// A power whose exponent is an integer (<c>llvm.powi</c>): by squaring, in the order of the function a target
+    /// without the instruction calls for it (compiler-rt's <c>__powidf2</c>), so that the last digit is that one's.
+    /// </summary>
+    public static double PowerF64(double value, int exponent)
+    {
+        bool isReciprocal = exponent < 0;
+        double result = 1;
+        while (true)
+        {
+            if ((exponent & 1) != 0)
+            {
+                result *= value;
+            }
+
+            exponent /= 2;
+            if (exponent == 0)
+            {
+                break;
+            }
+
+            value *= value;
+        }
+
+        return isReciprocal ? 1 / result : result;
+    }
+
+    public static float PowerF32(float value, int exponent)
+    {
+        bool isReciprocal = exponent < 0;
+        float result = 1;
+        while (true)
+        {
+            if ((exponent & 1) != 0)
+            {
+                result *= value;
+            }
+
+            exponent /= 2;
+            if (exponent == 0)
+            {
+                break;
+            }
+
+            value *= value;
+        }
+
+        return isReciprocal ? 1 / result : result;
+    }
+
+    /// <summary>A number times a power of two (<c>llvm.ldexp</c>): exact, or rounded once where the result has fewer digits.</summary>
+    public static float ScaleF32(float value, int exponent) => MathF.ScaleB(value, exponent);
+
+    public static double ScaleF64(double value, int exponent) => Math.ScaleB(value, exponent);
+
+    // The functions of a C library, for a program that is linked with none: the host's. A program with a library
+    // calls its own (the compiler looks for them), and the last digits of these are not those of that library.
+
+    public static float SinF32(float value) => MathF.Sin(value);
+
+    public static double SinF64(double value) => Math.Sin(value);
+
+    public static float CosF32(float value) => MathF.Cos(value);
+
+    public static double CosF64(double value) => Math.Cos(value);
+
+    public static float TanF32(float value) => MathF.Tan(value);
+
+    public static double TanF64(double value) => Math.Tan(value);
+
+    public static float AsinF32(float value) => MathF.Asin(value);
+
+    public static double AsinF64(double value) => Math.Asin(value);
+
+    public static float AcosF32(float value) => MathF.Acos(value);
+
+    public static double AcosF64(double value) => Math.Acos(value);
+
+    public static float AtanF32(float value) => MathF.Atan(value);
+
+    public static double AtanF64(double value) => Math.Atan(value);
+
+    public static float Atan2F32(float y, float x) => MathF.Atan2(y, x);
+
+    public static double Atan2F64(double y, double x) => Math.Atan2(y, x);
+
+    public static float SinhF32(float value) => MathF.Sinh(value);
+
+    public static double SinhF64(double value) => Math.Sinh(value);
+
+    public static float CoshF32(float value) => MathF.Cosh(value);
+
+    public static double CoshF64(double value) => Math.Cosh(value);
+
+    public static float TanhF32(float value) => MathF.Tanh(value);
+
+    public static double TanhF64(double value) => Math.Tanh(value);
+
+    public static float ExpF32(float value) => MathF.Exp(value);
+
+    public static double ExpF64(double value) => Math.Exp(value);
+
+    public static float Exp2F32(float value) => float.Exp2(value);
+
+    public static double Exp2F64(double value) => double.Exp2(value);
+
+    public static float Exp10F32(float value) => float.Exp10(value);
+
+    public static double Exp10F64(double value) => double.Exp10(value);
+
+    public static float LogF32(float value) => MathF.Log(value);
+
+    public static double LogF64(double value) => Math.Log(value);
+
+    public static float Log2F32(float value) => MathF.Log2(value);
+
+    public static double Log2F64(double value) => Math.Log2(value);
+
+    public static float Log10F32(float value) => MathF.Log10(value);
+
+    public static double Log10F64(double value) => Math.Log10(value);
+
+    public static float PowF32(float value, float exponent) => MathF.Pow(value, exponent);
+
+    public static double PowF64(double value, double exponent) => Math.Pow(value, exponent);
+
+    /// <summary>
+    /// A number cut to an integer of a width up to 64 bits, sign-extended or zero-extended (<c>llvm.fptosi.sat</c>,
+    /// <c>llvm.fptoui.sat</c>): one the integer has no room for is the nearest it has, and what is not a number is zero.
+    /// </summary>
+    public static long SaturateF64(double value, int bits, int signed)
+    {
+        if (signed != 0)
+        {
+            long integer = double.ConvertToInteger<long>(value);
+            long maximum = bits >= 64 ? long.MaxValue : (1L << (bits - 1)) - 1;
+            return Math.Clamp(integer, -maximum - 1, maximum);
+        }
+
+        ulong natural = double.ConvertToInteger<ulong>(value);
+        return (long)Math.Min(natural, bits >= 64 ? ulong.MaxValue : (1UL << bits) - 1);
+    }
+
+    /// <summary>The same to an integer of up to 128 bits.</summary>
+    public static UInt128 SaturateWideF64(double value, int bits, int signed) =>
+        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), bits, signed != 0, BinaryFormat.Double);
+
+    /// <summary>
+    /// Whether a number is of one of the kinds that a mask names (<c>llvm.is.fpclass</c>): a signaling and a quiet
+    /// "not a number" 1 and 2; then from negative infinity to positive, a bit each for infinite, normal, subnormal
+    /// and zero: 4, 8, 16, 32, 64, 128, 256, 512.
+    /// </summary>
+    public static int IsClassF32(float value, int mask) =>
+        (SoftFloat.ClassOf(BitConverter.SingleToUInt32Bits(value), BinaryFormat.Single) & mask) != 0 ? 1 : 0;
+
+    public static int IsClassF64(double value, int mask) =>
+        (SoftFloat.ClassOf(BitConverter.DoubleToUInt64Bits(value), BinaryFormat.Double) & mask) != 0 ? 1 : 0;
+
+    // ---- Less, equal or greater as -1, 0 or 1 (llvm.scmp, llvm.ucmp) ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareSigned32(int left, int right) => left.CompareTo(right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareUnsigned32(int left, int right) => ((uint)left).CompareTo((uint)right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareSigned64(long left, long right) => left.CompareTo(right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareUnsigned64(long left, long right) => ((ulong)left).CompareTo((ulong)right);
+
+    public static int CompareSigned128(UInt128 left, UInt128 right) => ((Int128)left).CompareTo((Int128)right);
+
+    public static int CompareUnsigned128(UInt128 left, UInt128 right) => left.CompareTo(right);
+
+    // ---- Floating point of 128 bits (fp128, a C program's long double): its bits in an integer ----
+    //
+    // CIL has no such number, so its arithmetic is software (SoftFloat): exact, rounded once to the nearest, and slow.
+
+    private static UInt128 SignF128 => UInt128.One << 127;
+
+    public static UInt128 AddF128(UInt128 left, UInt128 right) => SoftFloat.Add(left, right, BinaryFormat.Quad);
+
+    public static UInt128 SubtractF128(UInt128 left, UInt128 right) => SoftFloat.Subtract(left, right, BinaryFormat.Quad);
+
+    public static UInt128 MultiplyF128(UInt128 left, UInt128 right) => SoftFloat.Multiply(left, right, BinaryFormat.Quad);
+
+    public static UInt128 DivideF128(UInt128 left, UInt128 right) => SoftFloat.Divide(left, right, BinaryFormat.Quad);
+
+    /// <summary><c>frem</c>, which is C's <c>fmod</c>: what is left of a division whose quotient is cut to an integer.</summary>
+    public static UInt128 RemainderF128(UInt128 left, UInt128 right) => SoftFloat.Remainder(left, right, BinaryFormat.Quad);
+
+    public static UInt128 NegateF128(UInt128 value) => value ^ SignF128;
+
+    public static UInt128 AbsF128(UInt128 value) => value & ~SignF128;
+
+    public static UInt128 CopySignF128(UInt128 magnitude, UInt128 sign) => (magnitude & ~SignF128) | (sign & SignF128);
+
+    /// <summary>
+    /// Whether two numbers compare as a predicate of <c>fcmp</c> says. The predicate is its number in LLVM, which has
+    /// a bit for each way two numbers compare: equal 1, greater 2, less 4, unordered 8.
+    /// </summary>
+    public static int CompareF128(UInt128 left, UInt128 right, int predicate) =>
+        (SoftFloat.Compare(left, right, BinaryFormat.Quad) & predicate) != 0 ? 1 : 0;
+
+    /// <summary>A product and a sum, rounded once (<c>llvm.fma</c>).</summary>
+    public static UInt128 MultiplyAddF128(UInt128 left, UInt128 right, UInt128 addend) =>
+        SoftFloat.MultiplyAdd(left, right, addend, BinaryFormat.Quad);
+
+    public static UInt128 SqrtF128(UInt128 value) => SoftFloat.Sqrt(value, BinaryFormat.Quad);
+
+    public static UInt128 FloorF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.Down, BinaryFormat.Quad);
+
+    public static UInt128 CeilingF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.Up, BinaryFormat.Quad);
+
+    public static UInt128 TruncateF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.TowardZero, BinaryFormat.Quad);
+
+    public static UInt128 RoundToEvenF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.ToEven, BinaryFormat.Quad);
+
+    public static UInt128 RoundAwayFromZeroF128(UInt128 value) => SoftFloat.RoundToIntegral(value, Rounding.AwayFromZero, BinaryFormat.Quad);
+
+    /// <summary>The lesser of two numbers; the one that is a number where the other is not (<c>llvm.minnum</c>).</summary>
+    public static UInt128 MinNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare(left, right, BinaryFormat.Quad) switch
+    {
+        SoftFloat.Unordered => SoftFloat.IsNaN(left, BinaryFormat.Quad) ? right : left,
+        SoftFloat.Equal => left | right,                // of the two zeros, the negative one
+        SoftFloat.Less => left,
+        _ => right,
+    };
+
+    public static UInt128 MaxNumberF128(UInt128 left, UInt128 right) => SoftFloat.Compare(left, right, BinaryFormat.Quad) switch
+    {
+        SoftFloat.Unordered => SoftFloat.IsNaN(left, BinaryFormat.Quad) ? right : left,
+        SoftFloat.Equal => left & right,                // of the two zeros, the one that is not negative
+        SoftFloat.Greater => left,
+        _ => right,
+    };
+
+    public static UInt128 MinimumF128(UInt128 left, UInt128 right) =>
+        SoftFloat.Compare(left, right, BinaryFormat.Quad) == SoftFloat.Unordered ? BinaryFormat.Quad.NaN : MinNumberF128(left, right);
+
+    public static UInt128 MaximumF128(UInt128 left, UInt128 right) =>
+        SoftFloat.Compare(left, right, BinaryFormat.Quad) == SoftFloat.Unordered ? BinaryFormat.Quad.NaN : MaxNumberF128(left, right);
+
+    public static UInt128 PowerF128(UInt128 value, int exponent)
+    {
+        bool isReciprocal = exponent < 0;
+        UInt128 one = Int64ToF128(1), result = one;
+        while (true)
+        {
+            if ((exponent & 1) != 0)
+            {
+                result = MultiplyF128(result, value);
+            }
+
+            exponent /= 2;
+            if (exponent == 0)
+            {
+                break;
+            }
+
+            value = MultiplyF128(value, value);
+        }
+
+        return isReciprocal ? DivideF128(one, result) : result;
+    }
+
+    public static UInt128 ScaleF128(UInt128 value, int exponent) => SoftFloat.Scale(value, exponent, BinaryFormat.Quad);
+
+    public static long SaturateF128(UInt128 value, int bits, int signed) =>
+        (long)(ulong)SoftFloat.ToInteger(value, bits, signed != 0, BinaryFormat.Quad);
+
+    public static UInt128 SaturateWideF128(UInt128 value, int bits, int signed) =>
+        SoftFloat.ToInteger(value, bits, signed != 0, BinaryFormat.Quad);
+
+    public static int IsClassF128(UInt128 value, int mask) => (SoftFloat.ClassOf(value, BinaryFormat.Quad) & mask) != 0 ? 1 : 0;
+
+    public static UInt128 F64ToF128(double value) =>
+        SoftFloat.Convert(BitConverter.DoubleToUInt64Bits(value), BinaryFormat.Double, BinaryFormat.Quad);
+
+    public static double F128ToF64(UInt128 value) =>
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.Convert(value, BinaryFormat.Quad, BinaryFormat.Double));
+
+    /// <summary>The nearest float to the number itself: by way of a double it would be rounded twice.</summary>
+    public static float F128ToF32(UInt128 value) =>
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.Convert(value, BinaryFormat.Quad, BinaryFormat.Single));
+
+    public static UInt128 Int64ToF128(long value) => SoftFloat.FromInteger(value, BinaryFormat.Quad);
+
+    public static UInt128 UInt64ToF128(long value) => SoftFloat.FromInteger((ulong)value, BinaryFormat.Quad);
+
+    public static UInt128 Int128ToF128(UInt128 value) => SoftFloat.FromInteger((Int128)value, BinaryFormat.Quad);
+
+    public static UInt128 UInt128ToF128(UInt128 value) => SoftFloat.FromInteger(value, BinaryFormat.Quad);
+
+    // To an integer the number is cut toward zero. One that the integer has no room for is the nearest it has, and
+    // what is not a number is zero: C says nothing of either, and LLVM's saturating conversions say this.
+
+    public static long F128ToInt64(UInt128 value) => (long)(ulong)SoftFloat.ToInteger(value, 64, isSigned: true, BinaryFormat.Quad);
+
+    public static long F128ToUInt64(UInt128 value) => (long)(ulong)SoftFloat.ToInteger(value, 64, isSigned: false, BinaryFormat.Quad);
+
+    public static UInt128 F128ToInt128(UInt128 value) => SoftFloat.ToInteger(value, 128, isSigned: true, BinaryFormat.Quad);
+
+    public static UInt128 F128ToUInt128(UInt128 value) => SoftFloat.ToInteger(value, 128, isSigned: false, BinaryFormat.Quad);
+
+    // ---- A float or a double and an integer of 128 bits: CIL converts neither ----
+
+    public static double Int128ToF64(UInt128 value) =>
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger((Int128)value, BinaryFormat.Double));
+
+    public static double UInt128ToF64(UInt128 value) =>
+        BitConverter.UInt64BitsToDouble((ulong)SoftFloat.FromInteger(value, BinaryFormat.Double));
+
+    public static float Int128ToF32(UInt128 value) =>
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger((Int128)value, BinaryFormat.Single));
+
+    public static float UInt128ToF32(UInt128 value) =>
+        BitConverter.UInt32BitsToSingle((uint)SoftFloat.FromInteger(value, BinaryFormat.Single));
+
+    public static UInt128 F64ToInt128(double value) =>
+        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: true, BinaryFormat.Double);
+
+    public static UInt128 F64ToUInt128(double value) =>
+        SoftFloat.ToInteger(BitConverter.DoubleToUInt64Bits(value), 128, isSigned: false, BinaryFormat.Double);
 }

@@ -239,7 +239,7 @@ public class ConformanceTests
                 void emit(long long value) { printf("%lld\n", value); }
                 int main(void) { run(); return 0; }
                 """);
-            Run(clang, ["-O1", "-w", "-o", executable, path, harness]);
+            Run(clang, ["-O1", "-w", "-o", executable, path, harness, "-lm"]);
             return [.. Run(executable, []).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(long.Parse)];
         }
         finally

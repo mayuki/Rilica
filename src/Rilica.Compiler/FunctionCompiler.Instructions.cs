@@ -46,6 +46,23 @@ internal sealed partial class FunctionCompiler
                 EmitShift(instruction, ILOpCode.Shr, Extension.Sign);
                 break;
 
+            case Opcode.FAdd or Opcode.FSub or Opcode.FMul or Opcode.FDiv or Opcode.FRem when IsQuad(instruction.Type):
+                EmitValue(instruction.Operands[0]);
+                EmitValue(instruction.Operands[1]);
+                Ops(
+                    instruction.Op switch
+                    {
+                        Opcode.FAdd => "AddF128",
+                        Opcode.FSub => "SubtractF128",
+                        Opcode.FMul => "MultiplyF128",
+                        Opcode.FDiv => "DivideF128",
+                        _ => "RemainderF128",
+                    },
+                    CilType.I128,
+                    CilType.I128,
+                    CilType.I128);
+                break;
+
             case Opcode.FAdd or Opcode.FSub or Opcode.FMul or Opcode.FDiv or Opcode.FRem:
                 EmitValue(instruction.Operands[0]);
                 EmitValue(instruction.Operands[1]);
@@ -57,6 +74,11 @@ internal sealed partial class FunctionCompiler
                     Opcode.FDiv => ILOpCode.Div,
                     _ => ILOpCode.Rem,
                 });
+                break;
+
+            case Opcode.FNeg when IsQuad(instruction.Type):
+                EmitValue(instruction.Operands[0]);
+                Ops("NegateF128", CilType.I128, CilType.I128);
                 break;
 
             case Opcode.FNeg:
@@ -257,10 +279,23 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Ceq);
     }
 
+    /// <summary>Whether a type is the floating point number of 128 bits, whose arithmetic is the runtime's.</summary>
+    private static bool IsQuad(IRType type) => type is FloatType { Bits: 128 };
+
     private void EmitFloatCompare(FCmpInst compare)
     {
         // CIL's comparisons are the ordered ones, and their ".un" forms are true for an unordered pair as well
         Value left = compare.Operands[0], right = compare.Operands[1];
+        if (IsQuad(left.Type))
+        {
+            // A predicate's number has a bit for each way two numbers compare: the helper tests the one they do
+            EmitValue(left);
+            EmitValue(right);
+            _il.LoadConstant((int)compare.Predicate);
+            Ops("CompareF128", CilType.I4, CilType.I128, CilType.I128, CilType.I4);
+            return;
+        }
+
         void Operands()
         {
             EmitValue(left);
@@ -441,6 +476,13 @@ internal sealed partial class FunctionCompiler
     {
         var source = cast.Operands[0];
         var to = CilTypes.Of(cast.Type);
+        var from = CilTypes.Of(source.Type);
+        if (IsQuad(source.Type) || IsQuad(cast.Type) || to == CilType.I128 || from == CilType.I128)
+        {
+            EmitWideFloatCast(cast, from, to);
+            return;
+        }
+
         switch (cast.Op)
         {
             case Opcode.FPTrunc or Opcode.FPExt:
@@ -469,10 +511,74 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(to == CilType.I8 ? ILOpCode.Conv_u8 : ILOpCode.Conv_u4);
                 break;
         }
+    }
 
-        if (to == CilType.I128 || CilTypes.Of(source.Type) == CilType.I128)
+    /// <summary>
+    /// A conversion to or from a floating point number of 128 bits, or between a float or a double and an integer of
+    /// more than 64: the runtime's, since CIL has neither the number nor the integer.
+    /// </summary>
+    private void EmitWideFloatCast(Instruction cast, CilType from, CilType to)
+    {
+        var source = cast.Operands[0];
+        bool signed = cast.Op is Opcode.SIToFP or Opcode.FPToSI;
+        switch (cast.Op)
         {
-            throw new CompileException("a conversion between a floating point number and an integer wider than 64 bits is not supported");
+            case Opcode.FPExt:
+                // A float is a double first, which is exact
+                EmitValue(source);
+                _il.Emit(ILOpCode.Conv_r8);
+                Ops("F64ToF128", CilType.I128, CilType.R8);
+                break;
+
+            case Opcode.FPTrunc:
+                // Each from the number itself: rounding it to a double and that to a float is not the nearest float
+                EmitValue(source);
+                Ops(to == CilType.R4 ? "F128ToF32" : "F128ToF64", to, CilType.I128);
+                break;
+
+            case Opcode.SIToFP or Opcode.UIToFP:
+            {
+                EmitValue(source, signed ? Extension.Sign : Extension.Zero);
+                string target = IsQuad(cast.Type) ? "F128" : to == CilType.R4 ? "F32" : "F64";
+                if (from == CilType.I128)
+                {
+                    Ops((signed ? "Int128To" : "UInt128To") + target, to, CilType.I128);
+                }
+                else
+                {
+                    _il.Emit(signed ? ILOpCode.Conv_i8 : ILOpCode.Conv_u8);
+                    Ops((signed ? "Int64To" : "UInt64To") + target, to, CilType.I8);
+                }
+
+                break;
+            }
+
+            default:
+            {
+                // To an integer. One of up to 32 bits is cut from the 64 that hold every value it has, of either sign
+                EmitValue(source);
+                string origin = "F128";
+                if (!IsQuad(source.Type))
+                {
+                    _il.Emit(ILOpCode.Conv_r8);
+                    (origin, from) = ("F64", CilType.R8);
+                }
+
+                if (to == CilType.I128)
+                {
+                    Ops(origin + (signed ? "ToInt128" : "ToUInt128"), CilType.I128, from);
+                }
+                else
+                {
+                    Ops(origin + (signed || to == CilType.I4 ? "ToInt64" : "ToUInt64"), CilType.I8, from);
+                    if (to == CilType.I4)
+                    {
+                        _il.Emit(ILOpCode.Conv_i4);
+                    }
+                }
+
+                break;
+            }
         }
     }
 
@@ -587,7 +693,7 @@ internal sealed partial class FunctionCompiler
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r4);
                 return;
-            case FloatType:
+            case FloatType { Bits: 64 }:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r8);
                 return;
@@ -665,7 +771,7 @@ internal sealed partial class FunctionCompiler
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r4);
                 return;
-            case FloatType:
+            case FloatType { Bits: 64 }:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r8);
                 return;

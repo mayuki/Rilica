@@ -36,8 +36,19 @@ static __attribute__((noinline)) long long bits_of(double d, float f)
     return a.l ^ b.i;
 }
 
+// In memory from the start: the zero that is negative is not the zero that a memory is full of
+static double g_negative_zero = -0.0;
+static float g_negative_zero_float = -0.0f;
+static volatile double g_zero = 0.0;
+
 void run(void)
 {
+    emit(bits_of(g_negative_zero, g_negative_zero_float));
+    emit(bits_of(g_zero, 1.0f));
+    g_negative_zero += g_zero;
+    g_negative_zero_float *= 2;
+    emit(bits_of(g_negative_zero, g_negative_zero_float));
+
     double nan = 0.0;
     nan = nan / nan;
     static const double values[] = { 0.0, -0.0, 1.5, -1.5, 1e300, -1e300, 4.9e-324, 123456.789 };

@@ -155,6 +155,8 @@ internal sealed class ModuleConverter
                 return new FloatType { Bits = 32, Size = size, StoreSize = storeSize, Align = align };
             case LLVMTypeKind.LLVMDoubleTypeKind:
                 return new FloatType { Bits = 64, Size = size, StoreSize = storeSize, Align = align };
+            case LLVMTypeKind.LLVMFP128TypeKind:
+                return new FloatType { Bits = 128, Size = size, StoreSize = storeSize, Align = align };
             case LLVMTypeKind.LLVMPointerTypeKind:
                 return new PointerType
                 {
@@ -386,7 +388,12 @@ internal sealed class ModuleConverter
                 return new ConstantInt { Type = type, Value = ReadInteger(value, (IntType)type) };
 
             case LLVMValueKind.LLVMConstantFPValueKind:
-                return new ConstantFloat { Type = type, Value = value.GetConstRealDouble(out _) };
+                return new ConstantFloat
+                {
+                    Type = type,
+                    Value = value.GetConstRealDouble(out _),
+                    QuadBits = type is FloatType { Bits: 128 } ? ReadQuad(value) : UInt128.Zero,
+                };
 
             case LLVMValueKind.LLVMConstantPointerNullValueKind:
                 return new ConstantNull { Type = type };
@@ -456,6 +463,25 @@ internal sealed class ModuleConverter
         }
 
         return (UInt128)number;
+    }
+
+    /// <summary>
+    /// The bits of a constant of 128 bits. The C API gives a constant as a double and no more, so they are read from
+    /// its text: "fp128 0xL" and 32 digits, the low half of the bits before the high half.
+    /// </summary>
+    private UInt128 ReadQuad(LLVMValueRef value)
+    {
+        string text = value.PrintToString();
+        int digits = text.LastIndexOf("0xL", StringComparison.Ordinal) + 3;
+        if (digits < 3
+            || text.Length - digits != 32
+            || !ulong.TryParse(text.AsSpan(digits, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong low)
+            || !ulong.TryParse(text.AsSpan(digits + 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong high))
+        {
+            throw new ModuleLoadException($"{_name}: the constant '{text}' is not read as a number of 128 bits");
+        }
+
+        return new UInt128(high, low);
     }
 
     private ConstantExpr CreateConstantExpr(LLVMValueRef value, IRType type)

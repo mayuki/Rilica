@@ -705,7 +705,7 @@ internal sealed partial class FunctionCompiler
     private void EmitConstant(Constant constant, bool signExtend)
     {
         var type = CilTypes.Of(constant.Type);
-        if (constant is ConstantFloat real)
+        if (constant is ConstantFloat real && type != CilType.I128)
         {
             if (type == CilType.R4)
             {

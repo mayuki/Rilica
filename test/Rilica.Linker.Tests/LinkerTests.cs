@@ -257,6 +257,28 @@ public class LinkerTests
     }
 
     [Fact]
+    public void TakesWhatTwoArchivesDefineFromTheFirstOfThem()
+    {
+        // A library before the C library that has another printf: the first archive to define a name is where the
+        // name is taken from, also when it is a member of the later archive that asks for it
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("extern int entry(void); int use(void) { return entry(); }"));
+        linker.AddArchive([Clang.CompileToModule("int helper(void) { return 1; }")]);
+        linker.AddArchive(
+        [
+            Clang.CompileToModule("extern int helper(void); int entry(void) { return helper(); }"),
+            Clang.CompileToModule("int helper(void) { return 2; } int other(void) { return 3; }"),
+        ]);
+
+        var program = linker.Link();
+        Assert.Equal(3, program.Modules.Count);
+        Assert.False(program.Definitions.ContainsKey("other"));
+        var helper = Assert.IsType<IR.Function>(program.Definitions["helper"]);
+        Assert.Same(program.Modules[2], helper.Parent);
+        Assert.DoesNotContain(program.Modules, static module => module.Functions.Any(static f => f.Name == "other"));
+    }
+
+    [Fact]
     public void ExportsFunctionsAndAddresses()
     {
         var options = new LinkOptions();

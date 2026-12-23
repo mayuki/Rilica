@@ -28,9 +28,9 @@ from.
 - **C programs with a C library run.** A program compiled for `wasm32-wasip1` is linked with wasi-libc (as
   wasi-sdk ships it for LTO: archives of bitcode) and compiled with it to one assembly; `Rilica.Wasi` is the host of
   the WASI functions the library is written to (files, clocks, arguments, the standard streams). `printf`,
-  `malloc`, stdio on files, directories and the rest of what the tests' programs use work
-  ([samples/WasiRun](samples/WasiRun) runs such an assembly). What a program has that is not compiled yet is
-  listed, function by function, instead of compiled wrongly.
+  `malloc`, stdio on files, directories, the functions of `<math.h>` and `long double` (a number of 128 bits,
+  computed in software) work ([samples/WasiRun](samples/WasiRun) runs such an assembly). What a program has that
+  is not compiled yet is listed, function by function, instead of compiled wrongly.
 
 ## How it is used
 
