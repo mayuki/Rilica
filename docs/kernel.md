@@ -228,7 +228,7 @@ machine, with unkernel `8a09fc1` and Rulidot at `6a1170a`.
 | Exports | 87 | 90 |
 | Data up to (`_end`) | 0x1e4fb0 | 0x27b730 |
 | CIL | 10.6 MB | 11.9 MB |
-| The assembly, merged | 15.8 MB | 17.4 MB |
+| The assembly, merged | 15.9 MB | 17.4 MB |
 
 - **One thing of the compiler was missing**, and nothing of the kernel's: clang 19 and later write a three-way
   comparison as one intrinsic (`llvm.ucmp`, `llvm.scmp`), of which the kernel has seven calls. Rilica's tests pass
