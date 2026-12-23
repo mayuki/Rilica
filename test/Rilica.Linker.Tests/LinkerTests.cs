@@ -159,6 +159,13 @@ public class LinkerTests
         Assert.Equal(0x1000, stackHigh - program.ScriptSymbols["__stack_low"]);
         Assert.True(stackHigh >= zeroed + 800);
         Assert.Equal(0, stackHigh % 16);
+
+        // What follows the stack is the heap's to begin with (a C library's allocator), up to the end of a page of
+        // WebAssembly, where the memory the program asks for ends
+        Assert.Equal(stackHigh, program.ScriptSymbols["__heap_base"]);
+        long heapEnd = program.ScriptSymbols["__heap_end"];
+        Assert.Equal(0x10000, heapEnd);
+        Assert.Equal(heapEnd, program.MemoryEnd);
     }
 
     [Fact]

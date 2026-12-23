@@ -47,14 +47,15 @@ internal sealed partial class FunctionCompiler
                     break;
                 }
 
-                var signature = _module.LowerStrictly(target.Type);
-                EmitArguments(call, target.Type);
-                EmitStateArgument();
-                int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
-                _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
-                EmitCallResult(call, signature.Return);
+                EmitDirectCall(call, target);
                 break;
             }
+
+            // Another name of a function: the function need not be in the table for it, as it would have to be for a
+            // call through the name's value
+            case GlobalAlias alias when _program.ResolveFunction(alias) is { } target:
+                EmitDirectCall(call, target);
+                break;
 
             default:
                 EmitIndirectCall(call);
@@ -62,9 +63,23 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    private void EmitDirectCall(CallInst call, FunctionTarget target)
+    {
+        var signature = _module.LowerStrictly(target.Type);
+        EmitArguments(call, target.Type);
+        EmitStateArgument();
+        int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
+        _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+        EmitCallResult(call, signature.Return);
+    }
+
     /// <summary>The type a call's arguments are passed as: the callee's own where the callee is known.</summary>
-    private FunctionType CalleeTypeOf(CallInst call) =>
-        call.Callee is Function function && _program.ResolveFunction(function) is { } target ? target.Type : call.FunctionType;
+    private FunctionType CalleeTypeOf(CallInst call) => call.Callee switch
+    {
+        Function function when _program.ResolveFunction(function) is { } target => target.Type,
+        GlobalAlias alias when _program.ResolveFunction(alias) is { } target => target.Type,
+        _ => call.FunctionType,
+    };
 
     private void EmitIndirectCall(CallInst call)
     {

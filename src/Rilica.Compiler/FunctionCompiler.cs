@@ -169,9 +169,10 @@ internal sealed partial class FunctionCompiler
                 {
                     EmitInstruction(instruction);
                 }
-                catch (CompileException e)
+                catch (Exception e) when (e is CompileException or LinkException)
                 {
-                    // The code is of no use any more; the instructions that follow are still looked at
+                    // The code is of no use any more; the instructions that follow are still looked at. (A constant
+                    // that the linked program has no value for is the linker's to tell, and is one more finding.)
                     _module.Report(_function, e.Message, instruction.Line);
                     failed = true;
                 }

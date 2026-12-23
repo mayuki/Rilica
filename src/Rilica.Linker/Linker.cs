@@ -429,7 +429,7 @@ public sealed class Linker
     }
 
     /// <summary>What an alias names, when that is a symbol and nothing computed from one.</summary>
-    private static GlobalValue? AliasTarget(GlobalAlias alias)
+    internal static GlobalValue? AliasTarget(GlobalAlias alias)
     {
         Constant aliasee = alias.Aliasee;
         while (aliasee is ConstantExpr { Op: Opcode.BitCast or Opcode.AddrSpaceCast } cast)
@@ -529,6 +529,8 @@ public sealed class Linker
           __stack_high = .;
           {{_options.StackPointerSymbol}} = .;
           __heap_base = .;
+          . = ALIGN(65536);
+          __heap_end = .;
         }
         """,
         "<default layout>");

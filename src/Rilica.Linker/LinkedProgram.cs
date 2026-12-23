@@ -154,6 +154,21 @@ public sealed class LinkedProgram
     public FunctionTarget? ResolveFunction(Function function) => _targets.GetValueOrDefault(function);
 
     /// <summary>
+    /// The function that a name of one stands for in the program (a C library's weak name of a default, its public
+    /// name of an internal function), or null when the alias is of something that is no function.
+    /// </summary>
+    public FunctionTarget? ResolveFunction(GlobalAlias alias)
+    {
+        GlobalValue? resolved = alias.Resolved ?? alias;
+        for (int depth = 0; resolved is GlobalAlias next && depth < 16; depth++)
+        {
+            resolved = Linker.AliasTarget(next);
+        }
+
+        return resolved is Function function ? ResolveFunction(function) : null;
+    }
+
+    /// <summary>
     /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
     /// table, constant expressions computed.
     /// </summary>

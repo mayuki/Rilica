@@ -43,8 +43,11 @@ into modules of the IR like everything else, so the kernel's sources and build n
 - A routine of straight-line code (`_start`, `wasm_arch_switch`, `ret_from_fork`: set the stack pointer and
   `current`, call on) becomes a function. An access to a global of the WebAssembly module becomes a call of
   `rilica.global.get.NAME` or `rilica.global.set.NAME`.
-- Control flow, or an instruction outside the small set, is an error that names the function. This is no compiler
-  of WebAssembly.
+- Control flow, or an instruction outside the small set, makes the function one that is not compiled: the object
+  is read all the same, and the compiler tells of the function with everything else it does not compile if the
+  function is in the program. An archive may have such a member that no link needs (wasi-libc built as bitcode
+  has one object of WebAssembly, `atexit.o`). This is no compiler of WebAssembly.
+- The object's memory says whether its addresses are of 64 bits or of 32.
 
 It is a bridge. The study's direction is C with built-ins in place of the assembly, and the same register globals
 serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
@@ -62,7 +65,8 @@ because the compiler runs afterwards and has every address as a constant.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, patterns with character classes), `ALIGN`, `ADDR`, `SIZEOF`,
   `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants, data, zeroed
-  data, a stack.
+  data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under the names
+  wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`).
 - **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
   where the two could differ: the variables of one module that name a section are one chunk; a description takes
   its chunks pattern by pattern in the order of the link; what one description matches is aligned as its most
@@ -272,6 +276,8 @@ size known only at run time, keeps the stack pointer of entry to restore it.
 
 - A call of a function the program defines is a `call`. Where the call's type is not the callee's own (C allows
   it), an argument too many is dropped, one too few is zero, and an integer of another width is converted.
+- A call of another name of a function (an alias: a C library's public name of an internal function, its weak
+  name of a default) is a call of the function.
 - A call of an import is a call of a static method of the host's type bound to the import's module
   (`CompilerOptions.ImportBindings`), or of the pointer the host stored for it.
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the

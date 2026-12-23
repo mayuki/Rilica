@@ -49,7 +49,7 @@ public static class Clang
         Run(source, "input.c", ["-O2", "-ffreestanding", "-fno-builtin", "-nostdlib", "-emit-llvm", .. options], triple);
 
     /// <summary>Assembles a file of WebAssembly assembly to an object, as a kernel's build does its .S files.</summary>
-    public static byte[] Assemble(string source) => Run(source, "input.S", [], Triple);
+    public static byte[] Assemble(string source, string triple = Triple) => Run(source, "input.S", [], triple);
 
     private static byte[] Run(string source, string inputName, string[] options, string triple)
     {

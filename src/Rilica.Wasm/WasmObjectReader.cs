@@ -11,7 +11,12 @@ namespace Rilica.Wasm;
 /// <para>
 /// This is no compiler of WebAssembly. It takes what hand-written assembly of a kernel port is: data (an
 /// <c>.incbin</c>, a table), and routines of straight-line code that set the stack pointer or another global and
-/// call on. A routine with control flow, or an instruction outside the small set below, is an error that names it.
+/// call on. A routine with control flow, or an instruction outside the small set below, is read as a function of
+/// one instruction that is not supported, which the compiler tells of when the function is in the program: a member
+/// of an archive that no one needs (wasi-libc's <c>atexit.o</c> among its bitcode) is none of a link's concern.
+/// </para>
+/// <para>
+/// The object's memory says how wide its addresses are: 64 bits (wasm64), or 32.
 /// </para>
 /// <para>
 /// A global of the WebAssembly module (<c>__stack_pointer</c>, <c>current</c>) is read and written by calls of
@@ -78,7 +83,8 @@ public static class WasmObjectReader
         private readonly Dictionary<int, Relocation> _dataRelocations = [];
         private int _codeSection = -1, _dataSection = -1, _codeStart, _dataStart;
 
-        private readonly WasmTypes _typesOf = new();
+        private bool _memory64 = true;
+        private WasmTypes _typesOf = null!;
         private Module _module = null!;
         private readonly Dictionary<int, GlobalValue> _symbolValues = [];
         private readonly Dictionary<int, Function> _functions = [];
@@ -87,14 +93,38 @@ public static class WasmObjectReader
         public Module Run(ReadOnlySpan<byte> data)
         {
             ReadSections(data);
-            _module = new Module { Name = name, TargetTriple = "wasm64-unknown-unknown", PointerType = _typesOf.Pointer };
+            _typesOf = new WasmTypes(_memory64 ? 64 : 32);
+            _module = new Module
+            {
+                Name = name,
+                TargetTriple = _memory64 ? "wasm64-unknown-unknown" : "wasm32-unknown-unknown",
+                PointerType = _typesOf.Pointer,
+            };
             DeclareSymbols(data);
             for (int i = 0; i < _bodies.Count; i++)
             {
                 int index = _importedFunctions.Count + i;
                 if (_functions.TryGetValue(index, out var function))
                 {
-                    TranslateBody(data, function, _bodies[i]);
+                    try
+                    {
+                        TranslateBody(data, function, _bodies[i]);
+                    }
+                    catch (UntranslatedException e)
+                    {
+                        // Told when the function is compiled, with everything else that is not
+                        function.Blocks.Clear();
+                        var block = function.AddBlock(new BasicBlock { Type = _typesOf.Label });
+                        foreach (var instruction in (Instruction[])
+                            [
+                                new UnsupportedInst { Type = _typesOf.Void, Op = Opcode.Unreachable, Description = e.Message },
+                                new Instruction { Type = _typesOf.Void, Op = Opcode.Unreachable },
+                            ])
+                        {
+                            instruction.Parent = block;
+                            block.Instructions.Add(instruction);
+                        }
+                    }
                 }
             }
 
@@ -216,7 +246,8 @@ public static class WasmObjectReader
                         SkipLimits(ref section);
                         break;
                     case 2:
-                        SkipLimits(ref section);
+                        // The memory an object imports is the program's: its flags say whether addresses are of 64 bits
+                        _memory64 = (SkipLimits(ref section) & 4) != 0;
                         break;
                     case 3:
                         _importedGlobals.Add((module, field, section.ReadByte()));
@@ -228,7 +259,8 @@ public static class WasmObjectReader
             }
         }
 
-        private static void SkipLimits(ref WasmReader section)
+        /// <summary>Skips the limits of a memory or a table, and returns their flags.</summary>
+        private static ulong SkipLimits(ref WasmReader section)
         {
             ulong flags = section.ReadUnsigned();
             section.ReadUnsigned();
@@ -236,6 +268,8 @@ public static class WasmObjectReader
             {
                 section.ReadUnsigned();
             }
+
+            return flags;
         }
 
         /// <summary>Skips a constant expression: one constant, then <c>end</c>.</summary>
@@ -624,11 +658,11 @@ public static class WasmObjectReader
                 long offset = (long)r.ReadUnsigned();
                 Value address = Pop();
                 Value? displacement = relocation is { } known
-                    ? RelocatedConstant(known, _typesOf.I64)
-                    : offset != 0 ? _typesOf.Int64(offset) : null;
+                    ? RelocatedConstant(known, _typesOf.Address)
+                    : offset != 0 ? new ConstantInt { Type = _typesOf.Address, Value = (ulong)offset & _typesOf.AddressMask } : null;
                 return displacement is null
                     ? address
-                    : Append(new Instruction { Type = _typesOf.I64, Op = Opcode.Add, Operands = [address, displacement] });
+                    : Append(new Instruction { Type = _typesOf.Address, Op = Opcode.Add, Operands = [address, displacement] });
             }
 
             while (true)
@@ -769,8 +803,13 @@ public static class WasmObjectReader
                     }
 
                     case 0x41:
-                        stack.Add(new ConstantInt { Type = _typesOf.I32, Value = (uint)(int)reader.ReadSigned() });
+                    {
+                        // The address of a symbol, where addresses are of 32 bits
+                        var relocation = RelocationHere(ref reader);
+                        int value = (int)reader.ReadSigned();
+                        stack.Add(relocation is { } known ? RelocatedConstant(known, _typesOf.I32) : new ConstantInt { Type = _typesOf.I32, Value = (uint)value });
                         break;
+                    }
 
                     case 0x42:
                     {
@@ -794,8 +833,8 @@ public static class WasmObjectReader
                     {
                         if (BinaryOperation(opcode) is not { } operation)
                         {
-                            throw new WasmObjectException(
-                                $"function '{function.Name}': the instruction 0x{opcode:x2} is not one that assembly is translated from (straight-line code of integers; control flow is not)");
+                            throw new UntranslatedException(
+                                $"0x{opcode:x2} of WebAssembly: an object's code is translated where it is straight-line code of integers, as a port's assembly is, and control flow is not");
                         }
 
                         Value right = Pop(), left = Pop();
@@ -805,6 +844,9 @@ public static class WasmObjectReader
                 }
             }
         }
+
+        /// <summary>A function's code has an instruction that is not translated; the message names it.</summary>
+        private sealed class UntranslatedException(string message) : Exception(message);
 
         private static Value Take(List<Value> stack)
         {
@@ -833,8 +875,8 @@ public static class WasmObjectReader
         };
     }
 
-    /// <summary>The types of a module read from an object, laid out as wasm64 has them.</summary>
-    private sealed class WasmTypes
+    /// <summary>The types of a module read from an object, laid out as wasm64 or wasm32 has them.</summary>
+    private sealed class WasmTypes(int pointerBits)
     {
         public VoidType Void { get; } = new();
         public LabelType Label { get; } = new();
@@ -844,7 +886,12 @@ public static class WasmObjectReader
         public IntType I64 { get; } = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
         public FloatType F32 { get; } = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };
         public FloatType F64 { get; } = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
-        public PointerType Pointer { get; } = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
+        public PointerType Pointer { get; } = new() { Bits = pointerBits, Size = pointerBits / 8, StoreSize = pointerBits / 8, Align = pointerBits / 8 };
+
+        /// <summary>The integer an address is in the object's code.</summary>
+        public IntType Address => pointerBits == 64 ? I64 : I32;
+
+        public ulong AddressMask => pointerBits == 64 ? ulong.MaxValue : uint.MaxValue;
 
         public IRType Of(byte valueType) => valueType switch
         {

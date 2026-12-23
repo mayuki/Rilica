@@ -146,7 +146,7 @@ public class WasmObjectReaderTests
     }
 
     [Fact]
-    public void RefusesControlFlow()
+    public void ReadsAFunctionItDoesNotTranslateAndTheCompilerTellsOfIt()
     {
         const string Looping =
             """
@@ -157,8 +157,80 @@ public class WasmObjectReaderTests
             	br	0
             	end_loop
             	end_function
+
+            	.globl	three
+            three:
+            	.functype	three () -> (i64)
+            	i64.const	3
+            	end_function
             """;
-        var error = Assert.Throws<WasmObjectException>(() => WasmObjectReader.Read(Clang.Assemble(Looping), "loop.S"));
-        Assert.Contains("spin", error.Message);
+
+        // An archive may have such a member that no one needs: it is the link's concern only when the function is in it
+        var module = WasmObjectReader.Read(Clang.Assemble(Looping), "loop.S");
+        Assert.Contains(module.Functions, f => f.Name == "spin" && !f.IsDeclaration);
+
+        var error = Assert.Throws<Rilica.Compiler.CompileException>(() => CompiledProgram.Build([module]));
+        var problem = Assert.Single(error.Problems);
+        Assert.Equal("spin", problem.Function);
+        Assert.Contains("WebAssembly", problem.Message);
+    }
+
+    /// <summary>The same manner of assembly for a program of 32-bit pointers.</summary>
+    private const string Assembly32 =
+        """
+        	.section	.text,"",@
+        	.globl	bump
+        bump:
+        	.functype	bump (i32) -> (i32)
+        	i32.const	counter
+        	i32.const	counter
+        	i32.load	0
+        	local.get	0
+        	i32.add
+        	i32.store	0
+        	i32.const	0
+        	i32.load	counter
+        	end_function
+
+        	.globl	second_letter
+        second_letter:
+        	.functype	second_letter () -> (i32)
+        	i32.const	where
+        	i32.load	0
+        	i32.load8_u	0
+        	end_function
+
+        	.section	.data.counter,"",@
+        	.globl	counter
+        	.p2align	2
+        counter:
+        	.int32	40
+        	.size	counter, 4
+
+        	.section	.rodata.word,"",@
+        	.globl	word
+        word:
+        	.asciz	"ok"
+        	.size	word, 3
+
+        	.section	.data.where,"",@
+        	.globl	where
+        	.p2align	2
+        where:
+        	.int32	word+1
+        	.size	where, 4
+        """;
+
+    [Fact]
+    public void ReadsAnObjectOf32BitPointers()
+    {
+        var module = WasmObjectReader.Read(Clang.Assemble(Assembly32, Clang.Triple32), "input.S");
+        Assert.Equal(32, module.PointerType.Bits);
+
+        using var program = CompiledProgram.Build([module, Clang.CompileToModule("int one(void) { return 1; }", Clang.Triple32, [])]);
+        Assert.Equal(32, program.Linked.PointerBits);
+        Assert.Equal(42, program.Call<int>("bump", 2));
+        Assert.Equal(45, program.Call<int>("bump", 3));
+        Assert.Equal((int)'k', program.Call<int>("second_letter"));
     }
 }
