@@ -165,6 +165,20 @@ internal sealed partial class FunctionCompiler
                 Ops("Abs" + Width(type, name), type, type);
                 break;
 
+            case "ucmp" or "scmp":
+            {
+                // -1, 0 or 1 as the first value is below, equal to or above the second. The result's type is
+                // the call's own, and is neither the operands' nor always a register's width
+                bool unsigned = BaseName(name) == "ucmp";
+                var operand = CilTypes.Of(arguments[0].Type);
+                var extension = unsigned ? Extension.Zero : Extension.Sign;
+                EmitValue(arguments[0], extension);
+                EmitValue(arguments[1], extension);
+                Ops((unsigned ? "UnsignedCompare" : "SignedCompare") + Width(operand, name), CilType.I4, operand, operand);
+                EmitConvert(CilType.I4, type, signed: true);
+                break;
+            }
+
             case "fshl" or "fshr":
             {
                 bool left = BaseName(name) == "fshl";

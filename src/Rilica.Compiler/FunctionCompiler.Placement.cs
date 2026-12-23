@@ -167,7 +167,8 @@ internal sealed partial class FunctionCompiler
 
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "bswap" or "ctlz" or "cttz" or "ctpop"
-                            or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start";
+                            or "umin" or "umax" or "smin" or "smax" or "abs" or "ucmp" or "scmp" or "fshl" or "fshr" or "ptrmask"
+                            or "expect" or "va_start";
 
                     default:
                         // What a call passes in memory is stored into this frame argument by argument: an argument
@@ -239,7 +240,7 @@ internal sealed partial class FunctionCompiler
         return BaseName(name) switch
         {
             "bswap" or "bitreverse" or "ctlz" or "cttz" or "ctpop" or "umin" or "umax" or "smin" or "smax" or "abs"
-                or "fshl" or "fshr" or "ptrmask" or "expect" or "expect.with.probability" or "ssa.copy" or "is.constant"
+                or "ucmp" or "scmp" or "fshl" or "fshr" or "ptrmask" or "expect" or "expect.with.probability" or "ssa.copy" or "is.constant"
                 or "objectsize" or "uadd.sat" or "usub.sat" or "sadd.sat" or "ssub.sat" or "uadd.with.overflow"
                 or "usub.with.overflow" or "umul.with.overflow" or "sadd.with.overflow" or "ssub.with.overflow"
                 or "smul.with.overflow" or "fmuladd" or "fabs" or "sqrt" or "floor" or "ceil" or "trunc" or "rint"

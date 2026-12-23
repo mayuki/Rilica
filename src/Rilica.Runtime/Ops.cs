@@ -545,6 +545,20 @@ public static unsafe class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long SignedMax64(long left, long right) => Math.Max(left, right);
 
+    /// <summary>-1, 0 or 1 as the first value is below, equal to or above the second, both unsigned.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int UnsignedCompare32(int left, int right) => ((uint)left > (uint)right ? 1 : 0) - ((uint)left < (uint)right ? 1 : 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int UnsignedCompare64(long left, long right) => ((ulong)left > (ulong)right ? 1 : 0) - ((ulong)left < (ulong)right ? 1 : 0);
+
+    /// <summary>-1, 0 or 1 as the first value is below, equal to or above the second, both signed.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int SignedCompare32(int left, int right) => (left > right ? 1 : 0) - (left < right ? 1 : 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int SignedCompare64(long left, long right) => (left > right ? 1 : 0) - (left < right ? 1 : 0);
+
     /// <summary>The high 64 bits of the product of two unsigned 64-bit integers.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long MultiplyHighUnsigned64(long left, long right) => (long)Math.BigMul((ulong)left, (ulong)right, out _);
