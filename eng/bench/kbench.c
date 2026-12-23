@@ -1,6 +1,9 @@
 /*
  * A micro-benchmark of a kernel's own work, for an aarch64 Linux guest: no C library, system calls only. Each
- * line it prints is a name and the nanoseconds one operation took (eng/bench/kbench.sh runs it and sums up).
+ * line it prints is a name, the nanoseconds one operation took and the number of operations
+ * (eng/bench/kbench.sh runs it and sums up).
+ *
+ *   kbench [MILLISECONDS]    to rest after each line, for what counts the host's work between two lines
  */
 typedef unsigned long u64;
 typedef long s64;
@@ -23,7 +26,7 @@ static inline s64 sys6(long n, long a, long b, long c, long d, long e, long f)
 enum {
 	SYS_openat = 56, SYS_close = 57, SYS_pipe2 = 59, SYS_read = 63, SYS_write = 64, SYS_newfstatat = 79,
 	SYS_exit = 93, SYS_exit_group = 94, SYS_clock_gettime = 113, SYS_getppid = 173, SYS_munmap = 215,
-	SYS_clone = 220, SYS_mmap = 222, SYS_wait4 = 260, SYS_unlinkat = 35, SYS_lseek = 62,
+	SYS_clone = 220, SYS_mmap = 222, SYS_wait4 = 260, SYS_unlinkat = 35, SYS_lseek = 62, SYS_nanosleep = 101,
 };
 
 static u64 now(void)
@@ -40,17 +43,44 @@ static void put(const char *s)
 	sys(SYS_write, 1, s, n);
 }
 
+/*
+ * The milliseconds to rest after a line (the program's argument; none by default). What counts the host's work
+ * between two lines (count.c) counts a line when it arrives, a moment after it was written: the machine is idle
+ * for that moment, and nothing of the next path is counted with the path before.
+ */
+static u64 rest;
+
+static void line(const char *s)
+{
+	put(s);
+	if (rest) {
+		u64 ts[2] = { rest / 1000, rest % 1000 * 1000000 };
+		sys(SYS_nanosleep, ts, 0);
+	}
+}
+
+static char *number(char *at, u64 value)
+{
+	char digits[24];
+	int i = 0;
+	do { digits[i++] = '0' + value % 10; value /= 10; } while (value);
+	while (i) *at++ = digits[--i];
+	return at;
+}
+
 static void report(const char *name, u64 start, u64 ops)
 {
 	u64 ns = (now() - start) / ops;
-	char digits[24];
-	int i = 23;
-	digits[i] = 0;
-	digits[--i] = '\n';
-	do { digits[--i] = '0' + ns % 10; ns /= 10; } while (ns);
-	put(name);
-	put(" ");
-	put(digits + i);
+	char text[96], *at = text;
+	while (*name) *at++ = *name++;
+	*at++ = ' ';
+	at = number(at, ns);
+	*at++ = ' ';
+	at = number(at, ops);
+	*at++ = '\n';
+	*at = 0;
+	/* (One write: a line in pieces would arrive over a while) */
+	line(text);
 }
 
 static void die(const char *what)
@@ -179,12 +209,20 @@ static void run(long scale)
 	report("file", start, n * 512);
 }
 
-void _start(void)
+/* A program begins with the stack pointer at the number of its arguments, and the arguments after it */
+__asm__(".text\n.globl _start\n_start:\n\tmov x0, sp\n\tb start\n");
+
+__attribute__((used)) void start(u64 *stack)
 {
+	if (stack[0] > 1) {
+		for (const char *digit = (const char *)stack[2]; *digit >= '0' && *digit <= '9'; digit++)
+			rest = rest * 10 + (*digit - '0');
+	}
+
 	/* Twice: what a JIT compiles again by what it counted has then been compiled again */
-	put("# warm-up\n");
+	line("# warm-up\n");
 	run(1);
-	put("# measured\n");
+	line("# measured\n");
 	run(4);
 	sys(SYS_exit_group, 0);
 }
