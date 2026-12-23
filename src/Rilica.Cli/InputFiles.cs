@@ -34,23 +34,51 @@ internal sealed record LoadedInput(InputSource Source, List<Module> Modules, Lis
 /// <summary>Reads the members of inputs: bitcode, IR as text, and the objects an assembler makes.</summary>
 internal static class InputFiles
 {
+    /// <summary>The name of the one module that LLVM links the modules of a program into.</summary>
+    public const string LinkedModuleName = "lto.o";
+
     /// <summary>Reads the members of all inputs on several threads, and gives them back in the order given.</summary>
-    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources)
+    /// <param name="sources">The inputs.</param>
+    /// <param name="linkedPasses">
+    /// Null to read every module by itself. Otherwise LLVM links the modules that are certainly of the program into
+    /// one, which is where the first of them was, and runs these passes over it
+    /// (<see cref="ModuleLoader.LoadLinked"/>): the members of IR of the objects and of the archives given whole.
+    /// A member of another archive is of the program only if the link finds a use for it, which is the linker's to
+    /// find; and an object of assembly is no IR.
+    /// </param>
+    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources, string? linkedPasses = null)
     {
         // Each parse has an LLVM context of its own, so all members can be parsed at once
         var members = new List<(int Input, InputMember Member)>();
+        var linked = new List<int>();
         for (int i = 0; i < sources.Count; i++)
         {
             foreach (var member in sources[i].Members)
             {
+                if (linkedPasses is not null && (sources[i].WholeArchive || !sources[i].IsArchive) && IsIR(member.Data.Span))
+                {
+                    linked.Add(members.Count);
+                }
+
                 members.Add((i, member));
             }
         }
 
         var modules = new Module?[members.Count];
         var errors = new Exception?[members.Count];
+        var isLinked = new bool[members.Count];
+        foreach (int n in linked)
+        {
+            isLinked[n] = true;
+        }
+
         Parallel.For(0, members.Count, n =>
         {
+            if (isLinked[n])
+            {
+                return;
+            }
+
             var (name, data) = members[n].Member;
             try
             {
@@ -79,11 +107,27 @@ internal static class InputFiles
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
         }
 
+        // The modules that are one for LLVM share one context of it, and are read and linked one after another
+        if (linked.Count > 0)
+        {
+            var parts = new ModuleSource[linked.Count];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                parts[i] = new ModuleSource(members[linked[i]].Member.Name, members[linked[i]].Member.Data);
+            }
+
+            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses);
+        }
+
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();
         for (int n = 0; n < members.Count; n++)
         {
             var input = inputs[members[n].Input];
-            if (modules[n] is { } module)
+            if (isLinked[n] && n != linked[0])
+            {
+                // (it is part of the one module)
+            }
+            else if (modules[n] is { } module)
             {
                 input.Modules.Add(module);
             }

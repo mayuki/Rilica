@@ -9,6 +9,7 @@ C files
   │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32)
   ▼
 *.o (LLVM bitcode), archives, and a few objects of assembly
+  │ (--lto)        LLVM links the modules into one and optimizes them as one
   │ rilica ld      symbols, the linker script's layout, the function table, the data image
   │ rilica compile every function to a method; the assembly
   ▼
@@ -23,9 +24,10 @@ Everything after the reader works on a managed model of the IR: modules, variabl
 functions, blocks, instructions, constants, and types that carry their layout (size, alignment, the offsets of a
 structure's elements).
 
-- **libLLVM only parses.** `Rilica.Llvm` reads bitcode (or IR as text) through LLVM's C API and converts a module
-  whole; nothing of LLVM is kept afterwards. Each read has an LLVM context of its own, so modules are read on
-  several threads: the kernel's 1,150 files in about 4 seconds on 4 cores.
+- **libLLVM only parses,** unless it is asked for more (Link-time optimization, below). `Rilica.Llvm` reads bitcode
+  (or IR as text) through LLVM's C API and converts a module whole; nothing of LLVM is kept afterwards. Each read
+  has an LLVM context of its own, so modules are read on several threads: the kernel's 1,150 files in about 4
+  seconds on 4 cores.
 - **The linker and the compiler are plain C#.** They are tested without native code, and the native dependency is
   one project. A reader of bitcode written in C# could take its place without anything else changing.
 - **Layout comes with the type.** The reader asks LLVM's data layout for every size and offset once, so nothing
@@ -33,6 +35,43 @@ structure's elements).
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack.
+
+### Link-time optimization
+
+A C compiler inlines and simplifies what it sees, which is a file at a time. `rilica compile --lto` has LLVM see the
+program: before anything is read into the model, LLVM links the modules into one (`ModuleLoader.LoadLinked`, what
+`llvm-link` does) and runs the passes of `-O2` over it (`default<O2>`, what `opt` does), and that one module is
+read. A function is then inlined into its callers in other files, and what follows from that is done: a kernel
+runs 2.6% fewer instructions over twelve of its paths, each of them fewer ([kernel.md](kernel.md), Counted).
+
+- **Which modules.** Those that are certainly of the program: the objects, and the members of archives given
+  whole. A member of another archive is of the program only if something refers to what it defines, which is the
+  linker's to find, so those are read one by one as before, and so is an object of assembly, which is no IR. The
+  one module is where the first of them was in the order of the link, under the name `lto.o`.
+- **The linker is the same.** The one module goes through it like any other, with the rest. LLVM's linking
+  decides among the modules it is given as a linker does (a strong definition over a weak one, one of several that
+  may be merged, an error for two strong ones), and it gives functions and variables of the same name that are
+  local to their files names of their own.
+- **What a link of files has and this has not.** Modules whose flags differ are not linked by LLVM (a file
+  compiled with `-fshort-wchar` and one without): the compilation stops and says which. A linker script that
+  places sections by the names of files finds one file. The data is laid out anew and the functions are numbered
+  anew, so a map or a list of symbols of the link without it (`rilica map`, `rilica nm`, a kernel's `System.map`)
+  is not that of the program compiled with it.
+- **The target.** The passes ask LLVM's description of the target what an operation costs and what the target
+  has, as they did when the files were compiled, so the module's triple is looked up among the targets libLLVM
+  has. Without that they take the target for one they know nothing of, and may make code of vectors for one that
+  has none; a module of no triple, or of one libLLVM does not know, is optimized so all the same.
+- **An error of LLVM is an error of the compilation.** LLVM reports through a handler of the context, and without
+  one of its caller's it prints an error and ends the process.
+- **Not more than `-O2`.** `-O3` gained nothing over it in a kernel (`fork` 4% more instructions, the mean the
+  same, 8% more code). LLVM's own pipeline for a link (`lto<O2>`) left one function of the kernel with an
+  instruction that is not compiled here (an `insertvalue` of a structure), and is made for a program of which LLVM
+  is told what its host calls, so that everything else is local to it; the exports are not told to LLVM here.
+  Neither is done.
+- **What it costs.** LLVM's time: 80 seconds more for a kernel that is otherwise linked and compiled in under 10,
+  on the machine of [kernel.md](kernel.md), Counted. And code: the CIL of the kernel is 41% more (13.8 MB for
+  9.8 MB), since a function that is inlined is still there for its other callers and for whoever takes its
+  address. So it is asked for, and not the default.
 
 ## Objects of WebAssembly (`Rilica.Wasm`)
 
@@ -78,6 +117,8 @@ because the compiler runs afterwards and has every address as a constant.
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
+  (With `--lto` LLVM links what it can before the linker runs, which then has one module in place of those: Link-time
+  optimization, above.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
@@ -392,7 +433,9 @@ places where one function calls another, 1% of the calls made: it takes a method
 estimate finds that worth it, and an access of memory alone is a dozen bytes here. Five in six calls go to a
 function that is too large for it, and most of the rest to one it finds not worth it (`mutex_lock`, 66 bytes).
 The C compiler has inlined what it could see, which is a file at a time; what is left is what a linker's
-whole-program pass would do, and what Binaryen does for a WebAssembly kernel.
+whole-program pass would do, and what Binaryen does for a WebAssembly kernel. (`--lto` is such a pass, by LLVM,
+and makes other code of the functions as well: Link-time optimization. The methods say the same of what it leaves,
+and the two add up.)
 
 So the methods say (`InliningPlan`, `CompilerOptions.Inlining`, off with `--no-inlining`):
 

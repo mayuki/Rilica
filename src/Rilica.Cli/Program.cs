@@ -36,6 +36,7 @@ var stackSize = new Option<long?>("--stack-size") { Description = "The size of t
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
 var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no method says to inline it or not to" };
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount). With 4294967296 (4 GiB) or less, a program of 64-bit pointers takes the low 32 bits of a pointer for the address and applies no mask: it is faster, and refuses a memory of more" };
+var lto = new Option<bool>("--lto") { Description = "Link-time optimization: LLVM links the modules that are certainly of the program (the objects, and the archives given whole) into one and runs the passes of -O2 over it before the program is compiled, so that a function is inlined into its callers in other modules. Fewer instructions run; the compilation takes longer and makes more code" };
 var host = new Option<string?>("--host") { Description = "rilica (default): an assembly for a host of Rilica's runtime; rulidot: one that Rulidot's host starts (with --rulidot-runtime)" };
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
@@ -47,7 +48,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, lto, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -105,6 +106,7 @@ compile.SetAction(result =>
     request.Exports.AddRange(result.GetValue(exports) ?? []);
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
     request.MaxMemory = result.GetValue(maxMemory) ?? request.MaxMemory;
+    request.LinkedPasses = result.GetValue(lto) ? Rilica.Llvm.ModuleLoader.DefaultPasses : null;
 
     string outputPath = result.GetRequiredValue(output);
     var options = new CompilerOptions

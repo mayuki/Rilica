@@ -53,6 +53,9 @@ clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -c -emit-llvm
 # Link and compile to an assembly
 rilica compile program.bc --export-all -o Program.dll
 
+# Several files, which LLVM optimizes as one before they are compiled (a function is inlined across them)
+rilica compile program.bc library.bc --export-all --lto -o Program.dll
+
 # What a program's IR is made of
 rilica inspect program.bc
 
