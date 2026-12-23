@@ -33,6 +33,9 @@ public sealed class CompiledProgram : IDisposable
     /// <summary>The assembly's file as it was written.</summary>
     public byte[] Image { get; }
 
+    /// <summary>The Portable PDB that was written beside the assembly (<c>DebugInformation.Portable</c>), or null.</summary>
+    public byte[]? Symbols { get; private init; }
+
     public sealed class Options
     {
         public string[] ClangOptions { get; set; } = [];
@@ -76,14 +79,18 @@ public sealed class CompiledProgram : IDisposable
         var compilerOptions = new CompilerOptions { AssemblyName = "Rilica.Test.Program" };
         options.Compile?.Invoke(compilerOptions);
         using var stream = new MemoryStream();
-        Compiler.Compiler.Compile(linked, compilerOptions, stream);
+        using var symbolsStream = compilerOptions.DebugInformation == DebugInformation.Portable ? new MemoryStream() : null;
+        Compiler.Compiler.Compile(linked, compilerOptions, stream, symbolsStream);
         byte[] image = stream.ToArray();
+        byte[]? symbols = symbolsStream?.ToArray();
 
         // What the generated assembly references (the runtime, a test's host type) is found in the default context
         var context = new AssemblyLoadContext("rilica-test", isCollectible: true);
-        var assembly = context.LoadFromStream(new MemoryStream(image));
+        var assembly = symbols is null
+            ? context.LoadFromStream(new MemoryStream(image))
+            : context.LoadFromStream(new MemoryStream(image), new MemoryStream(symbols));
         var memory = LinearMemory.Allocate(Math.Max(options.MemorySize, linked.MemoryEnd + (1 << 20)));
-        var program = new CompiledProgram(context, assembly, linked, memory, image);
+        var program = new CompiledProgram(context, assembly, linked, memory, image) { Symbols = symbols };
 
         // With the state as an object, Initialize returns the instance, which every exported function then takes
         program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, [memory]);

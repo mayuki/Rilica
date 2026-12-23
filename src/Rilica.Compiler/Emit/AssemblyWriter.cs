@@ -57,8 +57,36 @@ internal sealed class MethodDef
     public ILBody? Body { get; set; }
     public byte[]? LocalsSignature { get; set; }
 
+    /// <summary>
+    /// Which line of the source the code is from, from each of these offsets on, in the order of the code; null for
+    /// a method that is of no source.
+    /// </summary>
+    public SequencePoint[]? SequencePoints { get; set; }
+
     public MethodDefinitionHandle Handle { get; set; }
     public int Token => MetadataTokens.GetToken(Handle);
+}
+
+/// <summary>
+/// A place in a method's code from which on the code is of a line of a file of the source, or of no line (a null
+/// document): a sequence point of a Portable PDB.
+/// </summary>
+/// <param name="Offset">The offset in the method's code.</param>
+/// <param name="Document">The path of the file, or null for code that is of no line.</param>
+/// <param name="Line">The line, from 1.</param>
+/// <param name="Column">The column, from 1.</param>
+internal readonly record struct SequencePoint(int Offset, string? Document, int Line, int Column);
+
+/// <summary>Where the lines of the source are written to, as a Portable PDB.</summary>
+/// <param name="FileName">The name of the PDB's file, which the assembly names.</param>
+/// <param name="Output">The stream the PDB is written to, or null: it is put into the assembly's own file.</param>
+internal sealed record SymbolsOutput(string FileName, Stream? Output)
+{
+    /// <summary>What was written, for the log.</summary>
+    public int Methods { get; set; }
+    public int Points { get; set; }
+    public int Documents { get; set; }
+    public int Bytes { get; set; }
 }
 
 /// <summary>
@@ -243,9 +271,11 @@ internal sealed class AssemblyWriter
         }
     }
 
-    public void Write(Stream output)
+    /// <param name="symbols">Where the lines of the source are written to; null, they are not written.</param>
+    public void Write(Stream output, SymbolsOutput? symbols = null)
     {
         var code = new BlobBuilder();
+        var localSignatures = new List<int>();
         var mappedData = new BlobBuilder();
         var bodies = new MethodBodyStreamEncoder(code);
 
@@ -316,9 +346,10 @@ internal sealed class AssemblyWriter
             foreach (var method in type.Methods)
             {
                 int offset = -1;
+                StandaloneSignatureHandle locals = default;
                 if (method.Body is { } body)
                 {
-                    StandaloneSignatureHandle locals = method.LocalsSignature is null
+                    locals = method.LocalsSignature is null
                         ? default
                         : (StandaloneSignatureHandle)MetadataTokens.EntityHandle(GetStandaloneSignature(method.LocalsSignature));
 
@@ -341,6 +372,7 @@ internal sealed class AssemblyWriter
                 }
 
                 methodRow++;
+                localSignatures.Add(locals.IsNil ? 0 : MetadataTokens.GetRowNumber(locals));
             }
 
             if (type.Properties.Count > 0)
@@ -366,6 +398,7 @@ internal sealed class AssemblyWriter
             resources.WriteBytes(content);
         }
 
+        var debugDirectory = symbols is null ? null : WriteSymbols(symbols, localSignatures);
         var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll | Characteristics.LargeAddressAware);
         var builder = new ManagedPEBuilder(
             header,
@@ -373,6 +406,7 @@ internal sealed class AssemblyWriter
             code,
             mappedFieldData: mappedData,
             managedResources: resources,
+            debugDirectoryBuilder: debugDirectory,
             flags: CorFlags.ILOnly,
             deterministicIdProvider: static content =>
             {
@@ -390,5 +424,183 @@ internal sealed class AssemblyWriter
         var id = builder.Serialize(image);
         new BlobWriter(mvid.Content).WriteGuid(id.Guid);
         image.WriteContentTo(output);
+    }
+
+    // ---- The lines of the source (a Portable PDB) ----
+
+    /// <summary>The language of a document: C (<c>CorSym_LanguageType_C</c>).</summary>
+    private static readonly Guid s_languageC = new("63A08714-FC37-11D2-904C-00C04FA302A1");
+
+    /// <summary>
+    /// Writes the Portable PDB: the files of the source, and for each method the lines its code is from. It is
+    /// put into the assembly's file or written to a file of its own, which the assembly then names with the PDB's
+    /// identity and a checksum of it. The same program gives the same PDB: its identity is a hash of its content.
+    /// </summary>
+    /// <param name="localSignatures">For each method, in the order of their rows, the row of the signature of its locals, or 0.</param>
+    private DebugDirectoryBuilder WriteSymbols(SymbolsOutput symbols, List<int> localSignatures)
+    {
+        var pdb = new MetadataBuilder();
+        var language = pdb.GetOrAddGuid(s_languageC);
+        var documents = new Dictionary<string, DocumentHandle>(StringComparer.Ordinal);
+        DocumentHandle Document(string path)
+        {
+            if (!documents.TryGetValue(path, out var handle))
+            {
+                // (No hash of the file's content: the IR that the C compiler writes has none that the reader is given)
+                documents[path] = handle = pdb.AddDocument(pdb.GetOrAddDocumentName(path), default, default, language);
+            }
+
+            return handle;
+        }
+
+        // A row for every method, in the order of the methods' own rows
+        int row = 0;
+        var blob = new BlobBuilder();
+        foreach (var type in _types)
+        {
+            foreach (var method in type.Methods)
+            {
+                int localSignature = localSignatures[row++];
+                if (method.SequencePoints is not { Length: > 0 } points || !EncodeSequencePoints(blob, localSignature, points, Document, out var document))
+                {
+                    pdb.AddMethodDebugInformation(default, default);
+                    continue;
+                }
+
+                pdb.AddMethodDebugInformation(document, pdb.GetOrAddBlob(blob));
+                symbols.Methods++;
+                symbols.Points += points.Length;
+            }
+        }
+
+        // The PDB's identity is a hash of its content, taken while the place of the identity in it is still zero;
+        // the same hash is the checksum by which the assembly's file says which PDB is its own
+        byte[] checksum = [];
+        var builder = new PortablePdbBuilder(pdb, _metadata.GetRowCounts(), default, content =>
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var part in content)
+            {
+                hash.AppendData(part.GetBytes());
+            }
+
+            checksum = hash.GetHashAndReset();
+            return BlobContentId.FromHash(checksum);
+        });
+        var image = new BlobBuilder();
+        var id = builder.Serialize(image);
+        symbols.Documents = documents.Count;
+        symbols.Bytes = image.Count;
+
+        var directory = new DebugDirectoryBuilder();
+        directory.AddCodeViewEntry(symbols.FileName, id, builder.FormatVersion);
+        if (symbols.Output is { } output)
+        {
+            directory.AddPdbChecksumEntry("SHA256", [.. checksum]);
+            image.WriteContentTo(output);
+        }
+        else
+        {
+            directory.AddEmbeddedPortablePdbEntry(image, builder.FormatVersion);
+        }
+
+        directory.AddReproducibleEntry();
+        return directory;
+    }
+
+    /// <summary>
+    /// Encodes the sequence points of a method (Portable PDB, Sequence Points Blob): each as its distance in the code
+    /// from the one before it and the difference of its line and column from those of the last one that has a line.
+    /// </summary>
+    /// <param name="document">
+    /// The document all the points are in, which the method's row then names; nil when they are in several, and each
+    /// change of document is then a record of the blob.
+    /// </param>
+    /// <returns>False when no point has a line: the method has no row of its own then.</returns>
+    private static bool EncodeSequencePoints(
+        BlobBuilder blob, int localSignature, ReadOnlySpan<SequencePoint> points, Func<string, DocumentHandle> documentOf, out DocumentHandle document)
+    {
+        DocumentHandle first = default;
+        bool several = false;
+        foreach (var point in points)
+        {
+            if (point.Document is not null)
+            {
+                var handle = documentOf(point.Document);
+                if (first.IsNil)
+                {
+                    first = handle;
+                }
+                else if (handle != first)
+                {
+                    several = true;
+                }
+            }
+        }
+
+        document = several ? default : first;
+        if (first.IsNil)
+        {
+            return false;
+        }
+
+        blob.Clear();
+        blob.WriteCompressedInteger(localSignature);
+        if (several)
+        {
+            blob.WriteCompressedInteger(MetadataTokens.GetRowNumber(first));
+        }
+
+        var current = first;
+        int previousOffset = -1, previousLine = -1, previousColumn = -1;
+        foreach (var point in points)
+        {
+            if (point.Offset <= previousOffset)
+            {
+                throw new InvalidOperationException("the sequence points of a method are in the order of its code, one at an offset");
+            }
+
+            if (point.Document is not null && documentOf(point.Document) is var handle && handle != current)
+            {
+                // (An offset of zero after the first record is what tells this record from a sequence point)
+                if (previousOffset < 0)
+                {
+                    throw new InvalidOperationException("the first sequence point is in the method's first document");
+                }
+
+                blob.WriteCompressedInteger(0);
+                blob.WriteCompressedInteger(MetadataTokens.GetRowNumber(handle));
+                current = handle;
+            }
+
+            blob.WriteCompressedInteger(previousOffset < 0 ? point.Offset : point.Offset - previousOffset);
+            previousOffset = point.Offset;
+            if (point.Document is null)
+            {
+                // Of no line: both differences are zero
+                blob.WriteCompressedInteger(0);
+                blob.WriteCompressedInteger(0);
+                continue;
+            }
+
+            // The point is one column wide, on one line: where it ends is not known
+            blob.WriteCompressedInteger(0);
+            blob.WriteCompressedInteger(1);
+            if (previousLine < 0)
+            {
+                blob.WriteCompressedInteger(point.Line);
+                blob.WriteCompressedInteger(point.Column);
+            }
+            else
+            {
+                blob.WriteCompressedSignedInteger(point.Line - previousLine);
+                blob.WriteCompressedSignedInteger(point.Column - previousColumn);
+            }
+
+            previousLine = point.Line;
+            previousColumn = point.Column;
+        }
+
+        return true;
     }
 }

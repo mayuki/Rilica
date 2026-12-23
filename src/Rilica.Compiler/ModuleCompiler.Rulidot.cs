@@ -926,7 +926,7 @@ internal sealed partial class ModuleCompiler
         moduleDigests.Constant = digests;
         Writer.AddResource("Wasm.Module", module);
 
-        Writer.Write(output);
+        WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
             compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, module.Length, id, timer.ElapsedMilliseconds);

@@ -46,6 +46,11 @@ rilica compile program.bc --export-all -o Program.dll
 
 # What a program's IR is made of
 rilica inspect program.bc
+
+# With the lines of the source, so that a stack trace names the C file and line: clang -g, and a PDB beside the
+# assembly (Program.pdb), or inside its file with --debug embedded
+clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -g -c -emit-llvm program.c -o program.bc
+rilica compile program.bc --export-all --debug portable -o Program.dll
 ```
 
 A host loads the assembly, gives it a memory and calls what it exports:

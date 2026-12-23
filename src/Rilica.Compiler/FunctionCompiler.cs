@@ -73,6 +73,7 @@ internal sealed partial class FunctionCompiler
         }
 
         _uses = new int[count];
+        _marks = module.WritesLines ? [] : null;
         _addressBase = new Value?[count];
         _displacement = new long[count];
         _omittedConstant = new long[count];
@@ -154,9 +155,13 @@ internal sealed partial class FunctionCompiler
         }
 
         bool failed = false;
+
+        // The code begins as that of the line the function is defined at, which the prologue is of
+        _markedLine = IsLine(_function.Location) ? _function.Location : null;
         foreach (var block in _function.Blocks)
         {
             _il.MarkLabel(_labels[block.Index]);
+            bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
                 // A value kept on the stack is emitted where it is used
@@ -167,6 +172,12 @@ internal sealed partial class FunctionCompiler
 
                 try
                 {
+                    if (instruction is not PhiInst)
+                    {
+                        MarkLine(instruction, atBlockStart);
+                        atBlockStart = false;
+                    }
+
                     EmitInstruction(instruction);
                 }
                 catch (Exception e) when (e is CompileException or LinkException)
@@ -190,6 +201,7 @@ internal sealed partial class FunctionCompiler
 
         EmitPrologue();
         method.Body = _il.Assemble();
+        method.SequencePoints = SequencePointsOf(method.Body);
         if (_locals.Count > 0)
         {
             var types = new SigType[_locals.Count];
@@ -473,6 +485,11 @@ internal sealed partial class FunctionCompiler
     private void EmitPrologue()
     {
         var prologue = new ILBuilder();
+        if (_marks is not null && IsLine(_function.Location))
+        {
+            Mark(_function.Location, prologue);
+        }
+
         if (_memoryLocal >= 0)
         {
             EmitLoadState(_module.MemoryField, prologue);

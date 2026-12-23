@@ -257,6 +257,12 @@ public sealed class Function : GlobalValue
     /// <summary>What the IR says of the value returned (<c>zeroext</c>, <c>signext</c>).</summary>
     public ParameterAttributes ReturnAttributes { get; init; }
 
+    /// <summary>
+    /// Where the function is in the source: the file and the line of its definition (LLVM's <c>DISubprogram</c>),
+    /// or null when the IR has no debug information for it.
+    /// </summary>
+    public DebugLocation? Location { get; set; }
+
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 
     /// <summary>
