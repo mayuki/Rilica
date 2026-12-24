@@ -101,6 +101,42 @@ public class ConformanceTests
     }
 
     /// <summary>
+    /// With a memory of at most 4 GiB, whose pointers of 64 bits are cut to 32 where they are used and not masked,
+    /// a program does what it does with a mask.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramsAndLevels))]
+    public void RunsTheSameWithPointersCutTo32Bits(string program, string optimization)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
+        {
+            ClangOptions = [optimization],
+            Link = options => options.MaxMemory = 1L << 32,
+            Compile = options => options.ImportBindings["env"] =
+                new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string, string> ProgramsAndLevels()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string program in ProgramNames())
+        {
+            data.Add(program, "-O1");
+            data.Add(program, "-O2");
+        }
+
+        return data;
+    }
+
+    /// <summary>
     /// Compiled for Rulidot's host and started as that host starts a program, a program does what it does on
     /// Rilica's own runtime: the code is the same, and what is around it is the host's.
     /// </summary>
@@ -182,7 +218,7 @@ public class ConformanceTests
         {
             foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
             {
-                foreach (string program in new[] { "addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "control.c", "floats.c", "memory.c", "phi.c", "stack.c" })
+                foreach (string program in new[] { "addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "conditions.c", "control.c", "floats.c", "memory.c", "phi.c", "reuse.c", "stack.c" })
                 {
                     data.Add(program, level, triple, "");
                 }
