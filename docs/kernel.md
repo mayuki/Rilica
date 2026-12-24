@@ -503,6 +503,82 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   `0012`: its fences are then compiled as what they are, and the read and write barriers cost nothing on x64. It
   boots and runs on four CPUs so; the twelve paths showed no difference.
 
+### With Rulidot's workloads
+
+Whether a machine is slower with this kernel than with the one compiled from WebAssembly is told by what Rulidot
+measures itself with: its own suite (`eng/bench` of Rulidot: the start of a machine and of containers, loops of
+integers and of SIMD, system calls, the shell, Redis, Node.js, .NET, PostgreSQL, a build by the .NET SDK, VP9, the
+network, 9p and ext4). [eng/bench/suite.sh](../eng/bench/suite.sh) runs it on Rulidot's own kernel and on this one
+in turns, for one CPU of guest code and one kind of executable at a time. The two are worktrees of one commit of
+Rulidot that differ in `kernel/` alone, each built by the suite's runner, and a Native AOT executable is compiled
+with the profile of the kernel that it has.
+
+Measured for Rulidot `4608f4a` with the kernels of Rilica `4733e4a` (clang 22.1.8) against the kernel in
+Rulidot's repository, on virtual machines of four cores that have no counters to read, each pair of kernels on one
+machine. The suite's standard tier is 29 workloads. The time of this kernel as a multiple of Rulidot's own is the
+geometric mean over the values of a run that are times or rates (a rate the other way up), each the median of
+its rounds:
+
+| CPU of guest code | Executable | Guest's CPUs | Rounds | Values | This kernel's time | Marked slower, faster |
+|---|---|---|---|---|---|---|
+| `jit` | CoreCLR, the kernel precompiled | 1 | 5 | 137 | 1.007 | 0, 1 |
+| `jit` | CoreCLR, the kernel precompiled | 2 | 5 | 137 | 0.973 | 2, 2 |
+| `jit` | CoreCLR, the kernel left to the JIT | 1 | 5 | 137 | 0.948 | 2, 3 |
+| `jit` | Native AOT | 1 | 5 | 137 | 0.990 | 3, 1 |
+| `jit` | Native AOT | 2 | 5 | 137 | 1.011 | 1, 1 |
+| `il` | CoreCLR, the kernel precompiled | 1 | 5 | 130 | 0.985 | 0, 2 |
+| `interpreter` | CoreCLR, the kernel precompiled | 1 | 3 | 130 | 1.007 | 0, 0 |
+| `interpreter` | Native AOT | 1 | 3 | 130 | 1.010 | 0, 0 |
+
+(`il` does not run in a Native AOT executable, the hypervisor needs KVM, which these machines have not, and five
+of the workloads are for `jit` alone. The kernel is precompiled by crossgen2 for Rulidot's containers and for its
+command-line tool with `--precompile`, and left to the JIT by the tool without it.) Every workload ran on both
+kernels in every run. So: a machine is as fast with this kernel as with Rulidot's own, with each CPU of guest
+code and each executable, and somewhat faster where the JIT compiles the kernel. What the other runs are apart by
+is what one run is apart from the next by on such a machine: a value's median of five rounds differs by a tenth
+between two runs of one kernel.
+
+- **What the runner marked with the kernel compiled ahead did not come again.** It marks a value whose medians
+  are apart by more than the value's threshold and twice the spread, and by a rank test. Marked slower, apart from
+  `count` below: a pipe of two programs on Debian with two CPUs (1.09), and with Native AOT a loop of Node.js's
+  zlib (1.12) and two of .NET's vector loops (1.66 and 1.91). Ten rounds of those workloads alone had 0.99, 0.97,
+  1.00 and 0.99, none marked: the vector loops take one of two times from run to run on either kernel (95 or
+  155 ms), and the slower fell on this kernel four times in five in the one run and on Rulidot's own in the
+  other. Marked faster were a build by the SDK (0.93), an echo through the relay (0.91), small files over 9p
+  (0.88), `stat` (0.88) and the first start of a container (0.89). Three rounds mislead more: the string loops of
+  `kv` were 1.24 with the interpreter and Native AOT, by two slow rounds of the three, and 0.99 to 1.05 in ten.
+- **`count` with two CPUs is not a value.** The workload counts the host's instructions of a guest program, and
+  its report reads the line of the first CPU: with two, the program is on the second in some rounds, and the
+  value is 400 million for 13,912 million. Two of the marks with two CPUs are those, one each way.
+- **Over the seven runs with the kernel compiled ahead**, a value's ratios have a geometric mean with a median of
+  1.001 over the values. Faster in every run: the start of a machine with Ethernet (0.85, the four runs that
+  have it), `stat` (0.90) and the removal of files on ext4 (0.91). Slower in every run: `sort` and `uptime` in the
+  base shell (1.07 both) and what a machine sends over its Ethernet (8% less). With the rounds of all the runs
+  together a rank test tells each of the six from chance (p 0.0001 to 0.03). Measured again on one machine, the
+  three that were slower were not: ten rounds of the two shell commands had 1.10 and 0.93 with rounds a quarter
+  apart, and twice ten of the Ethernet had 3% and 1% more sent. The shell's two are what to measure where a
+  machine is quiet.
+- **Where the JIT compiles the kernel** (the third row: Rulidot's command-line tool without `--precompile`),
+  system calls take 0.84 of their time (`fork` 32 for 50 µs, `stat` 323 for 479 ns; `mmap` and `sched_yield`
+  marked, and a string loop of `kv` that is none of the kernel's work), Redis 0.83 and the start of a machine
+  0.86 (0.96 s for 1.12 s). Rulidot's own kernel is slower there than precompiled, where `fork` takes 39 µs: its
+  largest functions are past what the JIT optimizes and are compiled in parts, and this kernel has none that
+  large ([What was measured](#what-was-measured)). Two values are slower, and were again in ten rounds: the
+  first snapshot that a process takes of a machine, 36 ms for 24 ms (compiled ahead it is 20 for 19 ms, and 10
+  for 10), and `npm --version` in Node.js's container, 1.15 and then 1.14 (0.93 to 1.06 in the seven other
+  runs). The transfers over the network, 1.11 and 1.14 in the run, were 0.92 and 0.98 in ten rounds.
+- **Right after the start the JIT has more of this kernel to compile.** A run of the twelve paths
+  ([eng/bench/kbench.sh](../eng/bench/kbench.sh)) in a machine that has just started, four seconds from the
+  start of the process to its end, took 1.09 times as long with this kernel at the median of 69 starts of each in
+  turns (p 0.007 by a rank test), and the least of them much the same (0.98 to 1.07 in the five sets that the 69
+  are). Precompiled, the same run has 1.00 for the least and 0.99 for the medians, and with the JIT's tiers off
+  1.02 for both. The JIT compiled 7,216 methods in such a run for 6,423 with Rulidot's own kernel (whose Wasm
+  has been through `wasm-opt`, which inlines), and had brought 845 of them to its optimizing tier by the end
+  for 1,172: more of the code is still as the JIT first made it. A start is fast or slow as a whole on either
+  kernel, so a few starts say little: with the paths run three times in one start the medians were 1.07, 1.20
+  and 1.15 (eight starts each; the least 1.02, 1.00 and 0.99), and with twelve times in one start they were
+  between 0.76 and 1.25, below 1 in eight of the twelve (six starts each).
+
 ### Counted
 
 A change of a few percent is not told by those times. It is told by the instructions that the processor runs:
@@ -703,7 +779,9 @@ path's runs and of their median, and by the median of the whole run. Two numbers
 - **An assembly is for one build of Rulidot.Runtime's source**, as Rulidot's own saved assemblies are, and is made
   again when that changes. The study's answer is helpers with a version of their own.
 - **Rulidot's containers** need the nine lines of [With the kernels of clang 22](#with-the-kernels-of-clang-22)
-  in Rulidot to run on a saved assembly alone.
+  in Rulidot to run on a saved assembly alone
+  ([the patch](../eng/bench/rulidot/containers-saved-assembly.patch), which `eng/bench/suite.sh` applies to its
+  copies).
 - **The numbers of functions** are not wasm-ld's ([Against wasm-ld](#against-wasm-ld)). Nothing reads them from
   outside; a memory that is byte for byte wasm-ld's but for the banner would need the order of its relocations.
 - **Debug information beyond the lines of the source**: see [design.md](design.md).
