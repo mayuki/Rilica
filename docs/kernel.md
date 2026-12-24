@@ -489,9 +489,11 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   | All of them, with the functions marked to be inlined as before | 5.2% less | 1.12% fewer |
 
   With 106 more functions at most 100 bytes of CIL and so inlined, the kernel's code is 0.3% more instructions
-  than before in all (1.0% more for several CPUs), as it is with any function more that is inlined. The times of
-  the twelve paths cannot tell either from the kernel before (0.99 and 1.02 of it at the least of fifteen runs
-  on a cloud machine, whose runs are 10% apart); the paths were not counted, for want of a machine with counters.
+  than before in all (1.0% more for several CPUs), as it is with any function more that is inlined. Of what the
+  twelve paths run it is less than of the code ([Counted](#counted), Three more, counted apart): 0.5% fewer
+  instructions (the exchange is 0.3 to 0.7% of most paths, the rotation 1.6% of `fork`, a comparison that jumps
+  none), in cycles that are 0.3 to 0.6% fewer by the least of fifteen runs, which is at the edge of what the
+  cycles tell.
 - **The offset of a masked pointer is kept** ([design.md](design.md), The offset of a masked pointer is kept). Two
   in three of the accesses that mask a pointer mask one that an access before them in the function has masked,
   and the JIT finds some of those. With a local for the offset, the kernel that masks runs 0.8% fewer instructions
@@ -785,6 +787,77 @@ path's runs and of their median, and by the median of the whole run. Two numbers
   pipe and the file), the runtime and the dynamic linker's `__tls_get_addr` under the loop of the CPU for guest
   code (`CpuEngine.RunBlocks`, 3.0%), the switch between tasks (`TaskSwitcher.SwitchTo`, 1.8%) and the clearing
   of new pages (1.3%). Those are the host's and the C library's, and nothing that the compiler makes shorter.
+
+**Three more, counted apart.** A comparison that jumps, the exchange of one CPU as one comparison and a rotation
+([design.md](design.md), A branch on a comparison; Values, A rotation), which were found in the code of the whole
+kernel and not on these paths. The kernel that masks, before and with them, was compiled five more ways from the
+same linked kernel: with the three and the functions marked to be inlined as before (the smaller CIL marks 106
+more), with only the marks moved, and with each of the three alone. The instructions of an operation as a multiple
+of the kernel before (fifteen runs in turns of the seven, on that machine):
+
+| | Before | The three | The marks as before | Only the marks | Only the jumps | Only the exchange | Only the rotation |
+|---|---|---|---|---|---|---|---|
+| `getppid` | 779 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `read` of a byte | 1,258 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `write` of a byte | 983 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `stat` | 5,198 | 0.999 | 1.000 | 0.999 | 1.000 | 1.000 | 1.000 |
+| `open` and `close` | 6,508 | 0.995 | 0.998 | 0.999 | 1.001 | 0.997 | 1.000 |
+| `mmap`, a touch and `munmap` | 17,528 | 0.996 | 0.997 | 0.998 | 1.001 | 0.997 | 1.000 |
+| A page fault | 4,807 | 0.995 | 0.996 | 0.998 | 1.000 | 0.996 | 1.000 |
+| A byte through a pipe | 3,544 | 0.993 | 0.993 | 1.000 | 0.999 | 0.993 | 1.000 |
+| 32 KiB through a pipe | 27,273 | 0.995 | 0.997 | 0.998 | 1.000 | 0.997 | 1.000 |
+| A switch between two processes | 23,991 | 0.995 | 0.995 | 1.000 | 1.000 | 0.995 | 1.000 |
+| `fork`, `exit` and `wait` | 138,407 | 0.982 | 0.983 | 0.999 | 1.001 | 0.998 | 0.984 |
+| A page of a file on tmpfs | 4,794 | 0.995 | 0.995 | 0.999 | 1.000 | 0.996 | 1.000 |
+| The geometric mean | | 0.995 | 0.996 | 0.999 | 1.000 | 0.997 | 0.999 |
+| The whole run, with the start and the warm-up (millions) | 30,353 | 0.996 | 0.992 | 1.004 | 0.999 | 0.997 | 0.997 |
+
+And the cycles as in the table before this one; the three were counted against the kernel before in three sets
+of runs for one CPU, and once each with two CPUs and for at most 4 GiB:
+
+| Against the kernel without | Instructions | Cycles: the least | The median | The whole run |
+|---|---|---|---|---|
+| Masked: the three | 0.995 | 0.996, 0.997, 0.994 | 0.978, 0.996, 0.994 | 0.991, 0.993, 0.998 |
+| Masked, two CPUs: the three | 0.998 | 0.996 | 1.001 | 0.997 |
+| At most 4 GiB: the three | 0.997 | 0.999 | 0.997 | 0.994 |
+| Masked: the three, the marks as before | 0.996 | 0.997 | 1.007 | 0.992 |
+| Masked: only the marks | 0.999 | 1.008 | 1.006 | 1.006 |
+| Masked: only the jumps | 1.000 | 0.998 | 0.993 | 0.994 |
+| Masked: only the exchange | 0.997 | 1.001 | 1.000 | 0.998 |
+| Masked: only the rotation | 0.999 | 0.994 | 0.991 | 0.994 |
+
+- **The exchange is 0.2 to 0.7% of the instructions of eight paths** (0.7% of the byte through a pipe, 0.5% of the
+  switch, 0.4% of the page fault and the file, 0.3% of `open`, `mmap` and the larger pipe, 0.2% of `fork`), **the
+  rotation 1.6% of `fork`** and of nothing else, and **a comparison that jumps none**: the JIT made the same code
+  of the comparison and the branch after it, and what the instruction gives is the CIL, 5% less. The moved marks
+  are 0.1 to 0.2% fewer on seven paths and 0.4% more in the whole run, where the three with the marks held are
+  0.8% fewer. Of the code of the whole kernel the three were 1.12%: what runs on these paths has less of them
+  than what is there.
+- **The cycles are 0.3 to 0.6% fewer by the least** in each of three sets of runs for one CPU, and that is at the
+  edge of what they tell. `fork` has 1 to 4% fewer wherever the rotation is (0.962, 0.976 and 0.978 here; 0.990,
+  0.964 and 0.981 in the other sets of one CPU).
+- **Where the code lies is several percent of `open` and `close`.** With the three its cycles were more in every
+  set, with fewer instructions: 1.3 to 4.3% by the least of a set's fifteen runs, and 1.3% by the least and 0.9%
+  by the median of all 65 runs of the kernel that masks. No change is the cause. Alone, the exchange has 5.5% more by the least and the moved marks 4.9%
+  (2.0% and 1.8% by the median), the two together with the rest 1.8%, and the three with the marks held none. And
+  with the rotation alone the path runs the very instructions of the kernel before (6,507.5 of them, 915.7
+  branches) and has 14% fewer of its operations from the decoder in place of the cache of decoded operations
+  (1,186 of 6,856 for 1,375 of 6,840), with 18% fewer misses of that cache; with the exchange alone 16% more come
+  from the decoder, the cache misses 32% more often and the instruction cache is filled from the second level
+  twice as often (41 times an operation for 20). This path is the one that does not fit: a fifth of its
+  operations come from the decoder, for 8% of `stat`'s and nearly none of `getppid`'s. What differs with the
+  rotation alone is where the code lies (a method that rotates is shorter, and the methods compiled after it
+  presumably lie that much earlier), so a few percent of this path's cycles are that, and any change moves it. A
+  difference of that size in one path is not read as a change's; the mean of the twelve is, and over the whole
+  run the two kernels have the same misses (of the instruction cache, of the first level of its TLB and of the
+  cache of decoded operations: within a percent). The processor's own events were counted for this by `count.c`
+  with two of its counters set to them, five runs of each kernel.
+- **A path has two speeds, and a median is which half the runs fell in.** In every one of the kernels `getppid`
+  takes about 173 cycles in some runs and about 190 in others, and `read` 316 or 330, both slow in the same runs;
+  26 of 65 runs of the kernel before were slow and 19 of 65 with the three, and in one set of fifteen nine or
+  more of one kernel's, which is the 0.978 above. The larger pipe mispredicts 0.9 or 1.5 branches an operation by
+  the run, in every kernel, and its median was 1.5 times the other's where more than half fell on one side. The
+  least is not moved by it, and is moved by one or two fast runs instead: for a percent, more runs of both.
 
 ## What is left
 

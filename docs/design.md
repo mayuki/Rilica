@@ -305,7 +305,8 @@ without looking (a load, a comparison, an extension) is not extended again.
 both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
 (`Ops.RotateLeft32`, ...), which the JIT compiles to the processor's instruction. Of the helper of two words, which
 has to give the first word back for a shift by nothing, it makes two shifts, an or and the copies around them: a
-kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them.
+kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
+the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
@@ -664,7 +665,9 @@ cmp qword ptr [rax], 0; jne slow; mov [rax], rdx
 ```
 
 Of the UP kernel's code as the JIT makes it (every method, fully optimized, x64) that is 0.97% fewer instructions
-(3,043,633 to 3,014,252), and 6,300 of the 8,600 places where a flag was made a number to be tested are gone.
+(3,043,633 to 3,014,252), and 6,300 of the 8,600 places where a flag was made a number to be tested are gone. Of
+what a system call runs it is 0.2 to 0.7% ([kernel.md](kernel.md), Counted), and the comparison that jumps is
+none of it: the JIT made the same code of both, and that part is the size of the CIL.
 
 ### The lines of the source
 
