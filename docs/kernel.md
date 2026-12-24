@@ -471,6 +471,16 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   compiled: 2.6% fewer instructions over the twelve paths, and fewer in each ([Counted](#counted)). The kernel is
   40% more CIL and each of the two takes over a minute longer to compile, so it is asked for. It starts and runs
   the twelve paths on one CPU and on two; nothing else of it was tried.
+- **A branch on two conditions is a jump for each** ([design.md](design.md), A branch on two conditions). C's
+  `a && b` reaches the compiler as one branch on both comparisons where the second costs little, and the JIT makes
+  a value of each, combines the two and tests the result. As two jumps the kernels run 1.5 to 1.8% fewer
+  instructions over the twelve paths, and the one for at most 4 GiB runs them in 2% fewer cycles
+  ([Counted](#counted)).
+- **The offset of a masked pointer is kept** ([design.md](design.md), The offset of a masked pointer is kept). Two
+  in three of the accesses that mask a pointer mask one that an access before them in the function has masked,
+  and the JIT finds some of those. With a local for the offset, the kernel that masks runs 0.8% fewer instructions
+  in up to 1% fewer cycles. A pointer that is cut to 32 bits has none: with it the kernel for at most 4 GiB ran
+  1.6% fewer instructions in as many cycles as without ([Counted](#counted), Instructions that take no time).
 - **A page that is new is written to first** ([design.md](design.md), Memory). A page fault took 1.4 times as
   long on this kernel as on Rulidot's own, with fewer instructions. The time was the host's own page faults: one
   for every fourth page fault of the guest on this kernel, and one for two thousand on Rulidot's own. The kernel
@@ -613,11 +623,76 @@ inline ([design.md](design.md), Inlining); with that for a memory of at most 4 G
   200 and 300 bytes of CIL in place of 100: 0.998, 0.995 and 0.996, the last two with 8 and 16% more instructions
   in the whole run; 2,000 in place of 1,000 for a function with one call: 0.999); an edge that goes around a block which only branches on a
   phi (1.000); a `select` between a condition and a constant as an `or` or an `and` in place of the helper
-  (1.001); the state in an object in place of static fields, as the SMP kernel has it (1.019). And the order of
-  the blocks cannot gain much in instructions: a jump that is no call, return or condition is 1.2 to 3.0% of
-  them (61 of the 4,976 of `stat`, 3,317 of the 134,685 of `fork`), and a third to a half of the conditional
-  branches are taken as the blocks lie now. What it would gain is in the time of a branch, which the counts do
-  not show.
+  (1.001); the state in an object in place of static fields, as the SMP kernel has it (1.019); a pointer that is
+  only ever an address loaded as its low 32 bits (1.000), the flag of a `cmpxchg` taken for the 0 or 1 it is
+  (1.000), and the locals of the methods that keep offsets left as the stack has them, where they are zeroed
+  (1.000). And the order of the blocks cannot gain much in instructions: a jump that is no call, return or
+  condition is 1.2 to 3.0% of them (61 of the 4,976 of `stat`, 3,317 of the 134,685 of `fork`), and a third to a
+  half of the conditional branches are taken as the blocks lie now. What it would gain is in the time of a
+  branch, which the counts do not show.
+
+**Two more, by the counts and by the cycles.** A branch on two conditions as a jump for each, and the offset of a
+masked pointer kept ([design.md](design.md), A branch on two conditions; The offset of a masked pointer is kept):
+three kernels before and with them, as a multiple of Rulidot's own kernel's instructions for an operation (five
+runs in turns, on that machine). The kernels before are those of the table above with the first byte of a long
+block written first: the one that masks (Functions inlined), the one for at most 4 GiB, and that one with `--lto`.
+
+| | Rulidot's own | Masked | Its offsets kept | And two jumps | At most 4 GiB | Two jumps | And `--lto` | Two jumps |
+|---|---|---|---|---|---|---|---|---|
+| `getppid` | 792 | 0.991 | 0.988 | 0.983 | 0.986 | 0.981 | 0.948 | 0.943 |
+| `read` of a byte | 1,294 | 0.998 | 0.983 | 0.972 | 0.971 | 0.955 | 0.943 | 0.927 |
+| `write` of a byte | 1,011 | 0.998 | 0.981 | 0.972 | 0.977 | 0.963 | 0.963 | 0.949 |
+| `stat` | 5,576 | 0.952 | 0.952 | 0.932 | 0.892 | 0.868 | 0.866 | 0.843 |
+| `open` and `close` | 6,967 | 0.954 | 0.949 | 0.934 | 0.894 | 0.877 | 0.870 | 0.852 |
+| `mmap`, a touch and `munmap` | 19,787 | 0.899 | 0.895 | 0.886 | 0.851 | 0.842 | 0.828 | 0.820 |
+| A page fault | 5,080 | 0.961 | 0.955 | 0.946 | 0.927 | 0.919 | 0.900 | 0.890 |
+| A byte through a pipe | 3,662 | 0.999 | 0.988 | 0.968 | 0.961 | 0.940 | 0.932 | 0.910 |
+| 32 KiB through a pipe | 28,314 | 0.989 | 0.986 | 0.963 | 0.952 | 0.928 | 0.926 | 0.904 |
+| A switch between two processes | 32,233 | 0.758 | 0.753 | 0.744 | 0.738 | 0.728 | 0.727 | 0.716 |
+| `fork`, `exit` and `wait` | 161,712 | 0.870 | 0.863 | 0.856 | 0.833 | 0.825 | 0.818 | 0.810 |
+| A page of a file on tmpfs | 5,040 | 0.998 | 0.984 | 0.951 | 0.949 | 0.915 | 0.914 | 0.883 |
+| The geometric mean | | 0.944 | 0.937 | 0.923 | 0.908 | 0.892 | 0.884 | 0.868 |
+| The whole run, with the start and the warm-up (millions) | 32,625 | 0.949 | 0.939 | 0.930 | 0.921 | 0.911 | 0.947 | 0.936 |
+
+What those instructions are in time is asked of the cycles, which take more runs to tell: a kernel with a change
+against the one without, in fifteen runs in turns, by the geometric mean over the twelve paths of the least of a
+path's runs and of their median, and by the median of the whole run. Two numbers are two such sets of runs.
+
+| Against the kernel without | Instructions | Cycles: the least | The median | The whole run |
+|---|---|---|---|---|
+| At most 4 GiB: two jumps | 0.983 | 0.976 | 0.980 | 0.988 |
+| At most 4 GiB: the offsets of cut pointers kept (which is not done) | 0.984 | 1.006 | 1.004 | 1.001 |
+| At most 4 GiB: both (not done) | 0.967 | 0.998, 0.993 | 0.994, 0.980 | 0.991, 0.989 |
+| Masked: two jumps | 0.986 | 1.003 | 1.003 | 0.997 |
+| Masked: the offsets kept | 0.992 | 0.994, 0.988 | 0.995, 0.992 | 0.989, 0.991 |
+| Masked: both | 0.978 | 0.991, 0.985 | 1.000, 0.990 | 0.988, 0.985 |
+
+- **Two jumps are 1.5 to 1.8% of the instructions**: 3.6% of the file's, 2.2 to 2.7% of those of `stat` and the
+  pipes, 1.4 to 1.9% of `read`, `write`, `open` and the switch, 1% of `mmap`, the page fault and `fork`, half a
+  percent of `getppid` (of the kernel for at most 4 GiB; where the kernel masks, less of most). The branches are
+  1.3% more, and the mispredicted ones of the whole run 0.98 to 1.00 of what they were. In the kernel for at most
+  4 GiB the two jumps are 2% of the cycles as well, in two sets of runs (the five of the table above have 0.981).
+  In the kernel that masks the cycles show nothing of them.
+- **The masks kept are 0.8% of the instructions**: 1.5 to 1.7% of `read` and `write`, 1.1 to 1.4% of the byte
+  through a pipe and the file, 0.3 to 0.8% of the others, nothing of `stat`. The cycles are 0.5 to 1.2% fewer,
+  which is no more than two sets of runs differ by.
+- **Instructions that take no time.** A pointer that is cut to 32 bits was given the same local for its offset:
+  the kernel for at most 4 GiB then ran 1.6% fewer instructions, twice what the masks are, and no fewer cycles
+  (1.006 and 1.004). What was saved is `mov eax, edi`, a move from one register to another, which the processor
+  makes where it renames its registers and never runs; what was added is a local, in a register that a call
+  keeps or on the stack. So it is not done, and the instructions of the tables are not all time: LLVM's passes
+  over the whole kernel are 2.6% of the instructions and 3% of the cycles (2.6 to 3.7% in two sets of five runs),
+  the two jumps of the kernel for at most 4 GiB are as much of the one as of the other, and the cut pointers'
+  1.6% were nothing.
+- **What the cycles tell.** The geometric mean of twelve paths, each by the least of fifteen runs, was 0.5% apart
+  between two sets of runs of the same two kernels, and by the median 1.4%. A percent is at the edge of it.
+- **Where the cycles are**, by a sampling of the cycle counter over the twelve paths (the kernel for at most
+  4 GiB, before these two): 53% in the kernel's code, 27% in the CPU for guest code, 15% in native code and 5%
+  elsewhere, half of that in .NET's own library (of the instructions: 54, 30, 13 and 4%). The native code is the
+  copies of long blocks (5.6% of all cycles under `Ops.CopyLong`, most of it the C library's `memmove`, for the
+  pipe and the file), the runtime and the dynamic linker's `__tls_get_addr` under the loop of the CPU for guest
+  code (`CpuEngine.RunBlocks`, 3.0%), the switch between tasks (`TaskSwitcher.SwitchTo`, 1.8%) and the clearing
+  of new pages (1.3%). Those are the host's and the C library's, and nothing that the compiler makes shorter.
 
 ## What is left
 
@@ -631,5 +706,4 @@ inline ([design.md](design.md), Inlining); with that for a memory of at most 4 G
   in Rulidot to run on a saved assembly alone.
 - **The numbers of functions** are not wasm-ld's ([Against wasm-ld](#against-wasm-ld)). Nothing reads them from
   outside; a memory that is byte for byte wasm-ld's but for the banner would need the order of its relocations.
-- **The passes of LLVM over the whole program**, and debug information beyond the lines of the source: see
-  [design.md](design.md).
+- **Debug information beyond the lines of the source**: see [design.md](design.md).

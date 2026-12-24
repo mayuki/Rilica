@@ -326,7 +326,8 @@ A pointer is an offset into the program's memory. An access is
 `Memory + (pointer & MemoryMask) + displacement`, checked by nothing: the memory reserves the address space that
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
-address and mask into locals once. A program whose memory is never more than 4 GiB has no mask (The width of a
+address and mask into locals once, and keeps what a pointer is masked to for the accesses that follow (The offset
+of a masked pointer is kept, below). A program whose memory is never more than 4 GiB has no mask (The width of a
 pointer, below).
 
 **Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
@@ -403,11 +404,12 @@ field). The compiler takes the address of a load or a store apart into the point
 p->second                     ldarg p; ldloc mask; and; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
 ```
 
-The masked address of `p` is then one expression for every field of what `p` points at, which the JIT computes
-once, and the constant is a part of the instruction that accesses the field. Before, each field's address was
-masked on its own (`(p + 8) & mask`), which measured 11% over twelve of a kernel's paths. An index and a constant
-(`&a[i].field`) that only accesses use is computed without the constant, which each access adds. A variable of the
-frame is at a constant offset from the frame's address, which is masked once when the function is entered.
+The masked address of `p` is then one expression for every field of what `p` points at, which is computed once
+(the JIT finds some of them, and the compiler keeps the rest: below), and the constant is a part of the instruction
+that accesses the field. Before, each field's address was masked on its own (`(p + 8) & mask`), which measured 11%
+over twelve of a kernel's paths. An index and a constant (`&a[i].field`) that only accesses use is computed
+without the constant, which each access adds. A variable of the frame is at a constant offset from the frame's
+address, which is masked once when the function is entered.
 
 `(p + 8) & mask` and `(p & mask) + 8` differ only where the sum wraps around the memory's span: the access was then
 one below the constant, and is now one past the span, in the guard. So the constant is taken out only when it is
@@ -415,6 +417,46 @@ below what the program never accesses at the start of its memory (`CompilerOptio
 `--unused-low-memory`): by default the lowest address the link placed anything at, and 64 KiB at most, which is how
 Rulidot's compiler has it for its kernels. A negative constant (from a member back to its structure) and a larger
 one are added to the pointer as before. With 0 nothing is taken out.
+
+**The offset of a masked pointer is kept.** `p & mask` is the same for every access through `p`, and a function
+goes through the same pointer again and again: of the accesses of a kernel that mask a pointer, two in three mask
+one that an access before them in their function has masked. The JIT finds some of those in a long method, and not
+all. So a pointer that two or more loads and stores go through (an argument or a value; a constant address and a
+variable of the frame have nothing to mask) has a local for its offset (`FunctionCompiler.PlanKeptOffsets`): an
+access makes the offset and writes the local, and an access that every way reaches with the local written reads
+it.
+
+```text
+p->first = p->second          ldarg p; ldloc mask; and; conv.u; stloc k;  ldloc k; ldloc memory; add;
+                              ldloc k; ldloc memory; add;  ldc.i4 8; add;  ldind.i8;  stind.i8
+```
+
+- **Which accesses read it** is the question of available expressions, asked of the blocks: a block is entered
+  with what all of its predecessors leave (the function's first block with nothing), and leaves what it was
+  entered with and what its own loads and stores wrote. A pointer that a block defines itself is given up where the
+  block begins: in a loop, the local has the offset of the value of the turn before. A local is made only for a
+  pointer whose offset some access reads.
+- **It is kept over a call.** The JIT has the local in a register that a call does not change, or on the stack.
+  With the offsets given up at every call, a kernel ran 0.2% more instructions than with them kept.
+- **Only a mask is kept.** A pointer that is cut to 32 bits, or widened from them, becomes an offset by a move
+  between registers, and a processor makes such a move while it renames its registers, in no time. Kept as well,
+  a kernel for at most 4 GiB ran 1.6% fewer instructions in as many cycles, and its methods had the locals to hold
+  (612 of them had over 32, which the JIT inlines none of, for 293). So what is cut or widened is made an offset
+  at each access, as before.
+- **Only a load or a store writes it.** A block that is copied or filled, and an atomic operation, read what is
+  kept and keep nothing: they are few, and each would need the same care as below.
+- **A local that is read where it was not written** would be an address that nothing has checked, so the code is
+  not made by the plan alone. An access writes the local only in code that is run on every way through its block,
+  which the builder of the code tells of what it was given (`ILBuilder.IsStraight`: no jump so far goes over the
+  place or out of the block; the second of two conditions that a branch jumps on is not such a place, see A branch
+  on two conditions). Each access that the plan has writing must have done so when its block ends, since the
+  blocks after it were planned by it: otherwise the compiler stops and says that it is wrong. And the locals of
+  such a method are zero when it is entered (`InitLocals`, which no other method has: a local is written before it
+  is read), so that what the JIT could not tell was written would be the offset 0, inside the memory. The JIT
+  zeroes nothing that it sees written first: a kernel ran as many instructions with it as without.
+
+A kernel that masks runs 0.8% fewer instructions over the twelve paths of its benchmark for it, in 0.5 to 1.2%
+fewer cycles, which is as much as the cycles can tell ([kernel.md](kernel.md), Counted).
 
 ### The stack
 
@@ -538,9 +580,38 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 
-The UP kernel has at most 165 locals in a method (8.6 on average), and no method reaches a limit at which the JIT
-stops optimizing, so no function is split. `KeepValuesOnStack` and `ShareLocals` turn the two off, for looking
-into the compiler.
+The UP kernel has at most 246 locals in a method (9.7 on average, of which 1.7 are the offsets of pointers: The
+offset of a masked pointer is kept), and no method reaches a limit at which the JIT stops optimizing, so no
+function is split. `KeepValuesOnStack` and `ShareLocals` turn the two off, for looking into the compiler.
+
+### A branch on two conditions
+
+`if (a == 0 && b < c)` reaches the compiler as one branch where the second comparison costs little and does
+nothing: LLVM computes both and branches on `and i1`, or on a `select` between the two where the second might be
+poison, and likewise `or` for `||`. Compiled as it is written, each comparison becomes a 0 or a 1 in a register,
+the two are combined, and the result is tested: eight instructions on x64, where the two comparisons and two jumps
+that the source meant are four. The JIT makes no jumps of such a value. So a conditional branch whose condition
+is computed where it is used (Where values are held: its only user is the branch, in its block) and is an `and`,
+an `or` or such a `select` is a jump for each half (`FunctionCompiler.EmitJumpIf`), and so are the halves that are
+such conditions themselves; an `xor` with `true` is the jump the other way.
+
+```text
+br (and (icmp eq a, 0), (icmp slt b, c)), then, else
+                              ldloc a; ldc.i4.0; ceq; brfalse over;  ldloc b; ldloc c; clt; brtrue then;
+                              over: br else
+```
+
+The second half is then computed only where the first leaves the branch open, which the IR did not say. So a
+branch is taken apart only if nothing that is computed in place for its second half does anything: no call, no
+store, no atomic operation and no volatile load. A load that is not run is not missed: it changes nothing, and the
+IR has it there only because it could be run safely. The first half is computed first, which is not the order of a
+`select`'s value (its condition comes last); that changes nothing either, since of two values that are computed
+where they are used, neither changes what the other reads (Where values are held). A condition that has other
+users is a value in a local, and is branched on as before.
+
+A kernel for at most 4 GiB runs 1.7% fewer instructions over the twelve paths for it, in 2% fewer cycles, and 1.3%
+more branches, of which no more are mispredicted; one that masks 1.5% fewer, in as many cycles
+([kernel.md](kernel.md), Counted).
 
 ### The lines of the source
 
@@ -650,8 +721,6 @@ and static objects work. An exception that is thrown is not there yet (below).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
-- **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them; what is
-  inlined from one into another is what the JIT is told to (Inlining).
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
   and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.
