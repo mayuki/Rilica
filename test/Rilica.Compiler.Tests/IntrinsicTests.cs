@@ -1,5 +1,6 @@
 using System.Text;
 using Rilica.Llvm;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -267,5 +268,49 @@ public class IntrinsicTests
         Assert.Equal(-1, program.Call<long>("s128", -1L, 1L));
         Assert.Equal(1, program.Call<long>("s128", 1L, -1L));
         Assert.Equal(0, program.Call<long>("s128", -1L, -1L));
+    }
+
+    [Fact]
+    public void AFunnelShiftOfOneValueIsARotation()
+    {
+        var ir = new StringBuilder();
+        foreach (string width in (string[])["32", "64"])
+        {
+            foreach (string way in (string[])["fshl", "fshr"])
+            {
+                ir.AppendLine($"declare i{width} @llvm.{way}.i{width}(i{width}, i{width}, i{width})");
+                ir.AppendLine(
+                    $"define i{width} @{way}{width}(i{width} %x, i{width} %n) {{ %r = call i{width} @llvm.{way}.i{width}(i{width} %x, i{width} %x, i{width} %n) ret i{width} %r }}");
+                ir.AppendLine(
+                    $"define i{width} @two_{way}{width}(i{width} %x, i{width} %y, i{width} %n) {{ %r = call i{width} @llvm.{way}.i{width}(i{width} %x, i{width} %y, i{width} %n) ret i{width} %r }}");
+            }
+        }
+
+        using var program = Build(ir.ToString());
+
+        // One value for both halves: the helper that is the processor's rotation. Two values: the one that shifts
+        Assert.Equal([nameof(Ops.RotateLeft32)], MethodCode.CallsOf(program, "fshl32"));
+        Assert.Equal([nameof(Ops.RotateRight32)], MethodCode.CallsOf(program, "fshr32"));
+        Assert.Equal([nameof(Ops.RotateLeft64)], MethodCode.CallsOf(program, "fshl64"));
+        Assert.Equal([nameof(Ops.RotateRight64)], MethodCode.CallsOf(program, "fshr64"));
+        Assert.Equal([nameof(Ops.FunnelShiftLeft)], MethodCode.CallsOf(program, "two_fshl32"));
+        Assert.Equal([nameof(Ops.FunnelShiftRight64)], MethodCode.CallsOf(program, "two_fshr64"));
+
+        // An amount is taken by the width: by nothing, by all but one, by the width and by more
+        uint[] values = [0, 1, 0x80000000, 0x12345678, 0xFFFFFFFF, 0xDEADBEEF];
+        foreach (uint x in values)
+        {
+            foreach (int n in (int[])[0, 1, 5, 31, 32, 33, 63, 64, -1])
+            {
+                Assert.Equal((int)System.Numerics.BitOperations.RotateLeft(x, n), program.Call<int>("fshl32", (int)x, n));
+                Assert.Equal((int)System.Numerics.BitOperations.RotateRight(x, n), program.Call<int>("fshr32", (int)x, n));
+                Assert.Equal((int)System.Numerics.BitOperations.RotateLeft(x, n), program.Call<int>("two_fshl32", (int)x, (int)x, n));
+
+                ulong wide = ((ulong)x << 32) | (x ^ 0x5A5A5A5A);
+                Assert.Equal((long)System.Numerics.BitOperations.RotateLeft(wide, n), program.Call<long>("fshl64", (long)wide, (long)n));
+                Assert.Equal((long)System.Numerics.BitOperations.RotateRight(wide, n), program.Call<long>("fshr64", (long)wide, (long)n));
+                Assert.Equal((long)System.Numerics.BitOperations.RotateRight(wide, n), program.Call<long>("two_fshr64", (long)wide, (long)wide, (long)n));
+            }
+        }
     }
 }

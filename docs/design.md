@@ -301,6 +301,13 @@ A narrow integer is extended where an operation needs it and not before (`Extens
 right shift, a widening conversion, an argument or result that the IR marks `zeroext` or `signext`. What is known
 without looking (a load, a comparison, an extension) is not extended again.
 
+**A rotation.** C has no rotation, and LLVM makes `llvm.fshl` (a shift of two words joined) with one value for
+both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
+(`Ops.RotateLeft32`, ...), which the JIT compiles to the processor's instruction. Of the helper of two words, which
+has to give the first word back for a shift by nothing, it makes two shifts, an or and the copies around them: a
+kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
+the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
+
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
 rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
@@ -568,6 +575,9 @@ fences writes all its barriers so (Rulidot's patch `0012`). Such a word, which i
 recognized (`FindBarrierWords`): the operation is compiled as the full barrier above, or as nothing for one thread,
 and the word is no variable, so that a function with no other needs no frame for it.
 
+For one thread a `cmpxchg` is a load, a comparison that jumps, and a store on the way where they were equal (A
+branch on a comparison, below).
+
 ### Where values are held
 
 A method should have few locals: the JIT tracks a limited number and optimizes the rest poorly.
@@ -597,9 +607,12 @@ such conditions themselves; an `xor` with `true` is the jump the other way.
 
 ```text
 br (and (icmp eq a, 0), (icmp slt b, c)), then, else
-                              ldloc a; ldc.i4.0; ceq; brfalse over;  ldloc b; ldloc c; clt; brtrue then;
-                              over: br else
+                              ldloc a; brtrue else;  ldloc b; ldloc c; bge else;
+                              then: ...
 ```
+
+(Each half is the instruction that compares and jumps, and `then` is the block that follows: A branch on a
+comparison, below.)
 
 The second half is then computed only where the first leaves the branch open, which the IR did not say. So a
 branch is taken apart only if nothing that is computed in place for its second half does anything: no call, no
@@ -612,6 +625,49 @@ users is a value in a local, and is branched on as before.
 A kernel for at most 4 GiB runs 1.7% fewer instructions over the twelve paths for it, in 2% fewer cycles, and 1.3%
 more branches, of which no more are mispredicted; one that masks 1.5% fewer, in as many cycles
 ([kernel.md](kernel.md), Counted).
+
+### A branch on a comparison
+
+CIL has two ways to branch on `a < b`: `clt` and `brtrue`, which make a 0 or a 1 of the comparison and test it, and
+`blt`, which compares and jumps. The first is what compiling the IR instruction by instruction gives (`icmp`, then
+`br`), and it needs a second comparison with zero for what has no instruction of its own (`ceq; ldc.i4.0; ceq` for
+not equal, and likewise for not less and not greater). The JIT makes the same machine code of both, optimizing or
+not: the UP kernel's 23,450 methods come to the same bytes at tier 0 and to 3,044,000 instructions for 3,043,000
+fully optimized. The second is shorter, and a method's size in CIL is what the inlining plan and the JIT's own
+limits go by. So a conditional branch whose condition is a comparison computed where it is used
+(`TryEmitCompareJump`):
+
+- **compares and jumps in one instruction**, with the comparison turned around where the jump is taken when it
+  does not hold (`bge` for not `slt`), and with `brtrue` or `brfalse` on the value itself for a comparison with
+  zero or a null pointer;
+- **is one jump where its true target is the block that follows**: to the false target where the condition does
+  not hold, in place of a jump over a jump (`brtrue next; br other`). (Where the false target follows, that was so
+  already; where the other target has phis, their copies sit between the two jumps as before.)
+
+A kernel is 5% less CIL for it (10.31 MB to 9.78 MB for one CPU, 11.65 MB to 11.06 MB for several), and 106 more
+of its functions are at most 100 bytes and so marked to be inlined (Inlining).
+
+**A truth value as it is.** An `i1` is an `int32` whose bits above the lowest are not defined, so a branch on one
+that is not a comparison's result tests `value & 1`. That is known to be 0 or 1 without looking (`KnownExtension`)
+for whether a `cmpxchg` exchanged and whether an overflow intrinsic overflowed, both of which the compiler computes
+by a comparison, and for a phi or a `select` of values that are. No mask is written for those, which is what lets
+the JIT see a second test of the same value as the first one again.
+
+**An exchange where one thread runs** (Atomic operations) is a load, a comparison and a store. Whether it
+exchanged was the comparison's result in a local, tested for the store and tested again by the branch that nearly
+always follows (`if (!try_cmpxchg(...))`, a lock's fast path): the JIT made a number of it and tested that twice.
+It is now a jump on the comparison, with the local set to 1 on the way that stores and to 0 on the other, and the
+JIT follows a constant to the branch that tests it. A mutex taken where it is free:
+
+```text
+cmp qword ptr [rax], 0; sete cl; movzx rcx, cl; test ecx, ecx; je L1; mov [rax], rdx; L1: test cl, 1; jne done
+cmp qword ptr [rax], 0; jne slow; mov [rax], rdx
+```
+
+Of the UP kernel's code as the JIT makes it (every method, fully optimized, x64) that is 0.97% fewer instructions
+(3,043,633 to 3,014,252), and 6,300 of the 8,600 places where a flag was made a number to be tested are gone. Of
+what a system call runs it is 0.2 to 0.7% ([kernel.md](kernel.md), Counted), and the comparison that jumps is
+none of it: the JIT made the same code of both, and that part is the size of the CIL.
 
 ### The lines of the source
 

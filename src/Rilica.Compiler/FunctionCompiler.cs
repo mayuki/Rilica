@@ -701,6 +701,35 @@ internal sealed partial class FunctionCompiler
             case Instruction { Op: Opcode.SExt or Opcode.AShr }:
                 return Extension.Sign;
 
+            // Whether a compare and exchange exchanged, and whether an operation overflowed, is 0 or 1 as a
+            // comparison's result is
+            case ExtractValueInst { Indices: [1], Operands: [AtomicCmpXchgInst] }:
+                return Extension.Zero;
+
+            case ExtractValueInst { Indices: [1], Operands: [CallInst { IntrinsicName: { } name }] }
+                when name.Contains(".with.overflow", StringComparison.Ordinal):
+                return Extension.Zero;
+
+            // One of several values has what all of them have (a phi's own value is none of its own)
+            case PhiInst phi when depth < 3:
+            {
+                foreach (var incoming in phi.Operands)
+                {
+                    if (incoming != phi && KnownExtension(incoming, depth + 1) != Extension.Zero)
+                    {
+                        return Extension.Any;
+                    }
+                }
+
+                return Extension.Zero;
+            }
+
+            case Instruction { Op: Opcode.Select } select when depth < 3:
+                return KnownExtension(select.Operands[1], depth + 1) == Extension.Zero &&
+                    KnownExtension(select.Operands[2], depth + 1) == Extension.Zero
+                    ? Extension.Zero
+                    : Extension.Any;
+
             case Instruction { Op: Opcode.And or Opcode.Or or Opcode.Xor } logic when depth < 4:
             {
                 var left = KnownExtension(logic.Operands[0], depth + 1);
@@ -1225,6 +1254,15 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (branch.TrueTarget.Index == block.Index + 1 && !HasPhis(branch.FalseTarget!))
+        {
+            // The true target is the block that follows: one jump, to the other target where the condition does not
+            // hold, in place of a jump over a jump. The true target's phis are assigned on the way that falls into it
+            EmitJumpIf(branch.Operands[0], false, _labels[branch.FalseTarget!.Index]);
+            EmitEdge(block, branch.TrueTarget);
+            return;
+        }
+
         if (!HasPhis(branch.TrueTarget))
         {
             EmitJumpIf(branch.Operands[0], true, _labels[branch.TrueTarget.Index]);
@@ -1277,9 +1315,74 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (condition is ICmpInst compare && _inlined[compare.Id] && TryEmitCompareJump(compare, when, target))
+        {
+            return;
+        }
+
         EmitValue(condition, Extension.Zero);
         _il.Branch(when ? ILOpCode.Brtrue : ILOpCode.Brfalse, target);
     }
+
+    /// <summary>
+    /// Jumps by a comparison that is computed in place, with the instruction that compares and jumps (and the one
+    /// that jumps on a value, for a comparison with zero): no truth value is made of it to be tested, and none is
+    /// turned around for a jump the other way. The JIT makes the same code of both forms; this one is shorter,
+    /// by a twentieth of a kernel's CIL. False for a comparison that a helper computes (of 128 bits).
+    /// </summary>
+    private bool TryEmitCompareJump(ICmpInst compare, bool when, ILLabel target)
+    {
+        if (CilTypes.Of(compare.Operands[0].Type) is not (CilType.I4 or CilType.I8))
+        {
+            return false;
+        }
+
+        var predicate = when ? compare.Predicate : Opposite(compare.Predicate);
+        bool isSigned = predicate is IntPredicate.Sgt or IntPredicate.Sge or IntPredicate.Slt or IntPredicate.Sle;
+        var extension = isSigned ? Extension.Sign : Extension.Zero;
+        Value left = compare.Operands[0], right = compare.Operands[1];
+        if (predicate is IntPredicate.Eq or IntPredicate.Ne && right is ConstantInt { IsZero: true } or ConstantNull)
+        {
+            // Zero is what the jump on a value tests
+            EmitValue(left, extension);
+            _il.Branch(predicate == IntPredicate.Eq ? ILOpCode.Brfalse : ILOpCode.Brtrue, target);
+            return true;
+        }
+
+        EmitValue(left, extension);
+        EmitValue(right, extension);
+        _il.Branch(
+            predicate switch
+            {
+                IntPredicate.Eq => ILOpCode.Beq,
+                IntPredicate.Ne => ILOpCode.Bne_un,
+                IntPredicate.Ugt => ILOpCode.Bgt_un,
+                IntPredicate.Uge => ILOpCode.Bge_un,
+                IntPredicate.Ult => ILOpCode.Blt_un,
+                IntPredicate.Ule => ILOpCode.Ble_un,
+                IntPredicate.Sgt => ILOpCode.Bgt,
+                IntPredicate.Sge => ILOpCode.Bge,
+                IntPredicate.Slt => ILOpCode.Blt,
+                _ => ILOpCode.Ble,
+            },
+            target);
+        return true;
+    }
+
+    /// <summary>The comparison that holds where the given one does not.</summary>
+    private static IntPredicate Opposite(IntPredicate predicate) => predicate switch
+    {
+        IntPredicate.Eq => IntPredicate.Ne,
+        IntPredicate.Ne => IntPredicate.Eq,
+        IntPredicate.Ugt => IntPredicate.Ule,
+        IntPredicate.Uge => IntPredicate.Ult,
+        IntPredicate.Ult => IntPredicate.Uge,
+        IntPredicate.Ule => IntPredicate.Ugt,
+        IntPredicate.Sgt => IntPredicate.Sle,
+        IntPredicate.Sge => IntPredicate.Slt,
+        IntPredicate.Slt => IntPredicate.Sge,
+        _ => IntPredicate.Sgt,
+    };
 
     /// <summary>
     /// The two conditions that a condition is made of, and whether it holds where both do (or where either does):

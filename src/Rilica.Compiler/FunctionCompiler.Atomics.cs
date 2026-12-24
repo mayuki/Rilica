@@ -287,16 +287,23 @@ internal sealed partial class FunctionCompiler
             EmitLoadFromAddress(valueType, 1, exchange.IsVolatile);
             _il.StoreLocal(found);
 
-            // What was loaded is zero-extended, so the expected value is compared zero-extended
+            // What was loaded is zero-extended, so the expected value is compared zero-extended. Whether it
+            // exchanged is a constant on each of the two ways, and the JIT follows a constant to the branch that
+            // tests it: "exchange, and if that failed ..." is one comparison and one jump. (As the comparison's
+            // result, kept and tested twice, it was made a number, tested for the store and tested again.)
+            var differs = _il.DefineLabel();
             _il.LoadLocal(found);
             EmitValue(expected, Extension.Zero);
-            _il.Emit(ILOpCode.Ceq);
-            _il.StoreLocal(succeeded);
-            _il.LoadLocal(succeeded);
-            _il.Branch(ILOpCode.Brfalse, done);
+            _il.Branch(ILOpCode.Bne_un, differs);
             _il.LoadLocal(address);
             EmitValue(replacement);
             EmitStoreToAddress(valueType, 1, exchange.IsVolatile);
+            _il.LoadConstant(1);
+            _il.StoreLocal(succeeded);
+            _il.Branch(ILOpCode.Br, done);
+            _il.MarkLabel(differs);
+            _il.LoadConstant(0);
+            _il.StoreLocal(succeeded);
             _il.MarkLabel(done);
             return;
         }
