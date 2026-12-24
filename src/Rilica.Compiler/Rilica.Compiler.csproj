@@ -9,6 +9,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Rilica.Compiler.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Rilica.IR\Rilica.IR.csproj" />
     <ProjectReference Include="..\Rilica.Linker\Rilica.Linker.csproj" />
   </ItemGroup>

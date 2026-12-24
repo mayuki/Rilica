@@ -5,6 +5,21 @@ namespace Rilica.Runtime.Tests;
 public unsafe class OpsTests
 {
     [Fact]
+    public void AMemoryIsCheckedAgainstWhatThePointersOfItsProgramReach()
+    {
+        // A guarded memory can grow as far as its addresses reach, which is 4 GiB for one of 64 KiB
+        using var guarded = LinearMemory.TryAllocateGuarded(65536) ?? throw new InvalidOperationException("no guarded memory on this host");
+        Ops.CheckMemoryReach(guarded, 1L << 32);
+        var error = Assert.Throws<ArgumentException>(() => Ops.CheckMemoryReach(guarded, 1L << 31));
+        Assert.Contains("2048 MiB", error.Message);
+
+        // One that is not guarded is as large as it will ever be
+        using var unguarded = LinearMemory.AllocateUnguarded(2 << 20);
+        Ops.CheckMemoryReach(unguarded, 2 << 20);
+        Assert.Throws<ArgumentException>(() => Ops.CheckMemoryReach(unguarded, 1 << 20));
+    }
+
+    [Fact]
     public void TheFirstInstanceOfASharedMemoryPutsItsImageThere()
     {
         int* flag = (int*)NativeMemory.AllocZeroed(sizeof(int));

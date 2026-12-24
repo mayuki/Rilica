@@ -77,6 +77,12 @@ eng/kernel/rulidot/build.sh ... --module Rulidot.Kernel.Samples.dll --module Oth
 
 # Kernels whose stack traces name the C file and line (With the lines of the source, below)
 eng/kernel/rulidot/build.sh ... --debug
+
+# Kernels for machines of at most 4 GiB, which run 4% fewer instructions (Speed, below)
+eng/kernel/rulidot/build.sh ... --max-memory 4294967296
+
+# Kernels that LLVM optimized as one module, which run 2.6% fewer instructions and are 40% more code (Speed, below)
+eng/kernel/rulidot/build.sh ... --lto
 ```
 
 `OUT/kernel/unkernel.cil.dll` and `OUT/kernel/unkernel.smp.cil.dll` are what Rulidot's `kernel/` has under those
@@ -420,8 +426,9 @@ Checked with Rulidot at `6a1170a`, clang 18.1.3 and .NET 11 on x64 Linux:
 Against Rulidot's own kernel of the same sources (clang 22, `wasm-opt`, Rulidot's compiler), on the same machine.
 
 **Start.** A machine booted to the base shell and one program run (`--exec true`, the median of seven or nine
-runs): 0.93 s with this kernel and 1.09 s with Rulidot's own where the JIT compiles them (1.49 s and 1.84 s on four
-CPUs); 62 ms and 61 ms as Native AOT executables (121 ms and 119 ms on four CPUs).
+runs): 1.01 s with this kernel and 1.13 s with Rulidot's own where the JIT compiles them (1.60 s and 1.88 s on four
+CPUs); 71 ms and 66 ms as Native AOT executables (133 ms and 144 ms on four CPUs), which is what one run differs
+from the next by.
 
 **The kernel's own work** is measured by [eng/bench/kbench.sh](../eng/bench/kbench.sh): a program for the guest
 without a C library that times twelve paths (`getppid`, `read` and `write` of a byte, `stat`, `open` and `close`,
@@ -429,15 +436,22 @@ without a C library that times twelve paths (`getppid`, `read` and `write` of a 
 each subject in turns. The time of this kernel as a multiple of Rulidot's own (the geometric mean over the twelve;
 of the least of nine runs, and of their medians):
 
-| | Least | Median |
-|---|---|---|
-| Native AOT with a profile of each kernel, one CPU | 0.85 | 0.97 |
-| Native AOT with a profile of each kernel, two CPUs | 0.91 | 0.98 |
-| Native AOT without profiles, one CPU | 0.92 | 0.97 |
+| | Least | Median | Before functions were inlined |
+|---|---|---|---|
+| Native AOT with a profile of each kernel, one CPU | 0.97 | 0.96 | 0.98, 0.98 |
+| Native AOT with a profile of each kernel, two CPUs | 0.98 | 0.98 | 0.99, 0.98 |
+| Native AOT without profiles, one CPU | 0.96 | 0.96 | 1.00, 1.00 |
 
-One run differs from the next by several percent, and one build of an executable from another by as much, so this
-says that the two kernels are as fast as each other, and no more. Three things were found on the way:
+A run differs from the next by a few percent on a quiet machine and by more on a busy one (an earlier round of
+these numbers had 0.85 for a least and 0.97 for its median), and one build of an executable from another by as
+much. So: this kernel is as fast as Rulidot's own, and a few percent faster in page faults (0.84), `mmap` (0.95), a
+switch between processes (0.89) and opening a file (0.95). These were found on the way:
 
+- **Functions are inlined when the methods say so** ([design.md](design.md), Inlining). The JIT inlined 1% of the
+  calls from one function of the kernel to another. With small functions and those with one call marked to be
+  inlined, the twelve paths take 4% less without a profile (page faults 13%, `open` and `close` 9%, `fork` 8%) and
+  1 to 2% less with one (`fork` and `open` 7%), since a profile lets the JIT inline more of what runs often by
+  itself. A start under the JIT is 3 to 11% shorter. The executable with both kernels is 5 MB larger (56 MB).
 - **The profile is the kernel's.** Rulidot compiles its Native AOT executables with a profile of what the code
   does (`eng/aot-pgo.mibc`), counted on its own kernel's methods. With that profile this kernel was 8 to 15%
   slower than Rulidot's own, which the profile makes 8% faster. Rulidot's `eng/aot-pgo.cs` makes the profile of
@@ -445,6 +459,34 @@ says that the two kernels are as fast as each other, and no more. Three things w
   put there, as `eng/update-kernel` does.
 - **A field's offset belongs after the mask** ([design.md](design.md), Memory). Each field's address was masked on
   its own, which cost 11% over the twelve paths (1.16 times Rulidot's own before, 1.03 after, without profiles).
+- **A memory of at most 4 GiB needs no mask** ([design.md](design.md), The width of a pointer). The kernel's link
+  says that its memory may be 1 TiB, and so every pointer is masked to what the memory reserves. A machine of at
+  most 4 GiB has a mask of the low 32 bits: built with `--max-memory 4294967296`, the kernels take those of a
+  pointer and load no mask, which is 3.9% fewer instructions over the twelve paths ([Counted](#counted)). Rulidot
+  gives such a kernel no more than 4 GiB (`--mem 8192`: "this kernel has from 1 MiB to 4096 MiB of memory"), so it
+  is a kernel beside the one for any memory, and not the default.
+- **LLVM can optimize the kernel as one module** ([design.md](design.md), Link-time optimization). The kernel's
+  files are compiled one by one, and a function is inlined only into callers in its own file. Built with `--lto`,
+  LLVM links the 1,154 modules of the kernel into one and runs its `-O2` passes over that before the kernel is
+  compiled: 2.6% fewer instructions over the twelve paths, and fewer in each ([Counted](#counted)). The kernel is
+  40% more CIL and each of the two takes over a minute longer to compile, so it is asked for. It starts and runs
+  the twelve paths on one CPU and on two; nothing else of it was tried.
+- **A page that is new is written to first** ([design.md](design.md), Memory). A page fault took 1.4 times as
+  long on this kernel as on Rulidot's own, with fewer instructions. The time was the host's own page faults: one
+  for every fourth page fault of the guest on this kernel, and one for two thousand on Rulidot's own. The kernel
+  clears a page before it maps it, and .NET reads the first byte of a block that long before it clears it, so
+  the host's kernel saw a page that nothing had touched read first: it gave the large page of zeroes for the
+  2 MiB around it, and then small pages one by one as each was written (Rulidot asks for large pages, and gives
+  the memory that the guest reports free back every two seconds, so the guest's free pages are new again and
+  again). With the first byte written before the block, the page fault takes 0.97 of the time on Rulidot's own
+  (599 ns for 616 ns, the least of nine runs; 874 ns before), and the host faults as seldom as for Rulidot's own.
+  A copy is checked the same way, and so was a page that is copied to first, which is how a file is written:
+  `dd` of 128 MiB from `/dev/zero` to a new file wrote 0.77 to 0.80 GB/s before and 1.7 to 1.8 GB/s with it (three
+  runs each; written again over the same pages, which are large ones now, 4.2 to 4.3 for 3.9 to 4.0 GB/s), with
+  16,000 page faults of the host over the run for 49,000. Rulidot's own kernel fills by a loop that only writes,
+  and copies as this kernel did: 0.61 to 0.73 GB/s, 54,000 faults. The copies that are long take a call more:
+  1.7% more instructions for the 32 KiB through a pipe and 0.6% for the page of a file, none for the other ten
+  paths. (The host was Linux 6.6 under WSL2; one that gives no large pages has two faults for one at each page.)
 - **Barriers** ([design.md](design.md), Atomic operations). `Interlocked.MemoryBarrier()` is twice as slow in a
   small function as the atomic operation on a word of the stack that the kernel writes its barriers as; a full
   barrier is now an atomic operation on a word of the state. The kernel can also be built without Rulidot's patch
@@ -493,9 +535,10 @@ this build's kernel, of the same kernel once more, and of Rulidot's own.
   in one run of the fourteen and about 500 ns in the others).
 - **Instructions are not the time.** Rulidot's own kernel runs 4.6% more instructions over the twelve paths, and
   31% more for a switch between two processes, which takes 3% longer on it (8,109 ns for 7,882 ns, the least of
-  seven runs that were not counted). The page fault is the other way: 876 ns on this kernel for 623 ns on
-  Rulidot's own, with 2% fewer instructions. Whatever makes it 1.4 times as slow on that machine is not in what
-  the host runs in user mode, and is not found yet.
+  seven runs that were not counted). The page fault was the other way: 876 ns on this kernel for 623 ns on
+  Rulidot's own, with 2% fewer instructions. What made it 1.4 times as slow was not in what the host runs in user
+  mode: it was the host's own page faults, of which the processor's counters for user mode show nothing and the
+  kernel's count of a thread's faults shows all (A page that is new is written to first, under Speed).
 - **The times of a counted run are longer**, and its table says that they are: counted, a switch between two
   processes took 52 µs for 8 µs, `fork` 108 µs for 25 µs and this kernel's page fault 1.6 µs for 0.9 µs. The
   processor's counters are saved and restored with each of the host's threads, which is presumably what is slow
@@ -511,6 +554,70 @@ this build's kernel, of the same kernel once more, and of Rulidot's own.
   after it was written, and without the rest whatever the next path has done by then is counted with the path
   before. A machine that sleeps runs about 25 million instructions a second (a run that sleeps for 8 s against one
   that sleeps for 4 s), so a rest is half a million of them, where a path is 160 to 2,000 million.
+
+**Three changes by the counts** (before the first byte of a long block was written first, which the pipe's and the
+file's rows are 1.7% and 0.6% more with). The same linked kernel compiled four ways, as a multiple of Rulidot's own kernel's
+instructions for an operation (five runs in turns, on that machine): as above; with the methods saying what to
+inline ([design.md](design.md), Inlining); with that for a memory of at most 4 GiB (`--max-memory 4294967296`:
+[design.md](design.md), The width of a pointer); and with both and LLVM's passes over the kernel as one module
+(`--lto`: [design.md](design.md), Link-time optimization).
+
+| | Rulidot's own | As above | Functions inlined | And at most 4 GiB | And `--lto` |
+|---|---|---|---|---|---|
+| `getppid` | 792 | 0.989 | 0.991 | 0.986 | 0.948 |
+| `read` of a byte | 1,294 | 0.997 | 0.998 | 0.971 | 0.943 |
+| `write` of a byte | 1,011 | 0.997 | 0.998 | 0.977 | 0.963 |
+| `stat` | 5,576 | 0.968 | 0.952 | 0.893 | 0.866 |
+| `open` and `close` | 6,967 | 0.969 | 0.954 | 0.894 | 0.870 |
+| `mmap`, a touch and `munmap` | 19,788 | 0.914 | 0.900 | 0.851 | 0.829 |
+| A page fault | 5,081 | 0.976 | 0.960 | 0.927 | 0.900 |
+| A byte through a pipe | 3,662 | 1.001 | 1.000 | 0.962 | 0.933 |
+| 32 KiB through a pipe | 28,318 | 0.976 | 0.976 | 0.936 | 0.912 |
+| A switch between two processes | 32,228 | 0.764 | 0.758 | 0.738 | 0.728 |
+| `fork`, `exit` and `wait` | 161,733 | 0.943 | 0.870 | 0.833 | 0.818 |
+| A page of a file on tmpfs | 5,040 | 1.002 | 0.993 | 0.943 | 0.908 |
+| The geometric mean | | 0.956 | 0.943 | 0.906 | 0.882 |
+| The whole run, with the start and the warm-up (millions) | 32,629 | 0.908 | 0.949 | 0.920 | 0.946 |
+
+- **Inlining is 1.3% of the instructions** over the twelve paths where the JIT has no profile and compiles each
+  method once: 7.7% of `fork`, 1.5 to 1.7% of `stat`, `open`, `mmap` and the page fault, and nothing of the paths
+  that are mostly the CPU for guest code (`getppid`, `read`, `write`, the pipes). The same kernel with
+  `--no-inlining` is 1.000 of the one above in every path but `fork` (1.001). The whole run has 4.5% more
+  instructions for it, presumably the JIT's own: it compiles what is inlined again in each caller, and most of a
+  run is the start.
+- **Without the mask it is 3.9% more**: 6% of `stat` and `open`, 4 to 5% of `mmap`, `fork`, the pipes and the file,
+  2 to 3% of `read`, `write`, the page fault and the switch, and half a percent of `getppid`. The CIL of the kernel
+  is 7% smaller (9.8 MB for 10.6 MB), and 172 functions more are within the sizes that are inlined.
+- **With LLVM's passes over the whole kernel it is 2.6% more**, and every path has its part: 3.7 to 3.9% of
+  `getppid` and the file, 2.5 to 3.0% of `read`, `stat`, `open`, `mmap`, the page fault and the pipes, 1.9% of
+  `fork`, 1.4% of `write` and the switch. The paths that the files' own inlining and the JIT's left alone are among
+  them. The CIL is 41% larger (13.8 MB for 9.8 MB), of which the JIT compiles what runs: the whole run, most of
+  which is the start, has 2.9% more instructions. The same module made by LLVM's own tools (`llvm-link`, `opt`)
+  and compiled is as many bytes of CIL and has the same counts; and the modules only linked, without the passes,
+  have the counts of the kernel that LLVM does not link.
+- **Where the instructions are**, by a sampling of the same counter over the twelve paths (the kernel with the
+  functions inlined): 58% in the kernel's code on average (22% of `getppid`, 88% of `stat`), and the rest in the
+  CPU for guest code and in the runtime. A tenth of all of them is `kw_user_addr`, the kernel's walk of a
+  process's page table for every access to its memory (42% of `stat`, and as much on Rulidot's own kernel); after
+  it `user_mode_loop` (4%), and then some three hundred functions of 2.3% and less. No one function is left that
+  a path's instructions are in.
+- **`kw_user_addr` is the kernel's to make shorter.** Its code for the access that needs nothing done (the page
+  is there, and marked as accessed) is in one function with the walk that faults, which calls and has a variable
+  on the stack, so every access pays for a frame and for the registers that the calls must not lose. With the
+  walk that faults in a function of its own (a change of `arch/wasm/mm/fault.c` that was tried in a copy of the
+  tree, and is not part of any kernel here), the twelve paths have 2.2% fewer instructions: 9.6% of `stat`, 5.5%
+  of `open`, 3.9% of the 32 KiB through a pipe, 2.7% of `read`. Nothing the compiler does to the one function
+  came near: with the variables of the stack that are only written to not stored and given no place (184 in the
+  kernel; `READ_ONCE()` of a structure leaves one), the paths had 1.000 of their instructions.
+- **What gained nothing**, each as a multiple of the kernel for at most 4 GiB: more inlining by the methods (150,
+  200 and 300 bytes of CIL in place of 100: 0.998, 0.995 and 0.996, the last two with 8 and 16% more instructions
+  in the whole run; 2,000 in place of 1,000 for a function with one call: 0.999); an edge that goes around a block which only branches on a
+  phi (1.000); a `select` between a condition and a constant as an `or` or an `and` in place of the helper
+  (1.001); the state in an object in place of static fields, as the SMP kernel has it (1.019). And the order of
+  the blocks cannot gain much in instructions: a jump that is no call, return or condition is 1.2 to 3.0% of
+  them (61 of the 4,976 of `stat`, 3,317 of the 134,685 of `fork`), and a third to a half of the conditional
+  branches are taken as the blocks lie now. What it would gain is in the time of a branch, which the counts do
+  not show.
 
 ## What is left
 

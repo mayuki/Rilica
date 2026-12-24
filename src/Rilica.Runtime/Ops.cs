@@ -37,6 +37,23 @@ public static unsafe class Ops
             : new TrapException($"a call through a pointer: function {index} has type #{actual}, and the call is of type #{expectedType}");
     }
 
+    // ---- The memory an instance is made on ----
+
+    /// <summary>
+    /// Refuses a memory that has, or can grow to have, bytes that the program's pointers do not reach. A program
+    /// compiled for a memory of at most 4 GiB takes the low 32 bits of a pointer for the address: on a larger
+    /// memory it would read and write the wrong bytes, and nothing would say so.
+    /// </summary>
+    public static void CheckMemoryReach(LinearMemory memory, long reach)
+    {
+        if (memory.Capacity > reach)
+        {
+            throw new ArgumentException(
+                $"the program was compiled for a memory of at most {reach >> 20} MiB, and this one {(memory.IsGuarded ? "can grow to" : "has")} {memory.Capacity >> 20} MiB",
+                nameof(memory));
+        }
+    }
+
     // ---- Selection without a branch ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -198,13 +215,45 @@ public static unsafe class Ops
     private static Exception RunTooLong(long count) =>
         new TrapException($"a copy or a fill of {(ulong)count} bytes: more than any memory has behind an address");
 
+    /// <summary>
+    /// The length above which a block's first byte is written before the block is cleared or copied to. The runtime
+    /// checks the address of a long block before it hands it to the C library, by reading the destination's first
+    /// byte (above 1024 bytes for a clear, and above 2048 or 512 for a copy on some processors). Where the block is
+    /// the first thing that touches a page (a page that a kernel's allocator hands out), the page is then read
+    /// before it is written: Linux gives a read the page of zeroes that all share, and the write that follows
+    /// faults again for the page's own. And where it would have given a large page for the write, it has by then
+    /// given the large page of zeroes, which the write breaks into small ones, each of which faults when it is
+    /// written to. With the byte written first, the first access is the write.
+    /// </summary>
+    private const int FirstByteFirst = 512;
+
     /// <summary>Copies bytes; the ranges may overlap.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void MemoryCopy(nint destination, nint source, long count)
     {
+        // One comparison in the caller for the copies there are most of, the short ones
+        if ((ulong)count > FirstByteFirst)
+        {
+            CopyLong(destination, source, count);
+            return;
+        }
+
+        NativeMemory.Copy((void*)source, (void*)destination, (nuint)count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CopyLong(nint destination, nint source, long count)
+    {
         if ((ulong)count > LongestRun)
         {
             throw RunTooLong(count);
+        }
+
+        // The first byte before the block (FirstByteFirst), unless the destination begins inside the source: that
+        // byte is still to be copied from
+        if ((ulong)(destination - source) >= (ulong)count)
+        {
+            *(byte*)destination = *(byte*)source;
         }
 
         NativeMemory.Copy((void*)source, (void*)destination, (nuint)count);

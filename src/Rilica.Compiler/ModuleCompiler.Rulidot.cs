@@ -565,6 +565,25 @@ internal sealed partial class ModuleCompiler
         // SetMemory(state, memory, size, limit1, limit2, limit4, limit8, addressMask)
         {
             var il = new ILBuilder();
+            if (CutsAddresses)
+            {
+                // The host gives a memory within what the description says. One of more is refused here as well:
+                // the code would cut its pointers short of the bytes above 4 GiB, and nothing would say so
+                var reached = il.DefineLabel();
+                il.LoadArgument(3);
+                il.LoadConstant(ReachOf32Bits);
+                il.Branch(ILOpCode.Ble_un, reached);
+                il.EmitToken(ILOpCode.Ldstr, Writer.GetUserString("this program was compiled for a memory of at most 4 GiB (its pointers are taken as 32 bits), and is given more"), 0, 1);
+                il.EmitToken(
+                    ILOpCode.Newobj,
+                    Writer.GetMemberReference(
+                        Writer.GetTypeReference(_systemRuntime, "System", "InvalidOperationException"), ".ctor", Signature.Method(SigType.Void, [SigType.String], hasThis: true)),
+                    1,
+                    1);
+                il.Emit(ILOpCode.Throw);
+                il.MarkLabel(reached);
+            }
+
             FieldDef[] fields = [MemoryField, MemorySizeField!, .. limits, MaskField];
             for (int i = 0; i < fields.Length; i++)
             {
@@ -928,8 +947,8 @@ internal sealed partial class ModuleCompiler
 
         WriteAssembly(output);
         _logger.LogInformation(
-            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
-            compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, module.Length, id, timer.ElapsedMilliseconds);
+            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes for Rulidot's host ({Imports} imports, {Exports} exports, {Inlined} to inline and {Never} not to, a description of {Description} bytes, compilation {Id}), in {Elapsed} ms",
+            compiled, codeBytes, _classes.Count, imports.Count, description.Exports.Count, _inliningSummary.Inlined, _inliningSummary.Never, module.Length, id, timer.ElapsedMilliseconds);
     }
 
     /// <summary>The signature of a method that takes a function's own parameters and nothing of the program's state.</summary>
@@ -1104,7 +1123,10 @@ internal sealed partial class ModuleCompiler
         method.Body = il.Assemble();
     }
 
-    /// <summary>A hash of every method's name, signature and code, in the order of the classes.</summary>
+    /// <summary>
+    /// A hash of every method's name, signature, code and what it says of how it is compiled (to inline it, or not
+    /// to), in the order of the classes.
+    /// </summary>
     private byte[] HashOfCode()
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -1114,6 +1136,7 @@ internal sealed partial class ModuleCompiler
             foreach (var method in type.Methods)
             {
                 hash.AppendData(Encoding.UTF8.GetBytes(method.Name));
+                hash.AppendData(BitConverter.GetBytes((int)method.ImplAttributes));
                 hash.AppendData(method.Signature);
                 if (method.Body is { } body)
                 {

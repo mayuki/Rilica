@@ -21,8 +21,8 @@ from.
   guest programs on one CPU and on several, snapshots, the devices, the kernel precompiled by crossgen2 or linked
   into Rulidot's Native AOT executable. Of Rulidot's 177 integration tests, the 131 that run a machine on a saved
   kernel assembly pass on it; the others are about the WebAssembly kernel file and Rulidot's compiler of it. It
-  boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take the same time with both
-  (0.85 to 0.98 of Rulidot's own, within what the measurement tells). See [docs/kernel.md](docs/kernel.md).
+  boots as fast as Rulidot's own kernel, and twelve paths of the kernel's own work take 0.96 to 0.98 of the time
+  they take with Rulidot's own, which is about what the measurement tells. See [docs/kernel.md](docs/kernel.md).
 - The libraries of C# that Rulidot links into a kernel (methods that run in the kernel's initialization or are
   files of procfs, an input driver) are linked into these kernels too, unchanged, by C on the kernel's side in
   place of a rewrite of the WebAssembly module (`eng/kernel/rulidot/build.sh --module`, `rilica modules`).
@@ -52,6 +52,9 @@ clang --target=wasm64-unknown-unknown -O2 -ffreestanding -nostdlib -c -emit-llvm
 
 # Link and compile to an assembly
 rilica compile program.bc --export-all -o Program.dll
+
+# Several files, which LLVM optimizes as one before they are compiled (a function is inlined across them)
+rilica compile program.bc library.bc --export-all --lto -o Program.dll
 
 # What a program's IR is made of
 rilica inspect program.bc

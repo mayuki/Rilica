@@ -26,6 +26,12 @@ internal sealed class LinkRequest
     /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>).</summary>
     public long? MaxMemory { get; set; }
 
+    /// <summary>
+    /// The passes of a link-time optimization, or null for none: LLVM links the modules that are certainly of the
+    /// program into one and runs the passes over it, before the link (<see cref="InputFiles.Load"/>).
+    /// </summary>
+    public string? LinkedPasses { get; set; }
+
     /// <summary>Links the inputs.</summary>
     public LinkedProgram Link(ILogger logger)
     {
@@ -49,7 +55,14 @@ internal sealed class LinkRequest
         options.ExportsIfDefined.AddRange(ExportsIfDefined);
 
         var linker = new Linker.Linker(options, logger);
-        foreach (var input in InputFiles.Load(Inputs))
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var inputs = InputFiles.Load(Inputs, LinkedPasses);
+        if (LinkedPasses is not null)
+        {
+            logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);
+        }
+
+        foreach (var input in inputs)
         {
             foreach (string skipped in input.Skipped)
             {

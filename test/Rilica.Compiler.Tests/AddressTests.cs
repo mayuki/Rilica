@@ -1,3 +1,4 @@
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -16,7 +17,7 @@ public class AddressTests
         long on_frame(long a, long b) { volatile long pair[2]; pair[0] = a; pair[1] = b; return pair[0] + pair[1]; }
         """;
 
-    private const byte And = 0x5F, ConvU = 0xE0, ConvI8 = 0x6A, Add = 0x58, Eight = 0x1E, LoadInt64 = 0x4C;
+    private const byte And = 0x5F, ConvU = 0xE0, ConvU4 = 0x6D, ConvI8 = 0x6A, Add = 0x58, Eight = 0x1E, LoadInt64 = 0x4C;
 
     private static byte[] CodeOf(CompiledProgram program, string function) =>
         program.Type("F0").GetMethod(function)!.GetMethodBody()!.GetILAsByteArray()!;
@@ -112,6 +113,69 @@ public class AddressTests
         Assert.Equal(4242L, program.Call<long>("second", unchecked((int)address)));
         program.Call("set_third", unchecked((int)address), 77L);
         Assert.Equal(77L, program.Memory.ReadInt64(address + 16));
+    }
+
+    [Fact]
+    public void APointerOfAMemoryOfAtMost4GiBIsCutTo32BitsInsteadOfMasked()
+    {
+        // The link says the memory is never more than 4 GiB. The mask of such a memory leaves a pointer's low 32
+        // bits, which the code takes without a mask: pointer, cut to 32 bits, to an address of the host, + the
+        // memory, + 8, load
+        using var program = CompiledProgram.Build(Source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = options => options.MaxMemory = 1L << 32,
+        });
+        byte[] code = CodeOf(program, "second");
+        Assert.Empty(Find(code, And));
+        Assert.Single(Find(code, ConvU4, ConvU));
+        Assert.Single(Find(code, Add, Eight, Add, LoadInt64));
+        Assert.Empty(Find(CodeOf(program, "on_frame"), And));
+        Assert.Single(Find(CodeOf(program, "on_frame"), ConvU4, ConvU));
+
+        const long address = 0x40000;
+        program.Memory.WriteInt64(address + 8, 4242);
+        Assert.Equal(4242L, program.Call<long>("second", address));
+        program.Call("set_third", address, 77L);
+        Assert.Equal(77L, program.Memory.ReadInt64(address + 16));
+        Assert.Equal(42L, program.Call<long>("on_frame", 40L, 2L));
+
+        // What a wild pointer has above its low 32 bits takes it nowhere outside the memory's reservation
+        Assert.Equal(4242L, program.Call<long>("second", address | (1L << 40)));
+    }
+
+    [Fact]
+    public void APointerIsMaskedWhereTheMemoryMayBeMoreThan4GiB()
+    {
+        // Only a maximum that 32 bits reach changes the code (a kernel's own link says 1 TiB)
+        using var program = CompiledProgram.Build(Source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = options => options.MaxMemory = (1L << 32) + 65536,
+        });
+        Assert.Single(Find(CodeOf(program, "second"), And, ConvU));
+        Assert.Empty(Find(CodeOf(program, "second"), ConvU4));
+    }
+
+    [Fact]
+    public void AProgramOfPointersCutTo32BitsRefusesAMemoryTheyDoNotReach()
+    {
+        using var program = CompiledProgram.Build(Source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = options => options.MaxMemory = 1L << 32,
+        });
+
+        // A memory of more than 4 GiB has addresses that such a pointer would be cut short of
+        using var large = LinearMemory.TryAllocateGuarded((1L << 32) + 65536);
+        if (large is null)
+        {
+            return;
+        }
+
+        var initialize = program.Type("Module").GetMethod("Initialize")!;
+        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => initialize.Invoke(null, [large]));
+        Assert.Contains("4096 MiB", Assert.IsType<ArgumentException>(error.InnerException).Message);
     }
 
     private const string Source32 = """

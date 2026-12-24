@@ -9,6 +9,7 @@ C files
   │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32)
   ▼
 *.o (LLVM bitcode), archives, and a few objects of assembly
+  │ (--lto)        LLVM links the modules into one and optimizes them as one
   │ rilica ld      symbols, the linker script's layout, the function table, the data image
   │ rilica compile every function to a method; the assembly
   ▼
@@ -23,9 +24,10 @@ Everything after the reader works on a managed model of the IR: modules, variabl
 functions, blocks, instructions, constants, and types that carry their layout (size, alignment, the offsets of a
 structure's elements).
 
-- **libLLVM only parses.** `Rilica.Llvm` reads bitcode (or IR as text) through LLVM's C API and converts a module
-  whole; nothing of LLVM is kept afterwards. Each read has an LLVM context of its own, so modules are read on
-  several threads: the kernel's 1,150 files in about 4 seconds on 4 cores.
+- **libLLVM only parses,** unless it is asked for more (Link-time optimization, below). `Rilica.Llvm` reads bitcode
+  (or IR as text) through LLVM's C API and converts a module whole; nothing of LLVM is kept afterwards. Each read
+  has an LLVM context of its own, so modules are read on several threads: the kernel's 1,150 files in about 4
+  seconds on 4 cores.
 - **The linker and the compiler are plain C#.** They are tested without native code, and the native dependency is
   one project. A reader of bitcode written in C# could take its place without anything else changing.
 - **Layout comes with the type.** The reader asks LLVM's data layout for every size and offset once, so nothing
@@ -33,6 +35,43 @@ structure's elements).
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
   libxml2 that current LTS distributions lack.
+
+### Link-time optimization
+
+A C compiler inlines and simplifies what it sees, which is a file at a time. `rilica compile --lto` has LLVM see the
+program: before anything is read into the model, LLVM links the modules into one (`ModuleLoader.LoadLinked`, what
+`llvm-link` does) and runs the passes of `-O2` over it (`default<O2>`, what `opt` does), and that one module is
+read. A function is then inlined into its callers in other files, and what follows from that is done: a kernel
+runs 2.6% fewer instructions over twelve of its paths, each of them fewer ([kernel.md](kernel.md), Counted).
+
+- **Which modules.** Those that are certainly of the program: the objects, and the members of archives given
+  whole. A member of another archive is of the program only if something refers to what it defines, which is the
+  linker's to find, so those are read one by one as before, and so is an object of assembly, which is no IR. The
+  one module is where the first of them was in the order of the link, under the name `lto.o`.
+- **The linker is the same.** The one module goes through it like any other, with the rest. LLVM's linking
+  decides among the modules it is given as a linker does (a strong definition over a weak one, one of several that
+  may be merged, an error for two strong ones), and it gives functions and variables of the same name that are
+  local to their files names of their own.
+- **What a link of files has and this has not.** Modules whose flags differ are not linked by LLVM (a file
+  compiled with `-fshort-wchar` and one without): the compilation stops and says which. A linker script that
+  places sections by the names of files finds one file. The data is laid out anew and the functions are numbered
+  anew, so a map or a list of symbols of the link without it (`rilica map`, `rilica nm`, a kernel's `System.map`)
+  is not that of the program compiled with it.
+- **The target.** The passes ask LLVM's description of the target what an operation costs and what the target
+  has, as they did when the files were compiled, so the module's triple is looked up among the targets libLLVM
+  has. Without that they take the target for one they know nothing of, and may make code of vectors for one that
+  has none; a module of no triple, or of one libLLVM does not know, is optimized so all the same.
+- **An error of LLVM is an error of the compilation.** LLVM reports through a handler of the context, and without
+  one of its caller's it prints an error and ends the process.
+- **Not more than `-O2`.** `-O3` gained nothing over it in a kernel (`fork` 4% more instructions, the mean the
+  same, 8% more code). LLVM's own pipeline for a link (`lto<O2>`) left one function of the kernel with an
+  instruction that is not compiled here (an `insertvalue` of a structure), and is made for a program of which LLVM
+  is told what its host calls, so that everything else is local to it; the exports are not told to LLVM here.
+  Neither is done.
+- **What it costs.** LLVM's time: 80 seconds more for a kernel that is otherwise linked and compiled in under 10,
+  on the machine of [kernel.md](kernel.md), Counted. And code: the CIL of the kernel is 41% more (13.8 MB for
+  9.8 MB), since a function that is inlined is still there for its other callers and for whoever takes its
+  address. So it is asked for, and not the default.
 
 ## Objects of WebAssembly (`Rilica.Wasm`)
 
@@ -78,6 +117,8 @@ because the compiler runs afterwards and has every address as a constant.
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
+  (With `--lto` LLVM links what it can before the linker runs, which then has one module in place of those: Link-time
+  optimization, above.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
@@ -285,7 +326,24 @@ A pointer is an offset into the program's memory. An access is
 `Memory + (pointer & MemoryMask) + displacement`, checked by nothing: the memory reserves the address space that
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
 gave is not masked. `unaligned.` and `volatile.` are emitted where the IR says so. A function reads the memory's
-address and mask into locals once.
+address and mask into locals once. A program whose memory is never more than 4 GiB has no mask (The width of a
+pointer, below).
+
+**Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
+where its length is a constant and its ranges cannot overlap, and a call of the runtime's (`Ops.MemoryFill`,
+`Ops.MemoryCopy`) where not.
+
+**The first byte of a long block is written before the block.** .NET checks the address of a block that it hands
+to the C library by reading the destination's first byte: a clear of more than 1,024 bytes, and a copy of more
+than 2,048 on x64. So a page that a block is the first to touch is read before it is written, and that is the
+page a kernel has most of: its allocator hands out pages that nothing has touched, and a host that takes back
+what the kernel has free (Rulidot's does) makes them such again. Linux gives a page that is read the page of
+zeroes that all share, and the page's own only at the write: two faults for one. In memory that asked for large
+pages (Rulidot's does) it gives the large page of zeroes, which the write breaks into small ones (Linux 6.6), and
+each of the 512 then faults when it is written to, where the first write would have had one large page for all.
+With the byte written first (above 512 bytes: the byte that the block puts there, and for a move not where the
+destination begins inside the source) the first access is the write. A fill by a value that is computed is left
+as it is: the JIT fills by a loop that only writes. What it gained in a kernel is in [kernel.md](kernel.md), Speed.
 
 ### The width of a pointer
 
@@ -312,6 +370,30 @@ looks it up.
 
 An assembly for Rulidot's host is made of a program of 64-bit pointers: the description is written as the module of
 a 64-bit memory, which is what that host's kernels are.
+
+**A program of 64-bit pointers whose memory is never more than 4 GiB** needs no mask either. The link says how much
+memory a program may be given (`--max-memory`, which `rilica compile --max-memory` says in its place;
+`LinkedProgram.MaxMemory`). A guarded memory of up to 4 GiB reserves 4 GiB, so its mask is the low 32 bits, and the
+code takes those of a pointer instead (`ModuleCompiler.CutsAddresses`):
+
+```text
+p->second                     ldarg p; conv.u4; conv.u; ldloc memory; add;  ldc.i4 8; add;  ldind.i8
+```
+
+The address is the same as with the mask. What is gone is the mask itself: it is not read from the state when a
+function is entered, it holds no register over the function's calls, and where the mask was an `and`, the cut is
+a move between 32-bit registers that the JIT often makes a part of the instruction before. A kernel compiled so
+runs 3.9% fewer instructions over the twelve paths of its benchmark, and its CIL is 7% smaller
+([kernel.md](kernel.md), Counted). The pointers are as wide as before, in the data and in the registers: the
+program is the same one, and only what is done to a pointer where it is used differs.
+
+What it costs is the memory. On one of more than 4 GiB the same code would cut a pointer short of the bytes above
+and reach others, inside the reservation, where nothing faults. So the memory is checked where the program is
+given it, and not only where the host is asked to: `Module.Initialize` and `Attach` refuse a memory that has more,
+or that can grow to more (`Ops.CheckMemoryReach`, by `LinearMemory.Capacity`); an assembly for Rulidot's host says
+the maximum in its description, by which that host refuses to make the machine, and its binding's `SetMemory`
+throws for a larger memory whatever was made of the description. A maximum above 4 GiB, or none, changes nothing:
+a kernel's own link says 1 TiB, and its kernels mask unless they are built for less.
 
 **The displacement** is what the IR adds to a pointer by a constant (`getelementptr` of constant indices: a
 field). The compiler takes the address of a load or a store apart into the pointer and that constant
@@ -359,6 +441,60 @@ size known only at run time, keeps the stack pointer of entry to restore it.
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
+
+### Inlining
+
+The JIT inlines next to none of a program's functions into each other by itself. In a kernel it inlined at 6% of the
+places where one function calls another, 1% of the calls made: it takes a method of up to 100 bytes of CIL if its
+estimate finds that worth it, and an access of memory alone is a dozen bytes here. Five in six calls go to a
+function that is too large for it, and most of the rest to one it finds not worth it (`mutex_lock`, 66 bytes).
+The C compiler has inlined what it could see, which is a file at a time; what is left is what a linker's
+whole-program pass would do, and what Binaryen does for a WebAssembly kernel. (`--lto` is such a pass, by LLVM,
+and makes other code of the functions as well: Link-time optimization. The methods say the same of what it leaves,
+and the two add up.)
+
+So the methods say (`InliningPlan`, `CompilerOptions.Inlining`, off with `--no-inlining`):
+
+| | The method | |
+|---|---|---|
+| A function the IR says not to inline (`noinline`) or says seldom runs (`cold`) | `NoInlining` | The JIT would inline the smallest of them by itself, and what it inlines counts against what else it can |
+| A function of up to 100 bytes of CIL, that stays under 300 with what is inlined into it | `AggressiveInlining` | Wherever it is called |
+| A function of up to 1,000 bytes with one call, that nothing points to and the host does not call, and stays under 3,000 | `AggressiveInlining` | No second copy of it is made |
+| Any other | | The JIT chooses, as before |
+
+A function that calls itself, directly or through others, is left to the JIT. The sizes are those of the CIL,
+which is what the JIT goes by, so the plan is made once every body is compiled.
+
+**The JIT's limits** are what the plan keeps away from, since a method that is told to be inlined is inlined until
+one of them stops the JIT:
+
+- A method with more than 32 locals is not inlined at all (33 were refused, and the same is taken to hold for
+  parameters), so it is not asked for.
+- A method that the JIT compiles may come to 512 locals, counting what it inlines: the locals of each method
+  inlined and temporaries for its arguments. Past that it inlines *nothing* more into that method, the runtime's
+  helpers included, so a `select` becomes a call. This is the limit that was reached; the time the JIT allows
+  itself for inlining ("inline exceeds budget") never was.
+
+What a method comes to is estimated as the JIT's events showed it (`MethodJitInliningFailed` with its reason, in a
+run with `DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1010:5`): its own locals and parameters, 3 for
+each helper it inlines, four tenths of the locals and parameters of each function inlined. The JIT stopped at 540
+to 620 by that estimate. A method is kept under 400 (`InliningOptions.RootLocals`): where it would come to more, the
+functions with one call that take most are left out of it, which changes nothing anywhere else. A small function
+with several callers is not given up for one of them; a method that stays over is named in a warning (in a
+kernel, one or two of some 23,000, of a Bluetooth protocol).
+
+With this, in a kernel: 5,058 functions are to be inlined and 1,234 never; the JIT inlines at 4,963 places instead
+of 948 in the same run, stops for its count of locals nowhere new, and the code it makes for the methods that run
+is 12% larger. Larger sizes (200 and 2,000 bytes) were measured and gained nothing more: the code was 55% larger,
+the limit was reached in the paths of `fork` and `ioctl`, helpers included; with 400 bytes the machine (16 GB) went
+down while the Native AOT compiler generated code.
+
+What the methods say is part of what an assembly for Rulidot's host is identified by (the hash of its code): code
+that a host compiled ahead of time for one must not be taken for the other's.
+
+A function that the JIT inlines has no frame of its own in a stack trace, as a method of .NET that it inlines has
+none: the frame is its caller's, at the line of the call (The lines of the source). `--no-inlining` keeps the
+frames that the functions have by themselves.
 
 ### Register globals
 
@@ -514,7 +650,8 @@ and static objects work. An exception that is thrown is not there yet (below).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
-- **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them.
+- **LLVM's passes over the whole program.** Modules are compiled as clang's `-O2` left each of them; what is
+  inlined from one into another is what the JIT is told to (Inlining).
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
   and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.

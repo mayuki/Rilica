@@ -144,11 +144,24 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public CilType PointerType { get; }
 
+    /// <summary>What a pointer of 32 bits reaches, and what a guarded memory reserves whatever its size: 4 GiB.</summary>
+    public const long ReachOf32Bits = 1L << 32;
+
     /// <summary>
-    /// True for a program of 64-bit pointers, whose addresses are masked before they are used. A pointer of 32
-    /// bits reaches nothing outside what a guarded memory reserves, and is used as it is.
+    /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
+    /// they are used. A pointer of 32 bits reaches nothing outside what a guarded memory reserves, and is used as
+    /// it is.
     /// </summary>
-    public bool MasksAddresses => PointerType == CilType.I8;
+    public bool MasksAddresses => PointerType == CilType.I8 && !CutsAddresses;
+
+    /// <summary>
+    /// True for a program of 64-bit pointers whose memory is never more than 4 GiB (the link's
+    /// <c>--max-memory</c>): the mask of such a memory is the low 32 bits, so the code takes those of a pointer
+    /// and has no mask to load and to keep in a register. The memory it is given is checked instead
+    /// (<see cref="EmitInitialize"/>, the binding's <c>SetMemory</c>), since on a larger one the same code would
+    /// reach the wrong bytes.
+    /// </summary>
+    public bool CutsAddresses => PointerType == CilType.I8 && Program.MaxMemory is { } most && most <= ReachOf32Bits;
 
     /// <summary>
     /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
@@ -263,15 +276,26 @@ internal sealed partial class ModuleCompiler
     /// <summary>The number of arguments a call of a method of the program pushes.</summary>
     public int ArgumentCount(FunctionSignature signature) => signature.Parameters.Length + (HasStateArgument ? 1 : 0);
 
-    /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>.</summary>
-    public int Ops(string name, SigType returns, params SigType[] parameters) =>
-        Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+    /// <summary>The token of a method of <c>Rilica.Runtime.Ops</c>, for a call of it.</summary>
+    public int Ops(string name, SigType returns, params SigType[] parameters)
+    {
+        NoteHelperCall();
+        return Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
+    }
 
-    /// <summary>The token of the method a defined function is compiled to.</summary>
-    public int MethodToken(DefinedFunction target) => _methods[target.Function].Token;
+    /// <summary>The token of the method a defined function is compiled to, for a call of it.</summary>
+    public int MethodToken(DefinedFunction target)
+    {
+        NoteCall(target.Function);
+        return _methods[target.Function].Token;
+    }
 
     /// <summary>The token of the method a call of an import calls.</summary>
-    public int ImportToken(ImportedFunction import) => _importTokens[import];
+    public int ImportToken(ImportedFunction import)
+    {
+        NoteHelperCall();
+        return _importTokens[import];
+    }
 
     /// <summary>The token of the signature of a call through a pointer.</summary>
     public int CalliToken(FunctionSignature signature) => Writer.GetStandaloneSignature(MethodSignature(signature));
@@ -492,9 +516,11 @@ internal sealed partial class ModuleCompiler
         for (int i = 0; i < functions.Count; i++)
         {
             var target = functions[i];
-            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), Lower(target.Type));
+            var signature = Lower(target.Type);
+            var method = DeclareFunction(i, UniqueName(names, target.Name, firstNumber + i), signature);
             _classes[^1].Functions.Add((target, method));
             _methods[target.Function] = method;
+            DeclareForInlining(target.Function, method, ArgumentCount(signature));
         }
     }
 
@@ -541,12 +567,17 @@ internal sealed partial class ModuleCompiler
             {
                 try
                 {
+                    _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     var compiler = new FunctionCompiler(this, target.Function);
                     compiler.Compile(method);
                 }
                 catch (CompileException e)
                 {
                     Report(target.Function, e.Message);
+                }
+                finally
+                {
+                    _compiling = null;
                 }
 
                 compiled++;
@@ -556,6 +587,7 @@ internal sealed partial class ModuleCompiler
 
         // Every function was looked at: what any of them has that is not compiled is said at once
         ThrowIfProblems();
+        PlanInlining();
         return (compiled, codeBytes);
     }
 
@@ -667,8 +699,8 @@ internal sealed partial class ModuleCompiler
 
         WriteAssembly(output);
         _logger.LogInformation(
-            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, in {Elapsed} ms",
-            compiled, codeBytes, _classes.Count, _typeIds.Count, timer.ElapsedMilliseconds);
+            "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
+            compiled, codeBytes, _classes.Count, _typeIds.Count, _inliningSummary.Inlined, _inliningSummary.Never, timer.ElapsedMilliseconds);
     }
 
     private FieldDef AddStateField(string name, SigType type)
@@ -962,8 +994,16 @@ internal sealed partial class ModuleCompiler
         int Getter(TypeReferenceHandle type, string name, SigType returns) =>
             Writer.GetMemberReference(type, name, Signature.Method(returns, [], hasThis: true));
 
-        // The state: the static fields, or a new object, which is on the stack while its fields are set
         var il = new ILBuilder();
+        if (CutsAddresses)
+        {
+            // Before anything is made of it: a memory with bytes that the pointers are cut short of is not taken
+            il.LoadArgument(0);
+            il.LoadConstant(ReachOf32Bits);
+            il.EmitToken(ILOpCode.Call, Ops("CheckMemoryReach", SigType.Void, SigType.Class(MemoryType), SigType.Int64), 2, 0);
+        }
+
+        // The state: the static fields, or a new object, which is on the stack while its fields are set
         bool isObject = stateConstructor is not null;
         if (isObject)
         {
