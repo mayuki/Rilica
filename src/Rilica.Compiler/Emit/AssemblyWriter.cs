@@ -61,6 +61,12 @@ internal sealed class MethodDef
     public int LocalCount { get; set; }
 
     /// <summary>
+    /// Whether the locals are zero when the method is entered. They are not unless this says so: the code writes
+    /// every local before it reads it, and a method is not made to clear what it will write.
+    /// </summary>
+    public bool InitLocals { get; set; }
+
+    /// <summary>
     /// Which line of the source the code is from, from each of these offsets on, in the order of the code; null for
     /// a method that is of no source.
     /// </summary>
@@ -356,8 +362,8 @@ internal sealed class AssemblyWriter
                         ? default
                         : (StandaloneSignatureHandle)MetadataTokens.EntityHandle(GetStandaloneSignature(method.LocalsSignature));
 
-                    // Locals are not zeroed: generated code writes each before it reads it
-                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, 0, true, locals, MethodBodyAttributes.None);
+                    var attributes = method.InitLocals ? MethodBodyAttributes.InitLocals : MethodBodyAttributes.None;
+                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, 0, true, locals, attributes);
                     new BlobWriter(encoded.Instructions).WriteBytes(body.Code);
                     offset = encoded.Offset;
                 }

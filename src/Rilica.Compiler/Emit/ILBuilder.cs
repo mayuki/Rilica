@@ -45,12 +45,59 @@ internal sealed class ILBuilder
     private int _labels;
     private int _marks;
 
+    // The stretch each label was marked in (0 while it is not), the labels that branches of the stretch go to and
+    // that are still to be marked, and whether a branch of it went to a label of another stretch
+    private readonly List<int> _markedIn = [];
+    private readonly HashSet<int> _ahead = [];
+    private int _stretch = 1;
+    private bool _left;
+
     /// <summary>The number of instructions emitted so far (labels included).</summary>
     public int Count => _instructions.Count;
 
-    public ILLabel DefineLabel() => new(_labels++);
+    public ILLabel DefineLabel()
+    {
+        _markedIn.Add(0);
+        return new(_labels++);
+    }
 
-    public void MarkLabel(ILLabel label) => _instructions.Add(new Instruction { Kind = Kind.Label, Operand = label.Id });
+    public void MarkLabel(ILLabel label)
+    {
+        _instructions.Add(new Instruction { Kind = Kind.Label, Operand = label.Id });
+        _markedIn[label.Id] = _stretch;
+        _ahead.Remove(label.Id);
+    }
+
+    /// <summary>
+    /// Begins a stretch of the code that is entered at its start and nowhere else: a block of a function, after its
+    /// label was marked. The labels that are marked in a stretch are those that only its own branches go to.
+    /// </summary>
+    public void BeginStretch()
+    {
+        _stretch++;
+        _ahead.Clear();
+        _left = false;
+    }
+
+    /// <summary>
+    /// True while what is emitted is run every time the stretch is, whichever way the stretch is left: no branch
+    /// since its start goes out of the stretch, or to a label that is still to be marked, over what is emitted now.
+    /// What was emitted while this was true has been run wherever the code of the stretch is after it.
+    /// </summary>
+    public bool IsStraight => !_left && _ahead.Count == 0;
+
+    private void BranchesTo(ILLabel target)
+    {
+        int markedIn = _markedIn[target.Id];
+        if (markedIn == 0)
+        {
+            _ahead.Add(target.Id);
+        }
+        else if (markedIn != _stretch)
+        {
+            _left = true;
+        }
+    }
 
     /// <summary>
     /// Marks the place of the next instruction with a number of the caller's own: the assembled code says at which
@@ -193,10 +240,17 @@ internal sealed class ILBuilder
             _ => 2,
         };
         Add(longForm, Kind.Branch, target.Id, pop, 0);
+        BranchesTo(target);
     }
 
-    public void Switch(ILLabel[] targets) =>
+    public void Switch(ILLabel[] targets)
+    {
         _instructions.Add(new Instruction { Op = ILOpCode.Switch, Kind = Kind.Switch, Targets = targets, Pop = 1 });
+        foreach (var target in targets)
+        {
+            BranchesTo(target);
+        }
+    }
 
     /// <summary>Emits an instruction whose operand is a metadata token, with the stack change given.</summary>
     public void EmitToken(ILOpCode op, int token, int pop, int push) => Add(op, Kind.Int32, token, pop, push);

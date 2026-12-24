@@ -147,6 +147,7 @@ internal sealed partial class FunctionCompiler
 
         PlanAddresses();
         Analyze();
+        PlanKeptOffsets();
 
         _labels = new ILLabel[_function.Blocks.Count];
         for (int i = 0; i < _labels.Length; i++)
@@ -161,6 +162,7 @@ internal sealed partial class FunctionCompiler
         foreach (var block in _function.Blocks)
         {
             _il.MarkLabel(_labels[block.Index]);
+            BeginKeptOffsets(block, isChecked: !failed);
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
@@ -199,8 +201,10 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        CheckKeptOffsets();
         EmitPrologue();
         method.Body = _il.Assemble();
+        method.InitLocals = _keptOffsets is not null;
         method.SequencePoints = SequencePointsOf(method.Body);
         if (_locals.Count > 0)
         {
@@ -966,13 +970,14 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>
     private void EmitAccessAddress(Instruction access) =>
-        EmitAddress(OperandOf(access, PointerIndex(access)), _displacement[access.Id]);
+        EmitAddress(OperandOf(access, PointerIndex(access)), _displacement[access.Id], access);
 
     /// <summary>
     /// Pushes the address in the host of the byte a pointer of the program points at, or of the byte a constant
-    /// number of bytes after it.
+    /// number of bytes after it. The load or store that the address is of, if it is of one, may keep what it makes
+    /// of the pointer for the accesses after it (<see cref="PlanKeptOffsets"/>).
     /// </summary>
-    private void EmitAddress(Value pointer, long displacement = 0)
+    private void EmitAddress(Value pointer, long displacement = 0, Instruction? access = null)
     {
         if (pointer is AllocaInst alloca && _module.UnusedLowMemory > 0 && _frameOffsets.TryGetValue(alloca, out long offset))
         {
@@ -996,8 +1001,18 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        EmitValue(pointer);
-        EmitAddressOfOffset();
+        if (_keptOffsets is not null && _keptOffsets.TryGetValue(pointer, out int kept))
+        {
+            EmitKeptOffset(pointer, kept, access);
+        }
+        else
+        {
+            EmitValue(pointer);
+            EmitOffsetOfPointer();
+        }
+
+        _il.LoadLocal(MemoryLocal);
+        _il.Emit(ILOpCode.Add);
         EmitAddToAddress(displacement);
     }
 
@@ -1031,6 +1046,18 @@ internal sealed partial class FunctionCompiler
     private void EmitAddressOfOffset(ILBuilder? il = null)
     {
         il ??= _il;
+        EmitOffsetOfPointer(il);
+        il.LoadLocal(MemoryLocal);
+        il.Emit(ILOpCode.Add);
+    }
+
+    /// <summary>
+    /// Turns the pointer on the stack into its offset in the memory, as wide as an address of the host: what is
+    /// added to the memory's address.
+    /// </summary>
+    private void EmitOffsetOfPointer(ILBuilder? il = null)
+    {
+        il ??= _il;
         if (_module.MasksAddresses)
         {
             il.LoadLocal(MaskLocal);
@@ -1042,8 +1069,6 @@ internal sealed partial class FunctionCompiler
         }
 
         il.Emit(ILOpCode.Conv_u);
-        il.LoadLocal(MemoryLocal);
-        il.Emit(ILOpCode.Add);
     }
 
     // ---- Instructions ----
@@ -1194,26 +1219,127 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (branch.TrueTarget == branch.FalseTarget)
+        if (!BranchesOnCondition(branch))
         {
             EmitEdge(block, branch.TrueTarget);
             return;
         }
 
-        EmitValue(branch.Operands[0], Extension.Zero);
         if (!HasPhis(branch.TrueTarget))
         {
-            _il.Branch(ILOpCode.Brtrue, _labels[branch.TrueTarget.Index]);
+            EmitJumpIf(branch.Operands[0], true, _labels[branch.TrueTarget.Index]);
             EmitEdge(block, branch.FalseTarget!);
             return;
         }
 
         // The values of the true target's phis are assigned on the way there, apart from the way to the other target
         var whenTrue = _il.DefineLabel();
-        _il.Branch(ILOpCode.Brtrue, whenTrue);
+        EmitJumpIf(branch.Operands[0], true, whenTrue);
         EmitEdge(block, branch.FalseTarget!, alwaysJump: true);
         _il.MarkLabel(whenTrue);
         EmitEdge(block, branch.TrueTarget, alwaysJump: true);
+    }
+
+    /// <summary>True for a branch that goes one of two ways: its condition is computed.</summary>
+    private static bool BranchesOnCondition(BranchInst branch) => branch.IsConditional && branch.TrueTarget != branch.FalseTarget;
+
+    /// <summary>
+    /// Jumps to a label where a condition is as given, and goes on where it is not. A condition that is two
+    /// conditions (<see cref="HalvesOf"/>) is a jump for each: the second is not computed where the first has
+    /// decided, and no truth value is made of the two only to be tested. The JIT makes no jumps of such a value
+    /// itself: it sets a register by each comparison, combines the two and tests the result.
+    /// </summary>
+    private void EmitJumpIf(Value condition, bool when, ILLabel target)
+    {
+        if (HalvesOf(condition) is var (first, second, isBoth))
+        {
+            if (isBoth == when)
+            {
+                // Both have to be so (both hold, or neither does): where the first is not, the second is passed over
+                var over = _il.DefineLabel();
+                EmitJumpIf(first, !when, over);
+                EmitJumpIf(second, when, target);
+                _il.MarkLabel(over);
+            }
+            else
+            {
+                // Either is enough
+                EmitJumpIf(first, when, target);
+                EmitJumpIf(second, when, target);
+            }
+
+            return;
+        }
+
+        if (NegatedCondition(condition) is { } negated)
+        {
+            EmitJumpIf(negated, !when, target);
+            return;
+        }
+
+        EmitValue(condition, Extension.Zero);
+        _il.Branch(when ? ILOpCode.Brtrue : ILOpCode.Brfalse, target);
+    }
+
+    /// <summary>
+    /// The two conditions that a condition is made of, and whether it holds where both do (or where either does):
+    /// an <c>and</c> or an <c>or</c> of two truth values, or the <c>select</c> that is one of them. Null for a
+    /// condition that is a value of its own (it is used again, or is not computed where the branch is), and where
+    /// the second half has to be computed whatever the first is.
+    /// </summary>
+    private (Value First, Value Second, bool IsBoth)? HalvesOf(Value condition)
+    {
+        if (condition is not Instruction { Type: IntType { Bits: 1 } } instruction || !_inlined[instruction.Id])
+        {
+            return null;
+        }
+
+        var operands = instruction.Operands;
+        (Value First, Value Second, bool IsBoth)? halves = instruction.Op switch
+        {
+            Opcode.And => (operands[0], operands[1], true),
+            Opcode.Or => (operands[0], operands[1], false),
+
+            // a ? b : false is both, and a ? true : b is either
+            Opcode.Select when operands[2] is ConstantInt { IsZero: true } => (operands[0], operands[1], true),
+            Opcode.Select when operands[1] is ConstantInt { IsZero: false } => (operands[0], operands[2], false),
+            _ => null,
+        };
+        return halves is var (_, second, _) && CanBeLeftOut(second) ? halves : null;
+    }
+
+    /// <summary>What a condition is the opposite of, where it is one computed in place: <c>xor</c> with true.</summary>
+    private Value? NegatedCondition(Value condition) =>
+        condition is Instruction { Op: Opcode.Xor, Type: IntType { Bits: 1 } } not && _inlined[not.Id] &&
+        not.Operands[1] is ConstantInt { IsZero: false }
+            ? not.Operands[0]
+            : null;
+
+    /// <summary>
+    /// True for a value that need not be computed where nothing reads it: what is computed in place for it changes
+    /// nothing, and reads nothing that has to be read (a volatile load is an event of its own).
+    /// </summary>
+    private bool CanBeLeftOut(Value value)
+    {
+        if (value is not Instruction instruction || !_inlined[instruction.Id])
+        {
+            return true;
+        }
+
+        if ((EffectsOf(instruction) & Effects.Writes) != 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < instruction.Operands.Length; i++)
+        {
+            if (!CanBeLeftOut(OperandOf(instruction, i)))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool HasPhis(BasicBlock block) => block.Instructions[0] is PhiInst;
