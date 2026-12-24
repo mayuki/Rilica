@@ -147,6 +147,7 @@ internal sealed partial class FunctionCompiler
 
         PlanAddresses();
         Analyze();
+        PlanKeptOffsets();
 
         _labels = new ILLabel[_function.Blocks.Count];
         for (int i = 0; i < _labels.Length; i++)
@@ -161,6 +162,7 @@ internal sealed partial class FunctionCompiler
         foreach (var block in _function.Blocks)
         {
             _il.MarkLabel(_labels[block.Index]);
+            BeginKeptOffsets(block, isChecked: !failed);
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
@@ -199,8 +201,10 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        CheckKeptOffsets();
         EmitPrologue();
         method.Body = _il.Assemble();
+        method.InitLocals = _keptOffsets is not null;
         method.SequencePoints = SequencePointsOf(method.Body);
         if (_locals.Count > 0)
         {
@@ -966,13 +970,14 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>
     private void EmitAccessAddress(Instruction access) =>
-        EmitAddress(OperandOf(access, PointerIndex(access)), _displacement[access.Id]);
+        EmitAddress(OperandOf(access, PointerIndex(access)), _displacement[access.Id], access);
 
     /// <summary>
     /// Pushes the address in the host of the byte a pointer of the program points at, or of the byte a constant
-    /// number of bytes after it.
+    /// number of bytes after it. The load or store that the address is of, if it is of one, may keep what it makes
+    /// of the pointer for the accesses after it (<see cref="PlanKeptOffsets"/>).
     /// </summary>
-    private void EmitAddress(Value pointer, long displacement = 0)
+    private void EmitAddress(Value pointer, long displacement = 0, Instruction? access = null)
     {
         if (pointer is AllocaInst alloca && _module.UnusedLowMemory > 0 && _frameOffsets.TryGetValue(alloca, out long offset))
         {
@@ -996,8 +1001,18 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        EmitValue(pointer);
-        EmitAddressOfOffset();
+        if (_keptOffsets is not null && _keptOffsets.TryGetValue(pointer, out int kept))
+        {
+            EmitKeptOffset(pointer, kept, access);
+        }
+        else
+        {
+            EmitValue(pointer);
+            EmitOffsetOfPointer();
+        }
+
+        _il.LoadLocal(MemoryLocal);
+        _il.Emit(ILOpCode.Add);
         EmitAddToAddress(displacement);
     }
 
@@ -1031,6 +1046,18 @@ internal sealed partial class FunctionCompiler
     private void EmitAddressOfOffset(ILBuilder? il = null)
     {
         il ??= _il;
+        EmitOffsetOfPointer(il);
+        il.LoadLocal(MemoryLocal);
+        il.Emit(ILOpCode.Add);
+    }
+
+    /// <summary>
+    /// Turns the pointer on the stack into its offset in the memory, as wide as an address of the host: what is
+    /// added to the memory's address.
+    /// </summary>
+    private void EmitOffsetOfPointer(ILBuilder? il = null)
+    {
+        il ??= _il;
         if (_module.MasksAddresses)
         {
             il.LoadLocal(MaskLocal);
@@ -1042,8 +1069,6 @@ internal sealed partial class FunctionCompiler
         }
 
         il.Emit(ILOpCode.Conv_u);
-        il.LoadLocal(MemoryLocal);
-        il.Emit(ILOpCode.Add);
     }
 
     // ---- Instructions ----
