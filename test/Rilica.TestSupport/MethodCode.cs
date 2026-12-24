@@ -25,15 +25,7 @@ public static class MethodCode
             ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
             var op = s_opcodes[number];
             at += op.Size;
-            at += op.OperandType switch
-            {
-                OperandType.InlineNone => 0,
-                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
-                OperandType.InlineVar => 2,
-                OperandType.InlineI8 or OperandType.InlineR => 8,
-                OperandType.InlineSwitch => 4 + (4 * BitConverter.ToInt32(code, at)),
-                _ => 4,
-            };
+            at += OperandSize(op, code, at);
             instructions.Add(op);
         }
 
@@ -42,6 +34,38 @@ public static class MethodCode
 
     /// <summary>The instructions of a function of a compiled program.</summary>
     public static OpCode[] Of(CompiledProgram program, string function) => Of(program.Type("F0").GetMethod(function)!);
+
+    /// <summary>The names of the methods that a function of a compiled program calls, in the order of its code.</summary>
+    public static string[] CallsOf(CompiledProgram program, string function)
+    {
+        var method = program.Type("F0").GetMethod(function)!;
+        byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
+        var calls = new List<string>();
+        for (int at = 0; at < code.Length;)
+        {
+            ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
+            var op = s_opcodes[number];
+            at += op.Size;
+            if (op.OperandType == OperandType.InlineMethod)
+            {
+                calls.Add(method.Module.ResolveMethod(BitConverter.ToInt32(code, at))!.Name);
+            }
+
+            at += OperandSize(op, code, at);
+        }
+
+        return [.. calls];
+    }
+
+    private static int OperandSize(OpCode op, byte[] code, int at) => op.OperandType switch
+    {
+        OperandType.InlineNone => 0,
+        OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+        OperandType.InlineVar => 2,
+        OperandType.InlineI8 or OperandType.InlineR => 8,
+        OperandType.InlineSwitch => 4 + (4 * BitConverter.ToInt32(code, at)),
+        _ => 4,
+    };
 
     /// <summary>How often a sequence of instructions is in the code.</summary>
     public static int CountOf(this OpCode[] code, params OpCode[] sequence)

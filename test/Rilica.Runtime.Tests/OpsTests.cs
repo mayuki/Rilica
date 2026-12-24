@@ -99,4 +99,21 @@ public unsafe class OpsTests
             NativeMemory.Free(memory);
         }
     }
+
+    [Fact]
+    public void RotatesByAnAmountTakenByTheWidth()
+    {
+        Assert.Equal(0x23456781, Ops.RotateLeft32(0x12345678, 4));
+        Assert.Equal(unchecked((int)0x81234567), Ops.RotateRight32(0x12345678, 4));
+        Assert.Equal(0x12345678, Ops.RotateLeft32(0x12345678, 0));
+        Assert.Equal(0x12345678, Ops.RotateRight32(0x12345678, 32));
+        Assert.Equal(0x2468ACF0, Ops.RotateLeft32(0x12345678, 33));
+        Assert.Equal(1, Ops.RotateLeft32(int.MinValue, 1));
+
+        Assert.Equal(0x23456789ABCDEF01, Ops.RotateLeft64(0x123456789ABCDEF0, 4));
+        Assert.Equal(0x0123456789ABCDEF, Ops.RotateRight64(0x123456789ABCDEF0, 4));
+        Assert.Equal(0x123456789ABCDEF0, Ops.RotateLeft64(0x123456789ABCDEF0, 64));
+        Assert.Equal(1L, Ops.RotateLeft64(long.MinValue, 65 - 64));
+        Assert.Equal(long.MinValue, Ops.RotateRight64(1, 1L << 32 | 1));
+    }
 }

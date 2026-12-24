@@ -133,6 +133,22 @@ public static unsafe class Ops
         return count == 0 ? high : (long)(((ulong)high << count) | ((ulong)low >> (64 - count)));
     }
 
+    /// <summary><c>llvm.fshl</c> of 32 bits with one value for both halves: the value rotated left.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int RotateLeft32(int value, int amount) => (int)System.Numerics.BitOperations.RotateLeft((uint)value, amount);
+
+    /// <summary><c>llvm.fshr</c> of 32 bits with one value for both halves: the value rotated right.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int RotateRight32(int value, int amount) => (int)System.Numerics.BitOperations.RotateRight((uint)value, amount);
+
+    /// <summary><c>llvm.fshl</c> of 64 bits with one value for both halves: the value rotated left.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long RotateLeft64(long value, long amount) => (long)System.Numerics.BitOperations.RotateLeft((ulong)value, (int)amount);
+
+    /// <summary><c>llvm.fshr</c> of 64 bits with one value for both halves: the value rotated right.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long RotateRight64(long value, long amount) => (long)System.Numerics.BitOperations.RotateRight((ulong)value, (int)amount);
+
     /// <summary><c>llvm.fshr</c> of a width up to 32: the low bits of <c>high:low</c> shifted right.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int FunnelShiftRight(int high, int low, int amount, int bits)

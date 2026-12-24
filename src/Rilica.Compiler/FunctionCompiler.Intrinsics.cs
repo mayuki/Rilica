@@ -200,12 +200,26 @@ internal sealed partial class FunctionCompiler
             case "fshl" or "fshr":
             {
                 bool left = BaseName(name) == "fshl";
-                if (type == CilType.I8 && bits == 64)
+                if (type == CilType.I8 && bits == 64 && ReferenceEquals(arguments[0], arguments[1]))
+                {
+                    // Both halves are one value: a rotation, which the JIT has an instruction for. (Of the helper
+                    // of two halves, with one value for both, it makes two shifts and an or.)
+                    EmitValue(arguments[0]);
+                    EmitValue(arguments[2]);
+                    Ops(left ? "RotateLeft64" : "RotateRight64", type, type, type);
+                }
+                else if (type == CilType.I8 && bits == 64)
                 {
                     EmitValue(arguments[0]);
                     EmitValue(arguments[1]);
                     EmitValue(arguments[2]);
                     Ops(left ? "FunnelShiftLeft64" : "FunnelShiftRight64", type, type, type, type);
+                }
+                else if (type == CilType.I4 && bits == 32 && ReferenceEquals(arguments[0], arguments[1]))
+                {
+                    EmitValue(arguments[0]);
+                    EmitValue(arguments[2]);
+                    Ops(left ? "RotateLeft32" : "RotateRight32", type, type, type);
                 }
                 else if (type == CilType.I4)
                 {

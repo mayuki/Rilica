@@ -476,6 +476,22 @@ switch between processes (0.89) and opening a file (0.95). These were found on t
   a value of each, combines the two and tests the result. As two jumps the kernels run 1.5 to 1.8% fewer
   instructions over the twelve paths, and the one for at most 4 GiB runs them in 2% fewer cycles
   ([Counted](#counted)).
+- **A branch on a comparison compares and jumps, and an exchange on one CPU is one comparison**
+  ([design.md](design.md), A branch on a comparison). These were found by reading the code that the JIT makes of
+  the whole kernel (every method compiled fully optimized, .NET 10 on x64: 3,043,633 instructions for one CPU) in
+  place of counting what twelve paths run, and are counted the same way:
+
+  | | CIL | Instructions of the JIT's code |
+  |---|---|---|
+  | A comparison and its jump as one instruction, one jump where the true target follows | 5.1% less | the same (0.03% more) |
+  | Whether an exchange happened is a jump and a constant, and such flags are not masked | the same | 0.97% fewer |
+  | A rotation is the processor's | the same | 0.18% fewer |
+  | All of them, with the functions marked to be inlined as before | 5.2% less | 1.12% fewer |
+
+  With 106 more functions at most 100 bytes of CIL and so inlined, the kernel's code is 0.3% more instructions
+  than before in all (1.0% more for several CPUs), as it is with any function more that is inlined. The times of
+  the twelve paths cannot tell either from the kernel before (0.99 and 1.02 of it at the least of fifteen runs
+  on a cloud machine, whose runs are 10% apart); the paths were not counted, for want of a machine with counters.
 - **The offset of a masked pointer is kept** ([design.md](design.md), The offset of a masked pointer is kept). Two
   in three of the accesses that mask a pointer mask one that an access before them in the function has masked,
   and the JIT finds some of those. With a local for the offset, the kernel that masks runs 0.8% fewer instructions
