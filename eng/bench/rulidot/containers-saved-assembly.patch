@@ -1,0 +1,35 @@
+diff --git a/src/Rulidot.Containers/Sandboxes/SandboxKernel.cs b/src/Rulidot.Containers/Sandboxes/SandboxKernel.cs
+index 28186bc..3f44cbd 100644
+--- a/src/Rulidot.Containers/Sandboxes/SandboxKernel.cs
++++ b/src/Rulidot.Containers/Sandboxes/SandboxKernel.cs
+@@ -32,11 +32,16 @@ internal static class SandboxKernel
+ 
+     /// <summary>
+     /// The kernel's module, for its sections and data (not its code): the kernel file's, read as its parts are asked
+-    /// for, or without one the module the linked kernel keeps.
++    /// for, or without one the module the linked kernel keeps, or the one that the saved assembly beside where the
++    /// file would be keeps (a machine of that path runs that assembly: LinuxMachine's FromAssemblyAlone).
+     /// </summary>
+-    /// <exception cref="FileNotFoundException">There is neither a kernel file nor a linked kernel.</exception>
++    /// <exception cref="FileNotFoundException">There is neither a kernel file, nor a linked kernel, nor a saved assembly that keeps its module.</exception>
+     public static WasmModule Module(string kernelPath)
+-        => !File.Exists(kernelPath) && KernelHost.LinkedModule() is { } linked ? linked : WasmModule.OpenFile(kernelPath);
++        => File.Exists(kernelPath) ? WasmModule.OpenFile(kernelPath) : Kept(kernelPath) ?? WasmModule.OpenFile(kernelPath);
++
++    /// <summary>Without a kernel file: the module that the linked kernel keeps, or the saved assembly beside where the file would be.</summary>
++    private static WasmModule? Kept(string kernelPath)
++        => KernelHost.LinkedModule() ?? (KernelAssembly.GetPath(kernelPath) is var saved && File.Exists(saved) ? KernelHost.KeptModule(saved) : null);
+ 
+     /// <summary>
+     /// The kernel's release (what <c>uname -r</c> says in its machines), from the banner in its data: "Linux version
+@@ -49,8 +54,8 @@ internal static class SandboxKernel
+         try
+         {
+             if (File.Exists(kernelPath)) return ReleaseIn(File.ReadAllBytes(kernelPath));
+-            if (KernelHost.LinkedModule() is not { } linked) return null;
+-            foreach (var segment in linked.Data)
++            if (Kept(kernelPath) is not { } kept) return null;
++            foreach (var segment in kept.Data)
+                 if (ReleaseIn(segment.Data.Span) is { } release) return release;
+             return null;
+         }
