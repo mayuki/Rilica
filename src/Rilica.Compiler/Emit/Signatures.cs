@@ -26,8 +26,12 @@ internal sealed class SigType
 
     public static readonly SigType Void = new(0x01);
     public static readonly SigType Boolean = new(0x02);
+    public static readonly SigType Int8 = new(0x04);
     public static readonly SigType UInt8 = new(0x05);
+    public static readonly SigType Int16 = new(0x06);
+    public static readonly SigType UInt16 = new(0x07);
     public static readonly SigType Int32 = new(0x08);
+    public static readonly SigType UInt32 = new(0x09);
     public static readonly SigType Int64 = new(0x0A);
     public static readonly SigType UInt64 = new(0x0B);
     public static readonly SigType Single = new(0x0C);
@@ -57,6 +61,9 @@ internal sealed class SigType
     /// <summary>The n-th type parameter of the generic type a member belongs to, in the member's own signature.</summary>
     public static SigType TypeParameter(int index) => new(0x13, index: index);
 
+    /// <summary>The n-th type parameter of a generic method, in the method's own signature.</summary>
+    public static SigType MethodParameter(int index) => new(0x1E, index: index);
+
     public void Write(List<byte> signature)
     {
         signature.Add(_code);
@@ -74,7 +81,7 @@ internal sealed class SigType
                 argument.Write(signature);
             }
         }
-        else if (_code == 0x13)
+        else if (_code is 0x13 or 0x1E)
         {
             Signature.WriteCompressed(signature, _index);
         }
@@ -89,14 +96,33 @@ internal sealed class SigType
 internal static class Signature
 {
     /// <summary>The signature of a static method, or of an instance method when <paramref name="hasThis"/>.</summary>
-    public static byte[] Method(SigType returns, IReadOnlyList<SigType> parameters, bool hasThis = false)
+    /// <param name="typeParameters">The number of type parameters of a generic method.</param>
+    public static byte[] Method(SigType returns, IReadOnlyList<SigType> parameters, bool hasThis = false, int typeParameters = 0)
     {
-        var signature = new List<byte>(parameters.Count + 4) { (byte)(hasThis ? 0x20 : 0x00) };
+        var signature = new List<byte>(parameters.Count + 4) { (byte)((hasThis ? 0x20 : 0x00) | (typeParameters > 0 ? 0x10 : 0x00)) };
+        if (typeParameters > 0)
+        {
+            WriteCompressed(signature, typeParameters);
+        }
+
         WriteCompressed(signature, parameters.Count);
         returns.Write(signature);
         foreach (var parameter in parameters)
         {
             parameter.Write(signature);
+        }
+
+        return [.. signature];
+    }
+
+    /// <summary>The types a generic method is called with (a method specification).</summary>
+    public static byte[] MethodArguments(IReadOnlyList<SigType> arguments)
+    {
+        var signature = new List<byte>(arguments.Count + 2) { 0x0A };
+        WriteCompressed(signature, arguments.Count);
+        foreach (var argument in arguments)
+        {
+            argument.Write(signature);
         }
 
         return [.. signature];

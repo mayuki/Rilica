@@ -517,6 +517,17 @@ internal sealed class ModuleConverter
         };
     }
 
+    private static unsafe int[] ShuffleMaskOf(LLVMValueRef shuffle)
+    {
+        var mask = new int[LLVM.GetNumMaskElements((LLVMOpaqueValue*)shuffle.Handle)];
+        for (uint n = 0; n < (uint)mask.Length; n++)
+        {
+            mask[n] = LLVM.GetMaskValue((LLVMOpaqueValue*)shuffle.Handle, n);
+        }
+
+        return mask;
+    }
+
     private static unsafe LLVMTypeRef SourceElementTypeOf(LLVMValueRef gep) => LLVM.GetGEPSourceElementType((LLVMOpaqueValue*)gep.Handle);
 
     // ---- Debug information ----
@@ -761,6 +772,10 @@ internal sealed class ModuleConverter
                     IsWeak = i.Weak,
                     IsVolatile = i.Volatile,
                 };
+
+            case LLVMOpcode.LLVMShuffleVector:
+                // (the mask is no operand: LLVM keeps it apart, with -1 where an element is not defined)
+                return new ShuffleVectorInst { Type = type, Op = Opcode.ShuffleVector, Mask = ShuffleMaskOf(i) };
 
             case LLVMOpcode.LLVMFence:
                 return new FenceInst { Type = type, Op = Opcode.Fence, Ordering = ConvertOrdering(i.Ordering) };

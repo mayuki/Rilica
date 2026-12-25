@@ -182,6 +182,9 @@ internal sealed partial class FunctionCompiler
             case CilType.R8:
                 _il.LoadConstant(0d);
                 break;
+            case var vector when CilTypes.IsVector(vector):
+                EmitVectorBytes(vector, new byte[CilTypes.SizeOf(vector)]);
+                break;
             default:
                 EmitInteger(UInt128.Zero, type);
                 break;
@@ -349,7 +352,7 @@ internal sealed partial class FunctionCompiler
         var from = CilTypes.Of(value.Type);
         if (from == target)
         {
-            EmitValue(value, extension);
+            EmitTyped(value, extension);
         }
         else if (IsInteger(from) && IsInteger(target))
         {

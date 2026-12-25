@@ -9,6 +9,12 @@ internal sealed partial class FunctionCompiler
     /// <summary>Pushes the value an instruction computes from its operands.</summary>
     private void EmitComputation(Instruction instruction)
     {
+        if (IsVectorComputation(instruction))
+        {
+            EmitVectorComputation(instruction);
+            return;
+        }
+
         switch (instruction.Op)
         {
             case Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.And or Opcode.Or or Opcode.Xor:
@@ -713,6 +719,9 @@ internal sealed partial class FunctionCompiler
         long size = type.StoreSize;
         switch (type)
         {
+            case VectorType vector:
+                EmitVectorLoad(vector, isVolatile);
+                return;
             case FloatType { Bits: 32 }:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Ldind_r4);
@@ -777,7 +786,7 @@ internal sealed partial class FunctionCompiler
 
         // An integer whose width is no whole number of bytes is stored with zeros above it
         bool isPartial = value.Type is IntType { Bits: var bits } && bits % 8 != 0;
-        EmitValue(value, isPartial ? Extension.Zero : Extension.Any);
+        EmitTyped(value, isPartial ? Extension.Zero : Extension.Any);
         EmitStoreToAddress(value.Type, store.Align, store.IsVolatile || store.Ordering != AtomicOrdering.NotAtomic);
         if (store.Ordering == AtomicOrdering.SequentiallyConsistent)
         {
@@ -791,6 +800,9 @@ internal sealed partial class FunctionCompiler
         long size = type.StoreSize;
         switch (type)
         {
+            case VectorType vector:
+                EmitVectorStore(vector, isVolatile);
+                return;
             case FloatType { Bits: 32 }:
                 EmitAccessPrefixes(align, size, isVolatile);
                 _il.Emit(ILOpCode.Stind_r4);
