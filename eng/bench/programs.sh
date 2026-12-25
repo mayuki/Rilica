@@ -1,0 +1,405 @@
+#!/usr/bin/env bash
+# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite), each with a driver
+# that times paths of it (eng/bench/programs/*.c; bench.h says how), compiled in several ways and run in turns.
+#
+#   eng/bench/programs.sh [--runs N] [--programs NAME,NAME...] [--warm-up MILLISECONDS] [--time MILLISECONDS]
+#                         [--passes N] [--values FILE] [--work DIRECTORY] [--clang CLANG] [--clean] [SUBJECT ...]
+#
+#   eng/bench/programs.sh
+#   eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
+#   eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
+#   eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
+#
+# A SUBJECT is a way to compile the drivers and to run them:
+#
+#   native             for the host, by the same clang at -O2: what the C costs with nothing in between
+#   rilica             for wasm32-wasip1 with wasi-libc, to an assembly by this checkout's rilica, which
+#                      samples/WasiRun runs
+#   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
+#                      wasmtime) or on Node.js (NODE, default node)
+#   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
+#   LABEL=SUBJECT      any of them under a name of its own
+#
+# After rilica or a directory there may be more words (so the subject is quoted): an option of `rilica compile`
+# (--lto), or VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0). Without subjects they are
+# native, rilica, and wasmtime and node where those are installed.
+#
+# A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then
+# times its passes one by one (--time, for 500 ms, and --passes, 5 of them, at least). The first subject is what
+# the others are compared with. For each path the script prints every subject's least and median milliseconds for
+# a pass, and the ratio of its least to the first subject's; the last lines are the geometric means of those
+# ratios, and of the ratios of the medians. A second table has the first pass of each path, which has in it what
+# compiled the code for it, with the geometric mean of those, and the start: a run of the driver that measures
+# nothing.
+#
+# What a path made is compared as well (a number of it, bench.h). rilica, wasmtime and node run the same program of
+# 32 bits: if one of them made something else than another, that is said and the script fails. Where the host made
+# something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does).
+#
+# The libraries are fetched as their releases (checked by SHA-256) and the C library as wasi-sdk's sysroot
+# (eng/wasi/fetch-sysroot.sh), once, into the work directory (artifacts/bench/programs), where what clang made of
+# them is kept as well: --clean compiles everything again. The input of the compressors is the tar file of
+# Zstandard's release followed by wasi-libc's archive of objects: 11.8 MB of C, text and code.
+#
+# A run differs from the next by a few percent, and by more on a machine that does other work (on a virtual
+# machine in a cloud a path took 10 or 15 ms for seconds at a time, compiled for the host as well): read the least
+# and the median together, and take more runs for a difference of a few percent.
+set -euo pipefail
+export LC_ALL=C
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
+programs=(zlib zstd lz4 bzip2 sqlite)
+subjects=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --runs) runs="$2"; shift 2 ;;
+    --warm-up) warm="$2"; shift 2 ;;
+    --time) time="$2"; shift 2 ;;
+    --passes) passes="$2"; shift 2 ;;
+    --programs) IFS=, read -r -a programs <<< "$2"; shift 2 ;;
+    --values) values="$(realpath -m "$2")"; shift 2 ;;
+    --work) work="$(realpath -m "$2")"; shift 2 ;;
+    --clang) clang="$2"; shift 2 ;;
+    --clean) clean=1; shift ;;
+    -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) subjects+=("$1"); shift ;;
+  esac
+done
+
+wasmtime="${WASMTIME:-wasmtime}" node="${NODE:-node}"
+if [[ ${#subjects[@]} -eq 0 ]]; then
+  subjects=(native rilica)
+  ! command -v "$wasmtime" > /dev/null || subjects+=(wasmtime)
+  ! command -v "$node" > /dev/null || subjects+=(node)
+fi
+
+# A subject in its parts: its label, its kind (native, wasmtime, node, rilica), and for rilica the checkout, the
+# options of `rilica compile` and the environment of the run
+labels=() kinds=() checkouts=() compiles=() environments=()
+for subject in "${subjects[@]}"; do
+  read -r -a words <<< "$subject"
+  what="${words[0]}" label="${words[0]}"
+  if [[ "$what" == *=* ]]; then label="${what%%=*}" what="${what#*=}"; fi
+  checkout='' compile='' environment=''
+  case "$what" in
+    native|wasmtime|node) kind="$what" ;;
+    rilica) kind=rilica checkout="$root" ;;
+    *)
+      [[ -f "$what/src/Rilica.Cli/Rilica.Cli.csproj" ]] || { echo "$what is no subject and no checkout of Rilica" >&2; exit 2; }
+      kind=rilica checkout="$(cd "$what" && pwd)"
+      [[ "$label" != "$what" ]] || label="$(basename "$checkout")" ;;
+  esac
+  for word in "${words[@]:1}"; do
+    [[ "$kind" == rilica ]] || { echo "$subject: only rilica takes more words" >&2; exit 2; }
+    if [[ "$word" == [A-Za-z_]*=* ]]; then environment+=" $word"; else compile+=" $word"; fi
+  done
+  [[ " ${labels[*]} " != *" $label "* ]] || { echo "two subjects are named $label: give one a LABEL=" >&2; exit 2; }
+  labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment")
+done
+needs() { [[ " ${kinds[*]} " == *" $1 "* ]]; }
+
+[[ -z "$clean" ]] || rm -rf "${work:?}/build" "${work:?}/tools" "${work:?}/input"
+mkdir -p "$work/src" "$work/build" "$work/input"
+
+# An archive of a release, checked and unpacked under src/NAME
+fetch() {
+  local url="$2" sum="$3" directory="$work/src/$1"
+  [[ ! -f "$directory/.fetched-$sum" ]] || return 0
+  rm -rf "${directory:?}"
+  mkdir -p "$directory"
+  echo "Fetching $url" >&2
+  curl --fail --location --silent --show-error --retry 3 --output "$directory/archive" "$url"
+  echo "$sum  $directory/archive" | sha256sum --check --quiet
+  tar -xf "$directory/archive" -C "$directory"
+  touch "$directory/.fetched-$sum"
+}
+
+# What a program is made of: the files of its library (sources) and what they are compiled with (options)
+program() {
+  local at
+  case "$1" in
+    zlib)
+      fetch zlib https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
+        9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+      at="$work/src/zlib/zlib-1.3.1"
+      sources=("$at"/{adler32,crc32,deflate,inffast,inflate,inftrees,trees,zutil}.c)
+      options=(-I"$at" -DHAVE_UNISTD_H) ;;
+    zstd)
+      fetch zstd https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz \
+        eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+      at="$work/src/zstd/zstd-1.5.7/lib"
+      sources=("$at"/common/*.c "$at"/compress/*.c "$at"/decompress/*.c)
+      # (Without the file of assembly that decodes Huffman codes on x86-64: the host runs the C that the others run)
+      options=(-I"$at" -DZSTD_DISABLE_ASM) ;;
+    lz4)
+      fetch lz4 https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz \
+        537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b
+      at="$work/src/lz4/lz4-1.10.0/lib"
+      sources=("$at"/{lz4,lz4hc,lz4frame,xxhash}.c)
+      options=(-I"$at") ;;
+    bzip2)
+      fetch bzip2 https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz \
+        ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269
+      at="$work/src/bzip2/bzip2-1.0.8"
+      sources=("$at"/{blocksort,huffman,crctable,randtable,compress,decompress,bzlib}.c)
+      options=(-I"$at") ;;
+    sqlite)
+      fetch sqlite https://www.sqlite.org/2026/sqlite-autoconf-3530000.tar.gz \
+        851e9b38192fe2ceaa65e0baa665e7fa06230c3d9bd1a6a9662d02380d73365a
+      at="$work/src/sqlite/sqlite-autoconf-3530000"
+      sources=("$at/sqlite3.c")
+      # (One thread, no library loaded, and what it sorts kept in memory: WASI has no threads and no dlopen, and
+      # no path of the driver is to touch a file)
+      options=(-I"$at" -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3) ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite)" >&2; exit 2 ;;
+  esac
+}
+
+# Compiles the program's library and its driver, each file to one of the directory, several at once:
+# compile NAME DIRECTORY SUFFIX OPTION... What was compiled by the same clang with the same options stays.
+compile() {
+  local name="$1" directory="$2" suffix="$3" stamp
+  shift 3
+  stamp="$("$clang" --version | head -n 1) $* ${options[*]}"
+  [[ -f "$directory/.options" && "$(cat "$directory/.options")" == "$stamp" ]] || rm -rf "${directory:?}"
+  mkdir -p "$directory"
+  echo "$stamp" > "$directory/.options"
+
+  # shellcheck disable=SC2016 # (the words are the inner shell's)
+  printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$(nproc)" sh -c '
+    for source; do :; done
+    object="$1/$(basename "$source" .c)$2"
+    shift 2
+    [ "$object" -nt "$source" ] || exec "$@" -o "$object"' sh "$directory" "$suffix" "$clang" "$@" "${options[@]}" -w -c
+  "$clang" "$@" "${options[@]}" -I"$here/programs" -Wall -Wextra -Werror -c "$here/programs/$name.c" -o "$directory/driver$suffix"
+}
+
+# The C library, and the input: Zstandard's release as the tar file it is, and wasi-libc's objects
+"$root/eng/wasi/fetch-sysroot.sh" > /dev/null
+sysroot="$(printf '%s\n' "$root"/artifacts/wasi-sysroot/*/ | sort | tail -n 1)"
+sysroot="${RILICA_WASI_SYSROOT:-${sysroot%/}}"
+lto="$(printf '%s\n' "$sysroot"/lib/wasm32-wasip1/llvm-lto/*/ | sort | tail -n 1)"
+lto="${lto%/}"
+[[ -f "$lto/libc.a" ]] || { echo "$sysroot has no lib/wasm32-wasip1/llvm-lto: a sysroot of wasi-sdk is expected" >&2; exit 1; }
+target=(--target=wasm32-wasip1 --sysroot="$sysroot")
+
+program zstd
+if [[ ! -f "$work/input/input" ]]; then
+  gzip -dc "$work/src/zstd/archive" > "$work/input/input.partial"
+  cat "$sysroot/lib/wasm32-wasip1/libc.a" >> "$work/input/input.partial"
+  mv "$work/input/input.partial" "$work/input/input"
+fi
+
+# What LLVM's code for WebAssembly calls and the sysroot has not (a product of 128 bits): wasi-sdk's own build
+if needs wasmtime || needs node; then
+  fetch builtins https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/libclang_rt.builtins-wasm32-wasi-25.0.tar.gz \
+    13aca55665321200b9659b292615adf5110ace9e891ab94511badd970553ca18
+  builtins="$work/src/builtins/libclang_rt.builtins-wasm32-wasi-25.0/libclang_rt.builtins-wasm32.a"
+fi
+
+# The tools of each checkout of Rilica: the compiler, and the host that runs what it made. A checkout is built
+# again in every run of this script, since it is what changes
+tools=()
+declare -A built=()
+for ((s = 0; s < ${#labels[@]}; s++)); do
+  tools+=('')
+  [[ "${kinds[s]}" == rilica ]] || continue
+  tools[s]="$work/tools/$(printf '%s' "${checkouts[s]}" | sha256sum | cut -c 1-12)"
+  [[ -z "${built[${checkouts[s]}]:-}" ]] || continue
+  echo "Building ${checkouts[s]}" >&2
+  for project in src/Rilica.Cli:cli samples/WasiRun:run; do
+    dotnet build "${checkouts[s]}/${project%:*}" -c Release -o "${tools[s]}/${project#*:}" --nologo -v quiet > "$work/build.log" 2>&1 ||
+      { cat "$work/build.log" >&2; exit 1; }
+  done
+  built[${checkouts[s]}]=1
+done
+
+for name in "${programs[@]}"; do
+  program "$name"
+  echo "Compiling $name" >&2
+  if needs native; then
+    compile "$name" "$work/build/native/$name" .o -O2
+    "$clang" "$work/build/native/$name"/*.o -lm -o "$work/build/native/$name/$name"
+  fi
+
+  # A module of WebAssembly as wasm-ld links it, with the stack that Rilica gives a program (1 MiB) and with copies
+  # and fills as instructions, which is what Rilica makes of them as well
+  if needs wasmtime || needs node; then
+    compile "$name" "$work/build/wasm/$name" .o "${target[@]}" -O2 -mbulk-memory
+    "$clang" "${target[@]}" -nodefaultlibs "$work/build/wasm/$name"/*.o -lc "$builtins" -Wl,-z,stack-size=1048576 \
+      -o "$work/build/wasm/$name/$name.wasm"
+  fi
+
+  if needs rilica; then
+    compile "$name" "$work/build/bitcode/$name" .bc "${target[@]}" -O2 -emit-llvm
+    for ((s = 0; s < ${#labels[@]}; s++)); do
+      [[ "${kinds[s]}" == rilica ]] || continue
+      mkdir -p "$work/build/rilica/${labels[s]}"
+      read -r -a words <<< "${compiles[s]}"
+      "${tools[s]}/cli/rilica" compile "$work/build/bitcode/$name"/*.bc "$lto/crt1-command.o" "$lto/libc.a" --export _start \
+        --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi "${words[@]}" \
+        -o "$work/build/rilica/${labels[s]}/$name.dll"
+    done
+  fi
+done
+
+# The command that runs a program's driver as a subject (command), and the driver's input as it sees it (input)
+command_of() {
+  local s="$1" name="$2"
+  input=/input
+  case "${kinds[s]}" in
+    native) command=("$work/build/native/$name/$name") input="$work/input/input" ;;
+    wasmtime) command=("$wasmtime" run --dir "$work/input::/" "$work/build/wasm/$name/$name.wasm") ;;
+    # (Node.js 22 crashes in some runs when its collector runs inside a call of WASI that V8 made a fast call of:
+    # fd_write counts the memory it takes, and that may start a collection. Without fast calls it does not, and
+    # the drivers call WASI a few times in a pass)
+    node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm/$name/$name.wasm") ;;
+    rilica)
+      read -r -a command <<< "${environments[s]}"
+      command=(env "${command[@]}" dotnet "${tools[s]}/run/WasiRun.dll" --dir "/=$work/input" "$work/build/rilica/${labels[s]}/$name.dll") ;;
+  esac
+}
+
+: > "$work/values"
+failed=''
+for ((run = 0; run < runs; run++)); do
+  for name in "${programs[@]}"; do
+    # Each round begins with another subject: whatever the machine does to the first or the last, it does to each
+    for ((k = 0; k < ${#labels[@]}; k++)); do
+      s=$(((run + k) % ${#labels[@]}))
+      command_of "$s" "$name"
+      echo "Run $((run + 1)) of $runs: $name, ${labels[s]}" >&2
+
+      # The start: the driver with a path that it has not, so that it reads its input and ends
+      start="${EPOCHREALTIME/./}"
+      if ! "${command[@]}" "$input" - > /dev/null; then echo "$name failed to start as ${labels[s]}" >&2; failed=1; continue; fi
+      echo "${labels[s]} $name.(start) $(((${EPOCHREALTIME/./} - start) * 1000))" >> "$work/values"
+
+      if ! "${command[@]}" -w "$warm" -t "$time" -p "$passes" "$input" > "$work/output"; then
+        echo "$name failed as ${labels[s]}" >&2
+        failed=1
+      fi
+      awk -v label="${labels[s]}" '!/^#/ && NF == 5 { print label, $0 }' "$work/output" >> "$work/values"
+    done
+  done
+done
+
+[[ -z "$values" ]] || cp "$work/values" "$values"
+
+echo "clang     $("$clang" --version | head -n 1)"
+! needs rilica || echo ".NET      $(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { version = $2 } END { print version }')"
+! needs wasmtime || echo "wasmtime  $("$wasmtime" --version)"
+! needs node || echo "node      $("$node" --version)"
+echo "processor $(awk -F ': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null), $(nproc) of them"
+
+awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
+  # The values of a column for a subject and a path, least first, into sorted
+  function load(column, subject, name,    key, i, j, t) {
+    key = subject SUBSEP name
+    for (i = 1; i <= n[key]; i++) {
+      t = value[column, key, i]
+      for (j = i - 1; j >= 1 && sorted[j] > t; j--) sorted[j + 1] = sorted[j]
+      sorted[j + 1] = t
+    }
+    return n[key] + 0
+  }
+
+  function median(size) { return sorted[int((size + 1) / 2)] }
+
+  function heading(columns, what,    s) {
+    printf "\n%-17s", ""
+    for (s = 1; s <= subjects; s++) printf "%28s", label[s]
+    printf "\n%-17s", ""
+    for (s = 1; s <= subjects; s++) printf "%28s", columns
+    printf "   (%s, of %d runs)\n", what, runs
+  }
+
+  function geomean(title, sums, counts,    s) {
+    printf "%-17s", title
+    for (s = 1; s <= subjects; s++) {
+      if (counts[s]) printf "%27.2fx", exp(sums[s] / counts[s])
+      else printf "%28s", "-"
+    }
+    printf "\n"
+  }
+
+  {
+    if (!($2 in seen)) { seen[$2] = 1; order[++names] = $2 }
+    key = $1 SUBSEP $2
+    n[key]++
+    for (column = 3; column <= 5; column++) value[column, key, n[key]] = $column / 1000000
+    if (NF == 6) {
+      if (!(key in made)) made[key] = $6
+      else if (made[key] != $6) made[key] = "several numbers"
+    }
+  }
+
+  END {
+    subjects = split(labels, label, " ")
+    split(kinds, kind, " ")
+
+    heading("least  median  ratio", "ms for a pass")
+    for (i = 1; i <= names; i++) {
+      if (order[i] ~ /\(start\)$/) continue
+      size = load(3, label[1], order[i])
+      base = size ? sorted[1] : 0
+      size = load(4, label[1], order[i])
+      middle = size ? median(size) : 0
+      printf "%-17s", order[i]
+      for (s = 1; s <= subjects; s++) {
+        size = load(3, label[s], order[i])
+        if (!size) { printf "%28s", "-"; continue }
+        least = sorted[1]
+        load(4, label[s], order[i])
+        ratio = base > 0 ? least / base : 0
+        if (ratio > 0) { logs[s] += log(ratio); ratios[s]++ }
+        if (middle > 0) { medians[s] += log(median(size) / middle); middles[s]++ }
+        printf "%13.2f %7.2f %5.2fx", least, median(size), ratio
+      }
+      printf "\n"
+    }
+    geomean("geomean", logs, ratios)
+    geomean("of medians", medians, middles)
+
+    split("", logs); split("", ratios)
+    heading("median  ratio", "ms for the first pass, and for a start")
+    for (i = 1; i <= names; i++) {
+      start = order[i] ~ /\(start\)$/
+      column = start ? 3 : 5
+      size = load(column, label[1], order[i])
+      base = size ? median(size) : 0
+      printf "%-17s", order[i]
+      for (s = 1; s <= subjects; s++) {
+        size = load(column, label[s], order[i])
+        if (!size) { printf "%28s", "-"; continue }
+        ratio = base > 0 ? median(size) / base : 0
+        if (ratio > 0 && !start) { logs[s] += log(ratio); ratios[s]++ }
+        printf "%19.2f %7.2fx", median(size), ratio
+      }
+      printf "\n"
+    }
+    geomean("of first passes", logs, ratios)
+
+    # What each subject made of a path. Those that run the program of 32 bits (rilica, wasmtime, node) made the
+    # same, or one of them is wrong; the host may have made something else, where a library does on 64 bits
+    for (i = 1; i <= names; i++) {
+      split("", reference)
+      for (s = 1; s <= subjects; s++) {
+        key = label[s] SUBSEP order[i]
+        if (!(key in made)) continue
+        group = kind[s] == "native" ? "native" : "wasm32"
+        if (!(group in reference)) { reference[group] = made[key]; of[group] = label[s] }
+        if (made[key] == reference[group] && made[key] != "several numbers") continue
+        wrong = wrong sprintf("%s: %s made %s, %s %s\n", order[i], label[s], made[key], of[group], reference[group])
+      }
+      if (("native" in reference) && ("wasm32" in reference) && reference["native"] != reference["wasm32"])
+        notes = notes sprintf("%s: the host made something else than the programs of 32 bits\n", order[i])
+    }
+    if (notes != "") printf "\n%s", notes
+    if (wrong != "") printf "\n%s", wrong
+    exit wrong != "" ? 1 : 0
+  }' "$work/values" || failed=1
+
+[[ -z "$failed" ]]
