@@ -48,7 +48,7 @@ A subject is a way to compile the drivers and to run them:
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
-| `aot` | The same assembly and the host that runs it ([eng/bench/programs/aot](../eng/bench/programs/aot)) as one executable that the SDK compiled ahead (Native AOT, for speed): there is no JIT, so nothing is compiled while it runs, and no method is too large to be optimized |
+| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program. |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
@@ -61,9 +61,13 @@ eng/bench/programs.sh                                   # native, rilica, and wa
 eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
-eng/bench/programs.sh native rilica aot "whole=aot --whole-functions"
+eng/bench/programs.sh --programs sqlite native rilica aot "split=aot --whole-functions=false"
 eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 ```
+
+The `rilica` and `r2r` subjects keep the usual JIT limits. Use `"split=aot --whole-functions=false"`
+to compile the same way for Native AOT. The historical tables below use that setting for `aot` and
+`aot-v3`. The old `aot-whole` subject corresponds to today's `aot`.
 
 The first subject is what the others are compared with. The script prints two tables: every subject's least and
 median milliseconds for a pass of each path with the ratio of its least to the first subject's, and the geometric
@@ -224,7 +228,7 @@ profile is worth most to SQLite (its inserts 1.41 for 1.80, its paths 1.2 to 1.4
 compression at level 9 (1.22 for 1.30), and costs bzip2's compression (1.50 for 1.23). So an assembly is run as .NET runs it
 by default.
 
-**Compiled ahead (Native AOT).** Five runs of six subjects, later and with both changes in:
+**Compiled ahead (Native AOT).** This five-run comparison used the earlier benchmark command
 `eng/bench/programs.sh --runs 5 native rilica aot "aot-whole=aot --whole-functions" wasmtime node`. `aot` is the
 assembly and its host as one executable, `aot-whole` the same with no function compiled as several methods. The
 first column is the least of the runs compiled for the host, the others are the least against it.

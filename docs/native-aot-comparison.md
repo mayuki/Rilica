@@ -12,7 +12,8 @@ The largest improvement in the follow-up experiments came from
 
 The current compiler [preserves data prefetch hints](design.md#memory) automatically. To use this
 optimization, recompile the original bitcode and use the matching version of `Rilica.Runtime`. The
-baseline tables below predate this change.
+baseline tables below predate this change. The [measurements after integration](#measurements-after-integration)
+use the compiler in the repository.
 
 ## What was compared
 
@@ -30,6 +31,8 @@ The machine was a Linux VM on an Intel Xeon Platinum 8573C with a two-CPU quota,
 runtime 11.0.1. The baseline is `88422c7`, including the
 [packed subtraction change](programs-benchmark.md#packed-subtraction-and-jit-timing). Zstandard's standalone
 assembly was disabled on both builds. Its C code can still select intrinsics using target macros.
+The command below is for that baseline. On the current benchmark script, replace `aot` with
+`"aot --whole-functions=false"` to reproduce the original function splitting.
 
 ```sh
 eng/bench/programs.sh --runs 3 --warm-up 600 --time 300 --passes 3 \
@@ -175,7 +178,7 @@ The program benchmark can repeat this comparison.
 
 ```sh
 eng/bench/programs.sh --programs sqlite --runs 3 --warm-up 600 --time 300 --passes 3 \
-  native aot "whole=aot --whole-functions"
+  native "split=aot --whole-functions=false" aot
 ```
 
 | Path | Host | AOT | AOT whole | Whole / AOT |
@@ -282,3 +285,54 @@ On this input the prototype AOT build took 14.5% less time than Wasmtime and 12.
 It still took 1.60 times the host time. The warmed JIT took 18.7% less than Wasmtime and 16.8% less
 than Node.js. These results apply to this path only. Use the six-build comparison above for the effect
 of the prefetch change, since absolute times varied between runs.
+
+## Measurements after integration
+
+On the same machine, four runs per build rotated the order of the drivers. They used the same input,
+600 ms warm-up, 300 ms timed interval and three-pass minimum. Each cell is the median of four run
+medians in milliseconds. Every output check matched.
+
+### Prefetch
+
+For Zstandard, the baseline was `88422c7` and the new compiler was `50562a3`. Both used default JIT
+settings. No function in this driver needed splitting. In the Native AOT executable, the number of
+`prefetcht0` instructions in `ZSTD_RowFindBestMatch_noDict_5_4` went from zero to nine.
+
+| Path | AOT before | AOT after | JIT before | JIT after |
+|---|---:|---:|---:|---:|
+| `zstd.compress.19` | 237.09 | 239.32 | 239.03 | 238.56 |
+| `zstd.compress.1` | 40.22 | 39.25 | 36.21 | 36.43 |
+| `zstd.compress.9` | 287.94 | 233.13 | 274.19 | 222.19 |
+| `zstd.compress.3` | 58.48 | 59.98 | 55.14 | 54.33 |
+| `zstd.decompress` | 13.32 | 13.45 | 13.06 | 13.20 |
+
+At level 9 time fell by 19% in both builds. Across the five paths the geometric mean of time ratios
+fell by 3.8% for AOT and 4.1% for the JIT. The other changes were within 2.6% either way.
+
+Separate disassembly runs with tiering disabled showed nine `prefetcht0` instructions in the same
+function on both .NET 10.0.16 and 11.0.1. These runs were only for inspecting the generated code.
+
+### Whole functions under Native AOT
+
+With the integrated compiler, the two Native AOT builds differed only in the setting of
+`--whole-functions`. The default benchmark build kept `sqlite3VdbeExec` in one method. With
+`--whole-functions=false` its entry had 37 additional parts. In this comparison the JIT build still
+produced byte-for-byte identical CIL to the baseline for SQLite.
+
+| Path | Split (ms) | Whole (ms) |
+|---|---:|---:|
+| `sqlite.insert` | 90.21 | 85.27 |
+| `sqlite.index` | 60.17 | 58.22 |
+| `sqlite.lookup` | 197.71 | 194.19 |
+| `sqlite.scan` | 28.76 | 24.25 |
+| `sqlite.group` | 203.27 | 193.12 |
+| `sqlite.join` | 53.04 | 50.64 |
+| `sqlite.change` | 82.93 | 77.55 |
+
+The geometric mean time ratio was 0.939, a 6.1% reduction across these seven paths. The scan took
+15.7% less time. To compare the same builds with the current benchmark, run
+
+```sh
+eng/bench/programs.sh --programs sqlite --runs 4 --warm-up 600 --time 300 --passes 3 \
+  --values sqlite.txt "split=aot --whole-functions=false" aot
+```
