@@ -25,6 +25,13 @@ public sealed class InliningOptions
     public int OneCallExpanded { get; set; } = 3000;
 
     /// <summary>
+    /// The most bytes of a frame on the thread's stack that a function has, with what is inlined into it, and is still
+    /// inlined itself. A caller has the frame for as long as it runs: one that calls itself would use up the stack
+    /// with buffers that are in use for a moment.
+    /// </summary>
+    public int Frame { get; set; } = 1024;
+
+    /// <summary>
     /// The most locals a method is estimated to come to in the JIT with what is inlined into it. The JIT inlines
     /// nothing more into a method that has nine tenths of the 1,024 locals it tracks, its own temporaries and
     /// the runtime's helpers included, which was at 540 to 600 by the estimate, so this stays well under it.
@@ -61,6 +68,12 @@ internal sealed class InliningFunction
     /// <summary>The calls in it that the JIT inlines whatever is decided here: the runtime's helpers, an import's method.</summary>
     public int Helpers { get; set; }
 
+    /// <summary>
+    /// The bytes its frame has on the stack of the thread, where it is there (0 elsewhere): what a method has more of
+    /// with this one inlined into it, for as long as it runs.
+    /// </summary>
+    public long FrameSize { get; set; }
+
     /// <summary>The functions it calls by name, by their positions: one for each call, in the order of the code.</summary>
     public List<int> Calls { get; } = [];
 
@@ -85,7 +98,8 @@ internal readonly record struct InliningSummary(int Inlined, int Never, int Kept
 /// Decides what the JIT is told about each function of a program.
 /// <list type="bullet">
 /// <item>Never inlined: what the program says not to inline, or says seldom runs. The JIT would inline the smallest
-/// of them by itself, and what it inlines counts against what else it can.</item>
+/// of them by itself, and what it inlines counts against what else it can. So is a function with a large frame on the
+/// thread's stack, which its caller would have all the time.</item>
 /// <item>Inlined wherever it is called: a small function, as long as it stays small with what is inlined into
 /// it.</item>
 /// <item>Inlined where its one call is: a function of up to a larger size that nothing else calls or points to. No
@@ -137,7 +151,7 @@ internal static class InliningPlan
         // What a function adds to the locals of the method it is inlined into, and what it comes to in CIL, both
         // with what is inlined into it
         int[] cost = new int[count];
-        long[] expanded = new long[count];
+        long[] expanded = new long[count], frame = new long[count];
         byte[] state = new byte[count];
         bool[] cyclic = new bool[count];
         int keptOut = 0, overBudget = 0, largestLocals = 0;
@@ -150,12 +164,14 @@ internal static class InliningPlan
             int own = function.Locals + function.Parameters;
             int estimate = own + (PerHelper * function.Helpers);
             long size = function.CodeSize;
+            frame[index] = function.FrameSize;
             foreach (int callee in function.Calls)
             {
                 if (functions[callee].Decision == InliningDecision.Inline)
                 {
                     estimate += cost[callee];
                     size += expanded[callee];
+                    frame[index] += frame[callee];
                 }
             }
 
@@ -178,6 +194,7 @@ internal static class InliningPlan
                     functions[callee].Decision = InliningDecision.Jit;
                     estimate -= cost[callee];
                     size -= expanded[callee];
+                    frame[index] -= frame[callee];
                     keptOut++;
                     if (estimate <= options.RootLocals)
                     {
@@ -199,11 +216,11 @@ internal static class InliningPlan
             cost[index] = (((2 * own) + 4) / 5) + (PerHelper * function.Helpers) + inlined;
             expanded[index] = size;
 
-            if (function.IsNever)
+            if (function.IsNever || function.FrameSize > options.Frame)
             {
                 function.Decision = InliningDecision.Never;
             }
-            else if (sites[index] > 0 && !cyclic[index] && function.Locals <= MostOfAnInlinee && function.Parameters <= MostOfAnInlinee)
+            else if (sites[index] > 0 && !cyclic[index] && frame[index] <= options.Frame && function.Locals <= MostOfAnInlinee && function.Parameters <= MostOfAnInlinee)
             {
                 bool small = function.CodeSize <= options.Small && size <= options.SmallExpanded;
                 bool oneCall = sites[index] == 1 && !function.IsAddressTaken && function.CodeSize <= options.OneCall && size <= options.OneCallExpanded;

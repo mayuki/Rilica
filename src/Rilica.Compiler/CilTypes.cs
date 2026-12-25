@@ -22,6 +22,12 @@ internal enum CilType : byte
     /// <summary>An address of the host (a native integer). No value of the IR has it: it is for locals.</summary>
     Ptr,
 
+    /// <summary>
+    /// The frame of a function: so many bytes (<see cref="ModuleCompiler.FrameType"/>). It is for the one local that
+    /// is it, of which nothing but its address is taken.
+    /// </summary>
+    Frame,
+
     // A vector, as System.Runtime.Intrinsics.Vector128<T>, Vector256<T> or Vector512<T>: the width, then what its
     // elements are (Lane), in that order, so that the number of a type says both (CilTypes.Vector)
     V128U8 = CilTypes.FirstVector,

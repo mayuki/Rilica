@@ -50,6 +50,7 @@ internal sealed class FunctionLowering
     // The room in the frame for what calls pass in memory, which all calls of the function share
     private AllocaInst? _room;
     private long _roomSize;
+    private int _roomAlign;
 
     private FunctionLowering(ModuleCompiler module, Function function)
     {
@@ -150,6 +151,7 @@ internal sealed class FunctionLowering
                 if (instruction is CallInst call && call.Callee is not InlineAsm && IsLoweredCall(call))
                 {
                     _roomSize = Math.Max(_roomSize, RoomOf(call).Size);
+                    _roomAlign = Math.Max(_roomAlign, AlignOfRoom(call));
                 }
             }
         }
@@ -161,7 +163,7 @@ internal sealed class FunctionLowering
                 Type = _pointer,
                 Op = Opcode.Alloca,
                 AllocatedType = _int8,
-                Align = 16,
+                Align = _roomAlign,
                 Operands = [Int64(_roomSize)],
                 Parent = _function.Blocks[0],
             };
@@ -479,6 +481,19 @@ internal sealed class FunctionLowering
 
         // (a call of another type than the function's reads its own result there)
         return (offset, result == 0 ? offset : offset + Math.Max(result, call.Type.IsAggregate ? call.Type.Size : 0));
+    }
+
+    /// <summary>What the room of a call is aligned to: 16 where something in it is, and otherwise 8 as every slot.</summary>
+    private int AlignOfRoom(CallInst call)
+    {
+        var type = CalleeTypeOf(call);
+        bool isWide = (Aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (call.Type.IsAggregate && call.Type.Align >= 16);
+        for (int i = type.Params.Length; !isWide && i < call.Operands.Length; i++)
+        {
+            isWide = call.Operands[i].Type.Align >= 16;
+        }
+
+        return isWide ? 16 : 8;
     }
 
     /// <summary>

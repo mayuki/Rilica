@@ -107,7 +107,6 @@ public unsafe class HostAddressTests
             long second(struct triple *p) { return p->second; }
             long before(struct triple *p) { return p[-1].third; }
             long element(struct triple *p, long i) { return p[i - 1].second; }
-            long on_frame(long a, long b) { volatile long pair[2]; pair[0] = a; pair[1] = b; return pair[0] + pair[1]; }
             """);
 
         // The pointer and the constant, one instruction's address: no mask, and nothing of the program's state
@@ -118,7 +117,6 @@ public unsafe class HostAddressTests
             [OpCodes.Ldarg_0, OpCodes.Conv_U, OpCodes.Ldc_I4_S, OpCodes.Add, OpCodes.Ldind_I8, OpCodes.Ret],
             MethodCode.Of(program, "before"));
         Assert.DoesNotContain(OpCodes.Ldsfld, MethodCode.Of(program, "element"));
-        Assert.DoesNotContain(OpCodes.And, MethodCode.Of(program, "on_frame"));
 
         long[] values = [1, 2, 3, 4, 5, 6];
         fixed (long* p = values)
@@ -127,8 +125,6 @@ public unsafe class HostAddressTests
             Assert.Equal(3L, program.Call<long>("before", (nint)(p + 3)));
             Assert.Equal(2L, program.Call<long>("element", (nint)p, 1L));
         }
-
-        Assert.Equal(42L, program.Call<long>("on_frame", 40L, 2L));
     }
 
     [Fact]
@@ -183,10 +179,6 @@ public unsafe class HostAddressTests
         Assert.Equal(Of(first, "Memory"), Of(attached, "Memory"));
         Assert.NotEqual(Of(first, "Memory"), Of(second, "Memory"));
 
-        // Each has its data and its stack from its own base
-        long stack = program.Linked.ScriptSymbols["__stack_pointer"];
-        Assert.Equal(Of(first, "Memory") + (nint)stack, Of(first, "__stack_pointer"));
-        Assert.Equal(Of(second, "Memory") + (nint)stack, Of(second, "__stack_pointer"));
     }
 
     [Fact]

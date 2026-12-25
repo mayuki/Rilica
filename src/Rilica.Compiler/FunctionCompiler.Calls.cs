@@ -243,6 +243,26 @@ internal sealed partial class FunctionCompiler
         return size;
     }
 
+    /// <summary>What the bytes a call passes in memory are aligned to: as the arguments that are there are.</summary>
+    private int OutgoingAlign(CallInst call)
+    {
+        int align = 1;
+        for (int i = CalleeTypeOf(call) is { IsVarArg: true } type ? type.Params.Length : call.Operands.Length; i < call.Operands.Length; i++)
+        {
+            align = Math.Max(align, VariadicSlot(call, i).Align);
+        }
+
+        foreach (var attributes in call.ArgumentAttributes)
+        {
+            if (attributes.ByValType is { } copied)
+            {
+                align = Math.Max(align, Math.Max(attributes.ByValAlign, copied.Align));
+            }
+        }
+
+        return align;
+    }
+
     /// <summary>
     /// Pushes the arguments of a call as the callee's type takes them. Where the call's own type is another, an
     /// argument too many is dropped, one too few is zero, and an integer of another width is converted.
@@ -289,7 +309,7 @@ internal sealed partial class FunctionCompiler
         {
             var (size, align) = VariadicSlot(call, i);
             offset = AlignUp(offset, align);
-            _il.LoadLocal(FrameLocal);
+            EmitFrame();
             if (offset != 0)
             {
                 EmitPointerConstant(offset);
@@ -319,7 +339,7 @@ internal sealed partial class FunctionCompiler
             offset += size;
         }
 
-        _il.LoadLocal(FrameLocal);
+        EmitFrame();
     }
 
     private void EmitArgument(CallInst call, int index, CilType target, ref long copies)
@@ -332,7 +352,7 @@ internal sealed partial class FunctionCompiler
             copies = AlignUp(copies, Math.Max(16, attributes.ByValAlign));
             if (type.Size > 0)
             {
-                _il.LoadLocal(FrameLocal);
+                EmitFrame();
                 EmitPointerConstant(copies);
                 _il.Emit(ILOpCode.Add);
                 EmitAddressOfOffset();
@@ -340,7 +360,7 @@ internal sealed partial class FunctionCompiler
                 EmitCopyBlock(type.Size);
             }
 
-            _il.LoadLocal(FrameLocal);
+            EmitFrame();
             EmitPointerConstant(copies);
             _il.Emit(ILOpCode.Add);
             copies += type.Size;

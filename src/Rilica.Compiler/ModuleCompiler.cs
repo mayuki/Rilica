@@ -174,6 +174,12 @@ internal sealed partial class ModuleCompiler
     public bool UsesHostAddresses => Program.AddressModel == AddressModel.Host;
 
     /// <summary>
+    /// Whether atomic operations are compiled as such: where the options say that several threads run the program, and
+    /// where nothing keeps them from it (<see cref="HoldsLock"/>).
+    /// </summary>
+    public bool HasAtomics => Options.Atomics || (UsesHostAddresses && !HoldsLock);
+
+    /// <summary>
     /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
     /// they are used. A pointer of 32 bits reaches nothing outside what a guarded memory reserves, and is used as
     /// it is.
@@ -364,6 +370,10 @@ internal sealed partial class ModuleCompiler
             ? global
             : throw new CompileException($"the register global '{name}' was not found when the program was scanned");
 
+    /// <summary>
+    /// The stack pointer. A program with addresses of the host has one only where it names it itself
+    /// (<see cref="KeepsStateOfThread"/>): no function is compiled to use it.
+    /// </summary>
     public RegisterGlobal StackPointer => GetRegisterGlobal(StackPointerName);
 
     // ---- What is not compiled ----
@@ -848,8 +858,11 @@ internal sealed partial class ModuleCompiler
             _registerGlobalOrder.Add(global);
         }
 
-        // The stack pointer is the compiler's own: every frame is made with it
-        Add(StackPointerName, PointerType);
+        // The stack pointer is the compiler's own: every frame is made with it, where frames are in the memory
+        if (!UsesHostAddresses)
+        {
+            Add(StackPointerName, PointerType);
+        }
 
         foreach (var module in Program.Modules)
         {
@@ -1050,7 +1063,7 @@ internal sealed partial class ModuleCompiler
         {
             var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
-            ILLabel? end = InitializesItself ? BeginHeld(il, export.Target.Type, method) : null;
+            (ILLabel End, int Result, int Stack)? held = HoldsLock ? BeginHeld(il, export.Target.Type, method) : null;
             int arguments = ArgumentCount(signature);
             for (int i = 0; i < arguments; i++)
             {
@@ -1068,9 +1081,9 @@ internal sealed partial class ModuleCompiler
                 il.Emit(ILOpCode.Conv_u);
             }
 
-            if (end is { } ended)
+            if (held is { } begun)
             {
-                EndHeld(il, export.Target.Type, ended);
+                EndHeld(il, begun);
             }
 
             il.Emit(ILOpCode.Ret);
@@ -1225,7 +1238,7 @@ internal sealed partial class ModuleCompiler
         }
 
         // Where the script (or the default layout) says the stack begins; a kernel sets its own
-        if (Program.ScriptSymbols.TryGetValue(StackPointerName, out long stack))
+        if (_registerGlobals.ContainsKey(StackPointerName) && Program.ScriptSymbols.TryGetValue(StackPointerName, out long stack))
         {
             Store(StackPointer.Field, () =>
             {

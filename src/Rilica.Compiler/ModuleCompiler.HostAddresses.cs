@@ -4,6 +4,7 @@ using Rilica.Compiler.Emit;
 using Rilica.IR;
 using Rilica.Linker;
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using TypeDefinitionHandle = System.Reflection.Metadata.TypeDefinitionHandle;
 using TypeReferenceHandle = System.Reflection.Metadata.TypeReferenceHandle;
 
 namespace Rilica.Compiler;
@@ -145,14 +146,18 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private void DefineExportsInitializer(TypeDef exports)
     {
-        _lockType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "ProgramLock");
-        _exportsLock = new FieldDef
+        if (HoldsLock)
         {
-            Name = "s_lock",
-            Attributes = FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly,
-            Signature = Signature.Field(SigType.Class(_lockType)),
-        };
-        exports.Fields.Add(_exportsLock);
+            _lockType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "ProgramLock");
+            _exportsLock = new FieldDef
+            {
+                Name = "s_lock",
+                Attributes = FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly,
+                Signature = Signature.Field(SigType.Class(_lockType)),
+            };
+            exports.Fields.Add(_exportsLock);
+        }
+
         exports.Methods.Add(_exportsInitializer = DefineTypeInitializer());
     }
 
@@ -166,8 +171,12 @@ internal sealed partial class ModuleCompiler
     private void EmitExportsInitializer(MethodDef initialize)
     {
         var il = new ILBuilder();
-        il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(_lockType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 0, 1);
-        il.EmitToken(ILOpCode.Stsfld, _exportsLock!.Token, 1, 0);
+        if (_exportsLock is not null)
+        {
+            il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(_lockType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 0, 1);
+            il.EmitToken(ILOpCode.Stsfld, _exportsLock.Token, 1, 0);
+        }
+
         il.EmitToken(ILOpCode.Call, initialize.Token, 0, 0);
         if (Options.Start is { } start)
         {
@@ -184,55 +193,121 @@ internal sealed partial class ModuleCompiler
         _exportsInitializer!.Body = il.Assemble();
     }
 
-    // ---- One thread at a time ----
+    // ---- The frames ----
 
-    /// <summary>The locals of an export: the stack pointer before the call, and what the call returns.</summary>
-    private const int StackLocal = 0, ResultLocal = 1;
+    private readonly Dictionary<long, TypeDef> _frameTypes = [];
 
     /// <summary>
-    /// Begins an export: the program has one stack, and one thread at a time has it. The stack pointer is put back to
-    /// where it was whichever way the call ends, since an exception passes the functions that would do it.
+    /// The type of the local that is a function's frame (<see cref="FunctionCompiler"/>): nothing but a size. One is
+    /// made for each size there is.
     /// </summary>
-    /// <returns>Where the export goes on when it has ended (<see cref="EndHeld"/>).</returns>
-    private ILLabel BeginHeld(ILBuilder il, FunctionType type, MethodDef method)
+    public TypeDefinitionHandle FrameType(long size)
+    {
+        if (!_frameTypes.TryGetValue(size, out var type))
+        {
+            if (size > int.MaxValue)
+            {
+                throw new CompileException($"a frame of {size} bytes is more than a local variable may have");
+            }
+
+            _frameTypes[size] = type = Writer.AddLateType(
+                _namespace,
+                $"Frame{size}",
+                TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit,
+                Writer.GetTypeReference(_systemRuntime, "System", "ValueType"),
+                (int)size);
+        }
+
+        return type.Handle;
+    }
+
+    // ---- One thread at a time ----
+
+    /// <summary>
+    /// The variable of musl (<c>eng/musl</c>) that has the address of what its thread has for itself: the program has
+    /// one, whichever thread runs it.
+    /// </summary>
+    private const string ThreadPointerName = "__rilica_thread_pointer";
+
+    private bool? _keepsStateOfThread;
+
+    /// <summary>
+    /// Whether the program keeps something that is one thread's in a place that all of them share: a register global,
+    /// which is a static field (a stack pointer of its own is one, in code that LLVM compiled to WebAssembly), the
+    /// thread pointer of its C library, or a thread-local variable, of which there is one like any other. What the
+    /// compiler makes itself is on the stack of the thread.
+    /// </summary>
+    private bool KeepsStateOfThread => _keepsStateOfThread ??=
+        _registerGlobals.Count > 0 ||
+        Program.Definitions.ContainsKey(ThreadPointerName) ||
+        Program.Modules.Any(module => module.Globals.Any(variable => variable.IsThreadLocal && !variable.IsDeclaration));
+
+    /// <summary>
+    /// Whether an export holds a lock while it runs, so that one thread at a time is in the program: where the threads
+    /// would have something of each other's, and where a type starts the program, which is to have a C library. Other
+    /// programs are run by whichever threads call them at once, as a native library is.
+    /// </summary>
+    private bool HoldsLock => InitializesItself && (Options.Start is not null || KeepsStateOfThread);
+
+    /// <summary>
+    /// Begins an export that one thread at a time runs. A program with a stack pointer of its own gets that back as it
+    /// was, whichever way the call ends: an exception passes the functions that would see to it.
+    /// </summary>
+    /// <returns>Where the export goes on when it has ended (<see cref="EndHeld"/>), and the locals it has.</returns>
+    private (ILLabel End, int Result, int Stack) BeginHeld(ILBuilder il, FunctionType type, MethodDef method)
     {
         var returns = Lower(type).Return;
-        List<SigType> locals = [Sig(PointerType)];
+        var locals = new List<SigType>();
+        int result = -1, stack = -1;
         if (returns != CilType.Void)
         {
+            result = locals.Count;
             locals.Add(ReturnsPointer(type) ? s_pointer : Sig(returns));
         }
 
-        method.LocalsSignature = Signature.Locals(locals);
+        if (_registerGlobals.ContainsKey(StackPointerName))
+        {
+            stack = locals.Count;
+            locals.Add(Sig(PointerType));
+        }
+
+        method.LocalsSignature = locals.Count > 0 ? Signature.Locals(locals) : null;
         method.LocalCount = locals.Count;
 
         il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
         il.EmitToken(ILOpCode.Callvirt, LockMethod("Enter"), 1, 0);
-        il.EmitToken(ILOpCode.Ldsfld, StackPointer.Field.Token, 0, 1);
-        il.StoreLocal(StackLocal);
-        il.BeginTry();
-        return il.DefineLabel();
-    }
-
-    private void EndHeld(ILBuilder il, FunctionType type, ILLabel end)
-    {
-        bool returns = Lower(type).Return != CilType.Void;
-        if (returns)
+        if (stack >= 0)
         {
-            il.StoreLocal(ResultLocal);
+            il.EmitToken(ILOpCode.Ldsfld, StackPointer.Field.Token, 0, 1);
+            il.StoreLocal(stack);
         }
 
-        il.Branch(ILOpCode.Leave, end);
+        il.BeginTry();
+        return (il.DefineLabel(), result, stack);
+    }
+
+    private void EndHeld(ILBuilder il, (ILLabel End, int Result, int Stack) held)
+    {
+        if (held.Result >= 0)
+        {
+            il.StoreLocal(held.Result);
+        }
+
+        il.Branch(ILOpCode.Leave, held.End);
         il.BeginFinally();
-        il.LoadLocal(StackLocal);
-        il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
+        if (held.Stack >= 0)
+        {
+            il.LoadLocal(held.Stack);
+            il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
+        }
+
         il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
         il.EmitToken(ILOpCode.Callvirt, LockMethod("Exit"), 1, 0);
         il.EndFinally();
-        il.MarkLabel(end);
-        if (returns)
+        il.MarkLabel(held.End);
+        if (held.Result >= 0)
         {
-            il.LoadLocal(ResultLocal);
+            il.LoadLocal(held.Result);
         }
     }
 

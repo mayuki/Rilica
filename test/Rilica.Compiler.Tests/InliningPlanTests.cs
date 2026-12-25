@@ -42,6 +42,29 @@ public class InliningPlanTests
     }
 
     [Fact]
+    public void WhatHasALargeFrameOnTheThreadsStackIsNotInlined()
+    {
+        var buffer = Add("buffer", codeSize: 60);
+        buffer.FrameSize = 1025;
+        var part = Add("part", codeSize: 60);
+        part.FrameSize = 600;
+        var twoParts = Add("two parts", codeSize: 60);
+        twoParts.FrameSize = 8;
+        var caller = Add("caller", codeSize: 5000);
+        caller.FrameSize = 100_000;
+        Call(caller, buffer);
+        Call(caller, twoParts);
+        Call(twoParts, part, times: 2);
+
+        Decide();
+
+        // One that would bring a large frame only with what it calls is left to the JIT
+        Assert.Equal(InliningDecision.Never, buffer.Decision);
+        Assert.Equal(InliningDecision.Inline, part.Decision);
+        Assert.Equal(InliningDecision.Jit, twoParts.Decision);
+    }
+
+    [Fact]
     public void ASmallFunctionIsInlinedWhereverItIsCalled()
     {
         var small = Add("small", codeSize: 100);
