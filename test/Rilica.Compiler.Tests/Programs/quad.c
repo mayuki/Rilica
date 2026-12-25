@@ -2,7 +2,15 @@
 // conversions, and what a C library asks of it.
 extern void emit(long long value);
 
+#ifdef __aarch64__
+typedef long double quad;
+#define Q(number) number##L
+#define BUILTIN(name) __builtin_##name##l
+#else
 typedef __float128 quad;
+#define Q(number) number##q
+#define BUILTIN(name) __builtin_##name##f128
+#endif
 typedef unsigned __int128 u128;
 typedef __int128 s128;
 
@@ -32,19 +40,19 @@ static __attribute__((noinline)) quad subtract(quad a, quad b) { return a - b; }
 static __attribute__((noinline)) quad multiply(quad a, quad b) { return a * b; }
 static __attribute__((noinline)) quad divide(quad a, quad b) { return a / b; }
 static __attribute__((noinline)) quad negate(quad a) { return -a; }
-static __attribute__((noinline)) quad remainder_of(quad a, quad b) { return __builtin_fmodf128(a, b); }
-static __attribute__((noinline)) quad magnitude(quad a) { return __builtin_fabsf128(a); }
-static __attribute__((noinline)) quad with_sign(quad a, quad b) { return __builtin_copysignf128(a, b); }
+static __attribute__((noinline)) quad remainder_of(quad a, quad b) { return BUILTIN(fmod)(a, b); }
+static __attribute__((noinline)) quad magnitude(quad a) { return BUILTIN(fabs)(a); }
+static __attribute__((noinline)) quad with_sign(quad a, quad b) { return BUILTIN(copysign)(a, b); }
 static __attribute__((noinline)) quad multiply_add(quad a, quad b, quad c) { return a * b + c; }
 
-static __attribute__((noinline)) quad fused(quad a, quad b, quad c) { return __builtin_fmaf128(a, b, c); }
-static __attribute__((noinline)) quad root(quad a) { return __builtin_sqrtf128(a); }
+static __attribute__((noinline)) quad fused(quad a, quad b, quad c) { return BUILTIN(fma)(a, b, c); }
+static __attribute__((noinline)) quad root(quad a) { return BUILTIN(sqrt)(a); }
 
 // The compiler of the tests makes intrinsics of these, and for the host it then calls the functions of the host's
 // own long double, which is another number. So the host's library is called by a pointer, which no compiler knows.
-#ifdef __wasm__
-#define ROUNDING(name) static __attribute__((noinline)) quad q_##name(quad a) { return __builtin_##name##f128(a); }
-#define EITHER(name) static __attribute__((noinline)) quad q_##name(quad a, quad b) { return __builtin_##name##f128(a, b); }
+#if defined(__wasm__) || defined(__aarch64__)
+#define ROUNDING(name) static __attribute__((noinline)) quad q_##name(quad a) { return BUILTIN(name)(a); }
+#define EITHER(name) static __attribute__((noinline)) quad q_##name(quad a, quad b) { return BUILTIN(name)(a, b); }
 #else
 #define ROUNDING(name) \
     quad name##f128(quad); \
@@ -66,11 +74,11 @@ static __attribute__((noinline)) quad away(quad a) { return q_round(a); }
 static __attribute__((noinline)) quad even(quad a) { return q_rint(a) + q_nearbyint(a) + q_roundeven(a); }
 static __attribute__((noinline)) quad lesser(quad a, quad b) { return q_fmin(a, b); }
 static __attribute__((noinline)) quad greater(quad a, quad b) { return q_fmax(a, b); }
-static __attribute__((noinline)) quad scaled(quad a, int n) { return __builtin_ldexpf128(a, n); }
-static __attribute__((noinline)) long long to_even(quad a) { return __builtin_llrintf128(a); }
-static __attribute__((noinline)) long long to_away(quad a) { return __builtin_llroundf128(a); }
-static __attribute__((noinline)) long long to_even_long(quad a) { return __builtin_lrintf128(a); }
-static __attribute__((noinline)) long long to_away_long(quad a) { return __builtin_lroundf128(a); }
+static __attribute__((noinline)) quad scaled(quad a, int n) { return BUILTIN(ldexp)(a, n); }
+static __attribute__((noinline)) long long to_even(quad a) { return BUILTIN(llrint)(a); }
+static __attribute__((noinline)) long long to_away(quad a) { return BUILTIN(llround)(a); }
+static __attribute__((noinline)) long long to_even_long(quad a) { return BUILTIN(lrint)(a); }
+static __attribute__((noinline)) long long to_away_long(quad a) { return BUILTIN(lround)(a); }
 
 static __attribute__((noinline)) long long classes(quad x)
 {
@@ -152,10 +160,10 @@ static __attribute__((noinline)) struct record scale(struct record r, quad by)
 }
 
 // In memory from the start: a zero that is negative, and a number that is zero as a double and not as itself
-static quad g_negative_zero = -0.0q;
-static quad g_tiny = 0x1p-16400q;
-static volatile quad g_third = 1.0q / 3.0q;
-static const quad g_table[] = { 0.0q, 1.0q, -2.5q, 1e30q, 1e-30q, 0x1.fffffffffffffffffffffffffffp+16383q };
+static quad g_negative_zero = -Q(0.0);
+static quad g_tiny = Q(0x1p-16400);
+static volatile quad g_third = Q(1.0) / Q(3.0);
+static const quad g_table[] = { Q(0.0), Q(1.0), -Q(2.5), Q(1e30), Q(1e-30), Q(0x1.fffffffffffffffffffffffffffp+16383) };
 
 // Newton's iteration, as a library without a square root of its own would do it
 static __attribute__((noinline)) quad square_root(quad x)
@@ -188,7 +196,7 @@ static __attribute__((noinline)) long long digits(quad x, int count)
 void run(void)
 {
     quad zero = 0;
-    quad infinity = __builtin_inff128();
+    quad infinity = BUILTIN(inf)();
     quad nan = zero / zero;
     quad largest = g_table[5];
     quad smallest = of_bits(0, 1);                    // the least number above zero
@@ -198,7 +206,7 @@ void run(void)
 
     quad values[] =
     {
-        0.0q, -0.0q, 1.0q, -1.0q, 1.5q, 0.1q, -123456789.125q, 1e40q, -1e-40q, largest, -largest, smallest, least_normal,
+        Q(0.0), -Q(0.0), Q(1.0), -Q(1.0), Q(1.5), Q(0.1), -Q(123456789.125), Q(1e40), -Q(1e-40), largest, -largest, smallest, least_normal,
         infinity, -infinity, g_third, epsilon, g_tiny,
     };
     const int count = sizeof(values) / sizeof(values[0]);
@@ -261,7 +269,7 @@ void run(void)
     show(divide(one, 3));
     show(divide(2, 3));
     show(divide(one, 10));
-    show(divide(largest, 0.5q));                          // beyond the largest
+    show(divide(largest, Q(0.5)));                          // beyond the largest
     show(multiply(largest, one + epsilon));
     show(add(largest, largest));
     show(add(largest, largest * epsilon / 4));            // a tie at the largest: to infinity
@@ -272,7 +280,7 @@ void run(void)
     show(divide(least_normal, 3));
     show(divide(smallest, 2));                            // a tie: to zero
     show(divide(smallest * 3, 2));                        // a tie: to two
-    show(multiply(smallest, 0.75q));
+    show(multiply(smallest, Q(0.75)));
     show(multiply(least_normal, one - epsilon));
     show(subtract(least_normal, smallest));
     show(add(least_normal - smallest, smallest));
@@ -288,11 +296,11 @@ void run(void)
     show(multiply_add(one + epsilon, one - epsilon, -one));
 
     // A remainder is exact, however far apart the two are
-    show(remainder_of(1e40q, 3));
-    show(remainder_of(-1e40q, 7));
+    show(remainder_of(Q(1e40), 3));
+    show(remainder_of(-Q(1e40), 7));
     show(remainder_of(largest, 10));
-    show(remainder_of(5.5q, -2));
-    show(remainder_of(g_third, 1e-30q));
+    show(remainder_of(Q(5.5), -2));
+    show(remainder_of(g_third, Q(1e-30)));
     show(remainder_of(smallest * 5, smallest * 3));
     show(remainder_of(one, largest));
 
@@ -330,21 +338,21 @@ void run(void)
     emit(double_bits(one + from_double(0x1p-53) + epsilon));             // above it
     emit(double_bits(one + from_double(0x1p-52) + from_double(0x1p-53))); // a tie: up to the even
     emit(double_bits(from_double(0x1p-1074) / 2));                       // a tie: to zero
-    emit(double_bits(from_double(0x1p-1074) * 0.75q));
+    emit(double_bits(from_double(0x1p-1074) * Q(0.75)));
     emit(double_bits(from_double(0x1p-1022) * (one - epsilon)));
     emit(double_bits(from_double(1.7976931348623157e308) * (one + from_double(0x1p-54))));  // a tie: to infinity
     emit(double_bits(from_double(1.7976931348623157e308) * (one + from_double(0x1p-55))));
     emit(float_bits(g_third));
     emit(float_bits(one + from_double(0x1p-24) + from_double(0x1p-60))); // above a tie that a double would round to
     emit(float_bits(one + from_double(0x1p-24)));
-    emit(float_bits(from_double(0x1p-149) * 0.5q));
-    emit(float_bits(from_double(0x1p-149) * 1.5q));
-    emit(float_bits(1e39q));
-    emit(float_bits(-1e-50q));
+    emit(float_bits(from_double(0x1p-149) * Q(0.5)));
+    emit(float_bits(from_double(0x1p-149) * Q(1.5)));
+    emit(float_bits(Q(1e39)));
+    emit(float_bits(-Q(1e-50)));
 
     static const quad to_integers[] =
     {
-        0.0q, -0.0q, 0.99q, -0.99q, 1.5q, -1.5q, 2147483647.75q, -2147483648.75q, 32767.99q, -32768.5q, 1e-4000q, 123456789.987654321q,
+        Q(0.0), -Q(0.0), Q(0.99), -Q(0.99), Q(1.5), -Q(1.5), Q(2147483647.75), -Q(2147483648.75), Q(32767.99), -Q(32768.5), Q(1e-4000), Q(123456789.987654321),
     };
     for (unsigned i = 0; i < sizeof(to_integers) / sizeof(to_integers[0]); i++)
     {
@@ -354,26 +362,26 @@ void run(void)
         emit((long long)(to_wide(to_integers[i]) >> 64) + (long long)to_wide(to_integers[i]));
     }
 
-    emit(to_unsigned(4294967295.5q));
-    emit(to_long(9223372036854775807.0q));
-    emit(to_long(-9223372036854775808.0q));
-    emit(to_long(-9223372036854775808.9q));
-    emit((long long)to_unsigned_long(18446744073709551615.5q));
-    emit((long long)to_unsigned_long(9223372036854775808.0q));
-    emit((long long)(to_wide(-1e38q) >> 64));
-    emit((long long)to_wide(-1e38q));
-    emit((long long)(to_wide(0x1p126q + 0x1p20q) >> 64));
-    emit((long long)to_wide(0x1p126q + 0x1p20q));
-    emit((long long)(to_unsigned_wide(0x1p127q + 0x1p64q) >> 64));
-    emit((long long)to_unsigned_wide(0x1p127q + 0x1p64q));
-    emit((long long)(to_unsigned_wide(3.4e38q) >> 64));
-    emit((long long)to_unsigned_wide(3.4e38q));
+    emit(to_unsigned(Q(4294967295.5)));
+    emit(to_long(Q(9223372036854775807.0)));
+    emit(to_long(-Q(9223372036854775808.0)));
+    emit(to_long(-Q(9223372036854775808.9)));
+    emit((long long)to_unsigned_long(Q(18446744073709551615.5)));
+    emit((long long)to_unsigned_long(Q(9223372036854775808.0)));
+    emit((long long)(to_wide(-Q(1e38)) >> 64));
+    emit((long long)to_wide(-Q(1e38)));
+    emit((long long)(to_wide(Q(0x1p126) + Q(0x1p20)) >> 64));
+    emit((long long)to_wide(Q(0x1p126) + Q(0x1p20)));
+    emit((long long)(to_unsigned_wide(Q(0x1p127) + Q(0x1p64)) >> 64));
+    emit((long long)to_unsigned_wide(Q(0x1p127) + Q(0x1p64)));
+    emit((long long)(to_unsigned_wide(Q(3.4e38)) >> 64));
+    emit((long long)to_unsigned_wide(Q(3.4e38)));
 
     // To an integer, each way there is
     static const quad to_round[] =
     {
-        0.0q, -0.0q, 0.25q, -0.25q, 0.5q, -0.5q, 0.75q, -0.75q, 1.5q, -1.5q, 2.5q, -2.5q, 3.5q, 1e20q + 0.5q, -1e20q - 1.5q, 0x1p112q + 1,
-        0x1p111q + 0.5q, -(0x1p111q + 1.5q), 0x1p-16400q, -0x1p-16400q, 123456789.5q, 4611686018427387904.5q, -4611686018427387905.5q,
+        Q(0.0), -Q(0.0), Q(0.25), -Q(0.25), Q(0.5), -Q(0.5), Q(0.75), -Q(0.75), Q(1.5), -Q(1.5), Q(2.5), -Q(2.5), Q(3.5), Q(1e20) + Q(0.5), -Q(1e20) - Q(1.5), Q(0x1p112) + 1,
+        Q(0x1p111) + Q(0.5), -(Q(0x1p111) + Q(1.5)), Q(0x1p-16400), -Q(0x1p-16400), Q(123456789.5), Q(4611686018427387904.5), -Q(4611686018427387905.5),
     };
     for (unsigned i = 0; i < sizeof(to_round) / sizeof(to_round[0]); i++)
     {
@@ -382,13 +390,13 @@ void run(void)
         show(cut(to_round[i]));
         show(away(to_round[i]));
         show(even(to_round[i]));
-        if (to_round[i] < 0x1p62q && to_round[i] > -0x1p62q)
+        if (to_round[i] < Q(0x1p62) && to_round[i] > -Q(0x1p62))
         {
             emit(to_even(to_round[i]));
             emit(to_away(to_round[i]));
         }
 
-        if (to_round[i] < 0x1p30q && to_round[i] > -0x1p30q)
+        if (to_round[i] < Q(0x1p30) && to_round[i] > -Q(0x1p30))
         {
             emit(to_even_long(to_round[i]));
             emit(to_away_long(to_round[i]));
@@ -420,9 +428,9 @@ void run(void)
     show(fused(smallest, -smallest, smallest));
 
     // Arguments, structures, memory
-    show(sum(3, 1.5q, 10, g_third, -20, 1e20q, 30));
+    show(sum(3, Q(1.5), 10, g_third, -20, Q(1e20), 30));
     show(sum(0));
-    struct record first = { 'a', 2.5q, 0.5 };
+    struct record first = { 'a', Q(2.5), 0.5 };
     struct record second = scale(first, g_third);
     emit(second.tag);
     show(second.value);
@@ -435,14 +443,14 @@ void run(void)
 
     // What a library does with them
     show(square_root(2));
-    show(square_root(1e-40q));
+    show(square_root(Q(1e-40)));
     show(square_root(largest));
-    emit(digits(3.14159265358979323846264338327950288q, 18));
+    emit(digits(Q(3.14159265358979323846264338327950288), 18));
     emit(digits(square_root(2) * square_root(2), 18));
     quad factorial = 1;
     for (int i = 1; i <= 30; i++) factorial *= i;
     show(factorial);
-    emit((long long)(factorial / 1e15q / 1e3q));
+    emit((long long)(factorial / Q(1e15) / Q(1e3)));
     quad harmonic = 0;
     for (int i = 1; i <= 1000; i++) harmonic += one / i;
     show(harmonic);

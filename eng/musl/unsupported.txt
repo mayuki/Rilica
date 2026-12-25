@@ -1,0 +1,97 @@
+# The functions that build.sh marks in the headers of the sysroot as ones that do not work here, so that
+# `rilica compile` tells a call of one before the program is run (docs/design.md, Calls that cannot work).
+#
+# A line that begins with `warning:` or `error:` says what a call of the functions after it is, and why. The indented
+# lines after it each name a header and functions that it declares. An error is what the library does not define (or
+# defines by what it does not); a warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that
+# the function fails, mostly with ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap
+# gives memory), nor what does no harm (a signal's handler is recorded, and never called). When the host learns a system
+# call, its functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
+
+error: the library does not have it, since compiled code cannot jump to another place of its stack
+    setjmp.h setjmp _setjmp sigsetjmp longjmp _longjmp siglongjmp
+
+warning: it cannot work, since a program is the only process there is
+    unistd.h fork vfork _Fork daemon
+    unistd.h execv execve execvp execvpe execl execle execlp fexecve
+    spawn.h posix_spawn posix_spawnp
+    stdlib.h system
+    stdio.h popen
+    sys/wait.h wait waitpid wait3 wait4 waitid
+
+warning: it always fails, since a program has one thread
+    pthread.h pthread_create
+    threads.h thrd_create
+
+warning: it always fails, since there are no sockets
+    sys/socket.h socket socketpair
+
+warning: what is logged goes nowhere, since there are no sockets
+    syslog.h syslog vsyslog
+
+warning: it always fails, since nothing is loaded at run time
+    dlfcn.h dlopen
+
+warning: it always fails, since there are no pipes and a descriptor is not duplicated
+    unistd.h pipe pipe2 dup dup2 dup3
+    sys/stat.h mkfifo
+
+warning: it cannot open another file, since a descriptor is not duplicated
+    stdio.h freopen
+
+warning: it always fails, since the host does not wait for descriptors and events
+    poll.h poll ppoll
+    sys/select.h select pselect
+    sys/epoll.h epoll_create epoll_create1
+    sys/eventfd.h eventfd
+    sys/timerfd.h timerfd_create
+    sys/signalfd.h signalfd
+    sys/inotify.h inotify_init inotify_init1
+
+warning: it does nothing, since the host does not change the mode, the owner and the times of files
+    sys/stat.h chmod fchmod fchmodat umask utimensat futimens
+    unistd.h chown fchown lchown
+    utime.h utime
+    sys/time.h utimes
+
+warning: it always fails, since the host does not have the system call
+    unistd.h link symlink truncate fchdir copy_file_range
+    fcntl.h posix_fallocate fallocate
+    sys/file.h flock
+    sys/sendfile.h sendfile
+    sys/statfs.h statfs fstatfs
+    sys/statvfs.h statvfs fstatvfs
+    sys/uio.h preadv pwritev
+
+warning: it calls its function as one of another type, which is a trap here; nftw works
+    ftw.h ftw
+
+warning: it cannot work, since a program gets no signals
+    unistd.h alarm ualarm pause
+    sys/time.h setitimer getitimer
+    time.h timer_create
+    signal.h sigsuspend sigwait sigwaitinfo sigtimedwait sigpending sigqueue sigaltstack
+
+warning: it always fails, since the host does not tell or change what a process may use
+    sys/resource.h getrusage getpriority setpriority
+    sys/times.h times
+    sys/sysinfo.h sysinfo
+    sys/mman.h mlock mlockall
+    sys/prctl.h prctl
+    sched.h sched_getaffinity sched_setaffinity sched_getcpu
+    unistd.h nice
+
+warning: it always fails, since the host does not change the user and has no groups and sessions
+    unistd.h setuid setgid seteuid setegid setreuid setregid getgroups
+    unistd.h setsid getsid setpgid getpgid getpgrp
+
+warning: it always fails, since the program does not set the host's clock
+    time.h clock_settime
+    sys/time.h settimeofday
+
+warning: it always fails, since there is no other process to share it with
+    sys/shm.h shmget
+    sys/sem.h semget
+    sys/msg.h msgget
+    mqueue.h mq_open
+    semaphore.h sem_open

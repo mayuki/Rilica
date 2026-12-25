@@ -6,7 +6,7 @@ is built with it.
 
 ```text
 C files
-  │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32)
+  │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32, or aarch64 for Linux)
   ▼
 *.o (LLVM bitcode), archives, and a few objects of assembly
   │ (--lto)        LLVM links the modules into one and optimizes them as one
@@ -14,7 +14,8 @@ C files
   │ rilica compile every function to a method; the assembly
   ▼
 Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
-                and, for a program with a C library, Rilica.Wasi (the host of WASI, below)
+                and, for a program with a C library, Rilica.Wasi or Rilica.LinuxSyscalls (the hosts of WASI and of
+                Linux system calls, below)
                 or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
 ```
 
@@ -122,6 +123,9 @@ because the compiler runs afterwards and has every address as a constant.
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
+- **The target.** The triple of the modules says which calling convention the program has (`ProgramTarget`):
+  WebAssembly's (`wasm32-*`, `wasm64-*`) or that of Linux on AArch64 (`aarch64-*-linux-*`). A module of another
+  triple, and modules of two targets, are errors that name the module; one without a triple takes the others'.
 - **The functions an intrinsic calls.** A compiler makes `llvm.sin.f64` of a call of `sin`, and a target with no
   instruction for it calls `sin` again. The intrinsics that are such calls (`Libcalls`: the trigonometric and
   exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
@@ -285,6 +289,53 @@ rilica: error: 3 functions have what is not supported (3 kinds):
   it are still compiled and report what they have themselves.
 - `CompileException.Problems` has the list; its message groups it by what is not supported, the most frequent first.
 
+### Calls that cannot work
+
+A program can call what is there and does not work where it is going to run: `fork` on a host with one process is
+compiled, linked and answered `ENOSYS`. The one who builds the program is to know that before it is run, so a header can
+say it: clang's attributes `warning("...")` and `error("...")` on a declaration, which the IR has as the function's
+attributes `dontcall-warn` and `dontcall-error`. clang leaves telling it to the code generator, which sees the calls
+that are left after the optimizations, and which does not run for `-emit-llvm`; so the compiler tells it, before it
+compiles the functions (`ModuleCompiler.CheckCalls`):
+
+```text
+warn: rilica[0] start (program.c:8) calls fork: it cannot work, since a program is the only process there is
+rilica: error: 1 function has what is not supported (1 kind):
+  a call of setjmp: the library does not have it, since compiled code cannot jump to another place of its stack
+      in parse (parser.c:120)
+```
+
+- A warning is logged once for each function and what it calls, with the line of the first such call where the program
+  has lines (`-g`); an error is one more thing that is not compiled (above), and no assembly is written.
+  `rilica compile --unsupported-calls error` (`CompilerOptions.UnsupportedCalls`) makes the warnings errors, and `ignore`
+  says nothing of either: a call is a call then, and does at run time what it does.
+- The mark is that of the declaration in the module of the call, or of what an alias of that module names, and not
+  that of the definition it is linked to: a library's own calls of `fork` were compiled without the header that marks
+  it, and are not told. A program that has a function of a marked name itself, and includes the header, is warned as
+  well, as it would be by clang.
+- An address that is taken is no call: what a program calls through a pointer or a table is not told.
+- Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
+  all are put on it (`ModuleLoader.KeepMarks`), so there the calls of a module without the mark are told as well. Of a
+  function that is defined in one of those modules (a C library given with `--whole-archive`) the marks are lost.
+
+**An import that nobody has.** An import module is bound to a type by names alone (`--import`), and the runtime looks a
+method up when the JIT first compiles a function that calls it: one that is not there is a `MissingMethodException` in
+the middle of a run. With the type's assembly at hand (`rilica compile --reference FILE`, as often as there are
+assemblies; `CompilerOptions.References`), the compiler reads it with System.Reflection.Metadata, without loading it, and
+fails with every import that the type has no public static method of the name for, and who refers to it:
+
+```text
+rilica: error: Rilica.LinuxSyscalls.SyscallImports (Rilica.LinuxSyscalls) has no public static method for these imports of the module 'env':
+  setjmp (referenced by lua.bc)
+```
+
+Only names are compared, not signatures. It serves any host's type, and what no header marks: a function that was
+forgotten in the link is an import too. It also sees what a library refers to by itself: musl's `timer_create` calls
+`setjmp`, so that a program with a call of it is such an error.
+
+musl's sysroot has marks (below). A kernel uses the same attributes for its checks at compile time
+(`BUILD_BUG_ON`), whose calls are gone after the optimizations where the check holds.
+
 ### Values
 
 | IR | CIL |
@@ -294,7 +345,7 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | `float`, `double` | `float32`, `float64` |
-| `fp128` (a `long double` for WebAssembly) | `System.UInt128`: the number's bits, through helpers |
+| `fp128` (a `long double` for WebAssembly and AArch64) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
 
 A narrow integer is extended where an operation needs it and not before (`Extension`): a comparison, a division, a
@@ -600,6 +651,38 @@ size known only at run time, keeps the stack pointer of entry to restore it.
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
+
+### Aggregates, and the calling convention of AArch64
+
+What clang's IR for WebAssembly and for AArch64 have in common is nearly everything: a program for
+`aarch64-unknown-linux-musl` is a program of 64-bit pointers whose instructions are compiled as those of any other.
+What differs is what a front end already decides of the calling convention, and a pass over the IR of a function,
+before it is compiled, puts it into instructions that every program has (`FunctionLowering`, `Aggregates`). A
+function that has none of it is not touched, and an assembly of a WebAssembly program without it is the same bytes.
+
+- **An aggregate as a value** (`[2 x i64]`, `{ double, double }`), which clang makes for AArch64 of a structure
+  that is passed or returned in registers, is its leaves: each scalar of it is a value of its own. A parameter, a
+  load, a store, a phi and a `select` of an aggregate are one for each leaf; `insertvalue` and `extractvalue` are
+  no code. This is not of AArch64 alone: the same is compiled for WebAssembly, where it was reported before.
+- **A returned aggregate** of more than one leaf is stored by the callee where the caller says: the address is one
+  more argument, the first, and is in the caller's frame. An aggregate of one leaf is returned as that. A return
+  of several values as a `ValueTuple`, which would stay in registers for two, is a later optimization.
+- **Variable arguments** are stored by the caller as AAPCS64 lays them out on the stack: in slots of 8 bytes, a
+  value aligned to 16 at a multiple of 16, a structure as it is in memory. The address of the first is one more
+  argument, the last. `va_start` fills the 32 bytes of AArch64's `va_list` so that there are no registers left to
+  read from (`__gr_offs` and `__vr_offs` are 0): the code that clang makes of `va_arg` then takes every argument
+  from the stack. `va_copy` copies the 32 bytes. A variable argument marked `byval` is reported as not compiled;
+  clang makes none for this target.
+- **Constrained operations** (`llvm.experimental.constrained.*`, of code compiled with `-frounding-math` or for
+  `#pragma STDC FENV_ACCESS`) are the plain ones. The rounding is always to the nearest, and which floating-point
+  exceptions an operation raised is not observable: `fetestexcept` says none, and musl's `fesetround` for a target
+  without a floating-point environment says that it succeeded and changes nothing.
+- **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
+  moved: `llvm.load.relative` is a load and an addition.
+
+Assembly of AArch64 is not compiled, nor are its own intrinsics (`llvm.aarch64.*`). With NEON clang vectorizes some
+loops to vectors of more than 512 bits (`<16 x i64>`), which are not compiled: such a program is compiled with
+`-march=armv8-a+nosimd`, or with `-fno-vectorize`. A plain `char` is unsigned, as everywhere on AArch64.
 
 ### Inlining
 
@@ -960,7 +1043,104 @@ A program of C++ is linked the same way, with `libc++.a` and `libc++abi.a` befor
 `-fno-exceptions`, as the sysroot's libraries are: containers, strings, streams, classes with virtual functions
 and static objects work. An exception that is thrown is not there yet (below).
 
+## musl for Linux on AArch64 (`eng/musl`)
+
+A program that knows nothing of WebAssembly, and most know Linux on AArch64, is compiled for
+`aarch64-unknown-linux-musl` and linked with musl. `eng/musl/build.sh` makes the sysroot: the headers, `crt1.o` (and
+`crt1-reactor.o`, for a library), and `libc.a` as an archive of bitcode, one member for each C file of musl 1.2.5. The
+sources are fetched, checked against a hash that the script has, and not kept in the repository. musl's own `configure`
+and `Makefile` are not run: what they do for the C files is to make three headers and to name the directories to
+include.
+
+What musl has in assembly for AArch64, the files under `eng/musl/arch` and `eng/musl/src` have in C, and they take
+the place of musl's files of the same name:
+
+- **A system call** (`syscall_arch.h`) is a call of `__rilica_syscall(n, a, b, c, d, e, f)`, a function that is not
+  defined and so is imported: the one thing the library asks of its host.
+- **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
+  writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable.
+- **The start** (`crt1.c`): the host calls `_start_c` with the address of what Linux leaves on the stack of a new
+  process. The constructors are those the linker lists (`__wasm_call_ctors`), since `.init_array` is something that
+  only a linker of machine code makes. `main` is called by its name, because a call through a pointer of another
+  type is a trap here.
+- **The start of a library** (`crt1-reactor.c`), a program without `main`: `_initialize` takes the same address, does
+  what `__libc_start_main` does before it calls `main` (`__init_libc`, the constructors) and returns; another call of
+  it does nothing. It is an object of its own beside `crt1.o` and no member of `libc.a`, as in wasi-libc: `crt1.o`
+  refers to `main`, each of the two has the one function that runs the constructors, and which of them is linked says
+  what the program is.
+- **A library that was not started** says so. Without its start there is no thread's structure for `errno` to be in and
+  no size of a page, and `errno` would be a word somewhere at the end of the memory. So the thread pointer is looked at
+  where it is read and before each system call, and where there is none the host is asked with a number that is no
+  system call's (`RILICA_NOT_STARTED`), which it answers with an exception that names `Initialize`. A function that
+  needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
+- **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
+  which a compiler takes from its own library and musl does not have.
+
+**What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the program
+is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: `setjmp` and
+`longjmp`, which the library does not define, as errors, and as warnings what the host does not serve: processes,
+threads, sockets, pipes, waiting for descriptors, timers, a file's mode and owner. `build.sh` puts the attribute in front
+of the declaration where it stands in the header it installs, so a function is marked under the conditions
+(`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang takes such an
+attribute on a function's first declaration only: a declaration after the header's would not do, a program that
+declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`, `longjmp`
+and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`) and a
+macro. What the host learns goes from the list: a test calls every function of it and says which works.
+
+Where musl has a function in C as well as in assembly (`memcpy`, `sqrt`, `fma`), it is the C that is compiled. All
+of the library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`. A `long double`
+has 128 bits, and musl's `printf` and `strtod` compute every number as one, in software (Values, above): converting
+a `double` takes about ten microseconds. Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl`
+are the functions of a `double`, as in wasi-libc.
+
+## The host of Linux system calls (`Rilica.LinuxSyscalls`)
+
+`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process of one thread. It is named after what
+it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit compiles. It has the
+shape of the host of WASI: a static method that the program is compiled to call
+(`--import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls`) and that finds its `LinuxSyscallHost` by the
+thread, and a `LinuxSyscallHost.Run` that returns the exit code.
+
+- **Numbers and structures** are those of AArch64, which are Linux's generic ones (`LinuxSyscallHost.SystemCalls.cs` is the
+  table). An error is the negative of its number, also one of the host's own work. A system call that is not there
+  answers `ENOSYS`, and is told once to `LinuxSyscallHost.Log` with its number.
+- **The start.** `Run` writes the arguments, the environment and the auxiliary vector (the page's size, 16 random
+  bytes, the user) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
+  and no vDSO: the program has no headers in memory.
+- **A library** has no end. `LinuxSyscallHost.Initialize` calls its `_initialize` with the same block, once, and its
+  caller then calls what it exports inside `LinuxSyscallHost.Enter` (or on any thread, one at a time, where the host
+  is `LinuxSyscallHost.Default`). What it prints stays in the buffer of its `stdout` until that is full, since nothing
+  calls `exit`: the library calls `fflush(NULL)` in a function of its own, or its caller ends it by calling musl's
+  `exit`, which is always linked and has only to be exported (`--export exit`): `linux.Run(_ => Exports.exit(0))` runs
+  what was registered with `atexit`, writes the buffers, and returns the code. Nothing of the library is to be called
+  after that. A function that calls `exit` or `abort` itself throws `LinuxExitException` to its caller.
+- **Memory** is the program's own `LinearMemory` after what the linker laid out (`Module.MemoryMinimum`), which grows
+  up to its `Maximum`. The break has 1 MiB to grow in, and pages (`mmap`) come after it: the first run of free ones
+  that is long enough, cleared, or new ones at the end. Only private pages of no file are there, and none at an
+  address the program names. `mprotect` says yes and changes nothing; `mremap` says that it has no memory, for which
+  musl copies.
+- **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
+  none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
+  stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
+  sandbox against a directory that has links out of it. A lock on a range of a file (`fcntl` with `F_SETLK`) is
+  given, and none is found held: the program is the only process there is. It keeps out no process of the host that
+  has the same file open, so a database (SQLite locks its file so) is not to be shared with one.
+- **One thread, no signals.** A wake of a futex wakes nobody; a wait for another thread that has no time limit would
+  never end, and is an exception instead. A handler is recorded and never called. A signal that the program sends
+  itself ends it, where one would (`abort`: the code is 134, as a shell says it), and is refused where it has a
+  handler.
+- **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
+  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line.
+
+A function's address is its number in the function table here, and small: the first of a program is 1, which is
+also `SIG_IGN`.
+
 ## What is not there yet
+
+- **For a program of Linux on AArch64**: threads (`pthread_create` fails with `EAGAIN`), signals, `setjmp`, `fork` and
+  `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. The compiler tells a call of
+  what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
+  called at the end, which the linker warns of; those of `atexit` are.
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

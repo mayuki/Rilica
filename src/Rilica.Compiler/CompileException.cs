@@ -22,7 +22,13 @@ public sealed class CompileException : Exception
     /// what a program lacks.
     /// </summary>
     public CompileException(IReadOnlyList<CompileProblem> problems)
-        : base(Describe(problems))
+        : this(problems, [])
+    {
+    }
+
+    /// <summary>The same, and what is wrong with the program besides and is of no one function.</summary>
+    internal CompileException(IReadOnlyList<CompileProblem> problems, IReadOnlyList<string> others)
+        : base(string.Join('\n', (string[])[.. problems.Count > 0 ? [Describe(problems)] : Array.Empty<string>(), .. others]))
     {
         Problems = problems;
     }

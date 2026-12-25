@@ -880,7 +880,9 @@ internal sealed class ModuleConverter
                 };
 
             case LLVMValueKind.LLVMMetadataAsValueValueKind:
-                return _metadata ??= new MetadataValue { Type = ConvertType(value.TypeOf) };
+                return TextOf(value) is { } text
+                    ? new MetadataValue { Type = ConvertType(value.TypeOf), Text = text }
+                    : _metadata ??= new MetadataValue { Type = ConvertType(value.TypeOf) };
 
             case LLVMValueKind.LLVMBasicBlockValueKind:
                 return _blocks[value.AsBasicBlock().Handle];
@@ -892,6 +894,14 @@ internal sealed class ModuleConverter
             default:
                 return ConvertConstant(value);
         }
+    }
+
+    /// <summary>The string that metadata is, or null for metadata of another kind.</summary>
+    private static unsafe string? TextOf(LLVMValueRef metadata)
+    {
+        uint length;
+        sbyte* text = LLVM.GetMDString((LLVMOpaqueValue*)metadata.Handle, &length);
+        return text is null ? null : new string(text, 0, (int)length, System.Text.Encoding.UTF8);
     }
 
     // ---- Enumerations ----

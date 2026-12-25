@@ -59,6 +59,7 @@ internal sealed partial class ModuleCompiler
         }
 
         CheckSignatures();
+        CheckCalls();
         var rulidot = Options.Rulidot!;
         var description = new ModuleDescription
         {

@@ -1,0 +1,480 @@
+using System.Text;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>
+/// Whole C programs with a C library (musl as bitcode, linked and compiled with the program): what they print and how
+/// they end. They need the sysroot that <c>eng/musl/build.sh</c> builds, and are skipped without it.
+/// </summary>
+public sealed class LibcTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-musl-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    /// <summary>Builds and runs a program that is to end with 0 and make no system call the host does not have, and returns what it printed.</summary>
+    private static string Run(string source, params string[] clangOptions)
+    {
+        using var program = LinuxProgram.BuildWithLibc(source, clangOptions);
+        int code = program.Run();
+        Assert.Equal("", program.Error);
+        Assert.Empty(program.Logged);
+        Assert.Equal(0, code);
+        return program.Output;
+    }
+
+    [Fact]
+    public void PrintsIntegersAndStrings() => Assert.Equal(
+        "hello, world: 42 -7 4294967295 ff 0X1F 017\n" +
+        "   42|42   |00042|+42|1234567890123|-9223372036854775808|18446744073709551615\n" +
+        "        ab|ab        |abc|c|%|(nil)|-1 200 -3\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <limits.h>
+            int main(void)
+            {
+                printf("hello, %s: %d %i %u %x %#X %#o\n", "world", 42, -7, 4294967295u, 255, 31, 15);
+                printf("%5d|%-5d|%05d|%+d|%lld|%ld|%llu\n", 42, 42, 42, 42, 1234567890123LL, LONG_MIN, ULLONG_MAX);
+                printf("%*s|%-10s|%.3s|%c|%%|%s|%hhd %hhu %hd\n", 10, "ab", "ab", "abcdef", 'c', "(nil)", 255, 200, 65533);
+                return 0;
+            }
+            """));
+
+    [Fact]
+    public void PrintsFloatingPointNumbers() => Assert.Equal(
+        "3.141593 -0.500 1.234568e+04 0.0001 1e+100 inf nan 0x1.8p+1\n" +
+        "0.1000000000000000055511151231257827 179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368\n" +
+        "4.9406564584124654e-324 2 2 4 1 0.5\n" +
+        "0.333333333333333333333333333333333317 1.18973149535723176508575932662800702e+4932 3.36210314311209350626267781732175260e-4932\n" +
+        "1.000000 2.50 0x1.921fb54442d18469898cc51701b8p+1\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <math.h>
+            #include <float.h>
+            int main(void)
+            {
+                volatile double zero = 0;
+                printf("%f %.3f %e %g %g %f %f %a\n", 4 * atan(1.0), -0.5, 12345.678, 0.0001, 1e100, 1 / zero, NAN, 3.0);
+                printf("%.34f %.0f\n", 0.1, DBL_MAX);
+                printf("%.17g %.0f %.0f %.0f %.0f %g\n", 4.9406564584124654e-324, 1.5, 2.5, 3.5, 0.51, 0.5);
+                printf("%.36Lf %.35Le %.35Le\n", 1.0L / 3, LDBL_MAX, LDBL_MIN);
+                printf("%f %.2Lf %La\n", 1.0f, 2.5L, 3.14159265358979323846264338327950288L);
+                return 0;
+            }
+            """));
+
+    [Fact]
+    public void AllocatesMemoryOfEverySize()
+    {
+        Assert.Equal("ok\n", Run(
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <malloc.h>
+            #define COUNT 500
+            static unsigned char *blocks[COUNT];
+            static size_t sizes[COUNT];
+            static unsigned state = 1;
+            static unsigned next(void) { return (state = state * 1103515245u + 12345u) >> 8; }
+            static int check(int i)
+            {
+                for (size_t k = 0; k < sizes[i]; k++) if (blocks[i][k] != (unsigned char)(i * 7 + 1)) return 0;
+                return 1;
+            }
+            int main(void)
+            {
+                // Small ones, and some that musl maps pages for of their own
+                for (int round = 0; round < 20000; round++)
+                {
+                    int i = next() % COUNT;
+                    size_t size = next() % (next() % 64 == 0 ? 400000 : 600);
+                    if (blocks[i] && !check(i)) { printf("lost %d\n", i); return 1; }
+                    if (blocks[i] && next() % 2)
+                    {
+                        free(blocks[i]);
+                        blocks[i] = NULL;
+                        sizes[i] = 0;
+                        continue;
+                    }
+                    size_t kept = sizes[i] < size ? sizes[i] : size;
+                    unsigned char *moved = realloc(blocks[i], size);
+                    if (!moved || (size_t)moved % 16) { printf("no block of %zu\n", size); return 1; }
+                    for (size_t k = 0; k < kept; k++) if (moved[k] != (unsigned char)(i * 7 + 1)) { printf("moved %d\n", i); return 1; }
+                    memset(moved, i * 7 + 1, size);
+                    blocks[i] = moved;
+                    sizes[i] = size;
+                }
+
+                size_t large = 64 << 20;
+                char *zeros = calloc(large, 1);
+                if (!zeros) return 2;
+                for (size_t i = 0; i < large; i += 4096) if (zeros[i]) return 3;
+                zeros[large - 1] = 1;
+                zeros = realloc(zeros, 2 * large);
+                if (!zeros || zeros[large - 1] != 1) return 4;
+                free(zeros);
+                void *aligned = aligned_alloc(4096, 8192);
+                if (!aligned || (size_t)aligned % 4096) return 5;
+                free(aligned);
+                volatile size_t too_much = (size_t)1 << 45;
+                void *volatile none = malloc(too_much);
+                if (none) return 6;
+                puts("ok");
+                return 0;
+            }
+            """));
+    }
+
+    [Fact]
+    public void UsesFilesAndDirectories()
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <dirent.h>
+            #include <errno.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            static int by_name(const struct dirent **a, const struct dirent **b) { return strcmp((*a)->d_name, (*b)->d_name); }
+            int main(void)
+            {
+                char line[100], cwd[100];
+                if (!getcwd(cwd, sizeof cwd) || strcmp(cwd, "/")) return 1;
+                if (mkdir("/data", 0755) || mkdir("/data", 0755) != -1 || errno != EEXIST) return 2;
+                FILE *f = fopen("/data/numbers.txt", "w");
+                if (!f) return 3;
+                for (int i = 0; i < 2000; i++) fprintf(f, "line %d\n", i);
+                if (fclose(f)) return 4;
+
+                f = fopen("data/numbers.txt", "r+");
+                long sum = 0;
+                int n, count = 0;
+                while (fgets(line, sizeof line, f)) { if (sscanf(line, "line %d", &n) != 1) return 5; sum += n; count++; }
+                if (!feof(f) || ferror(f)) return 6;
+                printf("%d lines, sum %ld, at %ld\n", count, sum, ftell(f));
+                fseek(f, 5, SEEK_SET);
+                fputs("X", f);
+                rewind(f);
+                printf("%s", fgets(line, sizeof line, f));
+                fclose(f);
+
+                f = fopen("data/numbers.txt", "a");
+                fputs("the end\n", f);
+                fclose(f);
+                struct stat s;
+                if (stat("data/numbers.txt", &s) || !S_ISREG(s.st_mode)) return 7;
+                printf("size %lld\n", (long long)s.st_size);
+
+                if (chdir("data") || rename("numbers.txt", "renamed.txt") || access("numbers.txt", F_OK) != -1 || errno != ENOENT) return 9;
+                if (fopen("none", "r") || strcmp(strerror(errno), "No such file or directory")) return 10;
+                struct dirent **names;
+                n = scandir(".", &names, NULL, by_name);
+                for (int i = 0; i < n; i++) printf("%s%s ", names[i]->d_name, names[i]->d_type == DT_DIR ? "/" : "");
+                puts("");
+                f = tmpfile();
+                if (f) return 11;
+                if (mkdir("/tmp", 0777) || !(f = tmpfile())) return 12;
+                fputs("temporary", f);
+                rewind(f);
+                puts(fgets(line, sizeof line, f));
+                fclose(f);
+                if (rmdir("/data") != -1 || errno != ENOTEMPTY || remove("renamed.txt") || remove("/data") || rmdir("/tmp")) return 13;
+                return 0;
+            }
+            """);
+        program.Host.RootDirectory = _directory;
+
+        int code = program.Run();
+        Assert.Equal("2000 lines, sum 1999000, at 18890\nline X\nsize 18898\n./ ../ renamed.txt \ntemporary\n", program.Output);
+        Assert.Equal(0, code);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
+    }
+
+    [Fact]
+    public void LocksARangeOfAFile()
+    {
+        // (what a database does before it reads or writes its file; a lock on what is no file is refused)
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int fd = open("/locked", O_RDWR | O_CREAT, 0644);
+                if (fd < 0) return 1;
+                struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 100, .l_len = 10 };
+                if (fcntl(fd, F_SETLK, &lock) || fcntl(fd, F_SETLKW, &lock)) return 2;
+                if (fcntl(fd, F_GETLK, &lock) || lock.l_type != F_UNLCK) return 3;
+                lock.l_type = F_UNLCK;
+                if (fcntl(fd, F_SETLK, &lock)) return 4;
+                if (fcntl(1, F_SETLK, &lock) != -1 || errno != EINVAL) return 5;
+                return close(fd) || unlink("/locked");
+            }
+            """);
+        program.Host.RootDirectory = _directory;
+
+        Assert.Equal(0, program.Run());
+        Assert.Empty(program.Logged);
+    }
+
+    [Fact]
+    public void HasArgumentsAndAnEnvironment()
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <errno.h>
+            extern char **environ;
+            int main(int argc, char **argv, char **envp)
+            {
+                for (int i = 0; i < argc; i++) printf("%s|", argv[i]);
+                printf("%s|%s|%d", getenv("NAME"), getenv("NONE") ? "there" : "not there", envp == environ && !argv[argc]);
+                setenv("NONE", "now", 1);
+                fprintf(stderr, "%s %s", getenv("NONE"), program_invocation_short_name);
+                return argc;
+            }
+            """, "-D_GNU_SOURCE");
+        program.Host.Arguments.AddRange(["one", "", "drei ä"]);
+        program.Host.EnvironmentVariables["NAME"] = "a value";
+
+        Assert.Equal(4, program.Run());
+        Assert.Equal("program|one||drei ä|a value|not there|1", program.Output);
+        Assert.Equal("now program", program.Error);
+    }
+
+    [Theory]
+    [InlineData("int main(void) { return 3; }", 3, "")]
+    [InlineData("int main() { printf(\"not yet flushed\"); exit(4); }", 4, "not yet flushed")]
+    [InlineData("int main() { printf(\"lost\"); _Exit(5); }", 5, "")]
+    [InlineData("int main() { exit(-1); }", 255, "")]
+    [InlineData("static void a(void) { printf(\"a\"); } static void b(void) { printf(\"b\"); } int main() { atexit(a); atexit(b); atexit(a); printf(\"m\"); return 0; }", 0, "maba")]
+    [InlineData("__attribute__((constructor)) static void before(void) { printf(\"before \"); } int main() { printf(\"main\"); return 0; }", 0, "before main")]
+    [InlineData("int main() { puts(\"dies\"); fflush(stdout); abort(); }", 134, "dies\n")]
+    [InlineData("#include <assert.h>\n#line 4 \"program.c\"\nint main(int argc, char **argv) { assert(argc == 9); return 0; }", 134, "")]
+    public void EndsWithACode(string source, int code, string output)
+    {
+        using var program = LinuxProgram.BuildWithLibc("#include <stdio.h>\n#include <stdlib.h>\n" + source);
+
+        Assert.Equal(code, program.Run());
+        Assert.Equal(output, program.Output);
+        Assert.Equal(source.Contains("assert(") ? "Assertion failed: argc == 9 (program.c: main: 4)\n" : "", program.Error);
+    }
+
+    [Fact]
+    public void SortsParsesAndFormats() => Assert.Equal(
+        "1 2 3 5 8 13 21 found 13\n" +
+        "6 12 -7 word 2.5 0.001|c\n" +
+        "0.1 1.7976931348623157e+308 inf 0 4.94066e-324 tail\n" +
+        "0x1.999999999999999999999999999ap-4\n" +
+        "255 -8 9223372036854775807 34 42 rest\n" +
+        "12 [0123456789] : a b c\n" +
+        "2001-09-09 01:46:40 Sunday 252\n" +
+        "4 à|日 3 wide\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <errno.h>
+            #include <locale.h>
+            #include <time.h>
+            #include <wchar.h>
+            static int compare(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+            int main(void)
+            {
+                int numbers[] = { 13, 2, 21, 1, 8, 3, 5 }, key = 13;
+                qsort(numbers, 7, sizeof *numbers, compare);
+                for (int i = 0; i < 7; i++) printf("%d ", numbers[i]);
+                int *found = bsearch(&key, numbers, 7, sizeof *numbers, compare);
+                printf("found %d\n", found ? *found : -1);
+
+                int a, b; char word[10], c; double d; float e;
+                int n = sscanf(" 12 -7 word 2.5 1e-3c", "%d %i %9s %lf %f%c", &a, &b, word, &d, &e, &c);
+                printf("%d %d %d %s %g %g|%c\n", n, a, b, word, d, e, c);
+
+                char *end;
+                printf("%g %.17g %g %g ", strtod("0.1", NULL), strtod("1.7976931348623157e308", NULL), strtod("1e999", NULL), strtod("1e-999", NULL));
+                printf("%g %s\n", strtod("4.9406564584124654e-324 tail", &end), end + 1);
+                printf("%La\n", strtold("0.1", NULL));
+                errno = 0;
+                printf("%ld %ld %ld ", strtol("ff", NULL, 16), strtol("-10", NULL, 0) + 2, strtol("99999999999999999999", NULL, 10));
+                printf("%d %lu%s\n", errno, strtoul("52 rest", &end, 8), end);
+
+                char text[11];
+                n = snprintf(text, sizeof text, "%012lld", 12345678901LL);
+                char list[] = "a,b,,c", *token = strtok(list, ",");
+                printf("%d [%s] :", n, text);
+                for (; token; token = strtok(NULL, ",")) printf(" %s", token);
+                puts("");
+
+                time_t when = 1000000000;
+                struct tm *t = gmtime(&when);
+                strftime(word, sizeof word, "%j", t);
+                char date[64];
+                strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S %A ", t);
+                printf("%s%s\n", date, word);
+
+                setlocale(LC_ALL, "C.UTF-8");
+                wchar_t wide[8];
+                printf("%zu %lc|%ls %zu wide\n", mbstowcs(wide, "à日xy", 8), wide[0], (wchar_t[]){ wide[1], 0 }, strlen("日"));
+                return 0;
+            }
+            """));
+
+    [Fact]
+    public void ComputesWithTheLibrarysMathematics() => Assert.Equal(
+        "0.8414709848078965 0.54030230586813977 1.5574077246549023 1.4142135623730951\n" +
+        "2.7182818284590451 0.69314718055994529 1024 0.33333333333333331 1.5707963267948966\n" +
+        "3 -4 -3 4 2 -2 2.5 1 5 0.75 3\n" +
+        "0.88622692545275827 0.52049987781304652 1.1447298858494002 0.76519768655796661\n" +
+        "0.84147096 7.3890562 3.1622777\n" +
+        "0.8414709848078965066525023216302991 1.4142135623730950488016887242096980 2.7182818284590450907955982984276488\n" +
+        "-5+10i 0.44+0.08i -1+0i 5\n" +
+        "1 0 1 1\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <math.h>
+            #include <complex.h>
+            int main(void)
+            {
+                volatile double one = 1, two = 2, half = 0.5, pi = 3.14159265358979323846;
+                volatile float f = 1, g = 2, h = 10;
+                volatile long double l = 1, m = 2;
+                int exponent;
+                double whole;
+                printf("%.17g %.17g %.17g %.17g\n", sin(one), cos(one), tan(one), sqrt(two));
+                printf("%.17g %.17g %.17g %.17g %.17g\n", exp(one), log(two), pow(two, 10), pow(two + 1, -one), asin(one));
+                printf("%g %g %g %g %g %g ", ceil(two + half), floor(-3 - half), round(-two - half), round(3 + half), rint(two + half), trunc(-two - half));
+                printf("%g %g %g ", fmod(one * 7.5, 5), remainder(one * 7, two + 1), hypot(two + 1, 4));
+                printf("%g ", frexp(one * 6, &exponent));
+                printf("%d\n", exponent);
+                printf("%.17g %.17g %.17g %.17g\n", tgamma(one * 1.5), erf(half), lgamma(one * 0 + 0.5) * 2, j0(one));
+                printf("%.8g %.8g %.8g\n", sinf(f), expf(g), sqrtf(h));
+                printf("%.34Lf %.34Lf %.34Lf\n", sinl(l), sqrtl(m), expl(l));
+                volatile double complex z = 1 + 2 * I, w = 3 + 4 * I;
+                double complex product = z * w, quotient = z / w, square = cpow(I * one, 2);
+                printf("%g%+gi %g%+gi %.0f%+.0fi %g\n", creal(product), cimag(product), creal(quotient), cimag(quotient), creal(square), fabs(cimag(square)), cabs(w));
+                printf("%d %d %d %d\n", !!isnan(sqrt(-one)), !!signbit(one), !!isinf(one / (one - 1)), modf(two + half, &whole) == half && whole == 2);
+                return 0;
+            }
+            """));
+
+    [Fact]
+    public void PassesStructuresAndVariableArgumentsWithTheLibrary() => Assert.Equal(
+        "div 6 2, 6000000000 1\n[7 eight 9.5 10 11 12 13 14 15 16.25]\nsum 15 of 5, 1+2 3.5 abc 4 5\n",
+        Run(
+            """
+            #include <stdarg.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            struct small { int a, b; };
+            struct mixed { double d; char name[4]; };
+            struct large { long values[5]; };
+            static char *format(const char *text, ...)
+            {
+                va_list list, again;
+                va_start(list, text);
+                va_copy(again, list);
+                int size = vsnprintf(NULL, 0, text, list);
+                va_end(list);
+                char *made = malloc(size + 1);
+                vsnprintf(made, size + 1, text, again);
+                va_end(again);
+                return made;
+            }
+            __attribute__((noinline)) static struct large make(long from)
+            {
+                struct large l;
+                for (int i = 0; i < 5; i++) l.values[i] = from + i;
+                return l;
+            }
+            __attribute__((noinline)) static void show(int count, ...)
+            {
+                va_list list;
+                va_start(list, count);
+                struct large l = va_arg(list, struct large);
+                struct small s = va_arg(list, struct small);
+                struct mixed m = va_arg(list, struct mixed);
+                long last = va_arg(list, long), very_last = va_arg(list, int);
+                va_end(list);
+                long sum = 0;
+                for (int i = 0; i < count; i++) sum += l.values[i];
+                printf("sum %ld of %d, %d+%d %g %s %ld %ld\n", sum, count, s.a, s.b, m.d, m.name, last, very_last);
+            }
+            int main(void)
+            {
+                div_t d = div(20, 3);
+                lldiv_t l = lldiv(12000000001LL, 2);
+                printf("div %d %d, %lld %lld\n", d.quot, d.rem, l.quot, l.rem);
+                char *text = format("[%d %s %g %d %d %d %d %d %d %Lg]", 7, "eight", 9.5, 10, 11, 12, 13, 14, 15, 16.25L);
+                puts(text);
+                free(text);
+                show(5, make(1), (struct small){ 1, 2 }, (struct mixed){ 3.5, "abc" }, 4L, 5);
+                return 0;
+            }
+            """));
+
+    private sealed class Clock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 23, 1, 2, 3, 500, TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void ReadsTheClockItsHostGivesAndSleeps()
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <stdio.h>
+            #include <time.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                struct timespec t;
+                clock_gettime(CLOCK_REALTIME, &t);
+                printf("%s%ld", asctime(gmtime(&t.tv_sec)), t.tv_nsec);
+                nanosleep(&(struct timespec){ 0, 1000000 }, NULL);
+                return sleep(2);
+            }
+            """);
+        var slept = new List<TimeSpan>();
+        program.Host.TimeProvider = new Clock();
+        program.Host.Sleep = slept.Add;
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("Wed Dec 23 01:02:03 2026\n500000000", program.Output);
+        Assert.Equal([TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(2)], slept);
+    }
+
+    [Fact]
+    public void ReadsItsStandardInput()
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <stdio.h>
+            int main(void)
+            {
+                char *line = NULL;
+                size_t room = 0;
+                long total = 0;
+                int n;
+                if (getline(&line, &room, stdin) != 6) return 1;
+                printf("%s", line);
+                while (scanf("%d", &n) == 1) total += n;
+                printf("%ld\n", total);
+                return 0;
+            }
+            """, "-D_GNU_SOURCE");
+        program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes("first\n1 2 3\n4\n"));
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("first\n10\n", program.Output);
+    }
+}

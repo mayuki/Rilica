@@ -153,6 +153,7 @@ public sealed class Linker
         var timer = Stopwatch.StartNew();
 
         ExtractArchiveMembers();
+        var target = Target();
         AddConstructors();
         var definitions = Resolve();
         var targets = ResolveFunctions(out var imports);
@@ -242,6 +243,7 @@ public sealed class Linker
             Chunks = placed,
             MemoryEnd = end,
             PointerBits = pointerBits,
+            Target = target,
             SharedMemory = _options.SharedMemory,
             MaxMemory = _options.MaxMemory,
         };
@@ -255,6 +257,38 @@ public sealed class Linker
             "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
             _modules.Count, chunks.Count, layout.End, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
         return program;
+    }
+
+    /// <summary>
+    /// The target the program's modules are for, which must be one that is compiled: the IR of another looks alike
+    /// and passes its arguments in other ways, so that a program of it would run and do the wrong thing. A module
+    /// that names no target goes with the others.
+    /// </summary>
+    private ProgramTarget Target()
+    {
+        (Module Module, ProgramTarget Target)? first = null;
+        foreach (var module in _modules)
+        {
+            if (module.TargetTriple.Length == 0)
+            {
+                continue;
+            }
+
+            if (ProgramTargets.Of(module.TargetTriple) is not { } target)
+            {
+                throw new LinkException(
+                    $"{module.Name} is for {module.TargetTriple}, which is not supported: a program is for {ProgramTargets.Supported}");
+            }
+
+            first ??= (module, target);
+            if (target != first.Value.Target)
+            {
+                throw new LinkException(
+                    $"{first.Value.Module.Name} is for {first.Value.Module.TargetTriple} and {module.Name} for {module.TargetTriple}: a program is of one target");
+            }
+        }
+
+        return first?.Target ?? ProgramTarget.Wasm;
     }
 
     /// <summary>

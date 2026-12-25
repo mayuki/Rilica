@@ -111,9 +111,63 @@ public sealed class CompileCommandTests : IDisposable
     [Theory]
     [InlineData("--debug", "full")]
     [InlineData("--debug-inlined", "both")]
+    [InlineData("--unsupported-calls", "maybe")]
     public void RefusesAValueOfAnOptionThatItDoesNotKnow(string option, string value)
     {
         Assert.Equal(2, Compile("program.dll", option, value));
         Assert.False(File.Exists(At("program.dll")));
+    }
+
+    /// <summary>Compiles a program that calls a function its header warns of and one that it does not let it call.</summary>
+    private int CompileCalls(string calls, params string[] options)
+    {
+        File.WriteAllBytes(At("calls.bc"), Clang.CompileToBitcode(
+            $$"""
+            __attribute__((warning("no processes"))) int fork(void);
+            __attribute__((error("no jumps"))) void jump(void);
+            void f(void) { {{calls}} }
+            """));
+        return Rilica(["compile", At("calls.bc"), "-o", At("calls.dll"), "--export-all", .. options]);
+    }
+
+    [Fact]
+    public void CallsThatCannotWorkAreWarningsAndErrorsAsTheOptionSays()
+    {
+        Assert.Equal(0, CompileCalls("fork();"));
+        Assert.Equal(0, CompileCalls("fork();", "--unsupported-calls", "warn"));
+        Assert.Equal(1, CompileCalls("jump();"));
+        Assert.Equal(1, CompileCalls("fork();", "--unsupported-calls", "error"));
+        Assert.Equal(0, CompileCalls("fork(); jump();", "--unsupported-calls", "ignore"));
+    }
+
+    /// <summary>Compiles a program that imports a function of WASI and, if it is asked to, one that is none.</summary>
+    private int CompileImports(bool withMissing, params string[] options)
+    {
+        string assembly = typeof(Wasi.WasiSnapshotPreview1).Assembly.Location;
+        File.WriteAllBytes(At("imports.bc"), Clang.CompileToBitcode(
+            $$"""
+            __attribute__((import_module("wasi_snapshot_preview1"))) int fd_close(int);
+            __attribute__((import_module("wasi_snapshot_preview1"))) int fd_none(int);
+            int f(int v) { return fd_close(v){{(withMissing ? " + fd_none(v)" : "")}}; }
+            """,
+            Clang.Triple32,
+            []));
+        return Rilica([
+            "compile", At("imports.bc"), "-o", At("imports.dll"), "--export-all",
+            "--import", "wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi", .. options.Select(option => option == "WASI" ? assembly : option)]);
+    }
+
+    [Fact]
+    public void AReferenceTellsAnImportThatItsTypeDoesNotHave()
+    {
+        Assert.Equal(0, CompileImports(withMissing: false, "--reference", "WASI"));
+        Assert.Equal(0, CompileImports(withMissing: true));
+        File.Delete(At("imports.dll"));
+        Assert.Equal(1, CompileImports(withMissing: true, "--reference", "WASI"));
+
+        // (repeated, with one that no import is bound to; and one that is no file)
+        Assert.Equal(1, CompileImports(withMissing: true, "--reference", typeof(Clang).Assembly.Location, "--reference", "WASI"));
+        Assert.Equal(1, CompileImports(withMissing: false, "--reference", At("none.dll")));
+        Assert.False(File.Exists(At("imports.dll")));
     }
 }

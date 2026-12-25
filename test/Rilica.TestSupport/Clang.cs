@@ -13,6 +13,9 @@ public static class Clang
     /// <summary>The triple of a program of 32-bit pointers, as most programs other than a kernel are built.</summary>
     public const string Triple32 = "wasm32-unknown-unknown";
 
+    /// <summary>The triple of a program for Linux on AArch64, whose calling convention is another than WebAssembly's.</summary>
+    public const string TripleAArch64 = "aarch64-unknown-linux-musl";
+
     private static readonly Lazy<string?> s_path = new(Find);
 
     /// <summary>The path of clang, or null when the host has none.</summary>

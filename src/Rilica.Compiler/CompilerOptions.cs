@@ -63,6 +63,22 @@ public enum InlinedLines
 }
 
 /// <summary>
+/// What a call of a function is that its declaration says cannot be called: one that the program's header marked
+/// (clang's attributes <c>warning</c> and <c>error</c>, the IR's <c>dontcall-warn</c> and <c>dontcall-error</c>).
+/// </summary>
+public enum UnsupportedCalls
+{
+    /// <summary>What its mark says: a warning, or an error (<see cref="CompileException.Problems"/>).</summary>
+    Warn,
+
+    /// <summary>An error, also where the mark is of a warning.</summary>
+    Error,
+
+    /// <summary>A call like any other: it does at run time what it does.</summary>
+    Ignore,
+}
+
+/// <summary>
 /// How large a method may be. The JIT compiles a method that is past one of its limits without optimizing it, at
 /// every tier (<c>DEFAULT_MIN_OPTS_*</c> in its <c>compiler.h</c>; it has none where code is compiled ahead), so a
 /// function whose method would be past one is compiled as several methods (<see cref="Split"/>).
@@ -139,6 +155,16 @@ public sealed class CompilerOptions
     /// stores before it starts the program.
     /// </summary>
     public Dictionary<string, ImportBinding> ImportBindings { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Assemblies to look into for the methods that <see cref="ImportBindings"/> binds imports to: an import that the
+    /// type of its module does not have is an error of the compilation. Of an assembly that is not here nothing is
+    /// known, and such an import is an exception of the runtime when the function that calls it is first run.
+    /// </summary>
+    public List<ReferenceAssembly> References { get; } = [];
+
+    /// <summary>What a call of a function that its header marks as one that cannot work is.</summary>
+    public UnsupportedCalls UnsupportedCalls { get; set; }
 
     /// <summary>
     /// Whether a value that is used once is computed where it is used and kept on the evaluation stack. Off, every

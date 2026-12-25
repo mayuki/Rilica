@@ -1,0 +1,768 @@
+using System.Diagnostics.CodeAnalysis;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+/// <summary>
+/// Rewrites a function of the IR, before it is compiled, into one that says in simpler instructions what a back end
+/// would make of it:
+/// <list type="bullet">
+/// <item>An aggregate that is a value becomes its leaves (<see cref="Aggregates"/>): a parameter, a load, a phi for
+/// each, and nothing for an <c>insertvalue</c> or an <c>extractvalue</c>. An aggregate that a function returns is
+/// stored where the caller says.</item>
+/// <item>The variable arguments of a call for AArch64 are stored as its procedure call standard (AAPCS64) lays them
+/// out on the stack, and <c>va_start</c> makes its <c>va_list</c>.</item>
+/// <item>An operation that says which rounding and which exceptions it is made with
+/// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
+/// <item>A load of an address from a table that holds how far each is from the table (<c>llvm.load.relative.*</c>,
+/// which clang makes of a table of strings for AArch64) becomes the load and the addition.</item>
+/// </list>
+/// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
+/// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
+/// function compiler holds it in two locals.
+/// </summary>
+/// <remarks>
+/// The function is rewritten in place, once (<see cref="Function.IsLowered"/>). Its type stays the one it was
+/// declared with, by which its callers are lowered; <see cref="Aggregates.Lower"/> gives the one it is compiled with.
+/// </remarks>
+internal sealed class FunctionLowering
+{
+    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.";
+
+    private readonly ModuleCompiler _module;
+    private readonly LinkedProgram _program;
+    private readonly Function _function;
+    private readonly PointerType _pointer;
+    private readonly IntType _int8 = new() { Bits = 8, Size = 1, StoreSize = 1, Align = 1 };
+    private readonly IntType _int32 = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };
+    private readonly IntType _int64 = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
+    private readonly VoidType _void = new();
+
+    private readonly Dictionary<Argument, Value[]> _arguments = [];
+
+    // Of an instruction that is replaced: the values that stand for it (a leaf each), and the instructions that
+    // compute them, which go where it was
+    private readonly Dictionary<Instruction, Value[]> _leaves = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Instruction, List<Instruction>> _code = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(PhiInst Phi, PhiInst[] Leaves)> _phis = [];
+
+    // The room in the frame for what calls pass in memory, which all calls of the function share
+    private AllocaInst? _room;
+    private long _roomSize;
+
+    private FunctionLowering(ModuleCompiler module, Function function)
+    {
+        _module = module;
+        _program = module.Program;
+        _function = function;
+        _pointer = function.Parent.PointerType;
+    }
+
+    /// <summary>Rewrites a function where it has something to rewrite.</summary>
+    public static void Lower(ModuleCompiler module, Function function)
+    {
+        if (function.IsLowered)
+        {
+            return;
+        }
+
+        var lowering = new FunctionLowering(module, function);
+        if (lowering.IsNeeded())
+        {
+            lowering.Run();
+        }
+
+        function.IsLowered = true;
+    }
+
+    // ---- What is rewritten ----
+
+    private bool IsNeeded()
+    {
+        if (!ReferenceEquals(_module.Lowered(_function.FunctionType), _function.FunctionType))
+        {
+            return true;
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (IsNeededBy(instruction))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsNeededBy(Instruction instruction) => instruction switch
+    {
+        LoadInst => instruction.Type.IsAggregate,
+        StoreInst => instruction.Operands[0].Type.IsAggregate,
+        InsertValueInst => true,
+        ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || extract.Type.IsAggregate,
+        PhiInst => instruction.Type.IsAggregate,
+        CallInst { Callee: InlineAsm } => false,
+        CallInst { IntrinsicName: { } name } =>
+            name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
+            (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
+        CallInst call => IsLoweredCall(call),
+        _ => instruction.Op == Opcode.Select && instruction.Type.IsAggregate,
+    };
+
+    private static bool IsStartOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_start", StringComparison.Ordinal);
+
+    private static bool IsCopyOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_copy", StringComparison.Ordinal);
+
+    private bool IsLoweredCall(CallInst call)
+    {
+        if (call.Callee is Function { IsBuiltin: true })
+        {
+            return false;
+        }
+
+        var type = CalleeTypeOf(call);
+        return call.Type.IsAggregate || Array.Exists(call.Operands, static o => o.Type.IsAggregate) ||
+            !ReferenceEquals(_module.Lowered(type), type);
+    }
+
+    /// <summary>The type a call's arguments are passed as, as the callee was declared: the call's own through a pointer.</summary>
+    private FunctionType CalleeTypeOf(CallInst call) => call.Callee switch
+    {
+        Function function when _program.ResolveFunction(function) is { } target => target.Type,
+        GlobalAlias alias when _program.ResolveFunction(alias) is { } target => target.Type,
+        _ => call.FunctionType,
+    };
+
+    // ---- The rewriting ----
+
+    private void Run()
+    {
+        LowerParameters();
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is CallInst call && call.Callee is not InlineAsm && IsLoweredCall(call))
+                {
+                    _roomSize = Math.Max(_roomSize, RoomOf(call).Size);
+                }
+            }
+        }
+
+        if (_roomSize > 0)
+        {
+            _room = new AllocaInst
+            {
+                Type = _pointer,
+                Op = Opcode.Alloca,
+                AllocatedType = _int8,
+                Align = 16,
+                Operands = [Int64(_roomSize)],
+                Parent = _function.Blocks[0],
+            };
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                Replace(instruction);
+            }
+        }
+
+        // A phi's values may be defined after it: they are looked up once everything has its leaves
+        foreach (var (phi, leaves) in _phis)
+        {
+            var incoming = new Value[phi.Operands.Length][];
+            for (int i = 0; i < incoming.Length; i++)
+            {
+                incoming[i] = LeavesOf(phi.Operands[i]);
+            }
+
+            for (int leaf = 0; leaf < leaves.Length; leaf++)
+            {
+                leaves[leaf].Operands = [.. incoming.Select(values => values[leaf])];
+            }
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            var instructions = new List<Instruction>(block.Instructions.Count);
+            foreach (var instruction in block.Instructions)
+            {
+                if (_code.TryGetValue(instruction, out var code))
+                {
+                    instructions.AddRange(code);
+                }
+                else
+                {
+                    instruction.Operands = MapAll(instruction.Operands);
+                    instructions.Add(instruction);
+                }
+            }
+
+            block.Instructions.Clear();
+            block.Instructions.AddRange(instructions);
+        }
+
+        // (the function's first block has no phis, which would have to stay in front)
+        if (_room is not null)
+        {
+            _function.Blocks[0].Instructions.Insert(0, _room);
+        }
+    }
+
+    private void LowerParameters()
+    {
+        var type = _function.FunctionType;
+        int index = Aggregates.ReturnsInMemory(type) ? 1 : 0;
+        var arguments = new List<Argument>();
+        if (index == 1)
+        {
+            arguments.Add(new Argument { Type = _pointer, Index = 0, Name = "result" });
+        }
+
+        foreach (var argument in _function.Arguments)
+        {
+            var leaves = Aggregates.LeavesOf(argument.Type);
+            var values = new Value[leaves.Count];
+            for (int i = 0; i < values.Length; i++)
+            {
+                var leaf = new Argument
+                {
+                    Type = leaves[i].Type,
+                    Index = index++,
+                    Name = argument.Name is { Length: > 0 } name && leaves.Count > 1 ? $"{name}.{i}" : argument.Name,
+                    Attributes = argument.Type.IsAggregate ? default : argument.Attributes,
+                };
+                arguments.Add(leaf);
+                values[i] = leaf;
+            }
+
+            _arguments[argument] = values;
+        }
+
+        if (Aggregates.HasListParameter(type, _program.Target))
+        {
+            arguments.Add(new Argument { Type = _pointer, Index = index, Name = "arguments" });
+        }
+
+        _function.Arguments = [.. arguments];
+    }
+
+    /// <summary>Makes the leaves and the code of an instruction that is not kept as it is.</summary>
+    private void Replace(Instruction instruction)
+    {
+        switch (instruction)
+        {
+            case StoreInst store when store.Operands[0].Type.IsAggregate:
+            {
+                var code = _code[instruction] = [];
+                StoreLeaves(code, store, store.Operands[0].Type, LeavesOf(store.Operands[0]), Map(store.Operands[1]), 0, store.Align, store.IsVolatile);
+                break;
+            }
+
+            case { Op: Opcode.Ret, Operands: [{ Type.IsAggregate: true } value] }:
+            {
+                var code = _code[instruction] = [];
+                var leaves = LeavesOf(value);
+                bool isInMemory = Aggregates.ReturnsInMemory(_function.FunctionType);
+                if (isInMemory)
+                {
+                    StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, value.Type.Align, isVolatile: false);
+                }
+
+                Append(code, instruction, new Instruction { Type = _void, Op = Opcode.Ret, Operands = isInMemory ? [] : leaves });
+                break;
+            }
+
+            // A list for variable arguments of AAPCS64: { ptr stack, ptr gr_top, ptr vr_top, i32 gr_offs, i32 vr_offs }.
+            // The offsets say how many bytes of the registers that its function saved are left; with none, every
+            // argument is taken from the stack
+            case CallInst { IntrinsicName: { } name } start when IsStartOfList(name) && _program.Target == ProgramTarget.AArch64Linux:
+            {
+                var code = _code[instruction] = [];
+                var list = Map(start.Operands[0]);
+                Value first = _function.FunctionType.IsVarArg ? _function.Arguments[^1] : new ConstantNull { Type = _pointer };
+                Store(code, start, first, list, 0, 8);
+                Store(code, start, new ConstantNull { Type = _pointer }, list, 8, 8);
+                Store(code, start, new ConstantNull { Type = _pointer }, list, 16, 8);
+                Store(code, start, new ConstantInt { Type = _int32, Value = UInt128.Zero }, list, 24, 8);
+                Store(code, start, new ConstantInt { Type = _int32, Value = UInt128.Zero }, list, 28, 4);
+                break;
+            }
+
+            case CallInst { IntrinsicName: { } name } copy when IsCopyOfList(name) && _program.Target == ProgramTarget.AArch64Linux:
+            {
+                var code = _code[instruction] = [];
+                Value to = Map(copy.Operands[0]), from = Map(copy.Operands[1]);
+                for (int offset = 0; offset < 32; offset += 8)
+                {
+                    Store(code, copy, Load(code, copy, _int64, from, offset, 8, isVolatile: false), to, offset, 8);
+                }
+
+                break;
+            }
+
+            default:
+                if (instruction.Type.IsAggregate || IsReplaced(instruction))
+                {
+                    LeavesOf(instruction);
+                }
+
+                break;
+        }
+    }
+
+    // ---- Values ----
+
+    private Value[] MapAll(Value[] values)
+    {
+        var mapped = new Value[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            mapped[i] = Map(values[i]);
+        }
+
+        return mapped;
+    }
+
+    /// <summary>What stands for a value that is no aggregate.</summary>
+    private Value Map(Value value) => value switch
+    {
+        _ when value.Type.IsAggregate => value,
+        Argument argument => _arguments[argument][0],
+        Instruction instruction when IsReplaced(instruction) => LeavesOf(instruction)[0],
+        _ => value,
+    };
+
+    private bool IsReplaced(Instruction instruction) =>
+        instruction is ExtractValueInst || (instruction is CallInst && IsNeededBy(instruction));
+
+    /// <summary>The values that stand for a value, one for each leaf of its type.</summary>
+    private Value[] LeavesOf(Value value)
+    {
+        switch (value)
+        {
+            case Argument argument:
+                return _arguments[argument];
+            case Constant constant:
+                return Aggregates.LeavesOf(constant);
+            case Instruction instruction:
+                if (!_leaves.TryGetValue(instruction, out var leaves))
+                {
+                    // (Code that is not reached may have a value that is made of itself: it has no value then)
+                    _leaves[instruction] = Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
+                    var code = _code[instruction] = [];
+                    _leaves[instruction] = leaves = Compute(instruction, code);
+                }
+
+                return leaves;
+            default:
+                throw new CompileException($"a value of type {value.Type} is not supported");
+        }
+    }
+
+    private Value[] Compute(Instruction instruction, List<Instruction> code)
+    {
+        var types = Aggregates.LeavesOf(instruction.Type);
+        switch (instruction)
+        {
+            case LoadInst load:
+                return LoadLeaves(code, load, load.Type, Map(load.Operands[0]), 0, load.Align, load.IsVolatile);
+
+            case PhiInst phi:
+            {
+                var phis = new PhiInst[types.Count];
+                for (int i = 0; i < phis.Length; i++)
+                {
+                    phis[i] = Append(code, phi, new PhiInst { Type = types[i].Type, Op = Opcode.Phi, IncomingBlocks = phi.IncomingBlocks });
+                }
+
+                _phis.Add((phi, phis));
+                return phis;
+            }
+
+            case InsertValueInst insert:
+            {
+                Value[] leaves = [.. LeavesOf(insert.Operands[0])];
+                var (first, _, _) = Aggregates.Element(insert.Type, insert.Indices);
+                (insert.Operands[1].Type.IsAggregate ? LeavesOf(insert.Operands[1]) : [Map(insert.Operands[1])]).CopyTo(leaves, first);
+                return leaves;
+            }
+
+            case ExtractValueInst extract:
+            {
+                var (first, count, _) = Aggregates.Element(extract.Operands[0].Type, extract.Indices);
+                return LeavesOf(extract.Operands[0])[first..(first + count)];
+            }
+
+            case CallInst { IntrinsicName: { } name } call when name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal):
+                return [LowerConstrained(call, name[ConstrainedPrefix.Length..], code)];
+
+            case CallInst { IntrinsicName: { } name } call when name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal):
+            {
+                var table = Map(call.Operands[0]);
+                var distance = Load(code, call, _int32, Offset(code, call, table, Map(call.Operands[1])), 0, 4, isVolatile: false);
+                return [Offset(code, call, table, Append(code, call, new Instruction { Type = _int64, Op = Opcode.SExt, Operands = [distance] }))];
+            }
+
+            case CallInst { Callee: not InlineAsm } call when IsLoweredCall(call):
+                return LowerCall(call, code);
+
+            default:
+                break;
+        }
+
+        if (instruction.Op == Opcode.Select)
+        {
+            var condition = Map(instruction.Operands[0]);
+            Value[] whenTrue = LeavesOf(instruction.Operands[1]), whenFalse = LeavesOf(instruction.Operands[2]);
+            return MakeEach(i => new Instruction { Type = types[i].Type, Op = Opcode.Select, Operands = [condition, whenTrue[i], whenFalse[i]] });
+        }
+
+        if (instruction.Op == Opcode.Freeze)
+        {
+            var frozen = LeavesOf(instruction.Operands[0]);
+            return MakeEach(i => new Instruction { Type = types[i].Type, Op = Opcode.Freeze, Operands = [frozen[i]] });
+        }
+
+        // What the function compiler makes a pair of (or reports, if it does not know the instruction): the elements
+        // are taken out of it where it is
+        instruction.Operands = MapAll(instruction.Operands);
+        code.Add(instruction);
+        if (instruction.Type is not StructType structure || Array.Exists(structure.Elements, static e => e.IsAggregate))
+        {
+            _module.Report(_function, $"the instruction '{instruction.Op}' of type {instruction.Type} is not supported", instruction.Line);
+            return Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
+        }
+
+        return MakeEach(i => new ExtractValueInst { Type = types[i].Type, Op = Opcode.ExtractValue, Indices = [i], Operands = [instruction] });
+
+        Value[] MakeEach(Func<int, Instruction> make)
+        {
+            var made = new Value[types.Count];
+            for (int i = 0; i < made.Length; i++)
+            {
+                made[i] = Append(code, instruction, make(i));
+            }
+
+            return made;
+        }
+    }
+
+    // ---- Calls ----
+
+    /// <summary>
+    /// What a call of a type for AArch64 stores of its variable arguments, and the room for the result after them:
+    /// the frame's room is as large as that of the call that takes most.
+    /// </summary>
+    private (long ResultOffset, long Size) RoomOf(CallInst call)
+    {
+        var type = CalleeTypeOf(call);
+        long offset = 0;
+        if (Aggregates.HasListParameter(type, _program.Target))
+        {
+            for (int i = type.Params.Length; i < call.Operands.Length; i++)
+            {
+                offset = StackSlot(call.Operands[i].Type, offset).End;
+            }
+        }
+
+        offset = AlignUp(offset, 16);
+        long result = Aggregates.ReturnsInMemory(type) ? type.Return.Size : 0;
+
+        // (a call of another type than the function's reads its own result there)
+        return (offset, result == 0 ? offset : offset + Math.Max(result, call.Type.IsAggregate ? call.Type.Size : 0));
+    }
+
+    /// <summary>
+    /// Where AAPCS64 puts a variable argument on the stack after those before it: in slots of 8 bytes, from an
+    /// address of 16 where its type is aligned so.
+    /// </summary>
+    private static (long Start, long End) StackSlot(IRType type, long offset)
+    {
+        long start = AlignUp(offset, type.Align >= 16 ? 16 : 8);
+        return (start, start + AlignUp(type.Size, 8));
+    }
+
+    private static long AlignUp(long value, long align) => (value + align - 1) / align * align;
+
+    private Value[] LowerCall(CallInst call, List<Instruction> code)
+    {
+        var type = CalleeTypeOf(call);
+        var lowered = _module.Lowered(type);
+        bool hasList = Aggregates.HasListParameter(type, _program.Target);
+        bool isInMemory = Aggregates.ReturnsInMemory(type);
+        var (resultOffset, _) = RoomOf(call);
+        var operands = new List<Value>();
+        var attributes = new List<ParameterAttributes>();
+        void Pass(Value value, ParameterAttributes how = default)
+        {
+            operands.Add(value);
+            attributes.Add(how);
+        }
+
+        ParameterAttributes AttributesOf(int argument) => argument < call.ArgumentAttributes.Length ? call.ArgumentAttributes[argument] : default;
+
+        // The variable arguments are in memory before anything else is on the way: storing one is an instruction
+        if (hasList)
+        {
+            long offset = 0;
+            for (int i = type.Params.Length; i < call.Operands.Length; i++)
+            {
+                var value = call.Operands[i];
+                (long start, offset) = StackSlot(value.Type, offset);
+                StoreVariable(code, call, value, AttributesOf(i), start);
+            }
+        }
+
+        if (isInMemory)
+        {
+            Pass(Address(code, call, _room!, resultOffset));
+        }
+
+        // The arguments as the callee takes them. A call of another type (C allows it) may pass fewer or others:
+        // an argument that is not there is zero, and one that is of another shape as many of its leaves as fit
+        for (int i = 0; i < type.Params.Length; i++)
+        {
+            var parameter = type.Params[i];
+            var value = i < call.Operands.Length ? call.Operands[i] : null;
+            if (!parameter.IsAggregate && value is { Type.IsAggregate: false })
+            {
+                Pass(Map(value), AttributesOf(i));
+                continue;
+            }
+
+            var leaves = value is null ? [] : value.Type.IsAggregate ? LeavesOf(value) : [Map(value)];
+            var wanted = Aggregates.LeavesOf(parameter);
+            for (int leaf = 0; leaf < wanted.Count; leaf++)
+            {
+                Pass(leaf < leaves.Length ? leaves[leaf] : Aggregates.Zero(wanted[leaf].Type));
+            }
+        }
+
+        if (hasList)
+        {
+            Pass(call.Operands.Length > type.Params.Length ? _room! : new ConstantNull { Type = _pointer });
+        }
+        else
+        {
+            // (what the callee does not take is dropped by the call, and WebAssembly's own variable arguments are
+            // stored there; an aggregate is among neither, and is reported if it is all the same)
+            for (int i = type.Params.Length; i < call.Operands.Length; i++)
+            {
+                if (type.IsVarArg || !call.Operands[i].Type.IsAggregate)
+                {
+                    Pass(Map(call.Operands[i]), AttributesOf(i));
+                }
+            }
+        }
+
+        bool returnsScalar = !lowered.Return.IsVoid;
+        var made = Append(code, call, new CallInst
+        {
+            // The value is of the callee's own type where the call's is an aggregate, and the call's otherwise
+            Type = isInMemory ? _void : call.Type.IsAggregate ? lowered.Return : call.Type,
+            Op = Opcode.Call,
+            Callee = Map(call.Callee),
+            FunctionType = lowered,
+            Operands = [.. operands],
+            ArgumentAttributes = [.. attributes],
+            IsTailCall = false,
+        });
+
+        if (call.Type.IsVoid)
+        {
+            return [];
+        }
+
+        if (isInMemory)
+        {
+            return LoadLeaves(code, call, call.Type, _room!, resultOffset, 16, isVolatile: false);
+        }
+
+        if (!call.Type.IsAggregate)
+        {
+            return [made];
+        }
+
+        // Of a function of one leaf, that; of one that returns something else, what there is
+        var results = Aggregates.LeavesOf(new ConstantZero { Type = call.Type });
+        if (returnsScalar && results.Length > 0 && CilTypes.Of(results[0].Type) == CilTypes.Of(lowered.Return))
+        {
+            return [made, .. results[1..]];
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Stores a variable argument in its place on the stack. A narrow integer is widened to the slot (its upper bits
+    /// say nothing to the callee, and are made the same in every run); an aggregate lies there as it does in memory.
+    /// </summary>
+    private void StoreVariable(List<Instruction> code, CallInst call, Value value, ParameterAttributes attributes, long offset)
+    {
+        if (attributes.ByValType is not null)
+        {
+            _module.Report(_function, "a variable argument that is passed by value (byval) is not supported for AArch64", call.Line);
+            return;
+        }
+
+        if (value.Type.IsAggregate)
+        {
+            StoreLeaves(code, call, value.Type, LeavesOf(value), _room!, offset, 8, isVolatile: false);
+            return;
+        }
+
+        var argument = Map(value);
+        if (argument.Type is IntType { Bits: < 64 })
+        {
+            argument = Append(code, call, new Instruction
+            {
+                Type = _int64,
+                Op = attributes.SignExtend ? Opcode.SExt : Opcode.ZExt,
+                Operands = [argument],
+            });
+        }
+
+        Store(code, call, argument, _room!, offset, 8);
+    }
+
+    // ---- Operations with a rounding mode and exceptions ----
+
+    /// <summary>
+    /// The operation that a constrained one is with the rounding that is always here, to the nearest: which
+    /// exceptions it raises nobody can ask, so there is nothing to keep of them.
+    /// </summary>
+    private Instruction LowerConstrained(CallInst call, string name, List<Instruction> code)
+    {
+        string operation = name[..name.IndexOf('.')];
+        var opcode = operation switch
+        {
+            "fadd" => Opcode.FAdd,
+            "fsub" => Opcode.FSub,
+            "fmul" => Opcode.FMul,
+            "fdiv" => Opcode.FDiv,
+            "frem" => Opcode.FRem,
+            "fptosi" => Opcode.FPToSI,
+            "fptoui" => Opcode.FPToUI,
+            "sitofp" => Opcode.SIToFP,
+            "uitofp" => Opcode.UIToFP,
+            "fptrunc" => Opcode.FPTrunc,
+            "fpext" => Opcode.FPExt,
+            _ => Opcode.Unsupported,
+        };
+
+        // (what says the rounding, the exceptions and the predicate is metadata)
+        Value[] operands = [.. call.Operands.Where(static o => o is not MetadataValue).Select(Map)];
+        if (opcode != Opcode.Unsupported)
+        {
+            return Append(code, call, new Instruction { Type = call.Type, Op = opcode, Operands = operands });
+        }
+
+        if (operation is "fcmp" or "fcmps")
+        {
+            string? predicate = call.Operands.OfType<MetadataValue>().FirstOrDefault()?.Text;
+            return Append(code, call, new FCmpInst { Type = call.Type, Op = Opcode.FCmp, Predicate = PredicateOf(predicate), Operands = operands });
+        }
+
+        // The rest are intrinsics without the constraint as well: "sqrt.f64" is llvm.sqrt.f64
+        var type = new FunctionType { Return = call.Type, Params = [.. operands.Select(static o => o.Type)] };
+        return Append(code, call, new CallInst
+        {
+            Type = call.Type,
+            Op = Opcode.Call,
+            FunctionType = type,
+            Callee = new Function { Type = _pointer, Name = "llvm." + name, FunctionType = type, Linkage = Linkage.External },
+            Operands = operands,
+        });
+    }
+
+    private static FloatPredicate PredicateOf(string? name) => name switch
+    {
+        "oeq" => FloatPredicate.Oeq,
+        "ogt" => FloatPredicate.Ogt,
+        "oge" => FloatPredicate.Oge,
+        "olt" => FloatPredicate.Olt,
+        "ole" => FloatPredicate.Ole,
+        "one" => FloatPredicate.One,
+        "ord" => FloatPredicate.Ord,
+        "uno" => FloatPredicate.Uno,
+        "ueq" => FloatPredicate.Ueq,
+        "ugt" => FloatPredicate.Ugt,
+        "uge" => FloatPredicate.Uge,
+        "ult" => FloatPredicate.Ult,
+        "ule" => FloatPredicate.Ule,
+        "une" => FloatPredicate.Une,
+        _ => throw new CompileException($"a constrained comparison by '{name}' is not supported"),
+    };
+
+    // ---- Memory ----
+
+    private Value[] LoadLeaves(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
+    {
+        var leaves = Aggregates.LeavesOf(type);
+        var values = new Value[leaves.Count];
+        for (int i = 0; i < values.Length; i++)
+        {
+            values[i] = Load(code, at, leaves[i].Type, address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);
+        }
+
+        return values;
+    }
+
+    private void StoreLeaves(List<Instruction> code, Instruction at, IRType type, Value[] values, Value address, long offset, int align, bool isVolatile)
+    {
+        var leaves = Aggregates.LeavesOf(type);
+        for (int i = 0; i < values.Length; i++)
+        {
+            Store(code, at, values[i], address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);
+        }
+    }
+
+    /// <summary>What an address is a multiple of that is some bytes after one that is a multiple of an alignment.</summary>
+    private static int AlignAt(int align, long offset) => offset == 0 ? align : (int)Math.Min(align, offset & -offset);
+
+    private LoadInst Load(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
+    {
+        var from = Address(code, at, address, offset);
+        return Append(code, at, new LoadInst { Type = type, Op = Opcode.Load, Align = align, IsVolatile = isVolatile, Operands = [from] });
+    }
+
+    private void Store(List<Instruction> code, Instruction at, Value value, Value address, long offset, int align, bool isVolatile = false)
+    {
+        var to = Address(code, at, address, offset);
+        Append(code, at, new StoreInst { Type = _void, Op = Opcode.Store, Align = align, IsVolatile = isVolatile, Operands = [value, to] });
+    }
+
+    private Value Address(List<Instruction> code, Instruction at, Value address, long offset) => offset == 0
+        ? address
+        : Offset(code, at, address, Int64(offset));
+
+    private GetElementPtrInst Offset(List<Instruction> code, Instruction at, Value address, Value offset) => Append(code, at, new GetElementPtrInst
+    {
+        Type = _pointer,
+        Op = Opcode.GetElementPtr,
+        SourceElementType = _int8,
+        IsInBounds = true,
+        Operands = [address, offset],
+    });
+
+    private ConstantInt Int64(long value) => new() { Type = _int64, Value = (ulong)value };
+
+    /// <summary>Adds an instruction to what stands in another's place, as of its block and its line.</summary>
+    [return: NotNull]
+    private static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
+    {
+        instruction.Parent = at.Parent;
+        instruction.Location = at.Location;
+        code.Add(instruction);
+        return instruction;
+    }
+}

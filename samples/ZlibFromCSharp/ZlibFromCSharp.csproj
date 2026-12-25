@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rilica.Samples.ZlibFromCSharp</RootNamespace>
+    <ZLibAssembly>$(MSBuildThisFileDirectory)..\..\artifacts\samples\zlib\ZLib.dll</ZLibAssembly>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
+    <Reference Include="ZLib" HintPath="$(ZLibAssembly)" />
+  </ItemGroup>
+
+  <Target Name="CheckZLibAssembly" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(ZLibAssembly)')">
+    <Error Text="There is no ZLib.dll yet: run samples/ZlibFromCSharp/build.sh first, which makes it of zlib's C." />
+  </Target>
+
+</Project>

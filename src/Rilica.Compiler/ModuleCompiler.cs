@@ -56,6 +56,7 @@ internal sealed partial class ModuleCompiler
 
     private readonly ILogger _logger;
     private readonly string _namespace;
+    private readonly PointerType _pointer;
     private readonly AssemblyReferenceHandle _systemRuntime;
     private readonly AssemblyReferenceHandle _runtime;
     private readonly Dictionary<Function, MethodDef> _methods = [];
@@ -91,6 +92,7 @@ internal sealed partial class ModuleCompiler
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
+        _pointer = new PointerType { Bits = program.PointerBits, Size = program.PointerBits / 8, StoreSize = program.PointerBits / 8, Align = program.PointerBits / 8 };
         PointerType = program.PointerBits switch
         {
             64 => CilType.I8,
@@ -354,7 +356,7 @@ internal sealed partial class ModuleCompiler
     {
         try
         {
-            return CilTypes.Lower(type, PointerType);
+            return LowerStrictly(type);
         }
         catch (CompileException)
         {
@@ -363,7 +365,13 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>The signature of a function type, for code that is compiled: a type that is not supported is an error.</summary>
-    public FunctionSignature LowerStrictly(FunctionType type) => CilTypes.Lower(type, PointerType);
+    public FunctionSignature LowerStrictly(FunctionType type) => CilTypes.Lower(Lowered(type), PointerType);
+
+    /// <summary>
+    /// The type a function is compiled with: a parameter for each scalar of an aggregate, and what the target passes
+    /// besides (<see cref="Aggregates.Lower"/>).
+    /// </summary>
+    public FunctionType Lowered(FunctionType type) => Aggregates.Lower(type, Program.Target, _pointer);
 
     /// <summary>Reports the functions and imports whose signatures have a type that is not supported.</summary>
     private void CheckSignatures()
@@ -372,7 +380,7 @@ internal sealed partial class ModuleCompiler
         {
             try
             {
-                CilTypes.Lower(type, PointerType);
+                LowerStrictly(type);
             }
             catch (CompileException e)
             {
@@ -394,9 +402,9 @@ internal sealed partial class ModuleCompiler
     /// <summary>Fails with everything that was reported, if anything was.</summary>
     private void ThrowIfProblems()
     {
-        if (_problems.Count > 0)
+        if (_problems.Count > 0 || _missingImports.Count > 0)
         {
-            throw new CompileException([.. _problems]);
+            throw new CompileException([.. _problems], _missingImports);
         }
     }
 
@@ -569,6 +577,8 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
+                    FunctionLowering.Lower(this, target.Function);
+
                     // Again where the method is past what the JIT optimizes: as several methods then
                     for (MethodPlan? plan = null; ;)
                     {
@@ -615,6 +625,8 @@ internal sealed partial class ModuleCompiler
     {
         var timer = Stopwatch.StartNew();
         CheckSignatures();
+        CheckCalls();
+        CheckImports();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);

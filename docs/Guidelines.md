@@ -10,12 +10,15 @@ The projects are in `src` and `test` under the repository root.
 			- rulidot: what Rulidot needs changed for that, as patches
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), and what they share
 		- kbuild: the tools a kernel's build runs for Rilica
+		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
-		- WasiRun: a host that runs a compiled C program with its C library
+		- MuslRun: a host that runs a compiled C program for Linux on AArch64 with its C library (musl)
+		- WasiRun: a host that runs a compiled C program with its C library (wasi-libc)
+		- ZlibFromCSharp: a C# program that calls zlib, a library of C for Linux on AArch64, like any other library. It is not in Rilica.slnx, since it builds only after its `build.sh` has made the assembly of zlib
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
@@ -23,6 +26,7 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
+		- Rilica.LinuxSyscalls: what a program built for Linux on AArch64 asks of its kernel (musl's system calls)
 		- Rilica.Wasi: what a program built for WASI asks of its host (wasi-libc's files, clocks, arguments)
 		- Rilica.Cli: the `rilica` command
 	- test
@@ -58,8 +62,9 @@ The projects are in `src` and `test` under the repository root.
 ## Coding rules
 - Practice test-driven development (always Red → Green)
   - A change of the compiler is a C program in `Programs` first: the conformance tests run each
-    natively and through Rilica, for pointers of 64 and of 32 bits, and compare. A program there
-    writes `long long` for 64 bits and depends on no pointer's size
+    natively and through Rilica, for WebAssembly with pointers of 64 and of 32 bits and for Linux on
+    AArch64, and compare. A program there writes `long long` for 64 bits and depends on no pointer's
+    size
   - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
     ([kernel.md](kernel.md)): it is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
@@ -76,10 +81,15 @@ dotnet build
 dotnet test
 ```
 The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), for the
-targets `wasm64-unknown-unknown` and `wasm32-unknown-unknown`. On Linux the libLLVM of NuGet needs `libz3.so.4`
+targets `wasm64-unknown-unknown`, `wasm32-unknown-unknown` and `aarch64-unknown-linux-musl`. On Linux the libLLVM of NuGet needs `libz3.so.4`
 (`apt-get install libz3-4`).
 
 The tests of whole C programs (`Rilica.Wasi.Tests`) link wasi-libc as wasi-sdk ships it for LTO, which is no part
 of the repository: `eng/wasi/fetch-sysroot.sh` fetches the sysroot to `artifacts/wasi-sysroot` (or
 `RILICA_WASI_SYSROOT` names one). Without it those tests are skipped, so fetch it before a change that could
 matter to a C library.
+
+Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl, which `eng/musl/build.sh` builds as
+bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
+fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
+before such a change, and again after a change of `eng/musl`.

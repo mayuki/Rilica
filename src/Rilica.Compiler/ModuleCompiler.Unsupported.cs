@@ -1,0 +1,116 @@
+using Microsoft.Extensions.Logging;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.Compiler;
+
+// What a program calls that is known not to work before it is run.
+internal sealed partial class ModuleCompiler
+{
+    /// <summary>The attributes that clang makes of C's <c>warning("...")</c> and <c>error("...")</c>.</summary>
+    private const string WarningMark = "dontcall-warn", ErrorMark = "dontcall-error";
+
+    /// <summary>
+    /// Tells every call of a function that its header marks as one not to call. LLVM leaves this to the code generator
+    /// of a target, which sees what is left after the optimizations; here that is this compiler. The mark is the one
+    /// that the module of the call has, not the one of the definition: a library's own calls were compiled without the
+    /// header that has the marks.
+    /// </summary>
+    private void CheckCalls()
+    {
+        if (Options.UnsupportedCalls == UnsupportedCalls.Ignore)
+        {
+            return;
+        }
+
+        var warned = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var function in DefinedFunctions().Select(static target => target.Function))
+        {
+            warned.Clear();
+            foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                if (call.Callee is not GlobalValue callee || CalledFunction(callee) is not { Attributes.Count: > 0 } called)
+                {
+                    continue;
+                }
+
+                string? error = called.GetAttribute(ErrorMark);
+                if ((error ?? called.GetAttribute(WarningMark)) is not { } message)
+                {
+                    continue;
+                }
+
+                // (the line of the function's own that code inlined into it stands at)
+                var location = call.Location?.Outermost;
+                if (error is not null || Options.UnsupportedCalls == UnsupportedCalls.Error)
+                {
+                    Report(function, $"a call of {callee.Name}: {message}", location?.Line ?? 0);
+                }
+                else if (warned.Add(callee.Name!))
+                {
+                    string file = function.SourceFile ?? function.Parent.Name;
+                    _logger.LogWarning(
+                        "{Function} ({Place}) calls {Callee}: {Message}",
+                        function.Name, location is { Line: > 0 } ? $"{file}:{location.Line}" : file, callee.Name, message);
+                }
+            }
+        }
+    }
+
+    /// <summary>The function a module calls by a name of its own: a function of it, or what an alias of it names.</summary>
+    private static Function? CalledFunction(GlobalValue callee)
+    {
+        // (an alias of an alias ends somewhere in a module that LLVM read)
+        while (callee is GlobalAlias { Aliasee: GlobalValue aliasee })
+        {
+            callee = aliasee;
+        }
+
+        return callee as Function;
+    }
+
+    /// <summary>What <see cref="CheckImports"/> found, for each import module that has something missing.</summary>
+    private readonly List<string> _missingImports = [];
+
+    /// <summary>
+    /// Looks for every import that is bound to a type in that type, where its assembly was given
+    /// (<see cref="CompilerOptions.References"/>). A binding is a name that the runtime looks up when a method that
+    /// calls it is compiled by the JIT: what is not there would be found then, function by function.
+    /// </summary>
+    private void CheckImports()
+    {
+        foreach (var imports in Program.Imports.GroupBy(static import => import.ImportModule))
+        {
+            if (!Options.ImportBindings.TryGetValue(imports.Key, out var binding) ||
+                Options.References.Find(reference => reference.Name.Equals(binding.AssemblyName, StringComparison.OrdinalIgnoreCase)) is not { } reference)
+            {
+                continue;
+            }
+
+            if (reference.FunctionsOf(binding.TypeName) is not { } functions)
+            {
+                _missingImports.Add($"{reference.Path} has no public type {binding.TypeName}, to which the module '{imports.Key}' is bound");
+                continue;
+            }
+
+            var missing = imports.Where(import => !functions.Contains(import.ImportName)).ToList();
+            if (missing.Count > 0)
+            {
+                _missingImports.Add(
+                    $"{binding.TypeName} ({binding.AssemblyName}) has no public static method for these imports of the module '{imports.Key}':" +
+                    string.Concat(missing.Select(import => $"\n  {import.ImportName} (referenced by {ReferrersOf(import)})")));
+            }
+        }
+    }
+
+    /// <summary>The modules that call an import or take its address, the first few by name.</summary>
+    private string ReferrersOf(ImportedFunction import)
+    {
+        const int Named = 3;
+        var modules = Program.Modules
+            .Where(module => module.Functions.Exists(function => function.IsDeclaration && Program.ResolveFunction(function) == import))
+            .Select(static module => module.Name)
+            .ToList();
+        return string.Join(", ", modules.Take(Named)) + (modules.Count > Named ? $" and {modules.Count - Named} more" : "");
+    }
+}

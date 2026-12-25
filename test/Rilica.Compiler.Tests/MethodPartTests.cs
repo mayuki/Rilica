@@ -25,6 +25,13 @@ public class MethodPartTests
             data.Add(program, "-O1", Clang.Triple32, false);
         }
 
+        // (structures and variable arguments that are rewritten before the function is taken apart)
+        foreach (string program in new[] { "structs.c", "varargs.c" })
+        {
+            data.Add(program, "-O0", Clang.TripleAArch64, true);
+            data.Add(program, "-O2", Clang.TripleAArch64, true);
+        }
+
         return data;
     }
 

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Rilica.IR;
 using Rilica.Linker.Script;
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Linker.Tests;
@@ -66,6 +67,69 @@ public class LinkerTests
 
         var undefined = Assert.Throws<LinkException>(() => Link(null, "extern int nowhere; int *get(void) { return &nowhere; }"));
         Assert.Contains("nowhere", undefined.Message);
+    }
+
+    [Theory]
+    [InlineData(Clang.Triple, ProgramTarget.Wasm)]
+    [InlineData(Clang.Triple32, ProgramTarget.Wasm)]
+    [InlineData("wasm32-wasip1", ProgramTarget.Wasm)]
+    [InlineData("aarch64-unknown-linux-musl", ProgramTarget.AArch64Linux)]
+    [InlineData("aarch64-linux-gnu", ProgramTarget.AArch64Linux)]
+    public void TakesTheTargetFromTheTriple(string triple, ProgramTarget target)
+    {
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("int one(void) { return 1; }", triple, []));
+
+        // (IR that names no target goes with what it is linked with, where its pointers of 64 bits do)
+        if (!triple.StartsWith("wasm32", StringComparison.Ordinal))
+        {
+            linker.Add(ModuleLoader.Load("define i32 @two() {\n  ret i32 2\n}\n"u8, "two.ll"));
+        }
+
+        Assert.Equal(target, linker.Link().Target);
+    }
+
+    [Fact]
+    public void TakesIrOfNoTargetForWebAssembly()
+    {
+        var linker = new Linker();
+        linker.Add(ModuleLoader.Load("define i32 @two() {\n  ret i32 2\n}\n"u8, "two.ll"));
+        Assert.Equal(ProgramTarget.Wasm, linker.Link().Target);
+    }
+
+    [Theory]
+    [InlineData("x86_64-unknown-linux-gnu")]
+    [InlineData("x86_64-pc-windows-msvc")]
+    [InlineData("aarch64-apple-macosx")]
+    [InlineData("aarch64_be-unknown-linux-gnu")]
+    [InlineData("riscv64-unknown-linux-gnu")]
+    public void RefusesAModuleOfAnotherTarget(string triple)
+    {
+        var linker = new Linker();
+        linker.Add(ModuleLoader.Load(System.Text.Encoding.UTF8.GetBytes($"target triple = \"{triple}\"\ndefine i32 @one() {{\n  ret i32 1\n}}\n"), "one.ll"));
+        var refused = Assert.Throws<LinkException>(linker.Link);
+        Assert.Contains($"one.ll is for {triple}", refused.Message);
+        Assert.Contains("wasm32-*, wasm64-* or aarch64-*-linux-*", refused.Message);
+    }
+
+    [Theory]
+    [InlineData("llvm.sin.f64", "sin")]
+    [InlineData("llvm.pow.f128", "powl")]
+    [InlineData("llvm.experimental.constrained.exp.f32", "expf")]
+    [InlineData("llvm.experimental.constrained.ldexp.f64.i32", "ldexp")]
+    [InlineData("llvm.experimental.constrained.fadd.f64", null)]
+    [InlineData("llvm.sqrt.f64", null)]
+    public void KnowsTheFunctionThatAnIntrinsicIsACallOf(string intrinsic, string? function) =>
+        Assert.Equal(function, Libcalls.NameOf(intrinsic));
+
+    [Fact]
+    public void RefusesModulesOfTwoTargets()
+    {
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("int one(void) { return 1; }"));
+        linker.Add(Clang.CompileToModule("int two(void) { return 2; }", "aarch64-unknown-linux-musl", []));
+        var refused = Assert.Throws<LinkException>(linker.Link);
+        Assert.Contains("a program is of one target", refused.Message);
     }
 
     [Fact]

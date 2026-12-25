@@ -58,8 +58,12 @@ public sealed class InlineAsm : Value
     public required FunctionType FunctionType { get; init; }
 }
 
-/// <summary>Metadata as an operand (debug intrinsics, scope declarations). Its content is not read.</summary>
-public sealed class MetadataValue : Value;
+/// <summary>Metadata as an operand (debug intrinsics, scope declarations). Of its content only a string is read.</summary>
+public sealed class MetadataValue : Value
+{
+    /// <summary>The string that the metadata is (the predicate of a constrained comparison), or null for any other.</summary>
+    public string? Text { get; init; }
+}
 
 public abstract class Constant : Value;
 
@@ -268,6 +272,12 @@ public sealed class Function : GlobalValue
     /// or null when the IR has no debug information for it.
     /// </summary>
     public DebugLocation? Location { get; set; }
+
+    /// <summary>
+    /// Set by the compiler when it has rewritten the function's body for the target: its aggregates are scalars then,
+    /// and <see cref="Arguments"/> has one for each, while <see cref="FunctionType"/> stays as the module declares it.
+    /// </summary>
+    public bool IsLowered { get; set; }
 
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 

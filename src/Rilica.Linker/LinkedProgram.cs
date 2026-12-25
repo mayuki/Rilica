@@ -108,10 +108,13 @@ public sealed class LinkedProgram
     public long MemoryEnd { get; internal set; }
 
     /// <summary>
-    /// The width of a pointer of the program in bits, which every module of it agrees on: 64 (the target
-    /// <c>wasm64</c>) or 32 (<c>wasm32</c>).
+    /// The width of a pointer of the program in bits, which every module of it agrees on: 64 (the targets
+    /// <c>wasm64</c> and <c>aarch64</c>) or 32 (<c>wasm32</c>).
     /// </summary>
     public int PointerBits { get; internal set; } = 64;
+
+    /// <summary>What the program's modules were compiled for, which says how its functions pass their arguments.</summary>
+    public ProgramTarget Target { get; internal set; }
 
     /// <summary>Whether several instances of the program run on one memory (<see cref="LinkOptions.SharedMemory"/>).</summary>
     public bool SharedMemory { get; internal set; }

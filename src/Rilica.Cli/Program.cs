@@ -27,6 +27,7 @@ var exports = new Option<string[]>("--export") { Description = "A symbol to make
 var exportsIfDefined = new Option<string[]>("--export-if-defined") { Description = "A symbol to make known to the host if the program defines it" };
 var exportAll = new Option<bool>("--export-all") { Description = "Make every function that is not local to its module known to the host" };
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
+var references = new Option<string[]>("--reference") { Description = "An assembly that --import names the types of: an import that its type does not have is an error then, and not an exception when the function that calls it is first run" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
@@ -42,14 +43,15 @@ var host = new Option<string?>("--host") { Description = "rilica (default): an a
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
+var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, setjmp, ...). warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -146,6 +148,21 @@ compile.SetAction(result =>
             return 2;
     }
 
+    switch (result.GetValue(unsupportedCalls))
+    {
+        case null or "warn":
+            break;
+        case "error":
+            options.UnsupportedCalls = UnsupportedCalls.Error;
+            break;
+        case "ignore":
+            options.UnsupportedCalls = UnsupportedCalls.Ignore;
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --unsupported-calls takes warn, error or ignore");
+            return 2;
+    }
+
     switch (result.GetValue(stateMode))
     {
         case "static":
@@ -173,6 +190,19 @@ compile.SetAction(result =>
         }
 
         options.ImportBindings[binding[..equals]] = new ImportBinding(binding[(comma + 1)..].Trim(), binding[(equals + 1)..comma].Trim());
+    }
+
+    try
+    {
+        foreach (string reference in result.GetValue(references) ?? [])
+        {
+            options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(reference), reference));
+        }
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+    {
+        Console.Error.WriteLine($"rilica: error: {e.Message}");
+        return 1;
     }
 
     switch (result.GetValue(host))
