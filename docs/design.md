@@ -306,7 +306,7 @@ stored in a local, and where it holds, the other is stored over it (`FunctionCom
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
 make each turn wait for the turn before (`optIfConversion`, "Skipping if-conversion inside loop"), and it has no
 other way to a conditional move. So the code is what the JIT made of the helper that a `select` was
-(`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that has come to the JIT's 512
+(`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that is at the JIT's limit of
 locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
 functions of a program. All three operands are computed first, in the order they were, since one that is computed
 in place may be a call; the local is one that the instructions of a method share (`RentScratch`), and a method that
@@ -540,19 +540,21 @@ one of them stops the JIT:
 
 - A method with more than 32 locals is not inlined at all (33 were refused, and the same is taken to hold for
   parameters), so it is not asked for.
-- A method that the JIT compiles may come to 512 locals, counting what it inlines: the locals of each method
-  inlined and temporaries for its arguments. Past that it inlines *nothing* more into that method, the runtime's
-  helpers included, so what a helper does becomes a call (a `select` and the least or greatest of two are not
-  helpers for that reason: One of two values). This is the limit that was reached; the time the JIT allows
-  itself for inlining ("inline exceeds budget") never was.
+- A method that the JIT compiles may come to nine tenths of the locals that the JIT tracks (1,024 of them, so
+  922: `lvaHaveManyLocals(0.9f)` where it inlines a call), counting what it inlines: the locals of each method
+  inlined, temporaries for its arguments, and the temporaries the JIT makes for itself. Past that it inlines
+  *nothing* more into that method, the runtime's helpers included, so what a helper does becomes a call (a
+  `select` and the least or greatest of two are not helpers for that reason: One of two values). This is the
+  limit that was reached; the time the JIT allows itself for inlining ("inline exceeds budget") never was.
 
 What a method comes to is estimated as the JIT's events showed it (`MethodJitInliningFailed` with its reason, in a
 run with `DOTNET_EventPipeConfig=Microsoft-Windows-DotNETRuntime:0x1010:5`): its own locals and parameters, 3 for
 each helper it inlines, four tenths of the locals and parameters of each function inlined. The JIT stopped at 540
-to 620 by that estimate. A method is kept under 400 (`InliningOptions.RootLocals`): where it would come to more, the
-functions with one call that take most are left out of it, which changes nothing anywhere else. A small function
-with several callers is not given up for one of them; a method that stays over is named in a warning (in a
-kernel, one or two of some 23,000, of a Bluetooth protocol).
+to 620 by that estimate, which has none of the JIT's own temporaries in it. A method is kept under 400
+(`InliningOptions.RootLocals`): where it would come to more, the functions with one call that take most are left
+out of it, which changes nothing anywhere else. A small function with several callers is not given up for one of
+them; a method that stays over is named in a warning (in a kernel, one or two of some 23,000, of a Bluetooth
+protocol).
 
 With this, in a kernel: 5,058 functions are to be inlined and 1,234 never; the JIT inlines at 4,963 places instead
 of 948 in the same run, stops for its count of locals nowhere new, and the code it makes for the methods that run
@@ -660,6 +662,33 @@ is any function of an assembly for Rulidot's host, which says of itself that its
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
 take 0.93 of their time then ([programs-benchmark.md](programs-benchmark.md), Compiled ahead).
+
+### The JIT's tiers
+
+Nothing that the compiler writes says how the runtime is to come to a method's optimized code, so a method goes
+the runtime's way: compiled without optimizing at first, counted where it is called often, and compiled again
+with what was counted (the profile); a method that stays in a loop is taken over meanwhile by code compiled for
+that loop (on-stack replacement). A method can be marked to be optimized when it is first compiled
+(`MethodImplOptions.AggressiveOptimization`), which takes it out of all of that, the profile included. No method
+is marked, for what the programs of [programs-benchmark.md](programs-benchmark.md) showed (The JIT's tiers and a
+function, there):
+
+- **The profile is worth more than it costs.** With it the JIT keeps in registers what the blocks that run use:
+  in LZ4's compressor 14% of the samples are on instructions that touch the frame, and 27% without it; the loop
+  that runs SQLite's bytecode costs 5 ms of a pass of inserts with it and 24 ms without.
+- **It costs in a function that is called a few times and stays in loops, one after another**: bzip2's sort of a
+  block. Its method leaves the first loop for code that is optimized with what was counted until then, which is
+  that loop and nothing of the loops after it, where the time is. Marked, bzip2's five such functions compress
+  in 0.86 of their time.
+- **Nothing in a function's shape tells the two apart.** With every function that has a loop marked, or every
+  one that has loops one after another, bzip2 compresses as fast as that, and LZ4 takes 1.10 to 1.14 times as
+  long, Zstandard up to 1.07.
+
+What has both is an assembly precompiled for the runtime (ReadyToRun): a method has optimized code from its first
+call, is counted in code that is optimized as well, and is compiled again with the profile of whole calls, with
+no loop taken over. bzip2 compresses in 0.82 of its time so and the other programs are as fast as they were, so
+that is what a program with such a function is to be given; Rulidot precompiles a kernel so for its containers
+([kernel.md](kernel.md), Speed).
 
 ### A branch on two conditions
 

@@ -44,12 +44,14 @@ A subject is a way to compile the drivers and to run them:
 |---|---|
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
+| `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
 | `aot` | The same assembly and the host that runs it ([eng/bench/programs/aot](../eng/bench/programs/aot)) as one executable that the SDK compiled ahead (Native AOT, for speed): there is no JIT, so nothing is compiled while it runs, and no method is too large to be optimized |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
-After `rilica`, `aot` or a directory, an option of `rilica compile` or a variable of the runtime makes one more subject,
-and `LABEL=` names it:
+After `rilica`, `r2r`, `aot` or a directory, an option of `rilica compile` or a variable of the runtime makes one
+more subject, as does after `r2r` and `aot` a property for the SDK that publishes them (`-p:NAME=VALUE`), and
+`LABEL=` names it:
 
 ```sh
 eng/bench/programs.sh                                   # native, rilica, and wasmtime and node where they are installed
@@ -57,6 +59,7 @@ eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
 eng/bench/programs.sh native rilica aot "whole=aot --whole-functions"
+eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 ```
 
 The first subject is what the others are compared with. The script prints two tables: every subject's least and
@@ -76,7 +79,7 @@ Three things about the subjects are to be known when the table is read:
   well. Zstandard is compiled without its file of assembly for x86-64 (`ZSTD_DISABLE_ASM`), so the host runs the
   C that the others run.
 - **What those of 32 bits made is compared.** They run the same program, so a path's number is the same for
-  `rilica`, `aot`, `wasmtime` and `node`, or one of them is wrong: the script says which and fails.
+  `rilica`, `r2r`, `aot`, `wasmtime` and `node`, or one of them is wrong: the script says which and fails.
 
 Node.js is run without V8's fast calls of its API (`--no-turbo-fast-api-calls`): Node.js 22 crashes in some runs
 when its collector starts inside `fd_write` called that way. The drivers call WASI a few times in a pass, so
@@ -185,7 +188,8 @@ which is `rilica` of the table above):
   for its replacement. Nothing in the CIL says how a method is to be profiled. A
   method that is marked to be optimized at once (`AggressiveOptimization`) would have neither, and no profile
   where it helps: the same programs with every loop compiled so (`DOTNET_TC_QuickJitForLoops=0`) take 1.37 at the
-  geometric mean for 1.30, SQLite's inserts 1.77 for 1.41. Not changed.
+  geometric mean for 1.30, SQLite's inserts 1.77 for 1.41. Not changed; what was found of it since, and what makes
+  the path as fast as on Wasmtime, is below (Precompiled for the runtime, The JIT's tiers and one function).
 - **LZ4's compression is not explained.** Its functions are optimized, and their selects and least-of-two are no
   calls now, which changed nothing in the time. What the samples show is values moved between registers and the
   frame in its loops, which is the JIT's choice of registers; what in the CIL would have it choose better is not
@@ -271,6 +275,95 @@ first column is the least of the runs compiled for the host, the others are the 
 - **The executables** are 2.0 to 2.6 MB (3.9 MB for SQLite's), with the runtime and the host in them, and the SDK
   takes 8 to 20 seconds to make one.
 
+**Precompiled for the runtime (ReadyToRun).** Five runs of seven subjects with Rilica `8ca97f4`:
+`eng/bench/programs.sh --runs 5 native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3" wasmtime node`.
+`r2r` is the assembly and its host published with their code compiled ahead beside their CIL, on the same
+runtime as `rilica`, and `aot-v3` is `aot` compiled for a processor that has AVX2 (the compiler ahead takes
+x86-64-v2 else). The first column is the least of the runs compiled for the host, the others are the least
+against it.
+
+| Path | `native` | `rilica` | `r2r` | `aot` | `aot-v3` | `wasmtime` | `node` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `zlib.deflate.9` | 319 ms | 1.22 | 1.22 | 1.23 | 1.23 | 1.26 | 1.24 |
+| `zlib.deflate.1` | 132 ms | 1.25 | 1.25 | 1.28 | 1.26 | 1.26 | 1.23 |
+| `zlib.deflate.6` | 369 ms | 1.20 | 1.21 | 1.22 | 1.22 | 1.25 | 1.22 |
+| `zlib.inflate` | 41.7 ms | 1.05 | 1.05 | 1.07 | 1.07 | 1.18 | 1.10 |
+| `zlib.crc32` | 2.72 ms | 1.43 | 1.43 | 1.44 | 1.42 | 2.02 | 1.84 |
+| `zlib.adler32` | 4.21 ms | 1.08 | 1.08 | 1.08 | 1.05 | 1.29 | 0.98 |
+| `zstd.compress.19` | 220 ms | 1.20 | 1.19 | 1.30 | 1.20 | 1.27 | 1.29 |
+| `zstd.compress.1` | 31.6 ms | 1.38 | 1.36 | 1.49 | 1.45 | 1.38 | 1.34 |
+| `zstd.compress.9` | 169 ms | 2.03 | 1.95 | 1.93 | 1.91 | 1.91 | 1.86 |
+| `zstd.compress.3` | 45.6 ms | 1.37 | 1.38 | 1.47 | 1.43 | 1.34 | 1.32 |
+| `zstd.decompress` | 10.1 ms | 1.59 | 1.57 | 1.56 | 1.56 | 1.56 | 1.62 |
+| `lz4.compress.9` | 370 ms | 1.25 | 1.24 | 1.30 | 1.30 | 1.18 | 1.17 |
+| `lz4.compress` | 27.1 ms | 1.35 | 1.36 | 1.41 | 1.41 | 1.26 | 1.30 |
+| `lz4.decompress` | 7.66 ms | 1.02 | 1.02 | 1.03 | 1.02 | 1.06 | 1.03 |
+| `bzip2.compress` | 329 ms | 1.49 | 1.22 | 1.18 | 1.18 | 1.23 | 1.14 |
+| `bzip2.decompress` | 121 ms | 1.13 | 1.10 | 1.14 | 1.14 | 1.17 | 1.13 |
+| `sqlite.insert` | 62.2 ms | 1.45 | 1.48 | 1.79 | 1.75 | 2.04 | 1.89 |
+| `sqlite.index` | 55.8 ms | 1.21 | 1.20 | 1.28 | 1.27 | 1.42 | 1.34 |
+| `sqlite.lookup` | 184 ms | 1.19 | 1.19 | 1.26 | 1.26 | 1.48 | 1.39 |
+| `sqlite.scan` | 22.2 ms | 1.35 | 1.36 | 1.54 | 1.56 | 1.52 | 1.36 |
+| `sqlite.group` | 185 ms | 1.23 | 1.25 | 1.29 | 1.28 | 1.41 | 1.34 |
+| `sqlite.join` | 48.7 ms | 1.20 | 1.21 | 1.28 | 1.27 | 1.37 | 1.30 |
+| `sqlite.change` | 73.3 ms | 1.32 | 1.32 | 1.42 | 1.40 | 1.44 | 1.36 |
+| Geometric mean | | 1.29 | 1.28 | 1.33 | 1.32 | 1.38 | 1.32 |
+| of the medians | | 1.29 | 1.27 | 1.33 | 1.31 | 1.37 | 1.32 |
+| of the first passes | | 2.30 | 1.38 | 1.32 | 1.30 | 1.39 | 1.38 |
+
+- **Precompiled, an assembly is as fast as under the JIT alone, and `bzip2.compress` is what it is elsewhere**:
+  a path takes 0.99 of its time at the geometric mean (1.00 for zlib and LZ4, 0.99 for Zstandard, 1.01 for
+  SQLite), and bzip2's compression 0.82 of it, 1.22 times the host's for 1.49, which is Wasmtime's 1.23. The
+  runtime starts a method in its precompiled code, counts in code that is optimized as well, and its JIT compiles
+  the methods that run often again with what was counted, so the code that runs in the end is the JIT's with its
+  profile, as it was. Over all paths that is 0.92 of the time on Wasmtime and 0.97 of the time on Node.js.
+- **The first pass is what it is on a runtime of WebAssembly**: 1.38 times the host's, for 2.30 under the JIT
+  alone (`sqlite.insert` 2.2 for 10.1, `zstd.decompress` 1.6 for 5.3). A driver that measures nothing ends
+  after 32 to 45 ms, for 62 to 84 ms.
+- **The assembly is 2.7 to 3.3 times its size** with the code beside the CIL (SQLite's 4.4 MB for 1.6 MB).
+- **Slower than on both runtimes is LZ4's compression still** (1.36 for 1.26 and 1.30, at level 9 1.24 for 1.18
+  and 1.17), in every way an assembly is compiled.
+- **For a processor with AVX2, ahead**, the executable takes 0.99 of its time: 0.97 for Zstandard
+  (`zstd.compress.19` 1.20 for 1.30), and nothing that this machine tells for the others. The integer code of
+  these programs has little that the newer instructions do. The host of `aot` is compiled by the SDK's own
+  version of the compiler ahead now; it was .NET 10's, where `rilica` ran on .NET 11, and the two made code that
+  takes the same time (0.99 to 1.00 over LZ4 and Zstandard).
+
+**The JIT's tiers and one function.** Why bzip2's compression is slow under the JIT alone was looked into again,
+with the samples laid over every version of a method that the JIT made in a run.
+
+- **The code that runs was compiled for a loop, with the counts of the loop before it.** `BZ2_blockSort` (the
+  sort of a block, with what is inlined into it) is called 13 times in a pass and stays in loops, one after
+  another. Its first loop only clears a table. A call starts in code that counts, and when a loop has turned
+  often enough the JIT compiles the method from that loop on (on-stack replacement), optimized with what was
+  counted until then: the first loop, and nothing of the loops that follow, where the time is. The JIT's listing
+  names that code `Tier1-OSR` "with Synthesized PGO": the counts it does not have are made up by rule. By them it
+  keeps what the later loops use in the frame: 57% of the method's samples are on instructions that read or write
+  the frame, and 26% in the code for the same loop compiled without a profile (`DOTNET_TieredPGO=0`), which is
+  7,027 bytes for 10,232. The whole pass takes 507 ms so, 402 ms without the profile and 414 ms without tiers.
+- **Optimized at once, that function is fast and others are slow.** A method marked
+  `MethodImplOptions.AggressiveOptimization` has neither the code that counts nor a profile. With bzip2's five
+  functions of that kind marked by name (a hook in the compiler, for the measurement), `bzip2.compress` takes
+  0.86 of its time and `bzip2.decompress` 0.99. With every function that has a loop marked, or every one with
+  loops one after another, bzip2's compression is as fast, and `lz4.compress` takes 1.14 times its time,
+  `lz4.compress.9` 1.10, `lz4.decompress` 1.04, `bzip2.decompress` 1.06, Zstandard's paths 1.00 to 1.07 and
+  zlib's 0.97 to 1.04 (four runs, by the least).
+- **What the profile gives** is the registers, to the blocks that run. In LZ4's compressor 14% of the samples
+  are on instructions that touch the frame with the profile and 27% without; `sqlite3VdbeExec`, the loop that
+  runs SQLite's bytecode, costs 5 ms of a pass of inserts with it and 24 ms without, with the place in the
+  bytecode and its counters in the frame.
+- **Precompiled, such a method is not taken over in a loop**: the listing has `BZ2_blockSort` as a method that is
+  optimized and counts (`Instrumented Tier1`) and then as `Tier1`, compiled with the counts of whole calls. That
+  is the 0.82 above, with the profile kept everywhere else, so no function is marked by the compiler
+  ([design.md](design.md), The JIT's tiers).
+- **Nothing else was found to take out.** In the optimized code of all that runs in the five programs, the only
+  calls into Rilica's runtime are the copy of a long block (`CopyLong`), the traps, and the image's load, and
+  divisions are 2 to 109 instructions in a program. With functions of up to 200 or 400 bytes inlined wherever
+  they are called (100 is the plan's size) and no profile, SQLite's paths take 0.97 to 1.00 of their time
+  without it: more inlining is not what the profile gives. And with the JIT tracking twice the locals it tracks
+  in a method (`DOTNET_JitMaxLocalsToTrack=800`, which is 2,048), a pass takes 0.99 of its time at the geometric
+  mean, under the JIT alone and precompiled (three runs), which is nothing on this machine.
+
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
 runs is mostly of the faster, and the medians are a tenth to a third above the least. The table tells 1.2 from
@@ -279,10 +372,9 @@ machine with more runs.
 
 ## What is not measured
 
-- **Assemblies precompiled for the runtime.** A program's assembly precompiled by crossgen2 (ReadyToRun), which
-  the JIT compiles again once it is warm, is not a subject; a kernel is measured that way
-  ([kernel.md](kernel.md), Speed). Native AOT with a profile, or for the processor of the machine
-  (`IlcInstructionSet`), is not measured either.
+- **Compiled ahead with a profile.** Native AOT and ReadyToRun take a profile that was counted in an earlier run
+  (a `.mibc` file), which is not measured, and neither is a program precompiled as one image with the runtime's
+  libraries (composite).
 - **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
   well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
