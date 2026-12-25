@@ -436,6 +436,36 @@ internal sealed partial class FunctionCompiler
         return _locals.Count - 1;
     }
 
+    // Locals that hold a value while one instruction is emitted, by their type: those that are free now
+    private readonly Dictionary<CilType, Stack<int>> _freeScratch = [];
+    private readonly HashSet<int> _scratchLocals = [];
+
+    /// <summary>
+    /// A local for a value that is written and read again within the code of one instruction, until it is given
+    /// back: an instruction that is emitted meanwhile (an operand that is computed where it is used) gets another.
+    /// </summary>
+    private int RentScratch(CilType type)
+    {
+        if (_freeScratch.TryGetValue(type, out var free) && free.Count > 0)
+        {
+            return free.Pop();
+        }
+
+        int local = NewLocal(type);
+        _scratchLocals.Add(local);
+        return local;
+    }
+
+    private void ReturnScratch(CilType type, int local)
+    {
+        if (!_freeScratch.TryGetValue(type, out var free))
+        {
+            _freeScratch[type] = free = new Stack<int>();
+        }
+
+        free.Push(local);
+    }
+
     private int MemoryLocal => _memoryLocal >= 0 ? _memoryLocal : _memoryLocal = NewLocal(CilType.Ptr);
 
     private int MaskLocal => _maskLocal >= 0 ? _maskLocal : _maskLocal = NewLocal(CilType.I8);

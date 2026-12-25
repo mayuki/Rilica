@@ -585,24 +585,48 @@ internal sealed partial class FunctionCompiler
     private void EmitSelect(Instruction select)
     {
         var type = CilTypes.Of(select.Type);
-        EmitValue(select.Operands[1]);
-        EmitValue(select.Operands[2]);
-        EmitValue(select.Operands[0], Extension.Zero);
+        Value whenTrue = select.Operands[1], whenFalse = select.Operands[2];
+        if (type == CilType.I128)
+        {
+            EmitValue(whenTrue);
+            EmitValue(whenFalse);
+            EmitValue(select.Operands[0], Extension.Zero);
+            Ops("Select128", type, type, type, CilType.I4);
+            return;
+        }
 
-        // A helper that the JIT inlines to a conditional move: no branch, and no block more for it to track
-        Ops(
-            type switch
-            {
-                CilType.I4 => "Select32",
-                CilType.I8 => "Select64",
-                CilType.R4 => "SelectF32",
-                CilType.R8 => "SelectF64",
-                _ => "Select128",
-            },
-            type,
-            type,
-            type,
-            CilType.I4);
+        // One value, and the other in its place where the condition holds: the JIT makes a conditional move of
+        // that outside a loop and a jump over a move inside one, which is what it makes of a helper that it has
+        // inlined. No helper is called for it, since a method that has come to the JIT's limit of locals has
+        // nothing inlined into it any more, and a select is then a call. The three are computed in the order they
+        // were before, and all of them: one that is computed here may be a call
+        int result = RentScratch(type), kept = -1;
+        if (IsInlined(whenTrue))
+        {
+            kept = RentScratch(type);
+            EmitValue(whenTrue);
+            _il.StoreLocal(kept);
+        }
+
+        EmitValue(whenFalse);
+        _il.StoreLocal(result);
+        var end = _il.DefineLabel();
+        EmitValue(select.Operands[0], Extension.Zero);
+        _il.Branch(ILOpCode.Brfalse, end);
+        if (kept >= 0)
+        {
+            _il.LoadLocal(kept);
+            ReturnScratch(type, kept);
+        }
+        else
+        {
+            EmitValue(whenTrue);
+        }
+
+        _il.StoreLocal(result);
+        _il.MarkLabel(end);
+        _il.LoadLocal(result);
+        ReturnScratch(type, result);
     }
 
     private void EmitGetElementPtr(GetElementPtrInst gep)

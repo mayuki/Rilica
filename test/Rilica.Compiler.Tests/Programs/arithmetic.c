@@ -57,6 +57,25 @@ static __attribute__((noinline)) long long conversions(long long v)
     return sum;
 }
 
+// Two words joined and shifted by a constant, which a compiler makes one operation of, and the least and the
+// greatest of two
+static __attribute__((noinline)) long long joined(unsigned long long a, unsigned long long b)
+{
+    unsigned x = (unsigned)a, y = (unsigned)b;
+    unsigned short p = (unsigned short)a, q = (unsigned short)b;
+    long long sum = (x << 8) | (y >> 24);
+    sum += 3 * (long long)((x >> 5) | (y << 27));
+    sum ^= (long long)((a << 17) | (b >> 47));
+    sum += 5 * (long long)((a >> 60) | (b << 4));
+    sum += 7 * (long long)(unsigned short)((p << 3) | (q >> 13));
+    sum += 11 * (long long)(x < y ? x : y) + 13 * (long long)(x > y ? x : y);
+    sum += 17 * (long long)((int)x < (int)y ? (int)x : (int)y) + 19 * (long long)((int)x > (int)y ? (int)x : (int)y);
+    sum ^= (long long)(a < b ? a : b) + 23 * (long long)(a > b ? a : b);
+    sum += ((long long)a < (long long)b ? (long long)a : (long long)b) / 3 + ((long long)a > (long long)b ? (long long)a : (long long)b) / 5;
+    sum += 29 * (long long)(p < q ? p : q) + 31 * (long long)((short)p > (short)q ? (short)p : (short)q);
+    return sum;
+}
+
 void run(void)
 {
     for (int i = 0; i < 200; i++) {
@@ -75,6 +94,7 @@ void run(void)
         sum += check_s64((long long)a, (long long)b, i % 64);
         sum += check_u64(a, b, i % 64);
         sum += conversions((long long)a);
+        sum += joined(a, b) + joined(b, a) + joined(a, a);
         emit(sum);
     }
 }
