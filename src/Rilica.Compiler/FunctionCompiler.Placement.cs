@@ -252,6 +252,7 @@ internal sealed partial class FunctionCompiler
                 or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" => Effects.None,
+            var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
             "stacksave" => Effects.Reads,
             _ => Effects.Reads | Effects.Writes,
         };
@@ -514,7 +515,7 @@ internal sealed partial class FunctionCompiler
             var slots = new int[leaves.Length];
             for (int i = 0; i < slots.Length; i++)
             {
-                var type = CilTypes.Of(leaves[i]);
+                var type = tracked[v].Type is StructType ? CilTypes.Of(leaves[i]) : TypeOf(tracked[v]);
                 slots[i] = free.TryGetValue(type, out var stack) && stack.Count > 0 ? stack.Pop() : NewLocal(type);
             }
 
@@ -641,7 +642,7 @@ internal sealed partial class FunctionCompiler
                     {
                         bool goesBack = phi.IncomingBlocks[i].Index >= block.Index;
                         if (goesBack == (pass == 0) && phi.Operands[i] is Instruction source && number[source.Id] is >= 0 and var s &&
-                            HaveTheSameLocals(phi.Type, source.Type))
+                            HaveTheSameLocals(phi.Type, source.Type) && TypeOf(phi) == TypeOf(source))
                         {
                             Unite(p, s);
                         }

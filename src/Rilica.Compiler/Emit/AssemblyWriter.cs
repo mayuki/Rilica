@@ -117,6 +117,7 @@ internal sealed class AssemblyWriter
     private readonly Dictionary<(EntityHandle, string, string), TypeReferenceHandle> _typeReferences = [];
     private readonly Dictionary<(EntityHandle, string, string), MemberReferenceHandle> _memberReferences = [];
     private readonly Dictionary<string, int> _standaloneSignatures = new(StringComparer.Ordinal);
+    private readonly Dictionary<(int, string), int> _methodSpecifications = [];
     private readonly Dictionary<string, TypeSpecificationHandle> _typeSpecifications = new(StringComparer.Ordinal);
     private readonly List<(string Name, byte[] Content)> _resources = [];
     private readonly List<(EntityHandle Constructor, string Key, string Value)> _assemblyMetadata = [];
@@ -167,6 +168,24 @@ internal sealed class AssemblyWriter
             }
 
             return MetadataTokens.GetToken(handle);
+        }
+    }
+
+    /// <summary>A generic method with the types it is called with, for a call of it.</summary>
+    public int GetMethodSpecification(int method, IReadOnlyList<SigType> arguments)
+    {
+        lock (_lock)
+        {
+            byte[] signature = Signature.MethodArguments(arguments);
+            var key = (method, Convert.ToHexString(signature));
+            if (!_methodSpecifications.TryGetValue(key, out int token))
+            {
+                token = MetadataTokens.GetToken(
+                    _metadata.AddMethodSpecification(MetadataTokens.EntityHandle(method), _metadata.GetOrAddBlob(signature)));
+                _methodSpecifications[key] = token;
+            }
+
+            return token;
         }
     }
 

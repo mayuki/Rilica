@@ -12,7 +12,7 @@ namespace Rilica.Runtime;
 /// The names and signatures are the interface between the compiler and compiled assemblies: a method is added, never
 /// changed, so that an assembly compiled earlier keeps running.
 /// </remarks>
-public static unsafe class Ops
+public static unsafe partial class Ops
 {
     // ---- Traps: the exception is returned and the generated code throws it ----
 

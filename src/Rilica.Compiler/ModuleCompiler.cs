@@ -239,6 +239,7 @@ internal sealed partial class ModuleCompiler
         CilType.R8 => SigType.Double,
         CilType.I128 => SigType.ValueType(UInt128Type),
         CilType.Ptr => SigType.NativeInt,
+        _ when CilTypes.IsVector(type) => VectorSig(CilTypes.WidthOf(type), LaneSig(CilTypes.LaneOf(type))),
         _ => throw new ArgumentOutOfRangeException(nameof(type)),
     };
 

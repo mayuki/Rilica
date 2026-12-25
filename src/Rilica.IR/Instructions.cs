@@ -262,6 +262,15 @@ public sealed class InsertValueInst : Instruction
     public required int[] Indices { get; init; }
 }
 
+/// <summary>
+/// <c>shufflevector</c>: operands 0 and 1 are two vectors of the same type. Each element of the result is the element
+/// of the two put one after the other that the mask names, or any value where the mask has -1.
+/// </summary>
+public sealed class ShuffleVectorInst : Instruction
+{
+    public required int[] Mask { get; init; }
+}
+
 /// <summary><c>atomicrmw</c>: operand 0 is the address, operand 1 the value.</summary>
 public sealed class AtomicRMWInst : Instruction
 {
