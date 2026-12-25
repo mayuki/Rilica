@@ -1,0 +1,37 @@
+namespace Rilica.Linux;
+
+/// <summary>What went wrong with a system call, by Linux's numbers: the call answers the number's negative.</summary>
+public enum LinuxErrno
+{
+    None = 0,
+    NotPermitted = 1,
+    NoEntry = 2,
+    NoProcess = 3,
+    IO = 5,
+    BadDescriptor = 9,
+    Again = 11,
+    NoMemory = 12,
+    Access = 13,
+    Fault = 14,
+    Busy = 16,
+    Exists = 17,
+    NoDevice = 19,
+    NotDirectory = 20,
+    IsDirectory = 21,
+    Invalid = 22,
+    NotTerminal = 25,
+    NotSeekable = 29,
+    Range = 34,
+    NameTooLong = 36,
+    NotImplemented = 38,
+    NotEmpty = 39,
+    NotSupported = 95,
+    TimedOut = 110,
+}
+
+/// <summary>The program ended itself: <c>exit</c>, or a signal that ends a process (C's <c>abort</c>).</summary>
+public sealed class LinuxExitException(int exitCode) : Exception($"The program exited with {exitCode}")
+{
+    /// <summary>The low 8 bits of what <c>exit</c> was given, or 128 and the signal's number, as a shell tells it.</summary>
+    public int ExitCode { get; } = exitCode;
+}

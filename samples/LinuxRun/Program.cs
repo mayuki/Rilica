@@ -1,0 +1,49 @@
+// Runs a program that `rilica compile` made of a C program for Linux on AArch64 and its C library (musl), as a host
+// of its own would: it gives the program a memory that can grow and a host of system calls, and calls its start.
+//
+//   dotnet run --project samples/LinuxRun -- [--root DIRECTORY] Program.dll [ARGUMENTS]...
+//
+// The program is compiled with its system calls bound to the host's type:
+//
+//   rilica compile program.bc crt1.o libc.a --export _start_c \
+//       --import env=Rilica.Linux.LinuxSystemCalls,Rilica.Linux -o Program.dll
+using System.Collections;
+using System.Reflection;
+using Rilica.Linux;
+using Rilica.Runtime;
+
+// The directory that is the program's /: without one it has no files
+string? root = null;
+int first = 0;
+if (args.Length > 1 && args[0] == "--root")
+{
+    root = args[1];
+    first = 2;
+}
+
+if (first >= args.Length)
+{
+    Console.Error.WriteLine("usage: LinuxRun [--root DIRECTORY] Program.dll [ARGUMENTS]...");
+    return 2;
+}
+
+var assembly = Assembly.LoadFrom(Path.GetFullPath(args[first]));
+var module = assembly.GetTypes().Single(static type => type.Name == "Module");
+var exports = assembly.GetTypes().Single(static type => type.Name == "Exports");
+var start = exports.GetMethod("_start_c")?.CreateDelegate<Action<long>>()
+    ?? throw new InvalidOperationException("The program exports no _start_c: link it with crt1.o and --export _start_c.");
+
+// The memory the program is linked to; what it asks for comes after it, as far as its addresses reach
+long programEnd = (long)module.GetField("MemoryMinimum")!.GetRawConstantValue()!;
+using var memory = LinearMemory.Allocate(programEnd);
+memory.Maximum = memory.Capacity;
+module.GetMethod("Initialize")!.Invoke(null, [memory]);
+
+using var linux = new LinuxHost(memory, programEnd) { RootDirectory = root };
+linux.Arguments.AddRange(args[first..]);
+foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
+{
+    linux.EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
+}
+
+return linux.Run(start);

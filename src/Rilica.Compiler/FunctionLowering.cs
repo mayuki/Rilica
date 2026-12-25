@@ -15,6 +15,8 @@ namespace Rilica.Compiler;
 /// out on the stack, and <c>va_start</c> makes its <c>va_list</c>.</item>
 /// <item>An operation that says which rounding and which exceptions it is made with
 /// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
+/// <item>A load of an address from a table that holds how far each is from the table (<c>llvm.load.relative.*</c>,
+/// which clang makes of a table of strings for AArch64) becomes the load and the addition.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
 /// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
@@ -26,7 +28,7 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed class FunctionLowering
 {
-    private const string ConstrainedPrefix = "llvm.experimental.constrained.";
+    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.";
 
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
@@ -106,7 +108,7 @@ internal sealed class FunctionLowering
         PhiInst => instruction.Type.IsAggregate,
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
-            name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) ||
+            name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
         _ => instruction.Op == Opcode.Select && instruction.Type.IsAggregate,
@@ -402,6 +404,13 @@ internal sealed class FunctionLowering
 
             case CallInst { IntrinsicName: { } name } call when name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal):
                 return [LowerConstrained(call, name[ConstrainedPrefix.Length..], code)];
+
+            case CallInst { IntrinsicName: { } name } call when name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal):
+            {
+                var table = Map(call.Operands[0]);
+                var distance = Load(code, call, _int32, Offset(code, call, table, Map(call.Operands[1])), 0, 4, isVolatile: false);
+                return [Offset(code, call, table, Append(code, call, new Instruction { Type = _int64, Op = Opcode.SExt, Operands = [distance] }))];
+            }
 
             case CallInst { Callee: not InlineAsm } call when IsLoweredCall(call):
                 return LowerCall(call, code);
@@ -734,14 +743,16 @@ internal sealed class FunctionLowering
 
     private Value Address(List<Instruction> code, Instruction at, Value address, long offset) => offset == 0
         ? address
-        : Append(code, at, new GetElementPtrInst
-        {
-            Type = _pointer,
-            Op = Opcode.GetElementPtr,
-            SourceElementType = _int8,
-            IsInBounds = true,
-            Operands = [address, Int64(offset)],
-        });
+        : Offset(code, at, address, Int64(offset));
+
+    private GetElementPtrInst Offset(List<Instruction> code, Instruction at, Value address, Value offset) => Append(code, at, new GetElementPtrInst
+    {
+        Type = _pointer,
+        Op = Opcode.GetElementPtr,
+        SourceElementType = _int8,
+        IsInBounds = true,
+        Operands = [address, offset],
+    });
 
     private ConstantInt Int64(long value) => new() { Type = _int64, Value = (ulong)value };
 

@@ -1,0 +1,83 @@
+using Rilica.IR;
+using Rilica.Linker;
+using Rilica.Llvm;
+
+namespace Rilica.TestSupport;
+
+/// <summary>
+/// The C library of the tests of programs for Linux on AArch64: musl as bitcode. It is no part of the repository:
+/// <c>eng/musl/build.sh</c> builds it, and a test that needs it is skipped where it is not there.
+/// </summary>
+public static class MuslSysroot
+{
+    private static readonly Lazy<string?> s_path = new(Find);
+    private static readonly Lazy<string> s_clangHeaders = new(FindClangHeaders);
+
+    /// <summary>The sysroot's directory (<c>RILICA_MUSL_SYSROOT</c>, or what the script built), or null.</summary>
+    public static string? Path => s_path.Value;
+
+    private static string? Find()
+    {
+        static bool IsSysroot(string directory) => File.Exists(System.IO.Path.Combine(directory, "lib", "libc.a"));
+
+        string? fromEnvironment = Environment.GetEnvironmentVariable("RILICA_MUSL_SYSROOT");
+        if (!string.IsNullOrEmpty(fromEnvironment))
+        {
+            return IsSysroot(fromEnvironment) ? fromEnvironment : throw new InvalidOperationException(
+                $"RILICA_MUSL_SYSROOT ({fromEnvironment}) has no lib/libc.a: a sysroot that eng/musl/build.sh made is expected");
+        }
+
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            string built = System.IO.Path.Combine(directory.FullName, "artifacts", "musl-sysroot", "aarch64");
+            if (IsSysroot(built))
+            {
+                return built;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The headers that are the compiler's own (<c>stdarg.h</c>): with the C library's, a program sees none of the host's.</summary>
+    private static string FindClangHeaders()
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(Clang.Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)"))
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("-print-resource-dir");
+        using var process = System.Diagnostics.Process.Start(start)!;
+        string directory = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return System.IO.Path.Combine(directory, "include");
+    }
+
+    /// <summary>
+    /// Compiles a C program against the library's headers and reads the module. Without NEON, as the library is
+    /// built: clang makes vectors of 1024 bits of a loop for it, which the compiler does not take.
+    /// </summary>
+    public static Module Compile(string source, params string[] options) => ModuleLoader.Load(
+        Clang.Run(
+            source,
+            "program.c",
+            [
+                "-march=armv8-a+nosimd", "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
+                "-O2", "-emit-llvm", .. options,
+            ],
+            Clang.TripleAArch64),
+        "program.c");
+
+    /// <summary>Reads the program's start.</summary>
+    public static Module ReadStart() => ModuleLoader.Load(File.ReadAllBytes(System.IO.Path.Combine(Path!, "lib", "crt1.o")), "crt1.o");
+
+    /// <summary>Reads the members of the library, as the tool does: all at once.</summary>
+    public static Module[] ReadLibrary()
+    {
+        var members = Archive.Read(System.IO.Path.Combine(Path!, "lib", "libc.a"));
+        var modules = new Module[members.Count];
+        Parallel.For(0, members.Count, i => modules[i] = ModuleLoader.Load(members[i].Data.Span, $"libc.a({members[i].Name})"));
+        return modules;
+    }
+}

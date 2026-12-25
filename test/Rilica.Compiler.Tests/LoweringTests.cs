@@ -385,4 +385,21 @@ public class LoweringTests
         Assert.Equal(6.5, program.Call<double>("root", 9.0));
         Assert.Equal(2, program.Call<long>("even", 2.5));
     }
+
+    [Fact]
+    public void ATableOfStringsHoldsHowFarTheyAreFromIt()
+    {
+        // (clang makes such a table for AArch64 of code that may be placed anywhere, which is what it compiles unless told)
+        using var program = CompiledProgram.Build(
+            """
+            static const char *const names[] = { "zero", "one", "two", "three" };
+            __attribute__((noinline)) const char *name_of(int i) { return names[i]; }
+            int letter(int i, int j) { return name_of(i)[j]; }
+            """,
+            new CompiledProgram.Options { Triple = Clang.TripleAArch64, ClangOptions = ["-fPIE"] });
+
+        Assert.Contains(program.Linked.Modules.SelectMany(static m => m.Functions), static f => f.Name?.StartsWith("llvm.load.relative", StringComparison.Ordinal) == true);
+        Assert.Equal('z', program.Call<int>("letter", 0, 0));
+        Assert.Equal('h', program.Call<int>("letter", 3, 1));
+    }
 }

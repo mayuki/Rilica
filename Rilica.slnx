@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/samples/">
     <Project Path="samples/KernelBoot/KernelBoot.csproj" />
+    <Project Path="samples/LinuxRun/LinuxRun.csproj" />
     <Project Path="samples/WasiRun/WasiRun.csproj" />
   </Folder>
   <Folder Name="/src/">
@@ -8,6 +9,7 @@
     <Project Path="src/Rilica.Compiler/Rilica.Compiler.csproj" />
     <Project Path="src/Rilica.IR/Rilica.IR.csproj" />
     <Project Path="src/Rilica.Linker/Rilica.Linker.csproj" />
+    <Project Path="src/Rilica.Linux/Rilica.Linux.csproj" />
     <Project Path="src/Rilica.Llvm/Rilica.Llvm.csproj" />
     <Project Path="src/Rilica.Runtime/Rilica.Runtime.csproj" />
     <Project Path="src/Rilica.Wasi/Rilica.Wasi.csproj" />
@@ -17,6 +19,7 @@
     <Project Path="test/Rilica.Cli.Tests/Rilica.Cli.Tests.csproj" />
     <Project Path="test/Rilica.Compiler.Tests/Rilica.Compiler.Tests.csproj" />
     <Project Path="test/Rilica.Linker.Tests/Rilica.Linker.Tests.csproj" />
+    <Project Path="test/Rilica.Linux.Tests/Rilica.Linux.Tests.csproj" />
     <Project Path="test/Rilica.Llvm.Tests/Rilica.Llvm.Tests.csproj" />
     <Project Path="test/Rilica.Runtime.Tests/Rilica.Runtime.Tests.csproj" />
     <Project Path="test/Rilica.TestSupport/Rilica.TestSupport.csproj" />
