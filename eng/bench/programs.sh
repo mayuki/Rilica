@@ -12,6 +12,7 @@
 #   eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
 #   eng/bench/programs.sh --programs sqlite aot "split=aot --whole-functions=false"
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
+#   eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
 # A SUBJECT is a way to compile the drivers and to run them:
@@ -24,6 +25,9 @@
 #                      compiles again what runs often
 #   aot                the program and its host as one Native AOT executable (eng/bench/programs/aot).
 #                      Defaults to --whole-functions because the JIT's size limits do not apply
+#   musl               for Linux on AArch64 with musl (eng/musl/build.sh, once, before), to an assembly by this
+#                      checkout's rilica, which samples/MuslRun runs. After --address-model host its pointers are
+#                      addresses of the process, as those of a library that .NET code calls
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
 #                      wasmtime) or on Node.js (NODE, default node)
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
@@ -31,7 +35,7 @@
 #
 # After a subject there may be more words (so the subject is quoted). An option of clang that begins with -m is
 # for the clang that compiles the C for that subject: -msimd128 has it make the vectors of WebAssembly, which
-# rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. After rilica, r2r, aot or a
+# rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. After rilica, r2r, aot, musl or a
 # directory there may also be an option of `rilica compile` (--lto), VARIABLE=VALUE for the environment of the
 # run (DOTNET_TieredPGO=0), or for r2r and aot -p:PROPERTY=VALUE for the SDK that publishes them
 # (-p:IlcInstructionSet=x86-64-v3). Without subjects they are native, rilica, and wasmtime and node where those
@@ -46,8 +50,8 @@
 # nothing.
 #
 # What a path made is compared as well (a number of it, bench.h). rilica, r2r, aot, wasmtime and node run the same
-# program of 32 bits: if one of them made something else than another, that is said and the script fails. Where the host made
-# something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does).
+# program of 32 bits: if one of them made something else than another, that is said and the script fails. Where musl or the host
+# made something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does).
 #
 # The libraries are fetched as their releases (checked by SHA-256) and the C library as wasi-sdk's sysroot
 # (eng/wasi/fetch-sysroot.sh), once, into the work directory (artifacts/bench/programs), where what clang made of
@@ -88,7 +92,7 @@ if [[ ${#subjects[@]} -eq 0 ]]; then
   ! command -v "$node" > /dev/null || subjects+=(node)
 fi
 
-# A subject in its parts: its label, its kind (native, wasmtime, node, rilica), and for rilica the checkout, the
+# A subject in its parts: its label, its kind (native, wasmtime, node, rilica, musl), and for the last two the checkout, the
 # options of `rilica compile`, the environment of the run, and what publishes it compiled ahead (r2r, aot) with
 # which properties; and for every kind the options of the clang that compiles its C, with the name they give the
 # directory of what it made
@@ -101,6 +105,7 @@ for subject in "${subjects[@]}"; do
   case "$what" in
     native|wasmtime|node) kind="$what" ;;
     rilica) kind=rilica checkout="$root" ;;
+    musl) kind=musl checkout="$root" ;;
     r2r|aot) kind=rilica checkout="$root" ahead="$what" ;;
     *)
       [[ -f "$what/src/Rilica.Cli/Rilica.Cli.csproj" ]] || { echo "$what is no subject and no checkout of Rilica" >&2; exit 2; }
@@ -109,7 +114,7 @@ for subject in "${subjects[@]}"; do
   esac
   for word in "${words[@]:1}"; do
     if [[ "$word" == -m* ]]; then machine+=" $word"; continue; fi
-    [[ "$kind" == rilica ]] || { echo "$subject: only rilica takes words other than options of clang (-m...)" >&2; exit 2; }
+    [[ "$kind" == rilica || "$kind" == musl ]] || { echo "$subject: only an assembly of rilica's takes words other than options of clang (-m...)" >&2; exit 2; }
     if [[ "$word" == -p:* ]]; then
       [[ -n "$ahead" ]] || { echo "$subject: $word is for r2r and aot, which the SDK publishes" >&2; exit 2; }
       publish+=" $word"
@@ -211,6 +216,8 @@ lto="$(printf '%s\n' "$sysroot"/lib/wasm32-wasip1/llvm-lto/*/ | sort | tail -n 1
 lto="${lto%/}"
 [[ -f "$lto/libc.a" ]] || { echo "$sysroot has no lib/wasm32-wasip1/llvm-lto: a sysroot of wasi-sdk is expected" >&2; exit 1; }
 target=(--target=wasm32-wasip1 --sysroot="$sysroot")
+musl="${RILICA_MUSL_SYSROOT:-$root/artifacts/musl-sysroot/aarch64}"
+! needs musl || [[ -f "$musl/lib/libc.a" ]] || { echo "$musl has no lib/libc.a: run eng/musl/build.sh" >&2; exit 1; }
 
 program zstd
 if [[ ! -f "$work/input/input" ]]; then
@@ -232,11 +239,13 @@ tools=()
 declare -A built=()
 for ((s = 0; s < ${#labels[@]}; s++)); do
   tools+=('')
-  [[ "${kinds[s]}" == rilica ]] || continue
+  [[ "${kinds[s]}" == rilica || "${kinds[s]}" == musl ]] || continue
   tools[s]="$work/tools/$(printf '%s' "${checkouts[s]}" | sha256sum | cut -c 1-12)"
   [[ -z "${built[${checkouts[s]}]:-}" ]] || continue
   echo "Building ${checkouts[s]}" >&2
-  for project in src/Rilica.Cli:cli samples/WasiRun:run; do
+  for project in src/Rilica.Cli:cli samples/WasiRun:run samples/MuslRun:musl; do
+    # (an older checkout has no host for musl, and is no subject that needs one)
+    [[ -d "${checkouts[s]}/${project%:*}" ]] || continue
     dotnet build "${checkouts[s]}/${project%:*}" -c Release -o "${tools[s]}/${project#*:}" --nologo -v quiet > "$work/build.log" 2>&1 ||
       { cat "$work/build.log" >&2; exit 1; }
   done
@@ -281,6 +290,18 @@ for name in "${programs[@]}"; do
           dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
             -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
         fi ;;
+
+      # For Linux on AArch64 with musl (eng/musl/build.sh), without vectors, as docs/design.md recommends
+      musl)
+        directory="$work/build/bitcode-musl${flavors[s]}/$name"
+        [[ -n "${compiled[$directory]:-}" ]] || compile "$name" "$directory" .bc --target=aarch64-unknown-linux-musl \
+          --sysroot="$musl" -march=armv8-a+nosimd -fno-pic -O2 -emit-llvm "${machine[@]}"
+        mkdir -p "$work/build/rilica/${labels[s]}"
+        read -r -a words <<< "${compiles[s]}"
+        "${tools[s]}/cli/rilica" compile "$directory"/*.bc "$musl/lib/crt1.o" "$musl/lib/libc.a" --export _start_c \
+          --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
+          --reference "${tools[s]}/musl/Rilica.LinuxSyscalls.dll" "${words[@]}" \
+          -o "$work/build/rilica/${labels[s]}/$name.dll" ;;
     esac
     compiled[$directory]=1
   done
@@ -298,6 +319,9 @@ command_of() {
     # fd_write counts the memory it takes, and that may start a collection. Without fast calls it does not, and
     # the drivers call WASI a few times in a pass)
     node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm${flavors[s]}/$name/$name.wasm") ;;
+    musl)
+      read -r -a command <<< "${environments[s]}"
+      command=(env "${command[@]}" dotnet "${tools[s]}/musl/MuslRun.dll" --root "$work/input" "$work/build/rilica/${labels[s]}/$name.dll") ;;
     rilica)
       read -r -a command <<< "${environments[s]}"
       if [[ "${aheads[s]}" == aot ]]; then
@@ -337,7 +361,7 @@ done
 [[ -z "$values" ]] || cp "$work/values" "$values"
 
 echo "clang     $("$clang" --version | head -n 1)"
-! needs rilica || echo ".NET      $(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { version = $2 } END { print version }')"
+! { needs rilica || needs musl; } || echo ".NET      $(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { version = $2 } END { print version }')"
 ! needs wasmtime || echo "wasmtime  $("$wasmtime" --version)"
 ! needs node || echo "node      $("$node" --version)"
 echo "processor $(awk -F ': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null), $(nproc) of them"
@@ -437,7 +461,7 @@ awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
       for (s = 1; s <= subjects; s++) {
         key = label[s] SUBSEP order[i]
         if (!(key in made)) continue
-        group = kind[s] == "native" ? "native" : "wasm32"
+        group = kind[s] == "native" || kind[s] == "musl" ? "native" : "wasm32"
         if (!(group in reference)) { reference[group] = made[key]; of[group] = label[s] }
         if (made[key] == reference[group] && made[key] != "several numbers") continue
         wrong = wrong sprintf("%s: %s made %s, %s %s\n", order[i], label[s], made[key], of[group], reference[group])

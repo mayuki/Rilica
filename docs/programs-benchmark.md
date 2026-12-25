@@ -50,10 +50,11 @@ A subject is a way to compile the drivers and to run them:
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
 | `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program. |
+| `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [samples/MuslRun](../samples/MuslRun) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([design.md](design.md), Addresses of the host) |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
-After `rilica`, `r2r`, `aot` or a directory, an option of `rilica compile` or a variable of the runtime makes one
+After `rilica`, `r2r`, `aot`, `musl` or a directory, an option of `rilica compile` or a variable of the runtime makes one
 more subject, as does after `r2r` and `aot` a property for the SDK that publishes them (`-p:NAME=VALUE`), and
 `LABEL=` names it:
 
@@ -64,6 +65,7 @@ eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
 eng/bench/programs.sh --programs sqlite native rilica aot "split=aot --whole-functions=false"
 eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
+eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
 ```
 
 The `rilica` and `r2r` subjects keep the usual JIT limits. Use `"split=aot --whole-functions=false"`
@@ -85,11 +87,12 @@ measures nothing). `--values FILE` keeps every run's values.
 
 Three things about the subjects are to be known when the table is read:
 
-- **The host's code is of 64 bits and the others' of 32.** A library may do its work in another way on each:
+- **The host's code and that of `musl` are of 64 bits and the others' of 32.** A library may do its work in another way on each:
   Zstandard reads its bits and compares its matches eight bytes at a time on the host and four in a program of
   32 bits, and LZ4 hashes five bytes on the host for four (its compressed bytes differ, which the script says).
-  The ratio to `native` has that in it, for a runtime of WebAssembly as for Rilica. There is no C library for
-  `wasm64`, so the programs cannot be compiled for 64 bits here.
+  The ratio to `native` has that in it, for a runtime of WebAssembly as for Rilica. `musl` has it not, but another
+  C library than both, and code that clang made for another machine than the host's. (There is no C library for
+  `wasm64`, the other way to a program of 64 bits.)
 - **The module of WebAssembly is linked as Rilica links.** It has a stack of 1 MiB, which is Rilica's default,
   and copies and fills are instructions (`-mbulk-memory`), since Rilica makes block copies of `llvm.memcpy` as
   well. Zstandard is compiled without its file of assembly for x86-64 (`ZSTD_DISABLE_ASM`), so the host runs the
