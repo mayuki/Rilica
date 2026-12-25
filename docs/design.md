@@ -198,6 +198,7 @@ below.)
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program |
 | `Callbacks` | `Create`, which makes a method of .NET a pointer to a function for the program, once for each type that the program calls through a pointer, and `Free` ([Callbacks](#callbacks)). It is there with addresses of the host, and otherwise with `--callback-slots` |
+| `FunctionPointers` | For each exported function that the program could call through a pointer, a method of its name that returns the pointer ([Pointers to exported functions](#pointers-to-exported-functions)). It is there where `Callbacks` can be |
 | `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
 
 ### The state
@@ -646,7 +647,8 @@ length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
 structure of two pointers is two `long`), and such a pointer is a number to the caller too. The program's own
 methods, and the imports that a host binds, have numbers in both models. A pointer to a function is a `void*` as well,
-though it is a number and no address: what is to be passed for one is made by `Callbacks` (below).
+though it is a number and no address: what is to be passed for one is made by `Callbacks`, or is one of
+`FunctionPointers` (both below).
 
 ### Callbacks
 
@@ -719,6 +721,30 @@ at the call, as a function of the program's own is.
 A call from C to a method of .NET costs what a call through a pointer costs in C# itself, since it is one: 1.7 to
 2.0 ns on a Xeon of 2.1 GHz, where native C takes 8.2 ns to call an `UnmanagedCallersOnly` method under the JIT and
 3.9 ns with Native AOT. `Create` and `Free` take 40 ns together.
+
+### Pointers to exported functions
+
+What a C library is given a pointer to is often a function of its own: `sqlite3_free`, for a text that
+`sqlite3_bind_text` is to free. The class `FunctionPointers` has a method for each exported function, which returns the
+pointer to it:
+
+```csharp
+Sqlite.Exports.sqlite3_bind_text(statement, 1, text, length, Sqlite.FunctionPointers.sqlite3_free());
+```
+
+- **It is the pointer that the C code has**, where that takes the function's address: the two are equal. What is called
+  is the program's own function, as from C, and not the export. `Callbacks.Create(&Exports.sqlite3_free)` works too,
+  but makes another pointer each time and takes an entry of the callbacks for it.
+- **A function whose address the C code does not take gets an entry of the table for this**, between the program's own
+  functions and the callbacks. It has the number from the start and is written into the entry when the caller asks for
+  the pointer. So a function that nobody asks for is not kept by the table when an application is trimmed, and the
+  start has no more to do. There is nothing to free.
+- **Only a function of a type that the program calls through a pointer is there**, as with `Create`: any other would be
+  a trap at the call.
+- **The pointer is for this program.** Another library has another table, and the number is of another function there.
+  It is given the export as a callback: `Other.Callbacks.Create(&Sqlite.Exports.sqlite3_free)`.
+- **With a memory of its own** a program has the class where `--callback-slots` asks for callbacks, and the pointers are
+  `long` or `int`. With the state as an object the methods take the `State`, and the pointer is one of that instance.
 
 ### The width of a pointer
 
@@ -1224,8 +1250,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   the memory's size until the host says more: a kernel is given all of its memory at once and gets no more. On
   Rulidot's host the size is a number in the state, and a request for more is refused.
 - `FunctionTable`: 16-byte entries, a method's address and the number of its type. After those of the program's
-  functions there may be some for methods of its caller's (`AddCallback`, `RemoveCallback`), which are given out under a
-  lock.
+  functions there may be some for exported functions that only the caller has pointers to, and some for methods of its
+  caller's (`AddCallback`, `RemoveCallback`), which are given out under a lock.
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
   the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
@@ -1416,13 +1442,11 @@ also `SIG_IGN`.
   not called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
-  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. A pointer to
-  one of the program's own functions for the caller to pass on (`sqlite3_free` as the destructor of a value), which an
-  export does not give: the program needs a function that returns it. Files on Windows for a library that starts itself.
-  Locks on files that other processes see: the host gives every lock that is asked for, which is right while nobody else
-  has the file open, and with the process's files somebody may (a SQLite database that two processes use). A file that
-  is mapped (`mmap`), which SQLite's write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an
-  I/O error).
+  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. Files on
+  Windows for a library that starts itself. Locks on files that other processes see: the host gives every lock that is
+  asked for, which is right while nobody else has the file open, and with the process's files somebody may (a SQLite
+  database that two processes use). A file that is mapped (`mmap`), which SQLite's write-ahead log needs
+  (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
