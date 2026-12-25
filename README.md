@@ -161,6 +161,7 @@ using (linux.Enter())
 ```
 
 What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a program.
+[samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib this way, behind a small class that takes and returns `byte[]`.
 
 When the assembly will only run under Native AOT, pass `--whole-functions` to `rilica compile` to avoid
 splitting large functions for the JIT. The [program benchmark](docs/programs-benchmark.md) does this for

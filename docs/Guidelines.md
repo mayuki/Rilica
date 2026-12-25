@@ -18,6 +18,7 @@ The projects are in `src` and `test` under the repository root.
 		- KernelBoot: a host that boots a compiled kernel
 		- MuslRun: a host that runs a compiled C program for Linux on AArch64 with its C library (musl)
 		- WasiRun: a host that runs a compiled C program with its C library (wasi-libc)
+		- ZlibFromCSharp: a C# program that calls zlib, a library of C for Linux on AArch64, like any other library. It is not in Rilica.slnx, since it builds only after its `build.sh` has made the assembly of zlib
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
