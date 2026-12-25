@@ -1,0 +1,123 @@
+#!/bin/sh
+# Builds the C library that programs for AArch64 Linux are linked with: musl, as an archive of bitcode. It goes to
+# artifacts/musl-sysroot/aarch64, where the tests look for it; RILICA_MUSL_SYSROOT names another for them.
+#
+#   eng/musl/build.sh
+#
+# RILICA_MUSL_SOURCE names a tree of musl's sources that is there already; without it they are fetched. RILICA_CLANG
+# names the clang to use, and LLVM_AR the archiver.
+#
+# musl's own configure and Makefile are not run: they build machine code, and what they do for the C files is little.
+# The files under arch/ and src/ here take the place of musl's of the same name, so that nothing is left of assembly.
+set -eu
+
+here="$(cd "$(dirname "$0")" && pwd)"
+clang="${RILICA_CLANG:-clang}"
+
+if [ "${1:-}" = --compile ]; then
+    # One file, as xargs calls this script below: the object's name, the source, and the directory of the build
+    # (musl's include order; what this directory has comes before musl's own arch/aarch64)
+    exec "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -std=c99 -nostdinc -ffreestanding \
+        -fno-pic -fno-strict-aliasing -fno-stack-protector -D_XOPEN_SOURCE=700 -O2 -w \
+        -I"$here/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/generic" \
+        -I"$4/internal" -I"$RILICA_MUSL_TREE/src/include" -I"$RILICA_MUSL_TREE/src/internal" \
+        -I"$4/include" -I"$RILICA_MUSL_TREE/include" -c -emit-llvm -o "$4/$2" "$3"
+fi
+
+version=1.2.5
+sha256=83ff394502d1c334b040ea9bc66ec48bba453585e25b05f4bde3741d8245d883
+release="https://codeload.github.com/kraj/musl/tar.gz/refs/tags/v$version"
+root="$(cd "$here/../.." && pwd)/artifacts/musl-sysroot"
+sysroot="$root/aarch64"
+
+if [ -n "${LLVM_AR:-}" ]; then
+    archiver="$LLVM_AR"
+else
+    # (The archiver of the clang that is used, then whichever there is. Any will do that keeps members as they are.)
+    archiver="$("$clang" -print-prog-name=llvm-ar)"
+    command -v "$archiver" > /dev/null 2>&1 || archiver="$(command -v llvm-ar || command -v ar)"
+fi
+
+mkdir -p "$root"
+if [ -n "${RILICA_MUSL_SOURCE:-}" ]; then
+    musl="$(cd "$RILICA_MUSL_SOURCE" && pwd)"
+else
+    musl="$root/source/musl-$version"
+    if [ ! -d "$musl" ]; then
+        echo "Fetching $release"
+        rm -rf "$root/source"
+        mkdir -p "$root/source"
+        curl --fail --location --retry 3 --output "$root/musl.tar.gz" "$release"
+        echo "$sha256  $root/musl.tar.gz" | sha256sum -c - > /dev/null || {
+            echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
+            exit 1
+        }
+        tar -xzf "$root/musl.tar.gz" -C "$root/source"
+        rm "$root/musl.tar.gz"
+    fi
+fi
+
+if [ "$(cat "$musl/VERSION")" != "$version" ]; then
+    echo "$musl is not musl $version" >&2
+    exit 1
+fi
+
+work="$root/build"
+rm -rf "$work"
+mkdir -p "$work/include/bits" "$work/internal" "$work/lib"
+
+# The headers that musl's Makefile makes. (sed's --sandbox, where it has one: the script is a file of the archive)
+sandbox=
+sed --sandbox p /dev/null 2> /dev/null && sandbox=--sandbox
+sed $sandbox -f "$musl/tools/mkalltypes.sed" "$musl/arch/aarch64/bits/alltypes.h.in" "$musl/include/alltypes.h.in" > "$work/include/bits/alltypes.h"
+cp "$musl/arch/aarch64/bits/syscall.h.in" "$work/include/bits/syscall.h"
+sed -n -e s/__NR_/SYS_/p < "$musl/arch/aarch64/bits/syscall.h.in" >> "$work/include/bits/syscall.h"
+echo "#define VERSION \"$version\"" > "$work/internal/version.h"
+
+# Every C file of the library, each once: this directory's in place of musl's. An object is named after its
+# directory and its file, since two directories may have a file of one name.
+list="$work/files"
+: > "$list"
+add()
+{
+    echo "lib/$1_$(basename "$2" .c).o" >> "$list"
+    echo "$2" >> "$list"
+    echo "$work" >> "$list"
+}
+
+for file in "$musl"/src/*/*.c; do
+    directory="$(basename "$(dirname "$file")")"
+    own="$here/src/$directory/$(basename "$file")"
+    [ -f "$own" ] || add "$directory" "$file"
+done
+
+for file in "$musl"/src/malloc/mallocng/*.c; do
+    add mallocng "$file"
+done
+
+for file in "$here"/src/*/*.c; do
+    directory="$(basename "$(dirname "$file")")"
+    [ "$directory" = crt ] || add "$directory" "$file"
+done
+
+RILICA_MUSL_TREE="$musl"
+export RILICA_MUSL_TREE
+echo "Compiling $(($(wc -l < "$list") / 3)) files of musl $version"
+jobs="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
+tr '\n' '\0' < "$list" | xargs -0 -n 3 -P "$jobs" sh "$here/build.sh" --compile
+sh "$here/build.sh" --compile crt1.o "$here/src/crt/crt1.c" "$work"
+
+# The sysroot: the public headers (AArch64's of bits/ over the generic ones), the start and the library
+rm -rf "$sysroot"
+mkdir -p "$sysroot/include" "$sysroot/lib"
+cp -R "$musl/include/." "$sysroot/include/"
+rm "$sysroot/include/alltypes.h.in"
+mkdir -p "$sysroot/include/bits"
+cp "$musl"/arch/generic/bits/*.h "$sysroot/include/bits/"
+cp "$musl"/arch/aarch64/bits/*.h "$sysroot/include/bits/"
+cp "$work"/include/bits/*.h "$sysroot/include/bits/"
+cp "$musl/COPYRIGHT" "$sysroot/COPYRIGHT"
+cp "$work/crt1.o" "$sysroot/lib/crt1.o"
+(cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)
+rm -rf "$work"
+echo "The sysroot is in $sysroot"

@@ -17,7 +17,8 @@ namespace Rilica.Compiler;
 /// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
-/// intrinsic or a <c>cmpxchg</c> results in is not of them, since the function compiler holds it in two locals.
+/// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
+/// function compiler holds it in two locals.
 /// </summary>
 /// <remarks>
 /// The function is rewritten in place, once (<see cref="Function.IsLowered"/>). Its type stays the one it was
@@ -102,7 +103,7 @@ internal sealed class FunctionLowering
         StoreInst => instruction.Operands[0].Type.IsAggregate,
         InsertValueInst => true,
         ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || extract.Type.IsAggregate,
-        PhiInst => instruction.Type is ArrayType,
+        PhiInst => instruction.Type.IsAggregate,
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) ||

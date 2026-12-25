@@ -130,6 +130,36 @@ public class LoweringTests
     }
 
     [Fact]
+    public void ThePairOfAnExchangeIsAValueOfAPhi()
+    {
+        using var program = Build(
+            """
+            @word = global i32 5
+            define i32 @exchange(i32 %expected, i32 %again) {
+            entry:
+              %first = cmpxchg ptr @word, i32 %expected, i32 7 seq_cst seq_cst
+              %done = extractvalue { i32, i1 } %first, 1
+              br i1 %done, label %end, label %retry
+            retry:
+              %second = cmpxchg ptr @word, i32 %again, i32 9 seq_cst seq_cst
+              br label %end
+            end:
+              %last = phi { i32, i1 } [ %first, %entry ], [ %second, %retry ]
+              %old = extractvalue { i32, i1 } %last, 0
+              %ok = extractvalue { i32, i1 } %last, 1
+              %n = zext i1 %ok to i32
+              %t = mul i32 %old, 10
+              %r = add i32 %t, %n
+              ret i32 %r
+            }
+            """);
+        Assert.Equal(50, program.Call<int>("exchange", 1, 2));
+        Assert.Equal(51, program.Call<int>("exchange", 5, 2));
+        Assert.Equal(71, program.Call<int>("exchange", 5, 7));
+        Assert.Equal(9, program.Memory.ReadInt32(program.AddressOf("word")));
+    }
+
+    [Fact]
     public void AProgramIsCompiledTheSameASecondTime()
     {
         var linker = new Linker.Linker(new LinkOptions { ExportAllFunctions = true });
