@@ -170,7 +170,8 @@ public sealed class CompilerOptions
     /// How many methods of its caller's the program can call through a pointer at a time (<c>Callbacks.Create</c>), for
     /// each of which the function table has an entry of 16 bytes. Null (the default):
     /// <see cref="DefaultCallbackSlots"/> where the program's pointers are addresses of the host, and none otherwise. A
-    /// program that calls nothing through a pointer has none.
+    /// program that calls nothing through a pointer has none. Where the pointers are not addresses of the host, some also
+    /// ask for the pointers to exported functions (<c>FunctionPointers</c>), which take none of these entries.
     /// </summary>
     public int? CallbackSlots { get; set; }
 

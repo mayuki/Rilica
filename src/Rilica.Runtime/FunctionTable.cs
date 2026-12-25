@@ -59,6 +59,10 @@ public sealed unsafe class FunctionTable : IDisposable
         byte* entry = _entries + ((long)index << EntryShift);
         *(nint*)entry = function;
         *(int*)(entry + TypeOffset) = type;
+
+        // (whoever reads the number of an entry that is set while the program runs finds the entry behind it, also on
+        // another thread that was given it by a plain store, as it would with a pointer to a function of a native library)
+        Volatile.WriteBarrier();
     }
 
     public nint GetFunction(int index)
@@ -91,10 +95,6 @@ public sealed unsafe class FunctionTable : IDisposable
                     : throw new InvalidOperationException(
                         $"The program has no room for another callback: all {Size - _firstCallback} are in use. Free those that are not called any more, or compile it with more (rilica compile --callback-slots).");
             Set(index, function, type);
-
-            // (whoever reads the number finds the entry behind it, also on another thread that was given it by a plain
-            // store, as it would with a pointer to a function of a native library, which is there from the start)
-            Volatile.WriteBarrier();
             return index;
         }
     }

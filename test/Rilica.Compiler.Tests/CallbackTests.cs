@@ -17,7 +17,11 @@ public sealed class CallbackTests
         {
             ClangOptions = ["-O1"],
             Triple = triple,
-            Link = static options => options.AddressModel = AddressModel.Host,
+            Link = static options =>
+            {
+                options.AddressModel = AddressModel.Host;
+                options.ExportsIfDefined.Add("doubled");
+            },
             Compile = compile,
         });
 
@@ -280,7 +284,7 @@ public sealed class CallbackTests
     [InlineData(Clang.Triple32, "int")]
     public void AProgramWithAMemoryOfItsOwnHasThemWhereTheyAreAskedFor(string triple, string pointer)
     {
-        const string Source = "int state = 40;\nint *address(void) { return &state; }\n" + Apply;
+        const string Source = "int state = 40;\nint *address(void) { return &state; }\nint set(void *at, int value) { return *(int *)at = value; }\n" + Apply;
         using var program = CompiledProgram.Build(Source, new CompiledProgram.Options
         {
             ClangOptions = ["-O1"],
@@ -302,6 +306,7 @@ public sealed class CallbackTests
                     s_memory = memory;
                     {{pointer}} add = Callbacks.Create(&Add);
                     int result = Exports.apply(add, Exports.address(), 2);
+                    if (Exports.apply(FunctionPointers.set(), Exports.address(), result) != result + 1) return -1;
                     Callbacks.Free(add);
                     return result;
                 }
@@ -313,7 +318,132 @@ public sealed class CallbackTests
         // Not by default: whoever has not asked finds the assembly as it was
         using var without = CompiledProgram.Build(Source, new CompiledProgram.Options { ClangOptions = ["-O1"], Triple = triple });
         Assert.Null(without.Assembly.GetType("Rilica.Test.Program.Callbacks"));
-        Assert.Equal(3, TableSizeOf(program) - TableSizeOf(without));
+        Assert.Null(without.Assembly.GetType("Rilica.Test.Program.FunctionPointers"));
+        Assert.Equal(3 + 1, TableSizeOf(program) - TableSizeOf(without));
+    }
+
+    // Functions of the program's own that it is given by its caller: twice is one whose address no C takes, thrice one whose address it does
+    private const string Exported = Apply +
+        """
+
+        int twice(void *user, int value) { return value * 2; }
+        int thrice(void *user, int value) { return value * 3; }
+        extern int doubled(void *user, int value) __attribute__((alias("twice")));
+        void *address_of_thrice(void) { return thrice; }
+        """;
+
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.TripleAArch64)]
+    public void AnExportedFunctionIsAPointerToo(string triple)
+    {
+        using var program = Build(
+            Exported +
+            """
+
+            int sum(int count, ...) { __builtin_va_list list; __builtin_va_start(list, count); int r = 0; while (count--) r += __builtin_va_arg(list, int); return r; }
+            int variadic(int (*f)(int, ...)) { return f(3, 1, 20, 300); }
+            const char *skip(const char *text) { return text + 1; }
+            const char *call_skip(const char *(*f)(const char *), const char *text) { return f(f(text)); }
+            """,
+            triple);
+        var user = program.LoadUser(
+            """
+            using Rilica.Test.Program;
+            public static unsafe class User
+            {
+                // Before the first call of an export: a pointer is made for one
+                static readonly void* s_twice = FunctionPointers.twice(), s_thrice = FunctionPointers.thrice();
+
+                public static string Everything()
+                {
+                    // One function has one pointer, under each of its names and to the C code as well
+                    bool same = s_twice == FunctionPointers.twice() && s_twice == FunctionPointers.doubled() && s_twice != s_thrice && s_thrice == Exports.address_of_thrice();
+                    byte* text = stackalloc byte[4];
+                    long skipped = (byte*)Exports.call_skip(FunctionPointers.skip(), text) - text;
+                    return $"{Exports.apply(s_twice, null, 4)} {Exports.apply(s_thrice, null, 4)} {same} {Exports.variadic(FunctionPointers.sum())} {skipped}";
+                }
+            }
+            """);
+        Assert.Equal("9 13 True 321 2", Run<string>(user, "Everything"));
+    }
+
+    [Fact]
+    public void AnExportedFunctionTakesNoCallback()
+    {
+        using var program = Build(Exported, compile: static options => options.CallbackSlots = 1);
+        using var none = Build(Exported, compile: static options => options.CallbackSlots = 0);
+        const string User =
+            """
+            using Rilica.Test.Program;
+            public static unsafe partial class User
+            {
+                public static long Twice() => (long)FunctionPointers.twice();
+                public static long Thrice() => (long)FunctionPointers.thrice();
+                public static int Apply(long f, int value) => Exports.apply((void*)f, null, value);
+            }
+
+            """;
+        const string Callback =
+            """
+            public static unsafe partial class User
+            {
+                static int Add(void* user, int value) => value + 100;
+                public static long Create() => (long)Callbacks.Create(&Add);
+                public static void Free(long f) => Callbacks.Free((void*)f);
+            }
+            """;
+        var (user, userOfNone) = (program.LoadUser(User + Callback), none.LoadUser(User));
+        Assert.Null(none.Assembly.GetType("Rilica.Test.Program.Callbacks"));
+        Assert.Equal(1, TableSizeOf(program) - TableSizeOf(none));
+        Assert.All([user, userOfNone], static user =>
+        {
+            Assert.Equal(9, Run<int>(user, "Apply", Run<long>(user, "Twice"), 4));
+            Assert.Equal(13, Run<int>(user, "Apply", Run<long>(user, "Thrice"), 4));
+        });
+
+        long twice = Run<long>(user, "Twice"), created = Run<long>(user, "Create");
+        Assert.Throws<InvalidOperationException>(() => Run<long>(user, "Create"));
+        Assert.Equal((105, 9), (Run<int>(user, "Apply", created, 4), Run<int>(user, "Apply", twice, 4)));
+
+        // It is there for as long as the program is
+        Assert.Throws<ArgumentException>(() => Run<object?>(user, "Free", twice));
+        Assert.Equal(9, Run<int>(user, "Apply", twice, 4));
+    }
+
+    [Fact]
+    public void AFunctionThatCouldNotBeCalledThroughAPointerHasNone()
+    {
+        using var program = Build(Exported + "\nint value = 1;\nlong other(long value) { return value; }\nvoid *address_of_other(void) { return other; }");
+        var pointers = program.Type("FunctionPointers");
+        Assert.True(pointers is { IsPublic: true, IsAbstract: true, IsSealed: true });
+        Assert.Equal(
+            ["doubled", "thrice", "twice"],
+            pointers.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly).Select(static m => m.Name).Order(StringComparer.Ordinal));
+
+        // A program that calls nothing through a pointer is given none
+        using var direct = Build("int twice(int value) { return value * 2; }");
+        Assert.Null(direct.Assembly.GetType("Rilica.Test.Program.FunctionPointers"));
+    }
+
+    [Fact]
+    public void AnInstanceHasThePointersOfItsOwnFunctions()
+    {
+        using var program = Build("int state;\nint add(void *user, int value) { return state += value; }\n" + Apply, compile: static options => options.StateMode = StateMode.Instance);
+        var user = program.LoadUser(
+            """
+            using Rilica.Test.Program;
+            public static unsafe class User
+            {
+                public static string Run(object first, object second)
+                {
+                    State a = (State)first, b = (State)second;
+                    void* inA = FunctionPointers.add(a), inB = FunctionPointers.add(b);
+                    return $"{inA == inB} {Exports.apply(inA, null, 2, a)} {Exports.apply(inA, null, 2, a)} {Exports.apply(inB, null, 2, b)}";
+                }
+            }
+            """);
+        Assert.Equal("True 3 5 3", Run<string>(user, "Run", program.State, program.Type("Module").GetMethod("Initialize")!.Invoke(null, [])));
     }
 
     private static int TableSizeOf(CompiledProgram program) => (int)program.Type("Module").GetField("TableSize")!.GetRawConstantValue()!;

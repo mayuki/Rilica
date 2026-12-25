@@ -366,6 +366,48 @@ public sealed class ThreadTests : IDisposable
     }
 
     [Fact]
+    public void IsGivenFunctionsOfItsOwnByItsCaller()
+    {
+        // As a library is told how to free what it was given: the function is musl's, and the caller has only the export
+        using var library = Build(
+            """
+            static void *kept; static void (*kept_free)(void *); static int count;
+            void keep(void *value, void (*release)(void *)) { if (kept_free) { kept_free(kept); count++; } kept = value; kept_free = release; }
+            int released(void) { return count; }
+            void *allocate(long size) { return malloc(size); }
+            void discard(void *value) { free(value); }
+            """,
+            "keep", "released", "allocate", "free");
+        var user = library.LoadUser(
+            """
+            using System.Collections.Generic;
+            using Rilica.Test.Program;
+            public static unsafe class User
+            {
+                static readonly void* s_free = FunctionPointers.free();
+                public static int Turns(int count)
+                {
+                    var places = new HashSet<nint>();
+                    for (int i = 0; i < count; i++)
+                    {
+                        void* value = Exports.allocate(1000);
+                        places.Add((nint)value);
+                        Exports.keep(value, s_free);
+                    }
+
+                    // (what is freed is given out again: each would have a place of its own otherwise)
+                    Exports.keep(null, null);
+                    return places.Count < count / 2 ? Exports.released() : -places.Count;
+                }
+            }
+            """).GetType("User")!;
+        Assert.Equal(2000, (int)user.GetMethod("Turns")!.Invoke(null, [2000])!);
+
+        // What starts the library is nobody else's to call, though its type is one that is called
+        Assert.Equal(["free"], library.Type("FunctionPointers").GetMethods().Where(static m => m.IsStatic).Select(static m => m.Name));
+    }
+
+    [Fact]
     public void CallsMethodsOfItsCallerOnTheirThreads()
     {
         // musl's own functions are given a method: qsort, qsort_r with something of the caller's, and pthread_once
