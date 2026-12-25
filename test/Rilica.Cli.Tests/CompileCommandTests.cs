@@ -112,6 +112,7 @@ public sealed class CompileCommandTests : IDisposable
     [InlineData("--debug", "full")]
     [InlineData("--debug-inlined", "both")]
     [InlineData("--unsupported-calls", "maybe")]
+    [InlineData("--address-model", "flat")]
     public void RefusesAValueOfAnOptionThatItDoesNotKnow(string option, string value)
     {
         Assert.Equal(2, Compile("program.dll", option, value));
@@ -169,5 +170,36 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal(1, CompileImports(withMissing: true, "--reference", typeof(Clang).Assembly.Location, "--reference", "WASI"));
         Assert.Equal(1, CompileImports(withMissing: false, "--reference", At("none.dll")));
         Assert.False(File.Exists(At("imports.dll")));
+    }
+
+    [Fact]
+    public void MakesTheProgramsPointersAddressesOfTheHostWhereItIsAskedTo()
+    {
+        Assert.Equal(0, Compile("host.dll", "--address-model", "host"));
+        Assert.Equal(0, Compile("isolated.dll", "--address-model", "isolated", "--assembly-name", "same"));
+        Assert.Equal(0, Compile("default.dll", "--assembly-name", "same"));
+        Assert.Equal(File.ReadAllBytes(At("default.dll")), File.ReadAllBytes(At("isolated.dll")));
+        Assert.Contains("ImageSize", FieldsOf(At("host.dll")));
+        Assert.DoesNotContain("ImageSize", FieldsOf(At("default.dll")));
+    }
+
+    private static string[] FieldsOf(string assembly)
+    {
+        using var image = new PEReader(File.OpenRead(assembly));
+        var metadata = image.GetMetadataReader();
+        return [.. metadata.FieldDefinitions.Select(handle => metadata.GetString(metadata.GetFieldDefinition(handle).Name))];
+    }
+
+    [Theory]
+    [InlineData("--max-memory", "4294967296")]
+    [InlineData("--unused-low-memory", "4096")]
+    [InlineData("--script", "SCRIPT")]
+    public void RefusesWhatDoesNotGoWithAddressesOfTheHost(string option, string value)
+    {
+        File.WriteAllText(At("script.ld"), "SECTIONS { .data : { *(*) } }");
+        value = value == "SCRIPT" ? At("script.ld") : value;
+        Assert.Equal(0, Compile("isolated.dll", option, value));
+        Assert.Equal(1, Compile("host.dll", "--address-model", "host", option, value));
+        Assert.False(File.Exists(At("host.dll")));
     }
 }

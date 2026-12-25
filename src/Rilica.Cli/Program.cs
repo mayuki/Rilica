@@ -31,6 +31,7 @@ var references = new Option<string[]>("--reference") { Description = "An assembl
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
+var addressModel = new Option<string?>("--address-model") { Description = "What a pointer of the program is. isolated (default): an address in a memory of the program's own, which a host makes and gives it; host: an address of the process, as in a native library, so that .NET code passes the program its own pointers and reads the program's. Only for 64-bit pointers, and an access by a wrong pointer is not kept from the rest of the process (not with --script, --max-memory, --unused-low-memory or --host rulidot)" };
 var atomics = new Option<bool>("--atomics") { Description = "Several threads run the program at once: atomic operations are compiled as such" };
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB)" };
@@ -50,7 +51,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -176,6 +177,18 @@ compile.SetAction(result =>
             break;
         default:
             Console.Error.WriteLine("rilica: error: --state takes static or instance");
+            return 2;
+    }
+
+    switch (result.GetValue(addressModel))
+    {
+        case null or "isolated":
+            break;
+        case "host":
+            request.AddressModel = Rilica.Linker.AddressModel.Host;
+            break;
+        default:
+            Console.Error.WriteLine("rilica: error: --address-model takes isolated or host");
             return 2;
     }
 
