@@ -62,6 +62,38 @@ public enum InlinedLines
     Callee,
 }
 
+/// <summary>
+/// How large a method may be. The JIT compiles a method that is past one of its limits without optimizing it, at
+/// every tier (<c>DEFAULT_MIN_OPTS_*</c> in its <c>compiler.h</c>; it has none where code is compiled ahead), so a
+/// function whose method would be past one is compiled as several methods (<see cref="Split"/>).
+/// </summary>
+public sealed class MethodLimits
+{
+    /// <summary>
+    /// Whether a function whose method would be past a limit is compiled as several: the blocks that one block
+    /// leads to and no other does become a method of their own, which the function's method calls.
+    /// </summary>
+    public bool Split { get; set; } = true;
+
+    /// <summary>The bytes of CIL.</summary>
+    public int CodeSize { get; set; } = 60_000;
+
+    /// <summary>The instructions.</summary>
+    public int Instructions { get; set; } = 20_000;
+
+    /// <summary>The instructions that name a local or an argument.</summary>
+    public int LocalReferences { get; set; } = 8_000;
+
+    /// <summary>The blocks: the places that a branch goes to or that follow one.</summary>
+    public int Blocks { get; set; } = 2_000;
+
+    /// <summary>
+    /// The instructions of the smallest part that is made a method of its own: what is smaller stays in the
+    /// function's method, where it costs no call.
+    /// </summary>
+    public int SmallestPart { get; set; } = 96;
+}
+
 public sealed class CompilerOptions
 {
     /// <summary>The host the assembly is for.</summary>
@@ -128,6 +160,9 @@ public sealed class CompilerOptions
     /// is taken for granted, and every address is masked as it was computed.
     /// </summary>
     public long? UnusedLowMemory { get; set; }
+
+    /// <summary>How large a method may be before its function is compiled as several methods.</summary>
+    public MethodLimits MethodLimits { get; } = new();
 
     /// <summary>The number of functions a generated class holds.</summary>
     public int FunctionsPerClass { get; set; } = 2048;

@@ -589,10 +589,51 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
+- **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
+  the ways meet, and each edge would copy its value to the phi's local. A phi and a value it takes are held in
+  one local instead where neither is needed while the other is written, and so on for all that each is held
+  with: the variable comes back, and the edge copies nothing. In SSA form two values are in each other's way
+  exactly where one is live at the place the other is defined, and a phi is defined where its block begins (an
+  edge writes it after the block's last instruction has read, on the way to the phi's block alone); that is told
+  by what the blocks carry in and out and where a block reads a value last, not by the one stretch that the
+  sharing takes for a lifetime. The values a loop carries around are united first. A function that carries
+  thirty variables through hundreds of blocks was copies for the most part before: bzip2's decoder, which can
+  stop and go on at every read of its input, was 105,029 bytes of CIL with 2,086 locals and is 21,295 with 88.
 
-The UP kernel has at most 246 locals in a method (9.7 on average, of which 1.7 are the offsets of pointers: The
-offset of a masked pointer is kept), and no method reaches a limit at which the JIT stops optimizing, so no
-function is split. `KeepValuesOnStack` and `ShareLocals` turn the two off, for looking into the compiler.
+The UP kernel had at most 246 locals in a method before phis shared theirs (9.7 on average, of which 1.7 are the
+offsets of pointers: The offset of a masked pointer is kept), and no method of it reaches a limit at which the JIT
+stops optimizing. `KeepValuesOnStack` and `ShareLocals` turn all of it off, for looking into the compiler.
+
+### A function as several methods
+
+The JIT compiles a method without optimizing it, at every tier, when the method is past one of its limits: 60,000
+bytes of CIL, 20,000 instructions, 2,000 blocks, 8,000 instructions that name a local, 2,000 locals
+(`DEFAULT_MIN_OPTS_*` in its `compiler.h`). The loop of an interpreter is such a function: SQLite's
+`sqlite3VdbeExec` is 65,014 bytes in 3,257 blocks. A function whose method is past a limit is compiled again, as
+several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions` leaves it one):
+
+- **A part is what one block dominates**: the blocks that every way reaches through that block, the part's
+  entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
+  blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
+  taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
+  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods. Where no
+  choice makes every method fit (a function that is one long block), the function stays one method.
+- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
+  function's arguments and, after them, the locals that its code touches and that hold something where it is
+  entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
+  on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
+  in the function's frame (so the value the function returns), and the function's method reads them after the
+  call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
+  way between two methods: inside a method a local is a register wherever the JIT has one.
+- **What a local holds at a block** is known of the locals that values share (the values live into the block, and
+  its phis). Of any other local (the frame's address, an offset that is kept, a temporary) it is not, and such a
+  one is handed over wherever it is touched.
+- **The methods are measured** once they are made, and where one is still past a limit the function is planned
+  again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
+  as the function with `$` and a number, and are not inlined.
+
+A function with a frame whose size is known only when it runs (a variable-length array) is not split, and neither
+is any function of an assembly for Rulidot's host, which says of itself that its functions are whole.
 
 ### A branch on two conditions
 
@@ -780,9 +821,8 @@ and static objects work. An exception that is thrown is not there yet (below).
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
   and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.
-- **Functions past what the JIT optimizes.** A method of more than 60,000 bytes of CIL (or 20,000 instructions,
-  2,000 blocks, 2,000 locals) is compiled by the JIT without optimization. A kernel has no such function; bzip2's
-  decoder and the loop of SQLite's bytecode are such, and are slow as assemblies
-  ([programs-benchmark.md](programs-benchmark.md), What was measured). What would bring one under the limits
-  (fewer locals and shorter CIL for what a phi copies, as `BZ2_decompress` needs; a function compiled as several
-  methods, as `sqlite3VdbeExec` would need) is not designed.
+- **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
+  blocks that one block dominates can be taken out of it ([A function as several
+  methods](#a-function-as-several-methods)). One that is a single long block, or a chain of blocks each of which
+  leads to all the rest, has no such parts and stays one method, which the JIT does not optimize: a part would
+  have to be entered at more than one place. None of the programs that are measured has such a function.
