@@ -672,6 +672,23 @@ public class LinkerTests
     }
 
     [Fact]
+    public void ReservesAStackForAProgramOfHostAddressesOnlyWhereItsCodeHasOne()
+    {
+        const string Plain = "int value = 1; int *f(void) { return &value; }";
+        const string Named = Plain + " __SIZE_TYPE__ stack(void) { __SIZE_TYPE__ at; __asm__(\"global.get __stack_pointer\\n local.set %0\" : \"=r\"(at)); return at; }";
+        static long StackOf(LinkedProgram program) => program.ScriptSymbols["__stack_high"] - program.ScriptSymbols["__stack_low"];
+
+        Assert.Equal(0, StackOf(Link(WithHostAddresses, Plain)));
+        Assert.Equal(1 << 20, StackOf(Link(WithHostAddresses, Named)));
+        Assert.Equal(1 << 20, StackOf(Link(null, Plain)));
+
+        var sized = WithHostAddresses;
+        sized.DefaultStackSize = 0x4000;
+        Assert.Equal(0x4000, StackOf(Link(sized, Named)));
+        Assert.Contains("stack", Assert.Throws<LinkException>(() => Link(sized, Plain)).Message);
+    }
+
+    [Fact]
     public void RefusesWhatDoesNotGoWithHostAddresses()
     {
         static string Refused(Action<LinkOptions> change, string triple = Clang.Triple)

@@ -36,8 +36,12 @@ public sealed class LinkOptions
     /// </summary>
     public long DefaultBase { get; set; } = 0x10000;
 
-    /// <summary>The size of the stack the default layout reserves after the data.</summary>
-    public long DefaultStackSize { get; set; } = 1 << 20;
+    /// <summary>
+    /// The size of the stack the default layout reserves after the data; null: 1 MiB. A program with addresses of the
+    /// host has its variables on the stack of the thread that runs it, and none is reserved for it, unless it has code
+    /// that names the stack pointer (what LLVM compiled to WebAssembly).
+    /// </summary>
+    public long? DefaultStackSize { get; set; }
 
     /// <summary>Symbols made known to the host. A name that nothing defines is an error.</summary>
     public List<string> Exports { get; } = [];
@@ -760,6 +764,46 @@ public sealed class Linker
 
     private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
 
+    private long StackSize()
+    {
+        if (_options.AddressModel != AddressModel.Host || NamesStackPointer())
+        {
+            return _options.DefaultStackSize ?? 1 << 20;
+        }
+
+        return _options.DefaultStackSize is null
+            ? 0
+            : throw new LinkException("a program with addresses of the host has no stack of its own whose size could be said: its variables are on that of the thread that runs it");
+    }
+
+    /// <summary>Whether code of the program reads or writes the stack pointer itself: no function of C does.</summary>
+    private bool NamesStackPointer()
+    {
+        foreach (var module in _modules)
+        {
+            foreach (var function in module.Functions)
+            {
+                if (function.IsRegisterAccessor && function.Name!.EndsWith("." + _options.StackPointerSymbol, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                foreach (var block in function.Blocks)
+                {
+                    foreach (var instruction in block.Instructions)
+                    {
+                        if (instruction is CallInst { Callee: InlineAsm asm } && asm.AsmString.Contains(_options.StackPointerSymbol, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     private LinkerScript DefaultScript() => ScriptParser.Parse(
         $$"""
         SECTIONS
@@ -774,7 +818,7 @@ public sealed class Linker
           __data_end = .;
           . = ALIGN(16);
           __stack_low = .;
-          . = . + {{_options.DefaultStackSize}};
+          . = . + {{StackSize()}};
           __stack_high = .;
           {{_options.StackPointerSymbol}} = .;
           __heap_base = .;
