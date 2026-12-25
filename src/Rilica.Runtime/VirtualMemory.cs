@@ -42,6 +42,23 @@ internal static unsafe partial class VirtualMemory
     }
 
     /// <summary>
+    /// Allocates zeroed memory at the start of a page, which <see cref="Release"/> gives back as a whole; null when the
+    /// platform has none to give.
+    /// </summary>
+    public static byte* Allocate(nuint size)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return (byte*)VirtualAlloc(null, size, MemReserve | MemCommit, PageReadWrite);
+        }
+
+        // (MAP_ANONYMOUS is 0x1000 on the BSDs, macOS and the systems like it among them)
+        int flags = MapPrivate | (OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 0x20 : 0x1000);
+        void* result = mmap(null, size, ProtReadWrite, flags, -1, 0);
+        return result == (void*)-1 ? null : (byte*)result;
+    }
+
+    /// <summary>
     /// Allocates zeroed memory for good, at a multiple of an alignment (a power of two) and of a page. The platform
     /// has no memory behind a page of it until the page is touched, where it can reserve address space.
     /// </summary>

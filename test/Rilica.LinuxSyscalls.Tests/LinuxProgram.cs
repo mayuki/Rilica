@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Compiler;
+using Rilica.Linker;
 using Rilica.TestSupport;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -27,15 +29,23 @@ internal sealed class LinuxProgram : IDisposable
     {
         Program = program;
         Warnings = log?.Messages ?? [];
-        program.Memory.Maximum = Math.Min(program.Memory.Capacity, 1L << 30);
-        Host = new LinuxSyscallHost(program.Memory, program.Linked.MemoryEnd)
-        {
-            StandardInput = Stream.Null,
-            StandardOutput = _output,
-            StandardError = _error,
-            Log = Logged.Add,
-        };
+        Host = MakeHost(program);
+        Host.StandardInput = Stream.Null;
+        Host.StandardOutput = _output;
+        Host.StandardError = _error;
+        Host.Log = Logged.Add;
         Host.Arguments.Add("program");
+    }
+
+    private static LinuxSyscallHost MakeHost(CompiledProgram program)
+    {
+        if (program.Linked.AddressModel == AddressModel.Host)
+        {
+            return new LinuxSyscallHost();
+        }
+
+        program.Memory.Maximum = Math.Min(program.Memory.Capacity, 1L << 30);
+        return new LinuxSyscallHost(program.Memory, program.Linked.MemoryEnd);
     }
 
     public CompiledProgram Program { get; }
@@ -67,58 +77,100 @@ internal sealed class LinuxProgram : IDisposable
         """;
 
     /// <summary>A program that makes the system calls itself, with no C library: every function of it can be called.</summary>
-    public static LinuxProgram BuildFreestanding(string source) => new(CompiledProgram.Build(Declarations + source, new CompiledProgram.Options
-    {
-        Triple = Clang.TripleAArch64,
-        ClangOptions = ["-march=armv8-a+nosimd"],
-        Compile = Bind,
-    }));
+    public static LinuxProgram BuildFreestanding(string source, AddressModel model = AddressModel.Isolated) =>
+        new(CompiledProgram.Build(Declarations + source, new CompiledProgram.Options
+        {
+            Triple = Clang.TripleAArch64,
+            ClangOptions = ["-march=armv8-a+nosimd"],
+            Link = options => options.AddressModel = model,
+            Compile = Bind,
+        }));
 
     /// <summary>A program linked with musl, which <see cref="Run"/> starts.</summary>
-    public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions);
+    public static LinuxProgram BuildWithLibc(string source, AddressModel model, params string[] clangOptions) =>
+        BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, model);
+
+    /// <inheritdoc cref="BuildWithLibc(string, AddressModel, string[])"/>
+    public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, AddressModel.Isolated, clangOptions);
 
     /// <summary>A program linked with musl that is compiled although it refers to what the host does not have.</summary>
     public static LinuxProgram BuildWithLibcUnchecked(string source, params string[] clangOptions) =>
-        BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, static options => options.ImportBindings["env"] = s_binding);
+        BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, AddressModel.Isolated, static options => options.ImportBindings["env"] = s_binding);
 
     /// <summary>A library without <c>main</c> linked with musl: <see cref="Initialize"/> starts it, and what it exports is called after that.</summary>
-    public static LinuxProgram BuildLibrary(string source, params string[] exports) =>
-        BuildWithLibc(source, "crt1-reactor.o", ["_initialize", .. exports], []);
+    public static LinuxProgram BuildLibrary(string source, AddressModel model, params string[] exports) =>
+        BuildWithLibc(source, "crt1-reactor.o", ["_initialize", .. exports], [], model);
 
-    private static LinuxProgram BuildWithLibc(string source, string start, string[] exports, string[] clangOptions, Action<CompilerOptions>? compile = null)
+    /// <summary>
+    /// A library whose pointers are addresses of the host and that starts itself (<see cref="LibraryStart"/>): nothing
+    /// was done with it but to load it.
+    /// </summary>
+    public static CompiledProgram BuildSelfStarting(string source, params string[] exports) => CompileWithLibc(
+        source, "crt1-reactor.o", ["_initialize", .. exports], [], AddressModel.Host, new WarningLog(), initialize: false, options =>
+        {
+            Bind(options);
+            options.Start = new ImportBinding(typeof(LibraryStart).Assembly.GetName().Name!, typeof(LibraryStart).FullName!);
+        });
+
+    private static LinuxProgram BuildWithLibc(
+        string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)
+    {
+        var log = new WarningLog();
+        return new LinuxProgram(CompileWithLibc(source, start, exports, clangOptions, model, log, initialize: true, compile ?? Bind), log);
+    }
+
+    private static CompiledProgram CompileWithLibc(
+        string source, string start, string[] exports, string[] clangOptions, AddressModel model, WarningLog log, bool initialize, Action<CompilerOptions> compile)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
-        var log = new WarningLog();
         var options = new CompiledProgram.Options
         {
             Link = options =>
             {
+                options.AddressModel = model;
                 options.ExportAllFunctions = false;
                 options.Exports.AddRange(exports);
             },
-            Compile = compile ?? Bind,
+            Compile = compile,
             Log = log,
+            Initialize = initialize,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());
-        return new LinuxProgram(CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options), log);
+        return CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options);
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>
-    public int Run() => Host.Run(start => Program.Call("_start_c", start));
+    public int Run() => Host.Run(block => Program.Call("_start_c", Pointer(block)));
 
     /// <summary>Starts a library.</summary>
-    public void Initialize() => Host.Initialize(initialize => Program.Call("_initialize", initialize));
+    public void Initialize() => Host.Initialize(block => Program.Call("_initialize", Pointer(block)));
+
+    /// <summary>What reflection takes for a pointer: an export of a program with addresses of the host takes a <c>void*</c>, and else a number.</summary>
+    public object Pointer(long address) => Program.Linked.AddressModel == AddressModel.Host ? (object)(nint)address : address;
 
     /// <summary>The text at an address of the program's.</summary>
     public string StringAt(long address)
     {
-        int length = 0;
-        while (Program.Memory.GetSpan(address + length, 1)[0] != 0)
+        if (Program.Linked.AddressModel == AddressModel.Host)
         {
-            length++;
+            return Marshal.PtrToStringUTF8((nint)address)!;
         }
 
-        return Encoding.UTF8.GetString(Program.Memory.GetSpan(address, length));
+        return Program.Memory.ReadCString(address);
+    }
+
+    /// <summary>Writes text at an address of the program's, with the zero that ends it.</summary>
+    public void WriteString(long address, string text)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(text + "\0");
+        if (Program.Linked.AddressModel == AddressModel.Host)
+        {
+            Marshal.Copy(bytes, 0, (nint)address, bytes.Length);
+        }
+        else
+        {
+            Program.Memory.Write(address, bytes);
+        }
     }
 
     /// <summary>Calls a function of a program without a C library, or of a library.</summary>
@@ -126,6 +178,13 @@ internal sealed class LinuxProgram : IDisposable
     {
         using var scope = Host.Enter();
         return Program.Call<T>(name, arguments);
+    }
+
+    /// <summary>Calls a function that returns a pointer, which is a <see cref="long"/> or a <c>void*</c> by the address model.</summary>
+    public long CallForPointer(string name, params object[] arguments)
+    {
+        object result = Call<object>(name, arguments);
+        return result is nint address ? address : (long)result;
     }
 
     public void Dispose()

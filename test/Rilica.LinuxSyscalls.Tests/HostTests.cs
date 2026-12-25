@@ -1,9 +1,10 @@
 using System.Text;
+using Rilica.Linker;
 
 namespace Rilica.LinuxSyscalls.Tests;
 
-/// <summary>What the host answers to system calls, asked by programs without a C library.</summary>
-public sealed class HostTests : IDisposable
+/// <summary>What the host answers to system calls, asked by programs without a C library, whichever memory they have.</summary>
+public abstract class HostTests(AddressModel model) : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-linux-").FullName;
 
@@ -31,7 +32,7 @@ public sealed class HostTests : IDisposable
                 CALL(94, 0x105, 0, 0, 0, 0);
                 write_to(1, "not here");
             }
-            """);
+            """, model);
         program.Host.Arguments.Add("à");
         program.Host.EnvironmentVariables["HOME"] = "/home";
         program.Host.Random = static buffer => buffer.Fill(7);
@@ -41,6 +42,304 @@ public sealed class HostTests : IDisposable
         Assert.Equal("two:program;à;HOME=/home;ok", program.Output);
     }
 
+    [Fact]
+    public void ReadsAndWritesFiles()
+    {
+        File.WriteAllText(Path.Combine(_directory, "there.txt"), "0123456789");
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static char buffer[64];
+            static int same(const char *text) { long i = 0; for (; text[i]; i++) if (buffer[i] != text[i]) return 0; return 1; }
+
+            long files(long wrong)
+            {
+                if (open_at("/none.txt", 0) != -2) return 1;
+                long fd = open_at("there.txt", 2);
+                if (fd != 3 || read_from(fd, buffer, 4) != 4 || !same("0123")) return 2;
+
+                // (a place of the call's own does not move the descriptor's)
+                if (CALL(67, fd, buffer, 3, 7, 0) != 3 || !same("789")) return 3;
+                if (CALL(68, fd, "AB", 2, 8, 0) != 2) return 4;
+                if (CALL(62, fd, 0, 1, 0, 0) != 4 || CALL(62, fd, -2, 2, 0, 0) != 8) return 5;
+                if (read_from(fd, buffer, 64) != 2 || !same("AB") || read_from(fd, buffer, 64) != 0) return 6;
+                if (CALL(62, fd, -1, 0, 0, 0) != -22 || CALL(62, 1, 0, 1, 0, 0) != -29) return 7;
+                if (CALL(46, fd, 5, 0, 0, 0) || CALL(62, fd, 0, 2, 0, 0) != 5) return 8;
+                if (close_it(fd) || close_it(fd) != -9) return 9;
+
+                // Made, only made, emptied, added to
+                fd = open_at("/new.txt", 0x41);
+                if (fd != 3 || write_to(fd, "one") != 3 || read_from(fd, buffer, 1) != -9 || close_it(fd)) return 10;
+                if (open_at("/new.txt", 0xC1) != -17) return 11;
+                fd = open_at("new.txt", 0x401);
+                if (write_to(fd, "two") != 3 || CALL(25, fd, 3, 0, 0, 0) != 0x401 || close_it(fd)) return 12;
+                fd = open_at("empty.txt", 0x241);
+                struct { const void *p; long n; } v[3] = { { "ab", 2 }, { "", 0 }, { "cde", 3 } };
+                if (CALL(66, fd, v, 3, 0, 0) != 5 || close_it(fd)) return 13;
+                fd = open_at("empty.txt", 0);
+                if (write_to(fd, "x") != -9) return 14;
+                struct { void *p; long n; } r[2] = { { buffer + 10, 2 }, { buffer, 20 } };
+                if (CALL(65, fd, r, 2, 0, 0) != 5 || !same("cde") || close_it(fd)) return 15;
+                if (open_at("new.txt/x", 0) != -20 || open_at("new.txt", 0x4000) != -20 || open_at("/", 1) != -21) return 16;
+
+                // A pointer that points at nothing, which only a write of nothing may have
+                if (write_to(1, "") != 0 || CALL(64, 1, wrong, 5, 0, 0) != -14 || CALL(56, HERE, wrong, 0, 0, 0) != -14) return 17;
+                return 0;
+            }
+            """, model);
+        program.Host.RootDirectory = _directory;
+
+        // (a program without a memory of its own is told only of a pointer near null)
+        Assert.Equal(0, program.Call<long>("files", model == AddressModel.Isolated ? 1L << 40 : 16L));
+        Assert.Equal("01234", File.ReadAllText(Path.Combine(_directory, "there.txt")));
+        Assert.Equal("onetwo", File.ReadAllText(Path.Combine(_directory, "new.txt")));
+        Assert.Equal("abcde", File.ReadAllText(Path.Combine(_directory, "empty.txt")));
+    }
+
+    [Fact]
+    public void KeepsAProgramUnderItsRoot()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(_directory, "root", "sub")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(_directory, "secret.txt"), "secret");
+        File.WriteAllText(Path.Combine(root, "own.txt"), "own");
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long open_path(int which)
+            {
+                static const char *const paths[] = { "../secret.txt", "/../secret.txt", "sub/../../secret.txt", "/sub/../own.txt", "../own.txt", "" };
+                return open_at(paths[which], 0);
+            }
+            long enter(void) { return CALL(49, "/sub", 0, 0, 0, 0); }
+            long leave(void) { return CALL(49, "../..", 0, 0, 0, 0); }
+            long out_by_a_directory(void) { long fd = open_at("/sub", 0x4000); return CALL(56, fd, "../../secret.txt", 0, 0, 0); }
+            """, model);
+
+        // Without a root there are no files
+        Assert.Equal(-(long)LinuxErrno.NoEntry, program.Call<long>("open_path", 3));
+
+        program.Host.RootDirectory = root;
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("open_path", i));
+        }
+
+        Assert.Equal(3, program.Call<long>("open_path", 3));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("open_path", 4));
+        Assert.Equal(-(long)LinuxErrno.NoEntry, program.Call<long>("open_path", 5));
+        Assert.Equal(0, program.Call<long>("enter"));
+        Assert.Equal("/sub", program.Host.CurrentDirectory);
+        Assert.Equal(4, program.Call<long>("open_path", 4));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("leave"));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("out_by_a_directory"));
+    }
+
+    [Fact]
+    public void MakesListsRenamesAndRemovesDirectories()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static char buffer[256];
+            static long make(const char *path) { return CALL(34, HERE, path, 0755, 0, 0); }
+            static long rename_to(const char *from, const char *to, long flags) { return CALL(276, HERE, from, HERE, to, flags); }
+            static long remove_it(const char *path, long flags) { return CALL(35, HERE, path, flags, 0, 0); }
+            struct entry { unsigned long number; long next; unsigned short size; unsigned char type; char name[]; };
+            struct stat { unsigned long device, number; unsigned mode, links, user, group; unsigned long rdev, pad; long size; int block, pad2; long blocks; long times[6]; int unused[2]; };
+
+            long directories(void)
+            {
+                if (make("d") || make("d") != -17 || make("no/d") != -2 || make("d/inner")) return 1;
+                if (close_it(open_at("d/file", 0x41)) || make("d/file/x") != -20) return 2;
+
+                // With room for some of the entries, then for the rest; then again from the start
+                long fd = open_at("d", 0x4000);
+                write_to(1, "list:");
+                for (int again = 0; again < 2; again++)
+                {
+                    for (long n; (n = CALL(61, fd, buffer, 56, 0, 0)) > 0;)
+                        for (long at = 0; at < n;)
+                        {
+                            struct entry *e = (struct entry *)(buffer + at);
+                            write_to(1, e->name);
+                            write_to(1, e->type == 4 ? "/ " : " ");
+                            at += e->size;
+                        }
+                    if (CALL(62, fd, 0, 0, 0, 0) != 0) return 3;
+                }
+                if (CALL(61, fd, buffer, 8, 0, 0) != -22 || close_it(fd)) return 4;
+
+                struct stat s;
+                if (sizeof s != 128 || CALL(79, HERE, "d", &s, 0, 0) || (s.mode & 0170000) != 0040000) return 5;
+                if (rename_to("d/file", "f", 0) || rename_to("d", "d/inner/x", 0) != -22 || rename_to("f", "d", 0) != -21) return 6;
+                if (rename_to("f", "d/inner", 1) != -17 || rename_to("d", "f", 0) != -20 || rename_to("none", "x", 0) != -2) return 7;
+                if (remove_it("d", 0) != -21 || remove_it("d", 0x200) != -39 || remove_it("f", 0x200) != -20) return 8;
+                if (remove_it("d/inner", 0x200) || rename_to("d", "e", 0) || remove_it("e", 0x200) || remove_it("/", 0x200) != -16) return 9;
+
+                // A file that is open and has lost its name is still what it was
+                fd = open_at("f", 2);
+                write_to(fd, "12345");
+                if (remove_it("f", 0) || remove_it("f", 0) != -2) return 10;
+                if (CALL(80, fd, &s, 0, 0, 0) || (s.mode & 0170000) != 0100000 || s.size != 5 || s.times[2] <= 0) return 11;
+                if (CALL(80, 1, &s, 0, 0, 0) || (s.mode & 0170000) != 0010000) return 12;
+                return 0;
+            }
+            """, model);
+        program.Host.RootDirectory = _directory;
+
+        Assert.Equal(0, program.Call<long>("directories"));
+        Assert.Equal("list:./ ../ file inner/ ./ ../ file inner/ ", program.Output);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public long Ticks { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 23, 1, 2, 3, 500, TimeSpan.Zero);
+
+        public override long TimestampFrequency => 1000;
+
+        public override long GetTimestamp() => Ticks;
+    }
+
+    [Fact]
+    public void ReadsTheClocksItsHostGivesAndWaits()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long now(int clock) { long t[2]; long error = CALL(113, clock, t, 0, 0, 0); return error ? error : t[0] * 1000 + t[1] / 1000000; }
+            long nap(long seconds, long nanoseconds) { long t[2] = { seconds, nanoseconds }; return CALL(101, t, 0, 0, 0, 0); }
+            long until(long seconds) { long t[2] = { seconds, 0 }; return CALL(115, 1, 1, t, 0, 0); }
+            long dice(void) { long value = 0; return CALL(278, &value, 8, 0, 0, 0) == 8 ? value : 0; }
+            """, model);
+        var clock = new Clock { Ticks = 5000 };
+        var slept = new List<TimeSpan>();
+        program.Host.TimeProvider = clock;
+        program.Host.Sleep = slept.Add;
+        program.Host.Random = static buffer => buffer.Fill(0x2A);
+
+        Assert.Equal(clock.GetUtcNow().ToUnixTimeMilliseconds(), program.Call<long>("now", 0));
+        Assert.Equal(0, program.Call<long>("now", 1));
+        clock.Ticks += 1250;
+        Assert.Equal(1250, program.Call<long>("now", 1));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("now", 99));
+
+        Assert.Equal(0, program.Call<long>("nap", 2L, 500_000_000L));
+        Assert.Equal(0, program.Call<long>("until", 3L));
+        Assert.Equal(0, program.Call<long>("until", 1L));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("nap", 0L, 1_000_000_000L));
+        Assert.Equal([TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(1.75)], slept);
+        Assert.Equal(0x2A2A2A2A2A2A2A2A, program.Call<long>("dice"));
+    }
+
+    [Fact]
+    public void AnswersForAProcessOfOneThread()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static int word = 1;
+            long wake(void) { return CALL(98, &word, 0x81, 1, 0, 0); }
+            long wait_for(int value) { return CALL(98, &word, 0x80, value, 0, 0); }
+            long wait_a_time(void) { long t[2] = { 1, 0 }; return CALL(98, &word, 0x80, 1, t, 0); }
+            long same_process(void) { return CALL(172, 0, 0, 0, 0, 0) == CALL(178, 0, 0, 0, 0, 0); }
+            long is_terminal(void) { long size; return CALL(29, 1, 0x5413, &size, 0, 0); }
+            long machine(void) { char name[390]; CALL(160, name, 0, 0, 0, 0); return name[0] == 'L' && name[260] == 'a' && name[266] == '4'; }
+            long limit(void) { long l[2] = { 0, 0 }; return CALL(261, 0, 7, 0, l, 0) ? 0 : l[0]; }
+            long unknown(void) { return CALL(198, 0, 0, 0, 0, 0); }
+            """, model);
+        var slept = new List<TimeSpan>();
+        program.Host.Sleep = slept.Add;
+
+        Assert.Equal(0, program.Call<long>("wake"));
+        Assert.Equal(-(long)LinuxErrno.Again, program.Call<long>("wait_for", 2));
+        var error = Assert.Throws<InvalidOperationException>(() => program.Call<long>("wait_for", 1));
+        Assert.Contains("wait forever", error.Message);
+        Assert.Equal(-(long)LinuxErrno.TimedOut, program.Call<long>("wait_a_time"));
+        Assert.Equal([TimeSpan.FromSeconds(1)], slept);
+        Assert.Equal(1, program.Call<long>("same_process"));
+        Assert.Equal(-(long)LinuxErrno.NotTerminal, program.Call<long>("is_terminal"));
+        Assert.Equal(1, program.Call<long>("machine"));
+        Assert.Equal(-1, program.Call<long>("limit"));
+
+        // A system call that is not here is told once
+        Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
+        Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
+        Assert.Contains("198", Assert.Single(program.Logged));
+    }
+
+    [Fact]
+    public void ASignalToItselfEndsTheProgramUnlessItIsIgnored()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static void handler(int signal) { }
+            static void other(int signal) { }
+
+            // A function's address is its number in the program's table, and that of the first is SIG_IGN's: not the handler's
+            void (*volatile first)(int) = other;
+            static long set(int signal, void (*what)(int), void **before)
+            {
+                struct { void (*handler)(int); unsigned long flags, mask, unused; } action = { what, 0, 0, 0 }, old;
+                long error = CALL(134, signal, &action, &old, 8, 0);
+                *before = (void *)old.handler;
+                return error;
+            }
+            static long self(int signal) { return CALL(131, 1, 1, signal, 0, 0); }
+            long mask(void)
+            {
+                long block = 6, old = -1;
+                if (CALL(135, 0, &block, &old, 8, 0) || old != 0) return 1;
+                block = 2;
+                return CALL(135, 1, &block, &old, 8, 0) || old != 6 || CALL(135, 0, 0, &old, 8, 0) || old != 4;
+            }
+            void _start_c(long *p)
+            {
+                void *before;
+                if (self(0) || self(17) || set(6, (void (*)(int))1, &before) || before || self(6)) CALL(94, 1, 0, 0, 0, 0);
+                if (set(6, handler, &before) || before != (void *)1 || self(6) != -38) CALL(94, 2, 0, 0, 0, 0);
+                if (set(6, 0, &before) || before != (void *)handler || set(9, handler, &before) != -22) CALL(94, 3, 0, 0, 0, 0);
+                if (CALL(129, 55, 6, 0, 0, 0) != -3) CALL(94, 4, 0, 0, 0, 0);
+                self(6);
+                CALL(94, 5, 0, 0, 0, 0);
+            }
+            """, model);
+
+        Assert.Equal(0, program.Call<long>("mask"));
+        Assert.Equal(128 + 6, program.Run());
+    }
+
+    [Fact]
+    public void ReadsItsStandardInput()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            void _start_c(long *p)
+            {
+                char text[64];
+                for (long n; (n = read_from(0, text, sizeof text)) > 0;)
+                {
+                    for (long i = 0; i < n; i++) if (text[i] >= 'a' && text[i] <= 'z') text[i] -= 32;
+                    CALL(64, 1, text, n, 0, 0);
+                }
+                CALL(94, 0, 0, 0, 0, 0);
+            }
+            """, model);
+        program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes("shout this\n"));
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("SHOUT THIS\n", program.Output);
+    }
+
+    [Fact]
+    public void AProgramOutsideOfAHostIsAnError()
+    {
+        using var program = LinuxProgram.BuildFreestanding("long who(void) { return CALL(172, 0, 0, 0, 0, 0); }", model);
+
+        Assert.Throws<InvalidOperationException>(() => program.Program.Call<long>("who"));
+    }
+}
+
+/// <summary>The same with programs that have a memory of their own, and what they are given of it.</summary>
+public sealed class IsolatedHostTests() : HostTests(AddressModel.Isolated)
+{
     [Fact]
     public void GivesAndTakesBackPagesOfMemory()
     {
@@ -120,297 +419,139 @@ public sealed class HostTests : IDisposable
         Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("uneven"));
         Assert.Equal(0, program.Call<long>("the_break"));
     }
+}
 
+/// <summary>The same with programs whose pointers are addresses of the host, and the pages they are given.</summary>
+public sealed class HostAddressHostTests() : HostTests(AddressModel.Host)
+{
     [Fact]
-    public void ReadsAndWritesFiles()
+    public void GivesAndTakesBackPagesOfTheOperatingSystem()
     {
-        File.WriteAllText(Path.Combine(_directory, "there.txt"), "0123456789");
         using var program = LinuxProgram.BuildFreestanding(
             """
-            static char buffer[64];
-            static int same(const char *text) { long i = 0; for (; text[i]; i++) if (buffer[i] != text[i]) return 0; return 1; }
+            static int all(const char *p, long n, char value) { while (n--) if (*p++ != value) return 0; return 1; }
+            static void fill(char *p, long n) { while (n--) *p++ = 'x'; }
+            static long drop(char *p, long length) { return CALL(233, p, length, 4, 0, 0); }
 
-            long files(void)
+            long pages(void)
             {
-                if (open_at("/none.txt", 0) != -2) return 1;
-                long fd = open_at("there.txt", 2);
-                if (fd != 3 || read_from(fd, buffer, 4) != 4 || !same("0123")) return 2;
+                char *a = map(1), *b = map(6 * 4096);
+                if ((long)a <= 0 || (long)a % 4096 || (long)b <= 0 || (long)b % 4096 || a == b) return 1;
+                if (!all(a, 4096, 0) || !all(b, 6 * 4096, 0)) return 2;
+                fill(a, 4096);
+                fill(b, 6 * 4096);
 
-                // (a place of the call's own does not move the descriptor's)
-                if (CALL(67, fd, buffer, 3, 7, 0) != 3 || !same("789")) return 3;
-                if (CALL(68, fd, "AB", 2, 8, 0) != 2) return 4;
-                if (CALL(62, fd, 0, 1, 0, 0) != 4 || CALL(62, fd, -2, 2, 0, 0) != 8) return 5;
-                if (read_from(fd, buffer, 64) != 2 || !same("AB") || read_from(fd, buffer, 64) != 0) return 6;
-                if (CALL(62, fd, -1, 0, 0, 0) != -22 || CALL(62, 1, 0, 1, 0, 0) != -29) return 7;
-                if (CALL(46, fd, 5, 0, 0, 0) || CALL(62, fd, 0, 2, 0, 0) != 5) return 8;
-                if (close_it(fd) || close_it(fd) != -9) return 9;
+                // A part that is given back leaves the rest as it is: the middle, twice, which is no error, and the ends
+                if (unmap(b + 2 * 4096, 4096) || unmap(b + 2 * 4096, 4096) || unmap(b, 4096) || unmap(b + 5 * 4096, 4096)) return 3;
+                if (!all(b + 4096, 4096, 'x') || !all(b + 3 * 4096, 2 * 4096, 'x')) return 4;
 
-                // Made, only made, emptied, added to
-                fd = open_at("/new.txt", 0x41);
-                if (fd != 3 || write_to(fd, "one") != 3 || read_from(fd, buffer, 1) != -9 || close_it(fd)) return 10;
-                if (open_at("/new.txt", 0xC1) != -17) return 11;
-                fd = open_at("new.txt", 0x401);
-                if (write_to(fd, "two") != 3 || CALL(25, fd, 3, 0, 0, 0) != 0x401 || close_it(fd)) return 12;
-                fd = open_at("empty.txt", 0x241);
-                struct { const void *p; long n; } v[3] = { { "ab", 2 }, { "", 0 }, { "cde", 3 } };
-                if (CALL(66, fd, v, 3, 0, 0) != 5 || close_it(fd)) return 13;
-                fd = open_at("empty.txt", 0);
-                if (write_to(fd, "x") != -9) return 14;
-                struct { void *p; long n; } r[2] = { { buffer + 10, 2 }, { buffer, 20 } };
-                if (CALL(65, fd, r, 2, 0, 0) != 5 || !same("cde") || close_it(fd)) return 15;
-                if (open_at("new.txt/x", 0) != -20 || open_at("new.txt", 0x4000) != -20 || open_at("/", 1) != -21) return 16;
-
-                // A pointer that is none of the program's memory
-                if (write_to(1, "") != 0 || CALL(64, 1, 1L << 40, 5, 0, 0) != -14) return 17;
+                // What is left of it, which is not in one piece, and then all of the other
+                if (unmap(b, 6 * 4096) || unmap(a, 4096) || !all(map(8192), 8192, 0)) return 5;
                 return 0;
             }
-            """);
-        program.Host.RootDirectory = _directory;
 
-        Assert.Equal(0, program.Call<long>("files"));
-        Assert.Equal("01234", File.ReadAllText(Path.Combine(_directory, "there.txt")));
-        Assert.Equal("onetwo", File.ReadAllText(Path.Combine(_directory, "new.txt")));
-        Assert.Equal("abcde", File.ReadAllText(Path.Combine(_directory, "empty.txt")));
+            // Pages that the host did not give are none that it takes back
+            static char own[3 * 4096];
+            long not_its_own(void)
+            {
+                char *page = (char *)(((long)own + 4095) & -4096);
+                fill(page, 4096);
+                return unmap(page, 4096) || !all(page, 4096, 'x');
+            }
+
+            long dropped(void)
+            {
+                char *p = map(3 * 4096);
+                fill(p, 3 * 4096);
+                if (drop(p, 4096) || !all(p, 4096, 0) || !all(p + 4096, 8192, 'x')) return 1;
+
+                // (what is mapped of the range is dropped also where not all of it is)
+                if (unmap(p + 4096, 4096) || drop(p, 3 * 4096) != -12 || !all(p + 8192, 4096, 0)) return 2;
+                return drop(p + 1, 4096) == -22 ? 0 : 3;
+            }
+
+            long too_large(void) { return map(1L << 56) == (char *)-12L && map(0x7fffffffffffffff) == (char *)-12L ? 0 : 1; }
+            long of_a_file(void) { return CALL(222, 0, 4096, 3, 2, 0); }
+            long at_a_place(void) { return CALL(222, 4096, 4096, 3, 0x32, -1); }
+            long of_nothing(void) { return (long)map(0); }
+            long uneven(void) { return unmap((char *)1, 4096); }
+            long the_break(void) { return CALL(214, 0, 0, 0, 0, 0) | CALL(214, 1 << 20, 0, 0, 0, 0); }
+            """, AddressModel.Host);
+
+        Assert.Equal(0, program.Call<long>("pages"));
+        Assert.Equal(0, program.Call<long>("not_its_own"));
+        Assert.Equal(0, program.Call<long>("dropped"));
+        Assert.Equal(0, program.Call<long>("too_large"));
+        Assert.Equal(-(long)LinuxErrno.NoDevice, program.Call<long>("of_a_file"));
+        Assert.Equal(-(long)LinuxErrno.NotSupported, program.Call<long>("at_a_place"));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("of_nothing"));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("uneven"));
+        Assert.Equal(0, program.Call<long>("the_break"));
     }
 
     [Fact]
-    public void KeepsAProgramUnderItsRoot()
+    public void TakesABufferOfItsCaller()
     {
-        string root = Directory.CreateDirectory(Path.Combine(_directory, "root", "sub")).Parent!.FullName;
-        File.WriteAllText(Path.Combine(_directory, "secret.txt"), "secret");
-        File.WriteAllText(Path.Combine(root, "own.txt"), "own");
         using var program = LinuxProgram.BuildFreestanding(
             """
-            long open_path(int which)
+            long read_into(const char *path, char *buffer, long length)
             {
-                static const char *const paths[] = { "../secret.txt", "/../secret.txt", "sub/../../secret.txt", "/sub/../own.txt", "../own.txt", "" };
-                return open_at(paths[which], 0);
+                long fd = open_at(path, 0);
+                if (fd < 0) return fd;
+                long got = read_from(fd, buffer, length);
+                close_it(fd);
+                return got;
             }
-            long enter(void) { return CALL(49, "/sub", 0, 0, 0, 0); }
-            long leave(void) { return CALL(49, "../..", 0, 0, 0, 0); }
-            long out_by_a_directory(void) { long fd = open_at("/sub", 0x4000); return CALL(56, fd, "../../secret.txt", 0, 0, 0); }
-            """);
-
-        // Without a root there are no files
-        Assert.Equal(-(long)LinuxErrno.NoEntry, program.Call<long>("open_path", 3));
-
-        program.Host.RootDirectory = root;
-        for (int i = 0; i < 3; i++)
+            """, AddressModel.Host);
+        string directory = Directory.CreateTempSubdirectory("rilica-caller-").FullName;
+        try
         {
-            Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("open_path", i));
-        }
+            File.WriteAllText(Path.Combine(directory, "ä.txt"), "content");
+            program.Host.RootDirectory = directory;
+            byte[] buffer = new byte[10];
+            unsafe
+            {
+                fixed (byte* path = "/ä.txt\0"u8, into = buffer)
+                {
+                    Assert.Equal(7, program.Call<long>("read_into", (nint)path, (nint)into, 10L));
+                }
+            }
 
-        Assert.Equal(3, program.Call<long>("open_path", 3));
-        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("open_path", 4));
-        Assert.Equal(-(long)LinuxErrno.NoEntry, program.Call<long>("open_path", 5));
-        Assert.Equal(0, program.Call<long>("enter"));
-        Assert.Equal("/sub", program.Host.CurrentDirectory);
-        Assert.Equal(4, program.Call<long>("open_path", 4));
-        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("leave"));
-        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("out_by_a_directory"));
+            Assert.Equal("content\0\0\0"u8, buffer);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     [Fact]
-    public void MakesListsRenamesAndRemovesDirectories()
+    public void OneHostTakesCallsOfSeveralThreads()
     {
+        // A program without a C library and without state of its own: nothing but the host is shared
         using var program = LinuxProgram.BuildFreestanding(
             """
-            static char buffer[256];
-            static long make(const char *path) { return CALL(34, HERE, path, 0755, 0, 0); }
-            static long rename_to(const char *from, const char *to, long flags) { return CALL(276, HERE, from, HERE, to, flags); }
-            static long remove_it(const char *path, long flags) { return CALL(35, HERE, path, flags, 0, 0); }
-            struct entry { unsigned long number; long next; unsigned short size; unsigned char type; char name[]; };
-            struct stat { unsigned long device, number; unsigned mode, links, user, group; unsigned long rdev, pad; long size; int block, pad2; long blocks; long times[6]; int unused[2]; };
-
-            long directories(void)
+            long turns(long count)
             {
-                if (make("d") || make("d") != -17 || make("no/d") != -2 || make("d/inner")) return 1;
-                if (close_it(open_at("d/file", 0x41)) || make("d/file/x") != -20) return 2;
-
-                // With room for some of the entries, then for the rest; then again from the start
-                long fd = open_at("d", 0x4000);
-                write_to(1, "list:");
-                for (int again = 0; again < 2; again++)
+                for (long i = 0; i < count; i++)
                 {
-                    for (long n; (n = CALL(61, fd, buffer, 56, 0, 0)) > 0;)
-                        for (long at = 0; at < n;)
-                        {
-                            struct entry *e = (struct entry *)(buffer + at);
-                            write_to(1, e->name);
-                            write_to(1, e->type == 4 ? "/ " : " ");
-                            at += e->size;
-                        }
-                    if (CALL(62, fd, 0, 0, 0, 0) != 0) return 3;
+                    char *p = map(3 * 4096);
+                    if ((long)p <= 0 || p[0] || p[3 * 4096 - 1]) return 1;
+                    p[0] = p[4096] = p[3 * 4096 - 1] = 1;
+                    if (unmap(p + 4096, 4096) || p[0] != 1 || p[3 * 4096 - 1] != 1 || unmap(p, 3 * 4096)) return 2;
                 }
-                if (CALL(61, fd, buffer, 8, 0, 0) != -22 || close_it(fd)) return 4;
-
-                struct stat s;
-                if (sizeof s != 128 || CALL(79, HERE, "d", &s, 0, 0) || (s.mode & 0170000) != 0040000) return 5;
-                if (rename_to("d/file", "f", 0) || rename_to("d", "d/inner/x", 0) != -22 || rename_to("f", "d", 0) != -21) return 6;
-                if (rename_to("f", "d/inner", 1) != -17 || rename_to("d", "f", 0) != -20 || rename_to("none", "x", 0) != -2) return 7;
-                if (remove_it("d", 0) != -21 || remove_it("d", 0x200) != -39 || remove_it("f", 0x200) != -20) return 8;
-                if (remove_it("d/inner", 0x200) || rename_to("d", "e", 0) || remove_it("e", 0x200) || remove_it("/", 0x200) != -16) return 9;
-
-                // A file that is open and has lost its name is still what it was
-                fd = open_at("f", 2);
-                write_to(fd, "12345");
-                if (remove_it("f", 0) || remove_it("f", 0) != -2) return 10;
-                if (CALL(80, fd, &s, 0, 0, 0) || (s.mode & 0170000) != 0100000 || s.size != 5 || s.times[2] <= 0) return 11;
-                if (CALL(80, 1, &s, 0, 0, 0) || (s.mode & 0170000) != 0010000) return 12;
                 return 0;
             }
-            """);
-        program.Host.RootDirectory = _directory;
+            """, AddressModel.Host);
+        var turns = program.Program.Assembly.GetType(program.Program.Assembly.GetName().Name + ".F0")!.GetMethods().Single(static m => m.Name == "turns").CreateDelegate<Func<long, long>>();
 
-        Assert.Equal(0, program.Call<long>("directories"));
-        Assert.Equal("list:./ ../ file inner/ ./ ../ file inner/ ", program.Output);
-        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
-    }
+        long[] results = new long[4];
+        Parallel.For(0, results.Length, new ParallelOptions { MaxDegreeOfParallelism = results.Length }, i =>
+        {
+            using var scope = program.Host.Enter();
+            results[i] = turns(2000);
+        });
 
-    private sealed class Clock : TimeProvider
-    {
-        public long Ticks { get; set; }
-
-        public override DateTimeOffset GetUtcNow() => new(2026, 12, 23, 1, 2, 3, 500, TimeSpan.Zero);
-
-        public override long TimestampFrequency => 1000;
-
-        public override long GetTimestamp() => Ticks;
-    }
-
-    [Fact]
-    public void ReadsTheClocksItsHostGivesAndWaits()
-    {
-        using var program = LinuxProgram.BuildFreestanding(
-            """
-            long now(int clock) { long t[2]; long error = CALL(113, clock, t, 0, 0, 0); return error ? error : t[0] * 1000 + t[1] / 1000000; }
-            long nap(long seconds, long nanoseconds) { long t[2] = { seconds, nanoseconds }; return CALL(101, t, 0, 0, 0, 0); }
-            long until(long seconds) { long t[2] = { seconds, 0 }; return CALL(115, 1, 1, t, 0, 0); }
-            long dice(void) { long value = 0; return CALL(278, &value, 8, 0, 0, 0) == 8 ? value : 0; }
-            """);
-        var clock = new Clock { Ticks = 5000 };
-        var slept = new List<TimeSpan>();
-        program.Host.TimeProvider = clock;
-        program.Host.Sleep = slept.Add;
-        program.Host.Random = static buffer => buffer.Fill(0x2A);
-
-        Assert.Equal(clock.GetUtcNow().ToUnixTimeMilliseconds(), program.Call<long>("now", 0));
-        Assert.Equal(0, program.Call<long>("now", 1));
-        clock.Ticks += 1250;
-        Assert.Equal(1250, program.Call<long>("now", 1));
-        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("now", 99));
-
-        Assert.Equal(0, program.Call<long>("nap", 2L, 500_000_000L));
-        Assert.Equal(0, program.Call<long>("until", 3L));
-        Assert.Equal(0, program.Call<long>("until", 1L));
-        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("nap", 0L, 1_000_000_000L));
-        Assert.Equal([TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(1.75)], slept);
-        Assert.Equal(0x2A2A2A2A2A2A2A2A, program.Call<long>("dice"));
-    }
-
-    [Fact]
-    public void AnswersForAProcessOfOneThread()
-    {
-        using var program = LinuxProgram.BuildFreestanding(
-            """
-            static int word = 1;
-            long wake(void) { return CALL(98, &word, 0x81, 1, 0, 0); }
-            long wait_for(int value) { return CALL(98, &word, 0x80, value, 0, 0); }
-            long wait_a_time(void) { long t[2] = { 1, 0 }; return CALL(98, &word, 0x80, 1, t, 0); }
-            long same_process(void) { return CALL(172, 0, 0, 0, 0, 0) == CALL(178, 0, 0, 0, 0, 0); }
-            long is_terminal(void) { long size; return CALL(29, 1, 0x5413, &size, 0, 0); }
-            long machine(void) { char name[390]; CALL(160, name, 0, 0, 0, 0); return name[0] == 'L' && name[260] == 'a' && name[266] == '4'; }
-            long limit(void) { long l[2] = { 0, 0 }; return CALL(261, 0, 7, 0, l, 0) ? 0 : l[0]; }
-            long unknown(void) { return CALL(198, 0, 0, 0, 0, 0); }
-            """);
-        var slept = new List<TimeSpan>();
-        program.Host.Sleep = slept.Add;
-
-        Assert.Equal(0, program.Call<long>("wake"));
-        Assert.Equal(-(long)LinuxErrno.Again, program.Call<long>("wait_for", 2));
-        var error = Assert.Throws<InvalidOperationException>(() => program.Call<long>("wait_for", 1));
-        Assert.Contains("wait forever", error.Message);
-        Assert.Equal(-(long)LinuxErrno.TimedOut, program.Call<long>("wait_a_time"));
-        Assert.Equal([TimeSpan.FromSeconds(1)], slept);
-        Assert.Equal(1, program.Call<long>("same_process"));
-        Assert.Equal(-(long)LinuxErrno.NotTerminal, program.Call<long>("is_terminal"));
-        Assert.Equal(1, program.Call<long>("machine"));
-        Assert.Equal(-1, program.Call<long>("limit"));
-
-        // A system call that is not here is told once
-        Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
-        Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
-        Assert.Contains("198", Assert.Single(program.Logged));
-    }
-
-    [Fact]
-    public void ASignalToItselfEndsTheProgramUnlessItIsIgnored()
-    {
-        using var program = LinuxProgram.BuildFreestanding(
-            """
-            static void handler(int signal) { }
-            static void other(int signal) { }
-
-            // A function's address is its number in the program's table, and that of the first is SIG_IGN's: not the handler's
-            void (*volatile first)(int) = other;
-            static long set(int signal, void (*what)(int), void **before)
-            {
-                struct { void (*handler)(int); unsigned long flags, mask, unused; } action = { what, 0, 0, 0 }, old;
-                long error = CALL(134, signal, &action, &old, 8, 0);
-                *before = (void *)old.handler;
-                return error;
-            }
-            static long self(int signal) { return CALL(131, 1, 1, signal, 0, 0); }
-            long mask(void)
-            {
-                long block = 6, old = -1;
-                if (CALL(135, 0, &block, &old, 8, 0) || old != 0) return 1;
-                block = 2;
-                return CALL(135, 1, &block, &old, 8, 0) || old != 6 || CALL(135, 0, 0, &old, 8, 0) || old != 4;
-            }
-            void _start_c(long *p)
-            {
-                void *before;
-                if (self(0) || self(17) || set(6, (void (*)(int))1, &before) || before || self(6)) CALL(94, 1, 0, 0, 0, 0);
-                if (set(6, handler, &before) || before != (void *)1 || self(6) != -38) CALL(94, 2, 0, 0, 0, 0);
-                if (set(6, 0, &before) || before != (void *)handler || set(9, handler, &before) != -22) CALL(94, 3, 0, 0, 0, 0);
-                if (CALL(129, 55, 6, 0, 0, 0) != -3) CALL(94, 4, 0, 0, 0, 0);
-                self(6);
-                CALL(94, 5, 0, 0, 0, 0);
-            }
-            """);
-
-        Assert.Equal(0, program.Call<long>("mask"));
-        Assert.Equal(128 + 6, program.Run());
-    }
-
-    [Fact]
-    public void ReadsItsStandardInput()
-    {
-        using var program = LinuxProgram.BuildFreestanding(
-            """
-            void _start_c(long *p)
-            {
-                char text[64];
-                for (long n; (n = read_from(0, text, sizeof text)) > 0;)
-                {
-                    for (long i = 0; i < n; i++) if (text[i] >= 'a' && text[i] <= 'z') text[i] -= 32;
-                    CALL(64, 1, text, n, 0, 0);
-                }
-                CALL(94, 0, 0, 0, 0, 0);
-            }
-            """);
-        program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes("shout this\n"));
-
-        Assert.Equal(0, program.Run());
-        Assert.Equal("SHOUT THIS\n", program.Output);
-    }
-
-    [Fact]
-    public void AProgramOutsideOfAHostIsAnError()
-    {
-        using var program = LinuxProgram.BuildFreestanding("long who(void) { return CALL(172, 0, 0, 0, 0, 0); }");
-
-        Assert.Throws<InvalidOperationException>(() => program.Program.Call<long>("who"));
+        Assert.Equal([0, 0, 0, 0], results);
     }
 }

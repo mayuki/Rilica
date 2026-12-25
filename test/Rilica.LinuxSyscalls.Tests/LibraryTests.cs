@@ -1,10 +1,12 @@
+using Rilica.Linker;
+
 namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>
 /// C libraries without <c>main</c>, linked with musl: started once, and their functions called by the host as often as
 /// it likes. They need the sysroot that <c>eng/musl/build.sh</c> builds, and are skipped without it.
 /// </summary>
-public sealed class LibraryTests : IDisposable
+public abstract class LibraryTests(AddressModel model) : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-library-").FullName;
 
@@ -64,7 +66,7 @@ public sealed class LibraryTests : IDisposable
         }
         """;
 
-    private static LinuxProgram Build() => LinuxProgram.BuildLibrary("#define _GNU_SOURCE\n" + Source, s_exports);
+    private LinuxProgram Build() => LinuxProgram.BuildLibrary("#define _GNU_SOURCE\n" + Source, model, s_exports);
 
     [Fact]
     public void IsStartedOnceAndCalledManyTimes()
@@ -74,26 +76,26 @@ public sealed class LibraryTests : IDisposable
         library.Host.EnvironmentVariables["NAME"] = "item";
         library.Initialize();
         Assert.Equal(1, library.Call<int>("constructed"));
-        Assert.Equal("program", library.StringAt(library.Call<long>("argument")));
+        Assert.Equal("program", library.StringAt(library.CallForPointer("argument")));
 
         // A buffer of the caller's: here pages of the program's own, which the library gave
-        long buffer = library.Call<long>("make", 0);
+        long buffer = library.CallForPointer("make", 0);
         for (int i = 1; i <= 2000; i++)
         {
-            long item = library.Call<long>("make", i);
+            long item = library.CallForPointer("make", i);
             Assert.NotEqual(0, item);
             string expected = FormattableString.Invariant($"{i}:item-{i}:{i / 4.0:F2}");
-            Assert.Equal(expected.Length, library.Call<int>("describe", item, buffer, 60L));
+            Assert.Equal(expected.Length, library.Call<int>("describe", library.Pointer(item), library.Pointer(buffer), 60L));
             Assert.Equal(expected, library.StringAt(buffer));
-            library.Call<object?>("drop", item);
+            library.Call<object?>("drop", library.Pointer(item));
         }
 
         // errno, which lies in the thread's own structure
-        library.Program.Memory.Write(buffer, "99999999999999999999\0"u8);
-        Assert.Equal(long.MaxValue, library.Call<long>("parse", buffer));
+        library.WriteString(buffer, "99999999999999999999");
+        Assert.Equal(long.MaxValue, library.Call<long>("parse", library.Pointer(buffer)));
         Assert.Equal(34, library.Call<int>("error"));
-        library.Program.Memory.Write(buffer, "-12\0"u8);
-        Assert.Equal(-12, library.Call<long>("parse", buffer));
+        library.WriteString(buffer, "-12");
+        Assert.Equal(-12, library.Call<long>("parse", library.Pointer(buffer)));
         Assert.Equal(0, library.Call<int>("error"));
 
         for (int i = 1; i <= 100; i++)
@@ -118,10 +120,10 @@ public sealed class LibraryTests : IDisposable
         library.Host.Arguments.Clear();
         library.Initialize();
 
-        long item = library.Call<long>("make", 7), buffer = library.Call<long>("make", 0);
-        Assert.Equal("7:no name-7:1.75".Length, library.Call<int>("describe", item, buffer, 60L));
+        long item = library.CallForPointer("make", 7), buffer = library.CallForPointer("make", 0);
+        Assert.Equal("7:no name-7:1.75".Length, library.Call<int>("describe", library.Pointer(item), library.Pointer(buffer), 60L));
         Assert.Equal("7:no name-7:1.75", library.StringAt(buffer));
-        Assert.Equal("", library.StringAt(library.Call<long>("argument")));
+        Assert.Equal("", library.StringAt(library.CallForPointer("argument")));
         Assert.Equal(-(int)LinuxErrno.NoEntry, library.Call<int>("append", 1));
         Assert.Empty(library.Logged);
     }
@@ -137,8 +139,7 @@ public sealed class LibraryTests : IDisposable
             __attribute__((constructor)) static void construct(void) { atexit(at_end); }
             void print(int number) { printf("%d ", number); }
             int flush(void) { return fflush(NULL); }
-            """,
-            "print", "flush", "exit");
+            """, model, "print", "flush", "exit");
         library.Initialize();
         library.Call<object?>("print", 1);
         library.Call<object?>("print", 2);
@@ -161,17 +162,24 @@ public sealed class LibraryTests : IDisposable
     [InlineData("open_file", "int open_file(void) { return !fopen(\"/x\", \"r\"); }")]
     public void SaysThatItWasNotStarted(string name, string source)
     {
-        using var library = LinuxProgram.BuildLibrary("#include <errno.h>\n#include <stdio.h>\n#include <stdlib.h>\n" + source, name);
+        using var library = LinuxProgram.BuildLibrary("#include <errno.h>\n#include <stdio.h>\n#include <stdlib.h>\n" + source, model, name);
 
         var error = Assert.Throws<InvalidOperationException>(() => library.Call<object>(name));
+        Assert.Contains("--start", error.Message);
         Assert.Contains("LinuxSyscallHost.Initialize", error.Message);
     }
 
     [Fact]
     public void AFunctionThatNeedsNothingOfTheLibraryWorksBeforeTheStart()
     {
-        using var library = LinuxProgram.BuildLibrary("#include <string.h>\nstatic const char *volatile text = \"a needle\"; long size(void) { return strlen(strstr(text, \"need\")); }", "size");
+        using var library = LinuxProgram.BuildLibrary("#include <string.h>\nstatic const char *volatile text = \"a needle\"; long size(void) { return strlen(strstr(text, \"need\")); }", model, "size");
 
         Assert.Equal(6, library.Call<long>("size"));
     }
 }
+
+/// <summary>Libraries with a memory of their own.</summary>
+public sealed class IsolatedLibraryTests() : LibraryTests(AddressModel.Isolated);
+
+/// <summary>Libraries whose pointers are addresses of the host.</summary>
+public sealed class HostAddressLibraryTests() : LibraryTests(AddressModel.Host);

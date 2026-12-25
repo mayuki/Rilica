@@ -1,0 +1,293 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Rilica.Runtime;
+using Rilica.TestSupport;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>What sets <see cref="LinuxSyscallHost.Default"/>, which is the process's: not beside other tests.</summary>
+[CollectionDefinition(DisableParallelization = true)]
+public sealed class DefaultHostCollection;
+
+/// <summary>
+/// C libraries with a C library that whoever uses them does nothing for but to call their exports
+/// (<see cref="LibraryStart"/>).
+/// </summary>
+[Collection(typeof(DefaultHostCollection))]
+public sealed class LibraryStartTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-start-").FullName;
+
+    public LibraryStartTests() => LinuxSyscallHost.Default = null;
+
+    public void Dispose()
+    {
+        LinuxSyscallHost.Default = null;
+        Directory.Delete(_directory, recursive: true);
+    }
+
+    private static readonly string[] s_exports = ["constructed", "copy_variable", "directory", "save", "load", "turns", "end", "malloc", "free"];
+
+    private const string Source =
+        """
+        #include <errno.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <unistd.h>
+
+        static int constructions;
+        __attribute__((constructor)) static void construct(void) { constructions++; }
+        int constructed(void) { return constructions; }
+
+        long copy_variable(const char *name, char *to, long size)
+        {
+            const char *value = getenv(name);
+            return value ? snprintf(to, size, "%s", value) : -1;
+        }
+        char *directory(char *to, long size) { return getcwd(to, size); }
+
+        int save(const char *path, const char *text)
+        {
+            FILE *file = fopen(path, "w");
+            if (!file) return -errno;
+            fputs(text, file);
+            return fclose(file);
+        }
+        long load(const char *path, char *to, long size)
+        {
+            FILE *file = fopen(path, "r");
+            if (!file) return -errno;
+            long got = fread(to, 1, size, file);
+            fclose(file);
+            return got;
+        }
+
+        // Memory of every size, that no other thread's calls have touched
+        long turns(long count, int mine)
+        {
+            for (long i = 0; i < count; i++)
+            {
+                size_t size = (i * 7919 + mine * 104729) % (i % 16 ? 3000 : 600000) + 1;
+                char *p = malloc(size), text[40];
+                if (!p) return 1;
+                memset(p, mine, size);
+                snprintf(text, sizeof text, "%d:%zu", mine, size);
+                if (p[0] != mine || p[size - 1] != mine || atoi(text) != mine) return 2;
+                free(p);
+            }
+            return 0;
+        }
+        void end(int code) { exit(code); }
+        """;
+
+    private static CompiledProgram Build() => LinuxProgram.BuildSelfStarting(Source, s_exports);
+
+    /// <summary>Calls a function of a library with the addresses of texts, and of a buffer whose text is returned after its result.</summary>
+    private static unsafe (T Result, string Text) WithBuffer<T>(CompiledProgram library, string name, params string[] texts)
+    {
+        const int Size = 5000;
+        nint[] arguments = [.. texts.Select(Marshal.StringToCoTaskMemUTF8)];
+        nint buffer = Marshal.AllocCoTaskMem(Size);
+        NativeMemory.Clear((void*)buffer, Size);
+        try
+        {
+            T result = library.Call<T>(name, [.. arguments.Select(static a => (object)a), buffer, (long)Size - 1]);
+            return (result, Marshal.PtrToStringUTF8(buffer)!);
+        }
+        finally
+        {
+            Array.ForEach(arguments, Marshal.FreeCoTaskMem);
+            Marshal.FreeCoTaskMem(buffer);
+        }
+    }
+
+    private static int Save(CompiledProgram library, string path, string text)
+    {
+        nint p = Marshal.StringToCoTaskMemUTF8(path), t = Marshal.StringToCoTaskMemUTF8(text);
+        try
+        {
+            return library.Call<int>("save", p, t);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(p);
+            Marshal.FreeCoTaskMem(t);
+        }
+    }
+
+    [Fact]
+    public void IsStartedByAFirstCallAsAPartOfItsProcess()
+    {
+        Environment.SetEnvironmentVariable("RILICA_START_TEST", "ein Wört");
+        try
+        {
+            using var library = Build();
+            Assert.Null(LinuxSyscallHost.Default);
+            Assert.Equal((8L + 1, "ein Wört"), WithBuffer<long>(library, "copy_variable", "RILICA_START_TEST"));
+            Assert.Equal(1, library.Call<int>("constructed"));
+            Assert.NotNull(LinuxSyscallHost.Default);
+
+            // The files are the process's, by the paths the process has for them
+            Assert.SkipWhen(OperatingSystem.IsWindows(), "What a path is on Windows is not decided: a library has no files there.");
+            Assert.Equal(Environment.CurrentDirectory, WithBuffer<nint>(library, "directory").Text);
+            string path = Path.Combine(_directory, "tëxt.txt");
+            Assert.Equal(0, Save(library, path, "content"));
+            Assert.Equal("content", File.ReadAllText(path));
+            Assert.Equal((7L, "content"), WithBuffer<long>(library, "load", Path.GetRelativePath(Environment.CurrentDirectory, path)));
+            Assert.Equal(-(long)LinuxErrno.NoEntry, WithBuffer<long>(library, "load", path + ".none").Result);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("RILICA_START_TEST", null);
+        }
+    }
+
+    [Fact]
+    public void SeveralLibrariesAndThreadsShareTheDefaultHost()
+    {
+        using CompiledProgram first = Build(), second = Build();
+        CompiledProgram[] libraries = [first, second, first, second, first, second];
+        long[] results = new long[libraries.Length];
+        using var start = new Barrier(libraries.Length);
+        var threads = Enumerable.Range(0, libraries.Length).Select(i => new Thread(() =>
+        {
+            start.SignalAndWait();
+            for (int call = 0; call < 40; call++)
+            {
+                results[i] += libraries[i].Call<long>("turns", 50L, i + 1);
+            }
+        })).ToArray();
+        Array.ForEach(threads, static thread => thread.Start());
+        Array.ForEach(threads, static thread => thread.Join());
+
+        Assert.All(results, static result => Assert.Equal(0, result));
+        Assert.Equal((1, 1), (first.Call<int>("constructed"), second.Call<int>("constructed")));
+    }
+
+    [Fact]
+    public void ADefaultHostOfTheCallersIsUsedAsItIs()
+    {
+        using var host = new LinuxSyscallHost { RootDirectory = _directory };
+        host.EnvironmentVariables["RILICA_START_TEST"] = "of the host";
+        LinuxSyscallHost.Default = host;
+        using var library = Build();
+
+        Assert.Equal((11L, "of the host"), WithBuffer<long>(library, "copy_variable", "RILICA_START_TEST"));
+        Assert.Equal(0, Save(library, "/own.txt", "x"));
+        Assert.True(File.Exists(Path.Combine(_directory, "own.txt")));
+        Assert.Same(host, LinuxSyscallHost.Default);
+    }
+
+    [Fact]
+    public void AHostOfAMemoryIsNoneForSuchALibrary()
+    {
+        using var memory = LinearMemory.Allocate(1 << 20);
+        using var host = new LinuxSyscallHost(memory);
+        LinuxSyscallHost.Default = host;
+        using var library = Build();
+
+        var error = Assert.Throws<TypeInitializationException>(() => library.Call<int>("constructed"));
+        Assert.Contains("a memory of its own", Assert.IsType<InvalidOperationException>(error.InnerException).Message);
+    }
+
+    [Fact]
+    public async Task ALibraryThatEndsThrowsToItsCaller()
+    {
+        using var library = Build();
+        Assert.Equal(3, Assert.Throws<LinuxExitException>(() => library.Call("end", 3)).ExitCode);
+
+        // The thread has let go of the library
+        Assert.Equal(1, library.Call<int>("constructed"));
+        var other = Task.Run(() => library.Call<int>("constructed"), TestContext.Current.CancellationToken);
+        Assert.Equal(1, await other.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
+    /// A program compiled ahead, with a library: what the assembly has the runtime do by itself (the initializers, the
+    /// references by name) is there without a JIT and with what is not used left out.
+    /// </summary>
+    [Fact]
+    public void WorksCompiledAhead()
+    {
+        byte[] image;
+        using (var library = Build())
+        {
+            image = library.Image;
+        }
+
+        File.WriteAllBytes(Path.Combine(_directory, "Rilica.Test.Program.dll"), image);
+        File.WriteAllText(Path.Combine(_directory, "app.csproj"),
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net10.0</TargetFramework>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+                <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+                <InvariantGlobalization>true</InvariantGlobalization>
+                <PublishAot>true</PublishAot>
+              </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="Rilica.Test.Program.dll" />
+                <Reference Include="{typeof(LinearMemory).Assembly.Location}" />
+                <Reference Include="{typeof(LinuxSyscallHost).Assembly.Location}" />
+              </ItemGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(_directory, "Program.cs"),
+            """
+            using Rilica.Test.Program;
+
+            long[] results = new long[4];
+            Parallel.For(0, results.Length, i => results[i] = Exports.turns(200, i + 1));
+            unsafe
+            {
+                byte[] value = new byte[100];
+                fixed (byte* name = "RILICA_START_TEST"u8, to = value, path = "saved.txt"u8, text = "saved"u8)
+                {
+                    long length = Exports.copy_variable(name, to, value.Length);
+                    int saved = Exports.save(path, text);
+                    Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved}");
+                }
+            }
+            """);
+
+        var (code, output) = Run("dotnet", ["publish", "-c", "Release", "-o", Path.Combine(_directory, "out"), "--nologo"]);
+        if (code != 0)
+        {
+            // (what the SDK says where it has no compiler for the platform, no linker, or no network to get it from)
+            Assert.SkipWhen(
+                new[] { "NU1101", "NU1102", "NU1301", "NETSDK1207", "Platform linker" }.Any(output.Contains),
+                "Native AOT cannot be used here: " + output);
+        }
+
+        Assert.True(code == 0, output);
+        Assert.Equal((0, "0 1 a value 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
+        Assert.Equal("saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
+    }
+
+    private (int Code, string Output) Run(string file, string[] arguments, params (string Name, string Value)[] environment)
+    {
+        var info = new ProcessStartInfo(file, arguments) { WorkingDirectory = _directory, RedirectStandardOutput = true, RedirectStandardError = true };
+
+        // (the tests' own host tells its children where its runtime is, which the published program is not to look at)
+        foreach (string name in info.Environment.Keys.Where(static name => name.StartsWith("MSBuild", StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            info.Environment.Remove(name);
+        }
+
+        foreach (var (name, value) in environment)
+        {
+            info.Environment[name] = value;
+        }
+
+        using var process = Process.Start(info)!;
+        var error = process.StandardError.ReadToEndAsync();
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, (output + error.Result).Trim());
+    }
+}

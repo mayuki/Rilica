@@ -11,6 +11,14 @@ public sealed partial class LinuxSyscallHost
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
+        lock (_lock)
+        {
+            return Answer(number, a, b, c, d, e, f);
+        }
+    }
+
+    private long Answer(long number, long a, long b, long c, long d, long e, long f)
+    {
         switch (number)
         {
             // Files
@@ -66,7 +74,7 @@ public sealed partial class LinuxSyscallHost
 
             // Memory
             case 214: // brk
-                return Break(a);
+                return _memory.Break(a);
             case 215: // munmap
                 return Unmap(a, b);
             case 216: // mremap
@@ -128,7 +136,7 @@ public sealed partial class LinuxSyscallHost
 
             case NotStarted:
                 throw new InvalidOperationException(
-                    "The program used its C library before the library was started: call its _initialize by LinuxSyscallHost.Initialize first (or its _start_c by LinuxSyscallHost.Run).");
+                    "The program used its C library before the library was started: call its _initialize by LinuxSyscallHost.Initialize first (or its _start_c by LinuxSyscallHost.Run), or compile it with --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls, which starts it by itself.");
 
             default:
                 if (_unknown.Add(number))

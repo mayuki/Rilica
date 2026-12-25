@@ -24,6 +24,11 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
 /// </para>
 /// <para>
+/// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do on threads of
+/// their own: the host answers one at a time, and one that waits (a sleep, a read of the standard input) keeps the
+/// others waiting.
+/// </para>
+/// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
 /// of the host's file system is followed wherever it leads: the directory given to a program should hold none that
 /// leave it.
@@ -37,7 +42,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     [ThreadStatic]
     private static LinuxSyscallHost? t_current;
 
-    private readonly LinearMemory _memory;
+    private readonly ProgramMemory _memory;
+    private readonly Lock _lock = new();
     private readonly HashSet<long> _unknown = [];
     private TimeProvider _time = TimeProvider.System;
     private long _started;
@@ -48,13 +54,36 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// the size the memory has now; the memory grows for it up to <see cref="LinearMemory.Maximum"/>.
     /// </summary>
     public LinuxSyscallHost(LinearMemory memory, long? programEnd = null)
+        : this(MemoryOf(memory, programEnd))
+    {
+    }
+
+    /// <summary>
+    /// A host for programs whose pointers are addresses of the host (<c>rilica compile --address-model host</c>): they
+    /// have no memory of their own, and what they ask for is from the operating system. Several libraries may share it.
+    /// <see cref="Dispose"/> gives the memory back, and none of them is to run after that.
+    /// </summary>
+    /// <remarks>
+    /// Of a wrong pointer a program gives to a system call only one near null is told (<c>EFAULT</c>): with any other
+    /// the call reads or writes memory of the process that is not the program's, or ends the process, as the program's
+    /// own access by it would.
+    /// </remarks>
+    public LinuxSyscallHost()
+        : this(new HostProgramMemory())
+    {
+    }
+
+    private static LinearProgramMemory MemoryOf(LinearMemory memory, long? programEnd)
     {
         ArgumentNullException.ThrowIfNull(memory);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(programEnd ?? 1);
+        return new LinearProgramMemory(memory, programEnd ?? memory.Size);
+    }
+
+    private LinuxSyscallHost(ProgramMemory memory)
+    {
         _memory = memory;
         _started = _time.GetTimestamp();
-        _breakStart = _break = PageUp(programEnd ?? memory.Size);
-        _pagesStart = _pagesEnd = _breakStart + BreakRoom;
         _descriptors =
         [
             new StreamDescriptor(Console.OpenStandardInput(), !Console.IsInputRedirected),
@@ -65,6 +94,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
     public static LinuxSyscallHost? Default { get; set; }
+
+    /// <summary>Whether the host is for programs whose pointers are addresses of the host.</summary>
+    internal bool TakesHostAddresses => _memory is HostProgramMemory;
 
     /// <summary>The host of the program that this thread runs.</summary>
     internal static LinuxSyscallHost Current =>
@@ -200,6 +232,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
                 _descriptors[i] = null;
             }
         }
+
+        _memory.Dispose();
     }
 
     private static long Error(LinuxErrno errno) => -(long)errno;
@@ -243,10 +277,16 @@ public sealed partial class LinuxSyscallHost : IDisposable
         ];
 
         long words = 1 + arguments.Length + 1 + environment.Length + 1 + auxiliary.Length * 2;
-        long block = Map(words * 8 + RandomSize + arguments.Sum(static a => (long)a.Length) + environment.Sum(static e => (long)e.Length), MapPrivate | MapAnonymous);
+        long size = words * 8 + RandomSize + arguments.Sum(static a => (long)a.Length) + environment.Sum(static e => (long)e.Length);
+        long block;
+        lock (_lock)
+        {
+            block = Map(size, MapPrivate | MapAnonymous);
+        }
+
         if (block < 0)
         {
-            throw new InvalidOperationException("The program's memory has no room for its arguments and environment (LinearMemory.Maximum says how far it may grow).");
+            throw new InvalidOperationException("There is no memory for the program's arguments and environment (LinearMemory.Maximum says how far that of a program grows that has one of its own).");
         }
 
         long word = block, text = block + words * 8;
