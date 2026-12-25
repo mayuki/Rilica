@@ -43,7 +43,7 @@ internal sealed partial class FunctionCompiler
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
     private readonly Function _function;
-    private readonly ILBuilder _il = new();
+    private ILBuilder _il = new();
     private readonly List<CilType> _locals = [];
     private readonly Dictionary<Instruction, int[]> _slots = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<AllocaInst, long> _frameOffsets = new(ReferenceEqualityComparer.Instance);
@@ -57,8 +57,10 @@ internal sealed partial class FunctionCompiler
     private bool _needsEntryStack;
     private bool _callsOut;
 
-    public FunctionCompiler(ModuleCompiler module, Function function)
+    /// <param name="plan">How the function is compiled as several methods; null: as one.</param>
+    public FunctionCompiler(ModuleCompiler module, Function function, MethodPlan? plan = null)
     {
+        _plan = plan;
         _module = module;
         _program = module.Program;
         _function = function;
@@ -150,17 +152,23 @@ internal sealed partial class FunctionCompiler
         PlanKeptOffsets();
 
         _labels = new ILLabel[_function.Blocks.Count];
-        for (int i = 0; i < _labels.Length; i++)
-        {
-            _labels[i] = _il.DefineLabel();
-        }
-
+        BeginParts();
+        var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
         // The code begins as that of the line the function is defined at, which the prologue is of
         _markedLine = IsLine(_function.Location) ? _function.Location : null;
         foreach (var block in _function.Blocks)
         {
+            if (IsSplit)
+            {
+                EnterPart(_plan!.PartOf[block.Index]);
+            }
+            else
+            {
+                blockStarts![block.Index] = _il.Count;
+            }
+
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
             bool atBlockStart = true;
@@ -202,10 +210,14 @@ internal sealed partial class FunctionCompiler
         }
 
         CheckKeptOffsets();
+        int blocksEnd = _il.Count;
+        if (IsSplit)
+        {
+            EndParts(method);
+        }
+
         EmitPrologue();
-        method.Body = _il.Assemble();
-        method.InitLocals = _keptOffsets is not null;
-        method.SequencePoints = SequencePointsOf(method.Body);
+        byte[]? locals = null;
         if (_locals.Count > 0)
         {
             var types = new SigType[_locals.Count];
@@ -214,9 +226,21 @@ internal sealed partial class FunctionCompiler
                 types[i] = _module.Sig(_locals[i]);
             }
 
-            method.LocalsSignature = Signature.Locals(types);
-            method.LocalCount = types.Length;
+            locals = Signature.Locals(types);
         }
+
+        // Every method of the function has all its locals: a value has the same local in each
+        foreach (var made in IsSplit ? _parts.Select(part => (part.Method ?? method, part.Il)) : [(method, _il)])
+        {
+            var (definition, il) = made;
+            definition.Body = il.Assemble();
+            definition.InitLocals = _keptOffsets is not null;
+            definition.SequencePoints = SequencePointsOf(definition.Body);
+            definition.LocalsSignature = locals;
+            definition.LocalCount = _locals.Count;
+        }
+
+        PlanNext(method, blockStarts, blocksEnd);
     }
 
     // ---- What is not compiled ----
@@ -336,6 +360,13 @@ internal sealed partial class FunctionCompiler
                 offset += size;
                 _frameAlign = Math.Max(_frameAlign, alloca.Align);
             }
+        }
+
+        if (IsSplit)
+        {
+            // What the parts hand back to the function's method
+            _handedBase = AlignUp(offset, 16);
+            offset = _handedBase + _plan!.Reserve;
         }
 
         _frameSize = AlignUp(offset, 16);
@@ -1227,6 +1258,12 @@ internal sealed partial class FunctionCompiler
 
     private void EmitReturn(Instruction instruction)
     {
+        if (_part != 0)
+        {
+            EmitReturnFromPart(instruction);
+            return;
+        }
+
         if (instruction.Operands.Length == 1)
         {
             var attributes = _function.ReturnAttributes;
@@ -1254,18 +1291,18 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (branch.TrueTarget.Index == block.Index + 1 && !HasPhis(branch.FalseTarget!))
+        if (Follows(block, branch.TrueTarget) && !HasPhis(branch.FalseTarget!))
         {
             // The true target is the block that follows: one jump, to the other target where the condition does not
             // hold, in place of a jump over a jump. The true target's phis are assigned on the way that falls into it
-            EmitJumpIf(branch.Operands[0], false, _labels[branch.FalseTarget!.Index]);
+            EmitJumpIf(branch.Operands[0], false, LabelOf(branch.FalseTarget!));
             EmitEdge(block, branch.TrueTarget);
             return;
         }
 
         if (!HasPhis(branch.TrueTarget))
         {
-            EmitJumpIf(branch.Operands[0], true, _labels[branch.TrueTarget.Index]);
+            EmitJumpIf(branch.Operands[0], true, LabelOf(branch.TrueTarget));
             EmitEdge(block, branch.FalseTarget!);
             return;
         }
@@ -1454,9 +1491,9 @@ internal sealed partial class FunctionCompiler
     private void EmitEdge(BasicBlock from, BasicBlock to, bool alwaysJump = false)
     {
         EmitPhiCopies(from, to);
-        if (alwaysJump || to.Index != from.Index + 1)
+        if (alwaysJump || !Follows(from, to))
         {
-            _il.Branch(ILOpCode.Br, _labels[to.Index]);
+            _il.Branch(ILOpCode.Br, LabelOf(to));
         }
     }
 
@@ -1465,7 +1502,7 @@ internal sealed partial class FunctionCompiler
     {
         if (!HasPhis(to))
         {
-            return _labels[to.Index];
+            return LabelOf(to);
         }
 
         foreach (var (label, target) in stubs)

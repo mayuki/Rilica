@@ -280,6 +280,17 @@ internal sealed class AssemblyWriter
         }
     }
 
+    /// <summary>Takes the methods that were added last (<see cref="AddLateMethod"/>) away again: nothing has called them.</summary>
+    public void DropLateMethods(int count)
+    {
+        lock (_lock)
+        {
+            var methods = _types[^1].Methods;
+            methods.RemoveRange(methods.Count - count, count);
+            _nextMethodRow -= count;
+        }
+    }
+
     /// <param name="symbols">Where the lines of the source are written to; null, they are not written.</param>
     public void Write(Stream output, SymbolsOutput? symbols = null)
     {

@@ -265,8 +265,9 @@ internal sealed partial class FunctionCompiler
     // ---- Locals shared by lifetime ----
 
     /// <summary>
-    /// Gives every value that is held in a local its local. The lifetime of a value is taken as one stretch of the
-    /// function's code, from where it is first written to where it is last read or carried out of a block: two values
+    /// Gives every value that is held in a local its local. A phi and the values it takes are one local where they
+    /// can be (<see cref="UnitePhis"/>). The lifetime of what a local holds is then taken as one stretch of the
+    /// function's code, from where it is first written to where it is last read or carried out of a block: two
     /// whose stretches do not overlap share a local.
     /// </summary>
     private void AssignLocals()
@@ -299,10 +300,22 @@ internal sealed partial class FunctionCompiler
         int values = tracked.Count, blocks = _function.Blocks.Count;
         var start = new int[values];
         var end = new int[values];
+        var written = new int[values];
         for (int v = 0; v < values; v++)
         {
             var instruction = tracked[v];
-            start[v] = end[v] = ReadAt(_evaluatedAt[instruction.Id]) + (WritesResultEarly(instruction) ? -1 : 1);
+            start[v] = end[v] = written[v] = ReadAt(_evaluatedAt[instruction.Id]) + (WritesResultEarly(instruction) ? -1 : 1);
+        }
+
+        // The last tick at which a block reads a value, by the value and the block
+        var lastRead = new Dictionary<long, int>();
+        void Read(int value, int block, int at)
+        {
+            long key = ((long)value * blocks) + block;
+            if (!lastRead.TryGetValue(key, out int last) || last < at)
+            {
+                lastRead[key] = at;
+            }
         }
 
         // Where each block reads values of other blocks, and what each defines
@@ -333,6 +346,7 @@ internal sealed partial class FunctionCompiler
             {
                 end[v] = Math.Max(end[v], at);
                 start[v] = Math.Min(start[v], at);
+                Read(v, block, at);
                 if (source.Parent.Index != block)
                 {
                     used[block][v] = true;
@@ -374,6 +388,7 @@ internal sealed partial class FunctionCompiler
                         {
                             end[v] = Math.Max(end[v], at);
                             start[v] = Math.Min(start[v], at);
+                            Read(v, predecessor, at);
 
                             // Read at the end of the predecessor: a value of another block is carried there
                             if (source.Parent.Index != predecessor)
@@ -449,8 +464,32 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        // One pass over the values by where their stretches begin; a local is free again after its value's last use
-        var order = Enumerable.Range(0, values).OrderBy(v => start[v]).ThenBy(v => v).ToArray();
+        // A phi is in its block from the block's start. What is held in one local has the stretch of all of it
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is not PhiInst)
+                {
+                    break;
+                }
+
+                if (number[instruction.Id] is >= 0 and var p)
+                {
+                    written[p] = blockStart[block.Index];
+                }
+            }
+        }
+
+        int[] united = UnitePhis(tracked, number, written, lastRead, liveIn, liveOut);
+        for (int v = 0; v < values; v++)
+        {
+            start[united[v]] = Math.Min(start[united[v]], start[v]);
+            end[united[v]] = Math.Max(end[united[v]], end[v]);
+        }
+
+        // One pass over them by where their stretches begin; a local is free again after its value's last use
+        var order = Enumerable.Range(0, values).Where(v => united[v] == v).OrderBy(v => start[v]).ThenBy(v => v).ToArray();
         var active = new PriorityQueue<int, int>();
         var free = new Dictionary<CilType, Stack<int>>();
         var slotsOf = new int[values][];
@@ -480,9 +519,163 @@ internal sealed partial class FunctionCompiler
             }
 
             slotsOf[v] = slots;
-            _slots[tracked[v]] = slots;
             active.Enqueue(v, end[v]);
         }
+
+        for (int v = 0; v < values; v++)
+        {
+            _slots[tracked[v]] = slotsOf[united[v]];
+        }
+
+        if (IsSplit)
+        {
+            // What a local holds where a block begins is asked where the function's methods meet
+            _liveValues = tracked;
+            _liveNumber = number;
+            _liveInto = liveIn;
+            foreach (int v in order)
+            {
+                _sharedLocals.UnionWith(slotsOf[v]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds the values that are held in one local because a phi takes one of them for the other: a phi and a value
+    /// of it, where neither is needed while the other is written, and so on for what each is already held with.
+    /// Returns, for each value, the value that stands for all it is held with.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The variables of the source come back so. A variable that is assigned on several ways is a phi where the ways
+    /// meet, and each edge into that block copies the value of its way to the phi's local; a function that carries
+    /// thirty variables through hundreds of blocks (a decoder that can stop and go on at every read of its input) is
+    /// then copies for the most part, and too long for the JIT to optimize. With the phi and its values in one
+    /// local, an edge copies only what is no value of the kind: a constant, an argument, or a value that is needed
+    /// longer.
+    /// </para>
+    /// <para>
+    /// Two values cannot be in one local where one is needed after the other is written. In a function in SSA form
+    /// that is where one is live at the place the other is defined, and a phi is defined where its block begins: an
+    /// edge writes it after the block's last instruction has read, on the way that leads to the phi's block alone.
+    /// Whether a value is live at a place is told exactly here, by what the blocks carry in and out and by where a
+    /// block reads it last, and not by the single stretch that the sharing of locals takes for a lifetime.
+    /// </para>
+    /// </remarks>
+    private int[] UnitePhis(List<Instruction> tracked, int[] number, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut)
+    {
+        int values = tracked.Count, blocks = _function.Blocks.Count;
+        var united = new int[values];
+        var members = new List<int>?[values];
+        for (int v = 0; v < values; v++)
+        {
+            united[v] = v;
+        }
+
+        // Whether a value is needed after another is written
+        bool IsLiveWhereWritten(int live, int other)
+        {
+            Instruction value = tracked[live], definition = tracked[other];
+            int block = definition.Parent.Index;
+            if (definition is PhiInst)
+            {
+                // The phis of a block are written together
+                return liveIn[block][live] || (value is PhiInst && value.Parent.Index == block);
+            }
+
+            bool isThere = liveIn[block][live] ||
+                (value.Parent.Index == block && (value is PhiInst || written[live] <= written[other]));
+            return isThere &&
+                (liveOut[block][live] || (lastRead.TryGetValue(((long)live * blocks) + block, out int last) && last > written[other]));
+        }
+
+        void Unite(int a, int b)
+        {
+            a = united[a];
+            b = united[b];
+            if (a == b)
+            {
+                return;
+            }
+
+            var first = members[a] ??= [a];
+            var second = members[b] ??= [b];
+            foreach (int x in first)
+            {
+                foreach (int y in second)
+                {
+                    if (IsLiveWhereWritten(x, y) || IsLiveWhereWritten(y, x))
+                    {
+                        return;
+                    }
+                }
+            }
+
+            first.AddRange(second);
+            foreach (int y in second)
+            {
+                united[y] = a;
+            }
+
+            members[b] = null;
+        }
+
+        // The edges that go back first: what a loop carries around is what it would copy every time
+        for (int pass = 0; pass < 2; pass++)
+        {
+            foreach (var block in _function.Blocks)
+            {
+                foreach (var instruction in block.Instructions)
+                {
+                    if (instruction is not PhiInst phi)
+                    {
+                        break;
+                    }
+
+                    if (number[phi.Id] is not (>= 0 and var p))
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < phi.Operands.Length; i++)
+                    {
+                        bool goesBack = phi.IncomingBlocks[i].Index >= block.Index;
+                        if (goesBack == (pass == 0) && phi.Operands[i] is Instruction source && number[source.Id] is >= 0 and var s &&
+                            HaveTheSameLocals(phi.Type, source.Type))
+                        {
+                            Unite(p, s);
+                        }
+                    }
+                }
+            }
+        }
+
+        return united;
+    }
+
+    private static bool HaveTheSameLocals(IRType a, IRType b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        var first = CilTypes.Leaves(a);
+        var second = CilTypes.Leaves(b);
+        if (first.Length != second.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < first.Length; i++)
+        {
+            if (CilTypes.Of(first[i]) != CilTypes.Of(second[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -34,6 +34,7 @@ var atomics = new Option<bool>("--atomics") { Description = "Several threads run
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB)" };
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
+var wholeFunctions = new Option<bool>("--whole-functions") { Description = "Compile every function as one method, also one that is then more than the JIT optimizes" };
 var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no method says to inline it or not to" };
 var maxMemory = new Option<long?>("--max-memory") { Description = "The most memory the program may be given, in bytes (default: what the link said, or any amount). With 4294967296 (4 GiB) or less, a program of 64-bit pointers takes the low 32 bits of a pointer for the address and applies no mask: it is faster, and refuses a memory of more" };
 var lto = new Option<bool>("--lto") { Description = "Link-time optimization: LLVM links the modules that are certainly of the program (the objects, and the archives given whole) into one and runs the passes of -O2 over it before the program is compiled, so that a function is inlined into its callers in other modules. Fewer instructions run; the compilation takes longer and makes more code" };
@@ -48,7 +49,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, lto, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -117,6 +118,7 @@ compile.SetAction(result =>
         UnusedLowMemory = result.GetValue(unusedLowMemory),
     };
     options.Inlining.Enabled = !result.GetValue(noInlining);
+    options.MethodLimits.Split = !result.GetValue(wholeFunctions);
     switch (result.GetValue(debug))
     {
         case null or "none":

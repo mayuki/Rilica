@@ -568,8 +568,27 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
-                    var compiler = new FunctionCompiler(this, target.Function);
-                    compiler.Compile(method);
+                    // Again where the method is past what the JIT optimizes: as several methods then
+                    for (MethodPlan? plan = null; ;)
+                    {
+                        var compiler = new FunctionCompiler(this, target.Function, plan);
+                        compiler.Compile(method);
+                        plan = compiler.NextPlan;
+                        if (plan is null)
+                        {
+                            if (compiler.Methods > 1)
+                            {
+                                _logger.LogInformation(
+                                    "'{Name}' is compiled as {Methods} methods: as one it is more than the JIT optimizes",
+                                    method.Name, compiler.Methods);
+                            }
+
+                            break;
+                        }
+
+                        _compiling.Calls.Clear();
+                        _compiling.Helpers = 0;
+                    }
                 }
                 catch (CompileException e)
                 {

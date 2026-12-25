@@ -6,6 +6,19 @@ namespace Rilica.Compiler.Emit;
 /// <summary>A place in a method's code that branches go to.</summary>
 internal readonly record struct ILLabel(int Id);
 
+/// <summary>
+/// What the JIT counts of a method's code before it decides whether to optimize the method: the instructions, those
+/// of them that name a local or an argument, and the blocks.
+/// </summary>
+internal readonly record struct ILMeasure(int Instructions, int LocalReferences, int Blocks)
+{
+    public static ILMeasure operator +(ILMeasure a, ILMeasure b) =>
+        new(a.Instructions + b.Instructions, a.LocalReferences + b.LocalReferences, a.Blocks + b.Blocks);
+
+    public static ILMeasure operator -(ILMeasure a, ILMeasure b) =>
+        new(a.Instructions - b.Instructions, a.LocalReferences - b.LocalReferences, a.Blocks - b.Blocks);
+}
+
 /// <summary>The code of a method, assembled.</summary>
 /// <param name="Marks">The offsets in the code of the places that were marked (<see cref="ILBuilder.Mark"/>), in the order of the code.</param>
 internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks);
@@ -49,11 +62,78 @@ internal sealed class ILBuilder
     // that are still to be marked, and whether a branch of it went to a label of another stretch
     private readonly List<int> _markedIn = [];
     private readonly HashSet<int> _ahead = [];
+    private readonly HashSet<int> _targeted = [];
     private int _stretch = 1;
     private bool _left;
 
     /// <summary>The number of instructions emitted so far (labels included).</summary>
     public int Count => _instructions.Count;
+
+    /// <summary>
+    /// The locals that the code reads or writes, and those it writes; null unless they are noted
+    /// (<see cref="NoteLocals"/>).
+    /// </summary>
+    public SortedSet<int>? TouchedLocals { get; private set; }
+
+    public SortedSet<int>? StoredLocals { get; private set; }
+
+    /// <summary>Notes from now on which locals the code reads and writes.</summary>
+    public void NoteLocals()
+    {
+        TouchedLocals ??= [];
+        StoredLocals ??= [];
+    }
+
+    /// <summary>
+    /// What the JIT counts of the instructions from one position (<see cref="Count"/>) to before another. A block
+    /// begins at an instruction that a branch goes to or that follows a branch, a return or a throw.
+    /// </summary>
+    public ILMeasure Measure(int from, int to, bool beginsBlock = false)
+    {
+        int instructions = 0, references = 0, blocks = 0;
+        bool begins = beginsBlock;
+        for (int i = from; i < to; i++)
+        {
+            var instruction = _instructions[i];
+            if (instruction.Kind == Kind.Mark)
+            {
+                continue;
+            }
+
+            if (instruction.Kind == Kind.Label)
+            {
+                begins |= _targeted.Contains((int)instruction.Operand);
+                continue;
+            }
+
+            instructions++;
+            if (begins)
+            {
+                blocks++;
+                begins = false;
+            }
+
+            switch (instruction.Op)
+            {
+                case >= ILOpCode.Ldarg_0 and <= ILOpCode.Stloc_3:
+                case >= ILOpCode.Ldarg_s and <= ILOpCode.Stloc_s:
+                case >= ILOpCode.Ldarg and <= ILOpCode.Stloc:
+                    references++;
+                    break;
+                case ILOpCode.Ret or ILOpCode.Throw:
+                    begins = true;
+                    break;
+                default:
+                    begins = instruction.Kind is Kind.Branch or Kind.Switch;
+                    break;
+            }
+        }
+
+        return new(instructions, references, blocks);
+    }
+
+    /// <summary>What the JIT counts of all the code.</summary>
+    public ILMeasure Measure() => Measure(0, _instructions.Count, beginsBlock: true);
 
     public ILLabel DefineLabel()
     {
@@ -88,6 +168,7 @@ internal sealed class ILBuilder
 
     private void BranchesTo(ILLabel target)
     {
+        _targeted.Add(target.Id);
         int markedIn = _markedIn[target.Id];
         if (markedIn == 0)
         {
@@ -160,6 +241,7 @@ internal sealed class ILBuilder
 
     public void LoadLocal(int index)
     {
+        TouchedLocals?.Add(index);
         if (index <= 3)
         {
             Add((ILOpCode)((int)ILOpCode.Ldloc_0 + index), Kind.None, 0, 0, 1);
@@ -176,6 +258,8 @@ internal sealed class ILBuilder
 
     public void StoreLocal(int index)
     {
+        TouchedLocals?.Add(index);
+        StoredLocals?.Add(index);
         if (index <= 3)
         {
             Add((ILOpCode)((int)ILOpCode.Stloc_0 + index), Kind.None, 0, 1, 0);
@@ -192,6 +276,9 @@ internal sealed class ILBuilder
 
     public void LoadLocalAddress(int index)
     {
+        // (what is done through the address is not known: it counts as both)
+        TouchedLocals?.Add(index);
+        StoredLocals?.Add(index);
         if (index <= byte.MaxValue)
         {
             Add(ILOpCode.Ldloca_s, Kind.Int8, index, 0, 1);
