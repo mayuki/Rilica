@@ -116,4 +116,77 @@ public unsafe class OpsTests
         Assert.Equal(1L, Ops.RotateLeft64(long.MinValue, 65 - 64));
         Assert.Equal(long.MinValue, Ops.RotateRight64(1, 1L << 32 | 1));
     }
+
+    [Fact]
+    public void MakesTheDataOfAProgramWithAddressesOfTheHost()
+    {
+        // Two segments, whose words at 16 and (unaligned) at 27 are addresses, and nothing else is changed
+        byte[] first = [.. BitConverter.GetBytes(0x40L), 1, 2, 3, .. BitConverter.GetBytes(-8L)], second = [9];
+        byte[] image =
+        [
+            .. BitConverter.GetBytes(16L), .. BitConverter.GetBytes((long)first.Length), .. first,
+            .. BitConverter.GetBytes(199_999L), .. BitConverter.GetBytes(1L), .. second,
+        ];
+        long[] relocations = [16, 27];
+        fixed (byte* p = image)
+        fixed (long* r = relocations)
+        {
+            const int Size = 200_000;
+            byte* made = (byte*)Ops.CreateImage((nint)p, image.Length, (nint)r, relocations.Length, Size, 1 << 20);
+            Assert.Equal(0, (nint)made % (1 << 20));
+            Assert.Equal((long)made + 0x40, *(long*)(made + 16));
+            Assert.Equal<byte>([1, 2, 3], new ReadOnlySpan<byte>(made + 24, 3).ToArray());
+            Assert.Equal((long)made - 8, BitConverter.ToInt64(new ReadOnlySpan<byte>(made + 27, 8)));
+            Assert.Equal(9, made[199_999]);
+            Assert.False(new ReadOnlySpan<byte>(made, 16).ContainsAnyExcept((byte)0));
+            Assert.False(new ReadOnlySpan<byte>(made + 35, 199_999 - 35).ContainsAnyExcept((byte)0));
+
+            // Each call makes its own, a page's multiple whatever is asked for
+            nint other = Ops.CreateImage((nint)p, image.Length, (nint)r, 0, Size, 1);
+            Assert.NotEqual((nint)made, other);
+            Assert.Equal(0, other % 4096);
+            Assert.Equal(0x40, *(long*)(other + 16));
+
+            Assert.Throws<TrapException>(() => MakeSmall(image));
+        }
+
+        static void MakeSmall(byte[] image)
+        {
+            fixed (byte* p = image)
+            {
+                Ops.CreateImage((nint)p, image.Length, 0, 0, 199_999, 1);
+            }
+        }
+    }
+
+    [Fact]
+    public void CopiesAndFillsBlocksAtAddressesOfTheHost()
+    {
+        // Short and past where the first byte is copied before the others, and overlapping either way
+        foreach (int length in new[] { 0, 1, 40, 5000, 300_000 })
+        {
+            byte[] bytes = [.. Enumerable.Range(0, length + 8).Select(static i => (byte)(i * 31))];
+            byte[] up = [.. bytes[..3], .. bytes[..length], .. bytes[(length + 3)..]];
+            byte[] down = [.. bytes[3..(length + 3)], .. bytes[length..]];
+            byte[] filled = [bytes[0], .. Enumerable.Repeat((byte)0xFE, length), .. bytes[(length + 1)..]];
+            byte* memory = (byte*)NativeMemory.Alloc((nuint)bytes.Length);
+            var span = new Span<byte>(memory, bytes.Length);
+            try
+            {
+                bytes.CopyTo(span);
+                Ops.CopyBlock((nint)memory + 3, (nint)memory, length);
+                Assert.True(span.SequenceEqual(up));
+                bytes.CopyTo(span);
+                Ops.CopyBlock((nint)memory, (nint)memory + 3, length);
+                Assert.True(span.SequenceEqual(down));
+                bytes.CopyTo(span);
+                Ops.FillBlock((nint)memory + 1, 0x1FE, length);
+                Assert.True(span.SequenceEqual(filled));
+            }
+            finally
+            {
+                NativeMemory.Free(memory);
+            }
+        }
+    }
 }
