@@ -151,7 +151,28 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
     }
 
-    /// <summary>Makes this host the thread's until what is returned is disposed: for a program that is called more than once.</summary>
+    /// <summary>
+    /// Starts a library, a program without <c>main</c>: calls the exported <c>_initialize</c> of <c>crt1-reactor.o</c>
+    /// with this host as the thread's, which makes the C library ready and runs the constructors. After it the
+    /// library's functions are called inside <see cref="Enter"/>, as often as the caller likes.
+    /// </summary>
+    /// <remarks>
+    /// Nothing ends a library, so nothing writes what is still in the buffers of its <c>stdout</c> and its files:
+    /// it calls <c>fflush</c> itself, or its caller ends it by <c>host.Run(_ =&gt; Exports.exit(0))</c>, which runs
+    /// what it registered with <c>atexit</c> as well. A function that calls <c>exit</c> or <c>abort</c> throws a
+    /// <see cref="LinuxExitException"/> to its caller.
+    /// </remarks>
+    /// <param name="initialize">The start, which takes the address of the arguments, the environment and the auxiliary vector.</param>
+    public void Initialize(Action<long> initialize)
+    {
+        using var scope = Enter();
+        initialize(WriteInitialBlock());
+    }
+
+    /// <summary>
+    /// Makes this host the thread's until what is returned is disposed: for a library, whose functions are called one
+    /// by one (<see cref="Initialize"/>).
+    /// </summary>
     public Scope Enter()
     {
         var previous = t_current;

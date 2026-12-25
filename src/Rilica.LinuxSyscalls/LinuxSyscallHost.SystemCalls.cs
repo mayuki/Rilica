@@ -3,6 +3,12 @@ namespace Rilica.LinuxSyscalls;
 // The table of system calls, by the numbers of AArch64 (those of asm-generic, which every newer architecture has).
 public sealed partial class LinuxSyscallHost
 {
+    /// <summary>
+    /// No system call: what musl's functions ask here when the library's start was not called (<c>RILICA_NOT_STARTED</c>
+    /// in <c>eng/musl</c>).
+    /// </summary>
+    private const long NotStarted = long.MinValue;
+
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
         switch (number)
@@ -119,6 +125,10 @@ public sealed partial class LinuxSyscallHost
                 return SleepFor(a, b, c);
             case 278: // getrandom
                 return GetRandom(a, b);
+
+            case NotStarted:
+                throw new InvalidOperationException(
+                    "The program used its C library before the library was started: call its _initialize by LinuxSyscallHost.Initialize first (or its _start_c by LinuxSyscallHost.Run).");
 
             default:
                 if (_unknown.Add(number))

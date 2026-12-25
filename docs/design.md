@@ -963,10 +963,11 @@ and static objects work. An exception that is thrown is not there yet (below).
 ## musl for Linux on AArch64 (`eng/musl`)
 
 A program that knows nothing of WebAssembly, and most know Linux on AArch64, is compiled for
-`aarch64-unknown-linux-musl` and linked with musl. `eng/musl/build.sh` makes the sysroot: the headers, `crt1.o`, and
-`libc.a` as an archive of bitcode, one member for each C file of musl 1.2.5. The sources are fetched, checked
-against a hash that the script has, and not kept in the repository. musl's own `configure` and `Makefile` are not run:
-what they do for the C files is to make three headers and to name the directories to include.
+`aarch64-unknown-linux-musl` and linked with musl. `eng/musl/build.sh` makes the sysroot: the headers, `crt1.o` (and
+`crt1-reactor.o`, for a library), and `libc.a` as an archive of bitcode, one member for each C file of musl 1.2.5. The
+sources are fetched, checked against a hash that the script has, and not kept in the repository. musl's own `configure`
+and `Makefile` are not run: what they do for the C files is to make three headers and to name the directories to
+include.
 
 What musl has in assembly for AArch64, the files under `eng/musl/arch` and `eng/musl/src` have in C, and they take
 the place of musl's files of the same name:
@@ -979,6 +980,16 @@ the place of musl's files of the same name:
   process. The constructors are those the linker lists (`__wasm_call_ctors`), since `.init_array` is something that
   only a linker of machine code makes. `main` is called by its name, because a call through a pointer of another
   type is a trap here.
+- **The start of a library** (`crt1-reactor.c`), a program without `main`: `_initialize` takes the same address, does
+  what `__libc_start_main` does before it calls `main` (`__init_libc`, the constructors) and returns; another call of
+  it does nothing. It is an object of its own beside `crt1.o` and no member of `libc.a`, as in wasi-libc: `crt1.o`
+  refers to `main`, each of the two has the one function that runs the constructors, and which of them is linked says
+  what the program is.
+- **A library that was not started** says so. Without its start there is no thread's structure for `errno` to be in and
+  no size of a page, and `errno` would be a word somewhere at the end of the memory. So the thread pointer is looked at
+  where it is read and before each system call, and where there is none the host is asked with a number that is no
+  system call's (`RILICA_NOT_STARTED`), which it answers with an exception that names `Initialize`. A function that
+  needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -1002,6 +1013,13 @@ thread, and a `LinuxSyscallHost.Run` that returns the exit code.
 - **The start.** `Run` writes the arguments, the environment and the auxiliary vector (the page's size, 16 random
   bytes, the user) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
   and no vDSO: the program has no headers in memory.
+- **A library** has no end. `LinuxSyscallHost.Initialize` calls its `_initialize` with the same block, once, and its
+  caller then calls what it exports inside `LinuxSyscallHost.Enter` (or on any thread, one at a time, where the host
+  is `LinuxSyscallHost.Default`). What it prints stays in the buffer of its `stdout` until that is full, since nothing
+  calls `exit`: the library calls `fflush(NULL)` in a function of its own, or its caller ends it by calling musl's
+  `exit`, which is always linked and has only to be exported (`--export exit`): `linux.Run(_ => Exports.exit(0))` runs
+  what was registered with `atexit`, writes the buffers, and returns the code. Nothing of the library is to be called
+  after that. A function that calls `exit` or `abort` itself throws `LinuxExitException` to its caller.
 - **Memory** is the program's own `LinearMemory` after what the linker laid out (`Module.MemoryMinimum`), which grows
   up to its `Maximum`. The break has 1 MiB to grow in, and pages (`mmap`) come after it: the first run of free ones
   that is long enough, cleared, or new ones at the end. Only private pages of no file are there, and none at an

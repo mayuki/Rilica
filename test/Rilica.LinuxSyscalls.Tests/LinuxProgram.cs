@@ -62,26 +62,47 @@ internal sealed class LinuxProgram : IDisposable
     }));
 
     /// <summary>A program linked with musl, which <see cref="Run"/> starts.</summary>
-    public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions)
+    public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions);
+
+    /// <summary>A library without <c>main</c> linked with musl: <see cref="Initialize"/> starts it, and what it exports is called after that.</summary>
+    public static LinuxProgram BuildLibrary(string source, params string[] exports) =>
+        BuildWithLibc(source, "crt1-reactor.o", ["_initialize", .. exports], []);
+
+    private static LinuxProgram BuildWithLibc(string source, string start, string[] exports, string[] clangOptions)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
         var options = new CompiledProgram.Options
         {
-            Link = static options =>
+            Link = options =>
             {
                 options.ExportAllFunctions = false;
-                options.Exports.Add("_start_c");
+                options.Exports.AddRange(exports);
             },
             Compile = static options => options.ImportBindings["env"] = s_binding,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());
-        return new LinuxProgram(CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart()], options));
+        return new LinuxProgram(CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options));
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>
     public int Run() => Host.Run(start => Program.Call("_start_c", start));
 
-    /// <summary>Calls a function of a program without a C library.</summary>
+    /// <summary>Starts a library.</summary>
+    public void Initialize() => Host.Initialize(initialize => Program.Call("_initialize", initialize));
+
+    /// <summary>The text at an address of the program's.</summary>
+    public string StringAt(long address)
+    {
+        int length = 0;
+        while (Program.Memory.GetSpan(address + length, 1)[0] != 0)
+        {
+            length++;
+        }
+
+        return Encoding.UTF8.GetString(Program.Memory.GetSpan(address, length));
+    }
+
+    /// <summary>Calls a function of a program without a C library, or of a library.</summary>
     public T Call<T>(string name, params object[] arguments)
     {
         using var scope = Host.Enter();

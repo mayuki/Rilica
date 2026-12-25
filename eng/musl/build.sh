@@ -105,9 +105,12 @@ export RILICA_MUSL_TREE
 echo "Compiling $(($(wc -l < "$list") / 3)) files of musl $version"
 jobs="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
 tr '\n' '\0' < "$list" | xargs -0 -n 3 -P "$jobs" sh "$here/build.sh" --compile
-sh "$here/build.sh" --compile crt1.o "$here/src/crt/crt1.c" "$work"
+for start in crt1 crt1-reactor; do
+    sh "$here/build.sh" --compile "$start.o" "$here/src/crt/$start.c" "$work"
+done
 
-# The sysroot: the public headers (AArch64's of bits/ over the generic ones), the start and the library
+# The sysroot: the public headers (AArch64's of bits/ over the generic ones), the starts of a program and of a library
+# without main, and libc.a
 rm -rf "$sysroot"
 mkdir -p "$sysroot/include" "$sysroot/lib"
 cp -R "$musl/include/." "$sysroot/include/"
@@ -117,7 +120,7 @@ cp "$musl"/arch/generic/bits/*.h "$sysroot/include/bits/"
 cp "$musl"/arch/aarch64/bits/*.h "$sysroot/include/bits/"
 cp "$work"/include/bits/*.h "$sysroot/include/bits/"
 cp "$musl/COPYRIGHT" "$sysroot/COPYRIGHT"
-cp "$work/crt1.o" "$sysroot/lib/crt1.o"
+cp "$work/crt1.o" "$work/crt1-reactor.o" "$sysroot/lib/"
 (cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)
 rm -rf "$work"
 echo "The sysroot is in $sysroot"

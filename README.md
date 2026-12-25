@@ -130,6 +130,27 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
+A C library that is called from C# has no `main`: it is linked with the other start, initialized once, and called as
+often as its caller likes:
+
+```sh
+rilica compile library.bc $MUSL/lib/crt1-reactor.o $MUSL/lib/libc.a --export _initialize --export compress \
+    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Library.dll
+```
+
+```csharp
+// (the memory as above; no RootDirectory: the library has no files)
+using var linux = new LinuxSyscallHost(memory, Library.Module.MemoryMinimum);
+linux.Initialize(Library.Exports._initialize);
+
+using (linux.Enter())
+{
+    long size = Library.Exports.compress(output, outputSize, input, inputSize);     // addresses in the memory
+}
+```
+
+What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a program.
+
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
 
