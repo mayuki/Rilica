@@ -48,6 +48,7 @@ internal sealed record RegisterGlobal(string Name, CilType Type, FieldDef Field)
 /// <item><c>Imports</c>: for each import that no type of the host is bound to, a pointer and a method that calls it.</item>
 /// <item><c>Exports</c>: the functions and addresses the program makes known, under their exported names.</item>
 /// <item><c>Callbacks</c>: gives methods of the caller's the numbers that the program calls them by, where there is room for some.</item>
+/// <item><c>FunctionPointers</c>: the numbers of exported functions, for the caller to pass to the program.</item>
 /// <item><c>Module</c>: <c>Initialize</c>, which the host calls with a memory before anything else.</item>
 /// </list>
 /// A program whose pointers are addresses of the host (<see cref="UsesHostAddresses"/>) is initialized without a memory
@@ -262,8 +263,11 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public FieldDef BarrierField { get; private set; } = null!;
 
-    /// <summary>The number of entries of the function table: entry 0, the program's functions, and those for callbacks.</summary>
-    public int TableSize => Program.Table.Count + _callbackSlots;
+    /// <summary>
+    /// The number of entries of the function table: entry 0, the program's functions, exported ones that only the caller has
+    /// pointers to, and those for callbacks.
+    /// </summary>
+    public int TableSize => Program.Table.Count + _exportEntries.Count + _callbackSlots;
 
     // ---- What function compilers ask ----
 
@@ -726,7 +730,7 @@ internal sealed partial class ModuleCompiler
             DefineExportsInitializer(exports);
         }
 
-        DefineCallbacks();
+        DefineFunctionPointers();
         byte[] image = SerializeImage(), relocations = SerializeRelocations();
         var imageType = DefineDataType("DataImage", image);
         var relocationsType = UsesHostAddresses ? DefineDataType("DataRelocations", relocations) : null;
@@ -774,7 +778,7 @@ internal sealed partial class ModuleCompiler
         EmitImportThunks();
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
         EmitExports(_exportMethods);
-        EmitCallbacks(initialize);
+        EmitFunctionPointers(initialize);
         if (stateConstructor is not null)
         {
             EmitStateConstructor(stateConstructor);
@@ -1103,8 +1107,7 @@ internal sealed partial class ModuleCompiler
 
     private void EmitFill(MethodDef fill, IEnumerable<(FunctionTarget Target, int Token)> functions)
     {
-        int set = Writer.GetMemberReference(
-            TableType, "Set", Signature.Method(SigType.Void, [SigType.Int32, SigType.NativeInt, SigType.Int32], hasThis: true));
+        int set = SetOfTable();
         var il = new ILBuilder();
         foreach (var (target, token) in functions)
         {
@@ -1114,14 +1117,23 @@ internal sealed partial class ModuleCompiler
             }
 
             il.LoadArgument(0);
-            il.LoadConstant(target.TableIndex);
-            il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
-            il.LoadConstant(TypeId(Lower(target.Type)));
-            il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
+            EmitSetEntry(il, set, target.TableIndex, target, token);
         }
 
         il.Emit(ILOpCode.Ret);
         fill.Body = il.Assemble();
+    }
+
+    private int SetOfTable() =>
+        Writer.GetMemberReference(TableType, "Set", Signature.Method(SigType.Void, [SigType.Int32, SigType.NativeInt, SigType.Int32], hasThis: true));
+
+    /// <summary>Has the function table, which is on the stack, take a function for an entry.</summary>
+    private void EmitSetEntry(ILBuilder il, int set, int index, FunctionTarget target, int token)
+    {
+        il.LoadConstant(index);
+        il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
+        il.LoadConstant(TypeId(Lower(target.Type)));
+        il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
     }
 
     /// <summary>The image of the initial memory: each segment as its address, its length and its bytes.</summary>
@@ -1220,7 +1232,7 @@ internal sealed partial class ModuleCompiler
 
         Store(FunctionsField, () =>
         {
-            il.LoadConstant(Program.Table.Count);
+            il.LoadConstant(TableSize - _callbackSlots);
             if (_callbackSlots == 0)
             {
                 il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);

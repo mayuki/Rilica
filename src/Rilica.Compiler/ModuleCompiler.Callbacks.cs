@@ -6,12 +6,17 @@ using ILOpCode = System.Reflection.Metadata.ILOpCode;
 
 namespace Rilica.Compiler;
 
-// The class Callbacks: how a method of the program's caller becomes a pointer to a function for the program.
+// The classes Callbacks and FunctionPointers: what the program's caller passes to it for a pointer to a function, a method
+// of its own or a function that the program exports.
 internal sealed partial class ModuleCompiler
 {
     private readonly List<(MethodDef Method, FunctionSignature Signature)> _creates = [];
     private MethodDef? _freeCallback;
     private int _callbackSlots;
+
+    // The exported functions that have a pointer, and the entries of the table for those whose address the C code does not take
+    private readonly List<(FunctionTarget Target, MethodDef Method)> _functionPointers = [];
+    private readonly Dictionary<FunctionTarget, int> _exportEntries = [];
 
     private void CheckCallbackSlots()
     {
@@ -27,64 +32,127 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>
-    /// Declares <c>Callbacks</c> where the program calls something through a pointer: for each type of such calls a
-    /// <c>Create</c> that takes a method of that type, so that whoever writes <c>Create(&amp;Method)</c> learns from the C#
-    /// compiler whether the program can call the method at all.
+    /// Declares what gives the program's caller pointers to functions, where the program calls something through one: by
+    /// default if its pointers are addresses of the host, and otherwise if callbacks are asked for.
     /// </summary>
-    private void DefineCallbacks()
+    private void DefineFunctionPointers()
     {
         int slots = Options.CallbackSlots ?? (UsesHostAddresses ? CompilerOptions.DefaultCallbackSlots : 0);
-        if (slots == 0 || CalledTypes() is not { Count: > 0 } types)
+        if (slots == 0 && !UsesHostAddresses)
+        {
+            return;
+        }
+
+        var calls = CallsThroughPointers();
+        DefineCallbacks(slots, calls);
+        DefineExportPointers(calls);
+    }
+
+    /// <summary>
+    /// Declares <c>Callbacks</c>: for each type of the program's calls through pointers a <c>Create</c> that takes a
+    /// method of that type, so that whoever writes <c>Create(&amp;Method)</c> learns from the C# compiler whether the
+    /// program can call the method at all.
+    /// </summary>
+    private void DefineCallbacks(int slots, List<(FunctionType Type, FunctionSignature Signature)> calls)
+    {
+        if (slots == 0 || CreatedTypes(calls) is not { Count: > 0 } types)
         {
             return;
         }
 
         _callbackSlots = slots;
         var callbacks = Writer.DefineType(_namespace, "Callbacks", StaticClass, ObjectType);
-        var pointer = UsesHostAddresses ? s_pointer : Sig(PointerType);
         MethodDef Define(string name, SigType returns, SigType parameter)
         {
-            var method = new MethodDef
-            {
-                Name = name,
-                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = Signature.Method(returns, HasStateArgument ? [parameter, StateSig] : [parameter]),
-            };
+            var method = DefinePublic(name, returns, parameter);
             callbacks.Methods.Add(method);
             return method;
         }
 
         foreach (var (signature, method) in types)
         {
-            _creates.Add((Define("Create", pointer, SigType.FunctionPointer(method)), signature));
+            _creates.Add((Define("Create", PassedPointer, SigType.FunctionPointer(method)), signature));
         }
 
-        _freeCallback = Define("Free", SigType.Void, pointer);
+        _freeCallback = Define("Free", SigType.Void, PassedPointer);
     }
 
     /// <summary>
-    /// The types that the program calls through pointers, each once, with the signature that a method of the caller's has
-    /// for it: that of an export, whose pointers are pointers where they are addresses of the host. The program's own
-    /// call has numbers of 64 bits in their place, which are passed as pointers are on every machine of 64 bits.
+    /// Declares <c>FunctionPointers</c>: for each exported function a method of its name that returns the number the
+    /// program calls it by. It is the one the function has where the C code takes its address, and otherwise that of an
+    /// entry of the table which is only for it. A function of a type that the program calls nothing by has none: what it
+    /// is passed for could not call it.
     /// </summary>
-    private List<(FunctionSignature Signature, byte[] Method)> CalledTypes()
+    private void DefineExportPointers(List<(FunctionType Type, FunctionSignature Signature)> calls)
     {
-        var types = new List<(FunctionSignature, byte[])>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var called = calls.Select(static call => call.Signature).ToHashSet();
+        foreach (var (export, _) in _exportMethods)
+        {
+            var (target, signature) = (export.Target, Lower(export.Target.Type));
+            if (IsStart(export) || ReferenceEquals(signature, s_noSignature) || !called.Contains(signature))
+            {
+                continue;
+            }
+
+            _functionPointers.Add((target, DefinePublic(export.Name, PassedPointer)));
+            if (target.TableIndex == 0)
+            {
+                _exportEntries.TryAdd(target, Program.Table.Count + _exportEntries.Count);
+            }
+        }
+
+        if (_functionPointers.Count > 0)
+        {
+            var pointers = Writer.DefineType(_namespace, "FunctionPointers", StaticClass, ObjectType);
+            pointers.Methods.AddRange(_functionPointers.Select(static pointer => pointer.Method));
+        }
+    }
+
+    /// <summary>What a pointer to a function is to the program's caller.</summary>
+    private SigType PassedPointer => UsesHostAddresses ? s_pointer : Sig(PointerType);
+
+    private MethodDef DefinePublic(string name, SigType returns, params SigType[] parameters) => new()
+    {
+        Name = name,
+        Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+        Signature = Signature.Method(returns, HasStateArgument ? [.. parameters, StateSig] : parameters),
+    };
+
+    /// <summary>The types that the program calls through pointers, as they come.</summary>
+    private List<(FunctionType Type, FunctionSignature Signature)> CallsThroughPointers()
+    {
+        var calls = new List<(FunctionType, FunctionSignature)>();
         foreach (var function in DefinedFunctions())
         {
             foreach (var call in function.Function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
             {
-                // (the further arguments of a variadic function are in a buffer of the program's own shape. A type that
-                // is not compiled is reported when the function is, and has no signature here)
-                if (IsCallThroughPointer(call) && !call.FunctionType.IsVarArg && Lower(call.FunctionType) is var signature && !ReferenceEquals(signature, s_noSignature))
+                // (a type that is not compiled is reported when the function is, and has no signature here)
+                if (IsCallThroughPointer(call) && Lower(call.FunctionType) is var signature && !ReferenceEquals(signature, s_noSignature))
                 {
-                    byte[] method = UsesHostAddresses ? PointerSignature(call.FunctionType) : MethodSignature(signature);
-                    if (seen.Add(Convert.ToHexString(method)))
-                    {
-                        types.Add((signature, method));
-                    }
+                    calls.Add((call.FunctionType, signature));
                 }
+            }
+        }
+
+        return calls;
+    }
+
+    /// <summary>
+    /// The types of the calls, each once, with the signature that a method of the caller's has for it: that of an
+    /// export, whose pointers are pointers where they are addresses of the host. The program's own call has numbers of 64
+    /// bits in their place, which are passed as pointers are on every machine of 64 bits.
+    /// </summary>
+    private List<(FunctionSignature Signature, byte[] Method)> CreatedTypes(List<(FunctionType Type, FunctionSignature Signature)> calls)
+    {
+        var types = new List<(FunctionSignature, byte[])>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (type, signature) in calls)
+        {
+            // (the further arguments of a variadic function are in a buffer of the program's own shape)
+            byte[] method = UsesHostAddresses ? PointerSignature(type) : MethodSignature(signature);
+            if (!type.IsVarArg && seen.Add(Convert.ToHexString(method)))
+            {
+                types.Add((signature, method));
             }
         }
 
@@ -99,11 +167,11 @@ internal sealed partial class ModuleCompiler
         _ => true,
     };
 
-    private void EmitCallbacks(MethodDef initialize)
+    private void EmitFunctionPointers(MethodDef initialize)
     {
         foreach (var (method, signature) in _creates)
         {
-            var il = BeginCallback(initialize);
+            var il = BeginWithTable(initialize, arguments: 1);
             il.LoadArgument(0);
             il.LoadConstant(TypeId(signature));
             il.EmitToken(
@@ -111,18 +179,12 @@ internal sealed partial class ModuleCompiler
                 Writer.GetMemberReference(TableType, "AddCallback", Signature.Method(SigType.Int32, [SigType.NativeInt, SigType.Int32], hasThis: true)),
                 3,
                 1);
-            if (PointerType != CilType.I4)
-            {
-                il.Emit(UsesHostAddresses ? ILOpCode.Conv_u : ILOpCode.Conv_i8);
-            }
-
-            il.Emit(ILOpCode.Ret);
-            method.Body = il.Assemble();
+            method.Body = ReturnPointer(il);
         }
 
         if (_freeCallback is not null)
         {
-            var il = BeginCallback(initialize);
+            var il = BeginWithTable(initialize, arguments: 1);
             il.LoadArgument(0);
             il.Emit(UsesHostAddresses ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
             il.EmitToken(
@@ -130,13 +192,47 @@ internal sealed partial class ModuleCompiler
             il.Emit(ILOpCode.Ret);
             _freeCallback.Body = il.Assemble();
         }
+
+        foreach (var (target, method) in _functionPointers)
+        {
+            // An entry that is only for the caller is written when it asks, and by each time it does: what nobody asks
+            // for is no reason to keep a function, for whoever trims the assembly, nor work at the start
+            ILBuilder il;
+            if (_exportEntries.TryGetValue(target, out int index))
+            {
+                int token = target is DefinedFunction defined ? MethodToken(defined) : ImportToken((ImportedFunction)target);
+                il = BeginWithTable(initialize, arguments: 0);
+                EmitSetEntry(il, SetOfTable(), index, target, token);
+            }
+            else
+            {
+                il = new ILBuilder();
+                index = target.TableIndex;
+            }
+
+            il.LoadConstant(index);
+            method.Body = ReturnPointer(il);
+        }
+    }
+
+    /// <summary>Returns the number of a function, which is on the stack, as the pointer to it.</summary>
+    private ILBody ReturnPointer(ILBuilder il)
+    {
+        if (PointerType != CilType.I4)
+        {
+            il.Emit(UsesHostAddresses ? ILOpCode.Conv_u : ILOpCode.Conv_i8);
+        }
+
+        il.Emit(ILOpCode.Ret);
+        return il.Assemble();
     }
 
     /// <summary>
     /// Pushes the program's function table: of a program that initializes itself after it did, since a callback is
     /// often made before the first call of an export, to be an argument of that.
     /// </summary>
-    private ILBuilder BeginCallback(MethodDef initialize)
+    /// <param name="arguments">The number of the method's arguments, after which the state is where that is an object.</param>
+    private ILBuilder BeginWithTable(MethodDef initialize, int arguments)
     {
         var il = new ILBuilder();
         if (InitializesItself)
@@ -146,7 +242,7 @@ internal sealed partial class ModuleCompiler
 
         if (HasStateArgument)
         {
-            il.LoadArgument(1);
+            il.LoadArgument(arguments);
             il.EmitToken(ILOpCode.Ldfld, FunctionsField.Token, 1, 1);
         }
         else

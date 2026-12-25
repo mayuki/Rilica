@@ -131,6 +131,10 @@ fixed (int* p = values)
 An object of the caller's goes through the `void *` that such a function has for it, as a `GCHandle`. There may be 256
 callbacks at a time unless `--callback-slots` says otherwise ([Callbacks](docs/design.md#callbacks)).
 
+A function that the library exports is passed by `FunctionPointers`, which has a method of the same name:
+`FunctionPointers.sqlite3_free()` is what `sqlite3_bind_text` takes to free a text
+([Pointers to exported functions](docs/design.md#pointers-to-exported-functions)).
+
 A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
 
 ```sh
