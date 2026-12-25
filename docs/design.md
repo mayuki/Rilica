@@ -381,6 +381,15 @@ address and mask into locals once, and keeps what a pointer is masked to for the
 of a masked pointer is kept, below). A program whose memory is never more than 4 GiB has no mask (The width of a
 pointer, below).
 
+**Data prefetch.** For `llvm.prefetch` with cache type 1, the compiler converts the pointer to a host
+address just as for a load and calls `Ops.Prefetch`. The hint itself neither reads nor writes program
+memory. Even a hint past the end of memory must not cause a load. On hosts with SSE, the constant locality
+selects `prefetchnta`, `prefetcht2`, `prefetcht1` or `prefetcht0` for values 0 through 3 respectively.
+These instructions can bring a line into cache for either a future read or a future write. Other hosts
+ignore the hint. An instruction cache hint is also ignored because the program's instructions do not
+reside in linear memory. In all cases the address expression is evaluated once, including its side effects.
+See [Zstandard level 9](native-aot-comparison.md#zstandard-level-9-and-prefetch) for the measurements.
+
 **Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
 where its length is a constant and its ranges cannot overlap, and a call of the runtime's (`Ops.MemoryFill`,
 `Ops.MemoryCopy`) where not.

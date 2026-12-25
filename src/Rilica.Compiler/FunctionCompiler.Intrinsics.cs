@@ -10,7 +10,7 @@ internal sealed partial class FunctionCompiler
     /// <summary>The intrinsics that are nothing once the code is CIL: hints to LLVM's own passes.</summary>
     private static readonly string[] s_ignoredIntrinsics =
     [
-        "llvm.lifetime.", "llvm.dbg.", "llvm.experimental.noalias.scope.decl", "llvm.prefetch.", "llvm.assume",
+        "llvm.lifetime.", "llvm.dbg.", "llvm.experimental.noalias.scope.decl", "llvm.assume",
         "llvm.donothing", "llvm.invariant.", "llvm.va_end", "llvm.var.annotation", "llvm.codeview.annotation",
         "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
     ];
@@ -64,6 +64,21 @@ internal sealed partial class FunctionCompiler
         // The name up to the types it is instantiated with ("llvm.umin.i32": "umin")
         switch (BaseName(name))
         {
+            case "prefetch":
+                // Only data cache hints refer to linear memory. Evaluating the pointer can itself have effects.
+                if (arguments[3] is ConstantInt { ZExtValue: 1 } && arguments[2] is ConstantInt locality)
+                {
+                    EmitAddress(arguments[0]);
+                    _il.LoadConstant((int)locality.ZExtValue);
+                    Ops("Prefetch", CilType.Void, CilType.Ptr, CilType.I4);
+                }
+                else
+                {
+                    EmitDiscarded(arguments[0]);
+                }
+
+                return;
+
             case "memcpy" or "memcpy.inline" or "memmove":
                 EmitMemoryTransfer(call, mayOverlap: name.StartsWith("llvm.memmove", StringComparison.Ordinal));
                 return;

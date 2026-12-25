@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Rilica.Runtime;
 
@@ -231,6 +232,23 @@ public static unsafe class Ops
     }
 
     // ---- Memory ----
+
+    /// <summary>A data cache hint for a read or write. The address need not be safe to dereference.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Prefetch(nint address, int locality)
+    {
+        // LLVM's locality is constant at each call. Higher locality requests a closer cache.
+        if (Sse.IsSupported)
+        {
+            switch (locality)
+            {
+                case 0: Sse.PrefetchNonTemporal((void*)address); break;
+                case 1: Sse.Prefetch2((void*)address); break;
+                case 2: Sse.Prefetch1((void*)address); break;
+                case 3: Sse.Prefetch0((void*)address); break;
+            }
+        }
+    }
 
     /// <summary>
     /// The longest run of bytes that a copy or a fill takes: what lies behind a guarded memory's addresses

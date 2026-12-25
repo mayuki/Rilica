@@ -7,8 +7,12 @@ the first pass, where the ratios were 1.28 for AOT and 2.25 for the JIT.
 
 The largest improvement in the follow-up experiments came from
 [preserving LLVM prefetch hints](#zstandard-level-9-and-prefetch). This reduced time by 19% for AOT and
-20% for the JIT on Zstandard level 9. A different option available today,
+20% for the JIT on Zstandard level 9. A different option,
 [`--whole-functions`](#sqlite-with-the-interpreter-in-one-method), saved 5.9% on SQLite under AOT.
+
+The current compiler [preserves data prefetch hints](design.md#memory) automatically. To use this
+optimization, recompile the original bitcode and use the matching version of `Rilica.Runtime`. The
+baseline tables below predate this change.
 
 ## What was compared
 
@@ -23,7 +27,7 @@ last compiler sees them.
 - **JIT** uses Rilica and the same bitcode, run by WasiRun under .NET with default tiering.
 
 The machine was a Linux VM on an Intel Xeon Platinum 8573C with a two-CPU quota, .NET SDK 11.0.101 and
-runtime 11.0.1. This used the working tree based on `c2db47f` including the
+runtime 11.0.1. The baseline is `88422c7`, including the
 [packed subtraction change](programs-benchmark.md#packed-subtraction-and-jit-timing). Zstandard's standalone
 assembly was disabled on both builds. Its C code can still select intrinsics using target macros.
 
@@ -220,8 +224,8 @@ The wasm32 bitcode also requests prefetching. In `zstd_lazy.bc` the calls look l
 tail call void @llvm.prefetch.p0(ptr %115, i32 0, i32 3, i32 1)
 ```
 
-[FunctionCompiler.Intrinsics.cs](../src/Rilica.Compiler/FunctionCompiler.Intrinsics.cs) includes
-`llvm.prefetch.` among the ignored intrinsics. The published function contained zero prefetch instructions.
+At the baseline, [FunctionCompiler.Intrinsics.cs](../src/Rilica.Compiler/FunctionCompiler.Intrinsics.cs)
+included `llvm.prefetch.` among the ignored intrinsics. The published function contained zero prefetch instructions.
 To test this in both directions, one host build defined Zstandard's `NO_PREFETCH` for all its C files.
 A separate experimental build of Rilica kept data prefetch hints. It translated the guest address with
 `EmitAddress` and passed it and the constant locality to an inlinable runtime helper. With SSE available,

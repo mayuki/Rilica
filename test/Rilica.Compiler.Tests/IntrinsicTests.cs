@@ -24,6 +24,46 @@ public class IntrinsicTests
         CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + ir), "intrinsics.ll")], options);
 
     [Theory]
+    [InlineData(0, 0, 1)]
+    [InlineData(0, 1, 1)]
+    [InlineData(0, 2, 1)]
+    [InlineData(0, 3, 1)]
+    [InlineData(1, 3, 1)]
+    [InlineData(0, 3, 0)]
+    public void PrefetchOnlyHintsAtDataAndNeverLoadsIt(int write, int locality, int cache)
+    {
+        using var program = Build($$"""
+            declare void @llvm.prefetch.p0(ptr, i32 immarg, i32 immarg, i32 immarg)
+            define i32 @hint(ptr %address) {
+              call void @llvm.prefetch.p0(ptr %address, i32 {{write}}, i32 {{locality}}, i32 {{cache}})
+              ret i32 42
+            }
+            """);
+        Assert.Equal(cache == 1, MethodCode.CallsOf(program, "hint").Contains(nameof(Ops.Prefetch)));
+        Assert.Equal(42, program.Call<int>("hint", 0x40001));
+        Assert.Equal(42, program.Call<int>("hint", -1));
+    }
+
+    [Fact]
+    public void IgnoringAnInstructionCacheHintStillEvaluatesItsAddress()
+    {
+        using var program = Build("""
+            declare void @llvm.prefetch.p0(ptr, i32 immarg, i32 immarg, i32 immarg)
+            define ptr @next(ptr %p) noinline {
+              store i32 42, ptr %p
+              ret ptr %p
+            }
+            define i32 @hint(ptr %address) {
+              %p = call ptr @next(ptr %address)
+              call void @llvm.prefetch.p0(ptr %p, i32 0, i32 3, i32 0)
+              %v = load i32, ptr %address
+              ret i32 %v
+            }
+            """);
+        Assert.Equal(42, program.Call<int>("hint", 0x40000));
+    }
+
+    [Theory]
     [InlineData("plain", true)]
     [InlineData("volatile", false)]
     [InlineData("volatileStore", false)]
