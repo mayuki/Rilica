@@ -49,6 +49,8 @@ from.
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly). Threads, signals,
   `setjmp`, processes, sockets and C++ do not yet, and a program that calls them is told so when it is compiled.
+  This is a first trial: how a host starts such a program or library (`LinuxSyscallHost`, the names of the starts)
+  is expected to change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
