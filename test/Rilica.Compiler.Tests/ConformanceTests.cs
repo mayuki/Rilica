@@ -165,6 +165,12 @@ public class ConformanceTests
         var data = new TheoryData<string, StateMode>();
         foreach (string program in ProgramNames())
         {
+            // (the description of a module for Rulidot's host has no type for a vector in a function's signature)
+            if (program == "vectors.c")
+            {
+                continue;
+            }
+
             data.Add(program, StateMode.Static);
             data.Add(program, StateMode.Instance);
         }

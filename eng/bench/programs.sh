@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite), each with a driver
-# that times paths of it (eng/bench/programs/*.c; bench.h says how), compiled in several ways and run in turns.
+# that times paths of it, and loops over arrays that are a driver's own (vector), compiled in several ways and run
+# in turns (eng/bench/programs/*.c; bench.h says how).
 #
 #   eng/bench/programs.sh [--runs N] [--programs NAME,NAME...] [--warm-up MILLISECONDS] [--time MILLISECONDS]
 #                         [--passes N] [--values FILE] [--work DIRECTORY] [--clang CLANG] [--clean] [SUBJECT ...]
@@ -11,6 +12,7 @@
 #   eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
 #   eng/bench/programs.sh --programs sqlite aot "split=aot --whole-functions=false"
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
+#   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
 # A SUBJECT is a way to compile the drivers and to run them:
 #
@@ -27,10 +29,13 @@
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
 #   LABEL=SUBJECT      any of them under a name of its own
 #
-# After rilica, r2r, aot or a directory there may be more words (so the subject is quoted): an option of
-# `rilica compile` (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for r2r and
-# aot -p:PROPERTY=VALUE for the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects they
-# are native, rilica, and wasmtime and node where those are installed.
+# After a subject there may be more words (so the subject is quoted). An option of clang that begins with -m is
+# for the clang that compiles the C for that subject: -msimd128 has it make the vectors of WebAssembly, which
+# rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. After rilica, r2r, aot or a
+# directory there may also be an option of `rilica compile` (--lto), VARIABLE=VALUE for the environment of the
+# run (DOTNET_TieredPGO=0), or for r2r and aot -p:PROPERTY=VALUE for the SDK that publishes them
+# (-p:IlcInstructionSet=x86-64-v3). Without subjects they are native, rilica, and wasmtime and node where those
+# are installed.
 #
 # A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then
 # times its passes one by one (--time, for 500 ms, and --passes, 5 of them, at least). The first subject is what
@@ -57,7 +62,7 @@ export LC_ALL=C
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
-programs=(zlib zstd lz4 bzip2 sqlite)
+programs=(zlib zstd lz4 bzip2 sqlite vector)
 subjects=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -85,13 +90,14 @@ fi
 
 # A subject in its parts: its label, its kind (native, wasmtime, node, rilica), and for rilica the checkout, the
 # options of `rilica compile`, the environment of the run, and what publishes it compiled ahead (r2r, aot) with
-# which properties
-labels=() kinds=() checkouts=() compiles=() environments=() aheads=() publishes=()
+# which properties; and for every kind the options of the clang that compiles its C, with the name they give the
+# directory of what it made
+labels=() kinds=() checkouts=() compiles=() environments=() aheads=() publishes=() clangs=() flavors=()
 for subject in "${subjects[@]}"; do
   read -r -a words <<< "$subject"
   what="${words[0]}" label="${words[0]}"
   if [[ "$what" == *=* ]]; then label="${what%%=*}" what="${what#*=}"; fi
-  checkout='' compile='' environment='' ahead='' publish=''
+  checkout='' compile='' environment='' ahead='' publish='' machine=''
   case "$what" in
     native|wasmtime|node) kind="$what" ;;
     rilica) kind=rilica checkout="$root" ;;
@@ -102,7 +108,8 @@ for subject in "${subjects[@]}"; do
       [[ "$label" != "$what" ]] || label="$(basename "$checkout")" ;;
   esac
   for word in "${words[@]:1}"; do
-    [[ "$kind" == rilica ]] || { echo "$subject: only rilica takes more words" >&2; exit 2; }
+    if [[ "$word" == -m* ]]; then machine+=" $word"; continue; fi
+    [[ "$kind" == rilica ]] || { echo "$subject: only rilica takes words other than options of clang (-m...)" >&2; exit 2; }
     if [[ "$word" == -p:* ]]; then
       [[ -n "$ahead" ]] || { echo "$subject: $word is for r2r and aot, which the SDK publishes" >&2; exit 2; }
       publish+=" $word"
@@ -114,6 +121,7 @@ for subject in "${subjects[@]}"; do
   fi
   [[ " ${labels[*]} " != *" $label "* ]] || { echo "two subjects are named $label: give one a LABEL=" >&2; exit 2; }
   labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment") aheads+=("$ahead") publishes+=("$publish")
+  clangs+=("$machine") flavors+=("${machine// /}")
 done
 needs() { [[ " ${kinds[*]} " == *" $1 "* ]]; }
 
@@ -170,7 +178,9 @@ program() {
       # (One thread, no library loaded, and what it sorts kept in memory: WASI has no threads and no dlopen, and
       # no path of the driver is to touch a file)
       options=(-I"$at" -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3) ;;
-    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite)" >&2; exit 2 ;;
+    # (no library: the loops are the driver's)
+    vector) sources=() options=() ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, vector)" >&2; exit 2 ;;
   esac
 }
 
@@ -185,7 +195,7 @@ compile() {
   echo "$stamp" > "$directory/.options"
 
   # shellcheck disable=SC2016 # (the words are the inner shell's)
-  printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$(nproc)" sh -c '
+  [[ ${#sources[@]} -eq 0 ]] || printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$(nproc)" sh -c '
     for source; do :; done
     object="$1/$(basename "$source" .c)$2"
     shift 2
@@ -236,39 +246,45 @@ done
 for name in "${programs[@]}"; do
   program "$name"
   echo "Compiling $name" >&2
-  if needs native; then
-    compile "$name" "$work/build/native/$name" .o -O2
-    "$clang" "$work/build/native/$name"/*.o -lm -o "$work/build/native/$name/$name"
-  fi
+  declare -A compiled=()
+  for ((s = 0; s < ${#labels[@]}; s++)); do
+    read -r -a machine <<< "${clangs[s]}"
+    case "${kinds[s]}" in
+      native)
+        directory="$work/build/native${flavors[s]}/$name"
+        [[ -z "${compiled[$directory]:-}" ]] || continue
+        compile "$name" "$directory" .o -O2 "${machine[@]}"
+        "$clang" "$directory"/*.o -lm -o "$directory/$name" ;;
 
-  # A module of WebAssembly as wasm-ld links it, with the stack that Rilica gives a program (1 MiB) and with copies
-  # and fills as instructions, which is what Rilica makes of them as well
-  if needs wasmtime || needs node; then
-    compile "$name" "$work/build/wasm/$name" .o "${target[@]}" -O2 -mbulk-memory
-    "$clang" "${target[@]}" -nodefaultlibs "$work/build/wasm/$name"/*.o -lc "$builtins" -Wl,-z,stack-size=1048576 \
-      -o "$work/build/wasm/$name/$name.wasm"
-  fi
+      # A module of WebAssembly as wasm-ld links it, with the stack that Rilica gives a program (1 MiB) and with
+      # copies and fills as instructions, which is what Rilica makes of them as well
+      wasmtime|node)
+        directory="$work/build/wasm${flavors[s]}/$name"
+        [[ -z "${compiled[$directory]:-}" ]] || continue
+        compile "$name" "$directory" .o "${target[@]}" -O2 -mbulk-memory "${machine[@]}"
+        "$clang" "${target[@]}" -nodefaultlibs "$directory"/*.o -lc "$builtins" -Wl,-z,stack-size=1048576 -o "$directory/$name.wasm" ;;
 
-  if needs rilica; then
-    compile "$name" "$work/build/bitcode/$name" .bc "${target[@]}" -O2 -emit-llvm
-    for ((s = 0; s < ${#labels[@]}; s++)); do
-      [[ "${kinds[s]}" == rilica ]] || continue
-      mkdir -p "$work/build/rilica/${labels[s]}"
-      read -r -a words <<< "${compiles[s]}"
-      # (the host of an executable compiled ahead names the program's types, so they are of one namespace)
-      [[ -z "${aheads[s]}" ]] || words+=(--namespace Bench)
-      "${tools[s]}/cli/rilica" compile "$work/build/bitcode/$name"/*.bc "$lto/crt1-command.o" "$lto/libc.a" --export _start \
-        --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi "${words[@]}" \
-        -o "$work/build/rilica/${labels[s]}/$name.dll"
-      [[ -n "${aheads[s]}" ]] || continue
-
-      # The assembly and its host compiled ahead by the SDK: with their CIL for the runtime (ReadyToRun), or as
-      # one executable (Native AOT)
-      read -r -a words <<< "${publishes[s]}"
-      dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
-        -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
-    done
-  fi
+      rilica)
+        directory="$work/build/bitcode${flavors[s]}/$name"
+        [[ -n "${compiled[$directory]:-}" ]] || compile "$name" "$directory" .bc "${target[@]}" -O2 -emit-llvm "${machine[@]}"
+        mkdir -p "$work/build/rilica/${labels[s]}"
+        read -r -a words <<< "${compiles[s]}"
+        # (the host of an executable compiled ahead names the program's types, so they are of one namespace)
+        [[ -z "${aheads[s]}" ]] || words+=(--namespace Bench)
+        "${tools[s]}/cli/rilica" compile "$directory"/*.bc "$lto/crt1-command.o" "$lto/libc.a" --export _start \
+          --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi "${words[@]}" \
+          -o "$work/build/rilica/${labels[s]}/$name.dll"
+        if [[ -n "${aheads[s]}" ]]; then
+          # The assembly and its host compiled ahead by the SDK: with their CIL for the runtime (ReadyToRun), or
+          # as one executable (Native AOT)
+          read -r -a words <<< "${publishes[s]}"
+          dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
+            -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+        fi ;;
+    esac
+    compiled[$directory]=1
+  done
+  unset compiled
 done
 
 # The command that runs a program's driver as a subject (command), and the driver's input as it sees it (input)
@@ -276,12 +292,12 @@ command_of() {
   local s="$1" name="$2"
   input=/input
   case "${kinds[s]}" in
-    native) command=("$work/build/native/$name/$name") input="$work/input/input" ;;
-    wasmtime) command=("$wasmtime" run --dir "$work/input::/" "$work/build/wasm/$name/$name.wasm") ;;
+    native) command=("$work/build/native${flavors[s]}/$name/$name") input="$work/input/input" ;;
+    wasmtime) command=("$wasmtime" run --dir "$work/input::/" "$work/build/wasm${flavors[s]}/$name/$name.wasm") ;;
     # (Node.js 22 crashes in some runs when its collector runs inside a call of WASI that V8 made a fast call of:
     # fd_write counts the memory it takes, and that may start a collection. Without fast calls it does not, and
     # the drivers call WASI a few times in a pass)
-    node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm/$name/$name.wasm") ;;
+    node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm${flavors[s]}/$name/$name.wasm") ;;
     rilica)
       read -r -a command <<< "${environments[s]}"
       if [[ "${aheads[s]}" == aot ]]; then

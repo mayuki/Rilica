@@ -40,6 +40,12 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        if (IsVectorCall(call))
+        {
+            EmitVectorIntrinsic(call);
+            return;
+        }
+
         // A function of a C library: the program's own, as a target without an instruction for it would call it
         if (Libcalls.NameOf(name) is { } function)
         {

@@ -183,7 +183,7 @@ internal sealed partial class FunctionCompiler
     {
         if (!_handed.TryGetValue(local, out long offset))
         {
-            int size = type == CilType.I128 ? 16 : 8;
+            int size = CilTypes.SizeOf(type);
             offset = AlignUp(_handedSize, size);
             if (offset + size > _plan!.Reserve)
             {
@@ -218,6 +218,10 @@ internal sealed partial class FunctionCompiler
             case CilType.Ptr:
                 _il.Emit(ILOpCode.Stind_i);
                 break;
+            case var vector when CilTypes.IsVector(vector):
+                _il.Unaligned(1);
+                _il.EmitToken(ILOpCode.Stobj, _module.VectorToken(vector), 2, 0);
+                break;
             default:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Store128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128)), 2, 0);
                 break;
@@ -243,6 +247,10 @@ internal sealed partial class FunctionCompiler
                 break;
             case CilType.Ptr:
                 _il.Emit(ILOpCode.Ldind_i);
+                break;
+            case var vector when CilTypes.IsVector(vector):
+                _il.Unaligned(1);
+                _il.EmitToken(ILOpCode.Ldobj, _module.VectorToken(vector), 1, 1);
                 break;
             default:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Load128", _module.Sig(CilType.I128), SigType.NativeInt), 1, 1);
@@ -470,7 +478,8 @@ internal sealed partial class FunctionCompiler
                 costs[b] = _il.Measure(blockStarts![b] + moved, (b + 1 < count ? blockStarts[b + 1] : blocksEnd) + moved);
             }
 
-            long wide = _locals.Count(static type => type == CilType.I128);
+            // (in units of 8 bytes: what a local takes beyond the first of them)
+            long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
             NextPlan = MethodPlan.Make(
                 _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.75,
                 reserve: 16 + (8 * (_locals.Count + wide + 32)));

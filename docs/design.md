@@ -269,7 +269,7 @@ found, not the first thing: what a new kind of program lacks is known from one r
 
 ```text
 rilica: error: 3 functions have what is not supported (3 kinds):
-  a value of type <4 x i32> is not supported
+  a value of type <16 x i64> is not supported
       in twice (vector.c), narrow (vector.c:3)
   the intrinsic 'llvm.thread.pointer.p0' is not supported
       in where (tls.c:6)
@@ -370,6 +370,63 @@ that one's. The functions that are not exact (`sin`, `exp`, `log`, `pow`, ...) a
 linked with a C library (The linker, above): the digits are then the library's, the same on every host and as a
 WebAssembly runtime has them. Without a library they are .NET's `Math`, whose last digit is the host's. For a
 number of 128 bits only the library's are there, and without it the intrinsic is reported as not compiled.
+
+### Vectors
+
+A vector of LLVM (`<4 x i32>`, a loop that clang vectorized, a type of `vector_size` in the source) is one value
+of CIL: a `Vector128<T>`, `Vector256<T>` or `Vector512<T>` of `System.Runtime.Intrinsics`, and its operations are
+calls of the static methods of `Vector128`, `Vector256` and `Vector512`, which the JIT makes the processor's
+instructions of where it has them and code of narrower ones or of scalars where it has not
+(`FunctionCompiler.Vectors.cs`). Nothing is asked of the machine when a program is compiled, so one assembly runs
+everywhere. The module's target does not matter either: clang makes such IR for WebAssembly with `-msimd128`, and
+of more than 128 bits as well where the source has the types or the vectorizer is asked for a width.
+
+| IR | CIL |
+|---|---|
+| Integers of 8, 16, 32 or 64 bits | The narrowest of the three that holds them all, of `byte`, `ushort`, `uint` or `ulong` |
+| `float`, `double` | The same of `float` or `double` |
+| Pointers | As integers of the pointer's width |
+| `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
+
+- **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
+  the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
+  (a reduction, the bits of a mask, a load or a store) looks at the vector's own elements only. A load reads the
+  vector's bytes and no more, and a store writes those.
+- **The elements have no sign**; an operation that has one (a comparison, a shift to the right, a division, a
+  widening) sees the same bits as signed elements (`As`), which costs no instruction.
+- **A vector of `i1`** has its elements as wide as those the comparison compared, since that is what
+  `ConditionalSelect` and the processor want; `PlanMaskLanes` decides the width for each such value before any
+  code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
+  where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
+  `i16`) it is `ExtractMostSignificantBits`.
+- **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the
+  conversions between widths and between integers and floating point, the least and greatest, the saturating
+  sums, `abs`, `sqrt`, the roundings, `fma`, the sums and the other reductions, the elements taken and put, and
+  a `shufflevector` that is a splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of
+  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like.
+- **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder,
+  shifts whose counts differ by element or may be past the width (LLVM's result is then poison, .NET's shift
+  takes the count modulo), the counts of bits, `bswap`, `bitreverse`, `round`, and the sums of floating point in
+  order. None of them is in a loop of the programs that are measured.
+- **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
+  instruction that makes it and the one that uses it. A function may take and return vectors; one that is
+  called by the host of Rulidot may not (its description of a signature has no such type).
+
+Not compiled, and reported as such: a vector of more than 512 bits (`<16 x i64>`, which the vectorizer makes of
+a loop over bytes with indices of 64 bits at a width of 16), the masked loads, stores and gathers
+(`llvm.masked.*`), a vector of `i1` that is loaded, stored or made of an integer, and a structure with such a
+vector in it.
+
+What is known and not done:
+
+- **A width is as the IR has it.** A vector of 256 or 512 bits is that type on every machine. Where the
+  processor has only 128 the JIT computes it by halves, which costs little by elements, and much in a `Shuffle`
+  across the halves and somewhat in a `ConditionalSelect`; the compiler could emit those two by halves itself.
+- **A load of every fourth byte** (a loop over pixels of four bytes) is taken apart by clang's vectorizer for
+  WebAssembly into sixteen loads of a byte with their addresses out of a vector of indices, which is slower than
+  the loop of scalars, on Wasmtime and on Node.js too ([programs-benchmark.md](programs-benchmark.md)).
+- **Compiled ahead**, the widths that are fast are those of the processor the code was compiled for
+  (`IlcInstructionSet`), which was not measured.
 
 ### Memory
 
@@ -910,8 +967,9 @@ and static objects work. An exception that is thrown is not there yet (below).
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
-  and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.
+- **Exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none, and they are
+  reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
+  in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
   blocks that one block dominates can be taken out of it ([A function as several
   methods](#a-function-as-several-methods)). One that is a single long block, or a chain of blocks each of which

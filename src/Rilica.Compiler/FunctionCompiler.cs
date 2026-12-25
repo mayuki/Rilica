@@ -147,6 +147,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        PlanMaskLanes();
         PlanAddresses();
         Analyze();
         PlanKeptOffsets();
@@ -275,6 +276,11 @@ internal sealed partial class FunctionCompiler
                 try
                 {
                     CilTypes.Of(leaf);
+                    if (type is StructType && IsMask(leaf))
+                    {
+                        // (its elements are as wide as what made it, which a structure's element does not say)
+                        throw new CompileException($"a structure with a value of type {leaf} is not supported");
+                    }
                 }
                 catch (CompileException e)
                 {
@@ -521,7 +527,7 @@ internal sealed partial class FunctionCompiler
             slots = new int[leaves.Length];
             for (int i = 0; i < slots.Length; i++)
             {
-                slots[i] = NewLocal(CilTypes.Of(leaves[i]));
+                slots[i] = NewLocal(instruction.Type is StructType ? CilTypes.Of(leaves[i]) : TypeOf(instruction));
             }
 
             _slots[instruction] = slots;
@@ -702,6 +708,22 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>
+    /// Pushes a value as its type in the IR is held where a value leaves the function's own code (an argument, what
+    /// is returned): a vector as the type's own vector type, whatever the instruction's is.
+    /// </summary>
+    private void EmitTyped(Value value, Extension extension)
+    {
+        if (value.Type is VectorType)
+        {
+            EmitVector(value, CilTypes.Of(value.Type));
+        }
+        else
+        {
+            EmitValue(value, extension);
+        }
+    }
+
     /// <summary>Makes the bits above a width of the value on the stack zero or copies of the sign.</summary>
     private void EmitExtend(int bits, CilType type, Extension extension)
     {
@@ -822,6 +844,12 @@ internal sealed partial class FunctionCompiler
     private void EmitConstant(Constant constant, bool signExtend)
     {
         var type = CilTypes.Of(constant.Type);
+        if (CilTypes.IsVector(type))
+        {
+            EmitVectorConstant(constant, type);
+            return;
+        }
+
         if (constant is ConstantFloat real && type != CilType.I128)
         {
             if (type == CilType.R4)
@@ -1257,19 +1285,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        var type = CilTypes.Of(leaf);
-        if (type is CilType.R4)
-        {
-            _il.LoadConstant(0f);
-        }
-        else if (type is CilType.R8)
-        {
-            _il.LoadConstant(0d);
-        }
-        else
-        {
-            EmitInteger(UInt128.Zero, type);
-        }
+        EmitDefault(CilTypes.Of(leaf));
     }
 
     private void EmitDynamicAlloca(AllocaInst alloca)
@@ -1302,7 +1318,7 @@ internal sealed partial class FunctionCompiler
         if (instruction.Operands.Length == 1)
         {
             var attributes = _function.ReturnAttributes;
-            EmitValue(
+            EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
         }
@@ -1565,7 +1581,7 @@ internal sealed partial class FunctionCompiler
     private void EmitPhiCopies(BasicBlock from, BasicBlock to)
     {
         // The copies of an edge happen at once: a phi may be the value of another phi of the same block
-        var copies = new List<(Value Source, int SourceLeaf, int Target)>();
+        var copies = new List<(Value Source, int SourceLeaf, int Target, PhiInst Phi)>();
         foreach (var instruction in to.Instructions)
         {
             if (instruction is not PhiInst phi)
@@ -1594,7 +1610,7 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
-                copies.Add((source, leaf, slots[leaf]));
+                copies.Add((source, leaf, slots[leaf], phi));
             }
         }
 
@@ -1626,18 +1642,18 @@ internal sealed partial class FunctionCompiler
 
         if (!interferes)
         {
-            foreach (var (source, leaf, target) in copies)
+            foreach (var (source, leaf, target, phi) in copies)
             {
-                EmitCopySource(source, leaf);
+                EmitCopySource(source, leaf, phi);
                 _il.StoreLocal(target);
             }
 
             return;
         }
 
-        foreach (var (source, leaf, _) in copies)
+        foreach (var (source, leaf, _, phi) in copies)
         {
-            EmitCopySource(source, leaf);
+            EmitCopySource(source, leaf, phi);
         }
 
         for (int i = copies.Count - 1; i >= 0; i--)
@@ -1646,11 +1662,15 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    private void EmitCopySource(Value source, int leaf)
+    private void EmitCopySource(Value source, int leaf, PhiInst phi)
     {
         if (source.Type is StructType)
         {
             EmitLeaf(source, leaf);
+        }
+        else if (source.Type is VectorType)
+        {
+            EmitVector(source, TypeOf(phi));
         }
         else
         {

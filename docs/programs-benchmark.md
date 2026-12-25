@@ -18,6 +18,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | LZ4 | 1.10.0 | compression as it is by default and at level 9 (the high-compression half), decompression, in the frame format |
 | bzip2 | 1.0.8 | compression in blocks of 900 kB, decompression |
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
+| Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 
 A driver ([eng/bench/programs](../eng/bench/programs), one file for a library and `bench.h` for what they share)
 is a C program of the standard library and `clock_gettime` alone, so the same file is compiled for the host and
@@ -68,6 +69,14 @@ eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 The `rilica` and `r2r` subjects keep the usual JIT limits. Use `"split=aot --whole-functions=false"`
 to compile the same way for Native AOT. The historical tables below use that setting for `aot` and
 `aot-v3`. The old `aot-whole` subject corresponds to today's `aot`.
+
+An option of clang that begins with `-m`, after any subject, is for the clang that compiles the C for it:
+`-msimd128` has it make the vectors of WebAssembly, of which `rilica compile` makes those of .NET
+([design.md](design.md), Vectors), and the subject's objects are kept apart from those without.
+
+```sh
+eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" "wasmtime-simd=wasmtime -msimd128"
+```
 
 The first subject is what the others are compared with. The script prints two tables: every subject's least and
 median milliseconds for a pass of each path with the ratio of its least to the first subject's, and the geometric
@@ -371,6 +380,44 @@ with the samples laid over every version of a method that the JIT made in a run.
   without it: more inlining is not what the profile gives. And with the JIT tracking twice the locals it tracks
   in a method (`DOTNET_JitMaxLocalsToTrack=800`, which is 2,048), a pass takes 0.99 of its time at the geometric
   mean, under the JIT alone and precompiled (three runs), which is nothing on this machine.
+
+**Vectors.** `vector` is ten loops of the driver's own, which clang makes vectors of where its target has them,
+and for WebAssembly it has them with `-msimd128` only. Three runs of seven subjects; the host's code is clang's
+for x86-64 as it is by default (vectors of 128 bits), and the machine has AVX2 and AVX-512. The least time of a
+pass, against the host's:
+
+| Path | `native` | `rilica` | with `-msimd128` | `wasmtime` | with `-msimd128` | `node` | with `-msimd128` |
+|---|---|---|---|---|---|---|---|
+| `vector.sum` | 1.09 ms | 3.64 | 1.66 | 3.62 | 1.64 | 3.65 | 1.13 |
+| `vector.count` | 1.68 ms | 3.58 | 1.25 | 3.12 | 1.17 | 3.09 | 1.78 |
+| `vector.upper` | 0.79 ms | 35.65 | 1.01 | 10.29 | 1.08 | 9.13 | 1.07 |
+| `vector.max` | 0.41 ms | 1.47 | 0.61 | 3.48 | 0.63 | 3.43 | 0.60 |
+| `vector.mix` | 0.39 ms | 25.15 | 1.60 | 6.76 | 2.07 | 6.33 | 2.88 |
+| `vector.blend` | 2.14 ms | 1.37 | 1.35 | 1.24 | 1.22 | 1.30 | 1.26 |
+| `vector.gray` | 0.50 ms | 2.75 | 7.05 | 2.28 | 3.07 | 2.13 | 2.77 |
+| `vector.saxpy` | 0.54 ms | 2.14 | 1.05 | 1.83 | 1.09 | 1.53 | 1.12 |
+| `vector.length` | 0.35 ms | 3.28 | 1.30 | 2.98 | 1.27 | 3.09 | 1.20 |
+| `vector.matrix` | 0.83 ms | 3.23 | 1.62 | 4.36 | 1.44 | 2.54 | 1.40 |
+| Geometric mean | | 4.14 | 1.46 | 3.36 | 1.35 | 3.07 | 1.38 |
+
+- **With vectors an assembly takes a third of its time** over the ten (1.46 times the host's for 4.14), and is
+  where the runtimes of WebAssembly are with theirs (1.35 and 1.38). Every subject made the same of every path.
+- **`vector.gray` is slower with vectors**, everywhere: for WebAssembly clang's vectorizer reads every fourth
+  byte one by one, sixteen loads and sixteen elements put into a vector, with the addresses out of a vector of
+  sixteen indices. An assembly has that vector as one of 512 bits and takes the elements out of it again, 2.6
+  times the time of its scalar loop; Wasmtime and Node.js take 1.3 times theirs.
+- **`vector.blend` is not vectorized for WebAssembly** (clang leaves its loop over the four bytes of a point
+  scalar there), so it says nothing of vectors.
+- **Two scalar loops of an assembly are far slower than a runtime's**: `vector.upper` 3.5 times Wasmtime's and
+  `vector.mix` 3.7 times (a byte or a sample chosen by a comparison in each turn). That is the code without
+  vectors, which this measurement only found; it is not looked into.
+
+**The five libraries with vectors.** Compiled with `-msimd128` they have vectors in 194 of their 2,311
+functions, of integers and pointers, and of 256 and 512 bits among them. All five are compiled and make what
+they make on Wasmtime. Three runs of `rilica` and `wasmtime`, each with and without: an assembly takes 1.01 of
+its time at the geometric mean, and the module on Wasmtime 1.01 of its own. Nothing in them is a loop that
+vectors carry. The one path that differs in both is `lz4.decompress`, 1.19 and 1.18 of its time with vectors, so
+by what clang makes of it and not by how it is run.
 
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
