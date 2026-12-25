@@ -1,0 +1,98 @@
+using System.Runtime.InteropServices;
+using Rilica.Runtime;
+
+namespace Rilica.LinuxSyscalls;
+
+// The threads that run a program: their numbers, what they have for themselves, and how they wait for each other.
+public sealed partial class LinuxSyscallHost
+{
+    /// <summary>
+    /// The number of the thread that makes the call. A program with a memory of its own has one thread, whichever
+    /// thread of the host's that is at the time, and it has the number of the process, as the first one of Linux's.
+    /// </summary>
+    private long ThreadId => TakesHostAddresses ? Environment.CurrentManagedThreadId : ProcessId;
+
+    /// <summary>
+    /// A wait on a word of memory, and the wake of those that wait. Where threads run the program as they like it is
+    /// that of <see cref="AtomicWaiters"/>. A program with a memory of its own has one: nobody waits when there is a
+    /// wake, and nothing ends a wait but the time it is given.
+    /// </summary>
+    private unsafe long Futex(long address, long operation, long value, long timeout)
+    {
+        const long OperationMask = 0x7f, Wait = 0, Wake = 1, Requeue = 3;
+        switch (operation & OperationMask)
+        {
+            case Wake:
+                return TakesHostAddresses ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(value, 0, int.MaxValue)) : 0;
+
+            // Wakes some, and has others wait at another address (as many as the argument in the timeout's place says).
+            // Those are woken as well: each looks at what it waits for again, and then waits there itself.
+            case Requeue:
+                return TakesHostAddresses
+                    ? AtomicWaiters.Notify((void*)address, (int)Math.Clamp(Math.Max(value, 0) + Math.Max(timeout, 0), 0, int.MaxValue))
+                    : 0;
+
+            case Wait:
+                Int128? time = null;
+                if (timeout != 0 && (time = ReadTime(timeout)) is null)
+                {
+                    return Error(LinuxErrno.Invalid);
+                }
+
+                return TakesHostAddresses ? WaitForThread(address, (int)value, time) : WaitAlone(address, (int)value, time);
+
+            default:
+                return Error(LinuxErrno.NotImplemented);
+        }
+    }
+
+    private unsafe long WaitForThread(long address, int value, Int128? time)
+    {
+        // (the address is checked, and then read under the lock of those that wait there; and the time is one of whole
+        // milliseconds there, none of which is to be missing)
+        _ = _memory.GetSpan(address, sizeof(int));
+        long nanoseconds = time is { } limit ? (long)Int128.Min(limit + 999_999, long.MaxValue) : -1;
+        return AtomicWaiters.Wait32((int*)address, value, nanoseconds) switch
+        {
+            AtomicWaiters.Woken => 0,
+            AtomicWaiters.NotEqual => Error(LinuxErrno.Again),
+            _ => Error(LinuxErrno.TimedOut),
+        };
+    }
+
+    private long WaitAlone(long address, int value, Int128? time)
+    {
+        if (_memory.ReadInt32(address) != value)
+        {
+            return Error(LinuxErrno.Again);
+        }
+
+        WaitFor(time ?? throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever."));
+        return Error(LinuxErrno.TimedOut);
+    }
+
+    /// <summary>
+    /// What libraries have for each thread that called them (<c>struct pthread</c> in musl): memory that is given back
+    /// after the thread ended. Nothing tells of that but the garbage collector, which finds that nobody has the
+    /// thread's static variables any more.
+    /// </summary>
+    private static class Threads
+    {
+        [ThreadStatic]
+        private static List<Area>? t_areas;
+
+        public static unsafe long Allocate(long size)
+        {
+            var area = new Area((nuint)size);
+            (t_areas ??= []).Add(area);
+            return (long)area.Address;
+        }
+
+        private sealed unsafe class Area(nuint size)
+        {
+            public void* Address { get; } = NativeMemory.AllocZeroed(size);
+
+            ~Area() => NativeMemory.Free(Address);
+        }
+    }
+}

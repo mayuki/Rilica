@@ -4,13 +4,28 @@ namespace Rilica.LinuxSyscalls;
 public sealed partial class LinuxSyscallHost
 {
     /// <summary>
-    /// No system call: what musl's functions ask here when the library's start was not called (<c>RILICA_NOT_STARTED</c>
-    /// in <c>eng/musl</c>).
+    /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
+    /// and when a thread is new to it (<c>RILICA_THREAD_AREA</c>).
     /// </summary>
-    private const long NotStarted = long.MinValue;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
+        // What waits for other threads, or for time to pass, does not keep them from the host. It uses nothing of the
+        // host's that another call changes.
+        switch (number)
+        {
+            case 98: // futex
+                return Futex(a, b, c, d);
+            case 101: // nanosleep
+                return SleepFor(clock: 1, flags: 0, a);
+            case 115: // clock_nanosleep
+                return SleepFor(a, b, c);
+            case 124: // sched_yield
+                Thread.Yield();
+                return 0;
+        }
+
         lock (_lock)
         {
             return Answer(number, a, b, c, d, e, f);
@@ -92,10 +107,11 @@ public sealed partial class LinuxSyscallHost
             case 93: // exit
             case 94: // exit_group
                 throw new LinuxExitException((int)(a & 0xff));
-            case 96: // set_tid_address
             case 172: // getpid
-            case 178: // gettid
                 return ProcessId;
+            case 96: // set_tid_address
+            case 178: // gettid
+                return ThreadId;
             case 173: // getppid
                 return 0;
             case 174: // getuid
@@ -103,16 +119,12 @@ public sealed partial class LinuxSyscallHost
             case 176: // getgid
             case 177: // getegid
                 return UserId;
-            case 98: // futex
-                return Futex(a, b, c, d);
-            case 124: // sched_yield
-                return 0;
             case 129: // kill (0 and -1: every process of the program's, which is it)
                 return a is 0 or -1 or ProcessId ? Kill(b) : Error(LinuxErrno.NoProcess);
             case 130: // tkill
-                return a == ProcessId ? Kill(b) : Error(LinuxErrno.NoProcess);
+                return a == ThreadId ? Kill(b) : Error(LinuxErrno.NoProcess);
             case 131: // tgkill
-                return a == ProcessId && b == ProcessId ? Kill(c) : Error(LinuxErrno.NoProcess);
+                return a == ProcessId && b == ThreadId ? Kill(c) : Error(LinuxErrno.NoProcess);
             case 134: // rt_sigaction
                 return SetSignalAction(a, b, c, d);
             case 135: // rt_sigprocmask
@@ -123,17 +135,18 @@ public sealed partial class LinuxSyscallHost
                 return Limits(a, b, c, d);
 
             // Time and random bytes
-            case 101: // nanosleep
-                return SleepFor(clock: 1, flags: 0, a);
             case 113: // clock_gettime
                 return GetClock(a, b);
             case 114: // clock_getres
                 return GetClockResolution(a, b);
-            case 115: // clock_nanosleep
-                return SleepFor(a, b, c);
             case 278: // getrandom
                 return GetRandom(a, b);
 
+            case ThreadArea:
+                return Threads.Allocate(a);
+            case NotStarted when a != 0:
+                throw new InvalidOperationException(
+                    "A program with main, or a library that was started for one thread, was called on another thread: only a library that is linked with crt1-reactor.o and whose pointers are addresses of the host (--address-model host) is one for several.");
             case NotStarted:
                 throw new InvalidOperationException(
                     "The program used its C library before the library was started: call its _initialize by LinuxSyscallHost.Initialize first (or its _start_c by LinuxSyscallHost.Run), or compile it with --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls, which starts it by itself.");

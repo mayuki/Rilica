@@ -9,10 +9,10 @@ namespace Rilica.LinuxSyscalls;
 public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
-/// What a program built for Linux on AArch64 asks of its kernel, as one process with one thread needs it: its
-/// arguments and environment, memory, files under one directory of the host, the standard streams, clocks and random
-/// bytes. The program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the
-/// imports of the module <c>env</c> bound to <see cref="SyscallImports"/>.
+/// What a program built for Linux on AArch64 asks of its kernel, as a process that is alone needs it: its arguments
+/// and environment, memory, files under one directory of the host, the standard streams, clocks and random bytes. The
+/// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
+/// module <c>env</c> bound to <see cref="SyscallImports"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -20,13 +20,14 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// There are no other threads and processes, and no signals: a handler is taken and never called. A system call that
-/// is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// There are no other processes, and no signals: a handler is taken and never called. A program starts no thread. A
+/// system call that is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
 /// </para>
 /// <para>
-/// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do on threads of
-/// their own: the host answers one at a time, and one that waits (a sleep, a read of the standard input) keeps the
-/// others waiting.
+/// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
+/// that several threads call (one whose pointers are addresses of the host). The host answers one at a time, so that a
+/// read of the standard input keeps the others waiting; but a sleep, and a wait for another thread (a futex, which a
+/// mutex of the C library waits on), do not.
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
@@ -36,7 +37,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </remarks>
 public sealed partial class LinuxSyscallHost : IDisposable
 {
-    /// <summary>The program's process and its one thread, and its user and group, which is not the one that may do anything.</summary>
+    /// <summary>The program's process, and its user and group, which is not the one that may do anything.</summary>
     private const int ProcessId = 1, UserId = 1000;
 
     [ThreadStatic]
@@ -144,7 +145,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// <summary>Where the program's random bytes come from: the system's generator, until it is set.</summary>
     public LinuxRandomSource Random { get; set; } = RandomNumberGenerator.Fill;
 
-    /// <summary>How the program waits for a time to pass: the thread sleeps, until it is set.</summary>
+    /// <summary>
+    /// How the program waits for a time to pass: the thread sleeps, until it is set. Threads that wait at the same time
+    /// call it at the same time.
+    /// </summary>
     public Action<TimeSpan> Sleep { get; set; } = Thread.Sleep;
 
     /// <summary>What is told of the system calls that are not here, once for each: a line of the process's standard error, until it is set.</summary>
@@ -266,6 +270,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
     private long WriteInitialBlock()
     {
         const long PageSizeEntry = 6, UserEntry = 11, EffectiveUserEntry = 12, GroupEntry = 13, EffectiveGroupEntry = 14, RandomEntry = 25;
+
+        // (musl's RILICA_AT_THREADS, which is none of Linux's: any thread may call a library, and has a thread pointer)
+        const long ThreadsEntry = 0x10000;
         const int RandomSize = 16;
 
         byte[][] arguments = [.. Arguments.Select(static a => Encoding.UTF8.GetBytes(a + "\0"))];
@@ -273,7 +280,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         (long Type, long Value)[] auxiliary =
         [
             (PageSizeEntry, PageSize), (UserEntry, UserId), (EffectiveUserEntry, UserId), (GroupEntry, UserId), (EffectiveGroupEntry, UserId),
-            (RandomEntry, 0), (0, 0),
+            (RandomEntry, 0), .. TakesHostAddresses ? [(ThreadsEntry, 1L)] : ReadOnlySpan<(long, long)>.Empty, (0, 0),
         ];
 
         long words = 1 + arguments.Length + 1 + environment.Length + 1 + auxiliary.Length * 2;
@@ -418,42 +425,6 @@ public sealed partial class LinuxSyscallHost : IDisposable
         var bytes = _memory.GetSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
         Random(bytes);
         return bytes.Length;
-    }
-
-    /// <summary>
-    /// A wait on a word of memory, and the wake of those that wait. With one thread nobody waits when there is a
-    /// wake, and nobody will end a wait but the time it is given.
-    /// </summary>
-    private long Futex(long address, long operation, long value, long timeout)
-    {
-        const long OperationMask = 0x7f, Wait = 0, Wake = 1;
-        switch (operation & OperationMask)
-        {
-            case Wake:
-                return 0;
-
-            case Wait:
-                if (_memory.ReadInt32(address) != (int)value)
-                {
-                    return Error(LinuxErrno.Again);
-                }
-
-                if (timeout == 0)
-                {
-                    throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever.");
-                }
-
-                if (ReadTime(timeout) is not { } time)
-                {
-                    return Error(LinuxErrno.Invalid);
-                }
-
-                WaitFor(time);
-                return Error(LinuxErrno.TimedOut);
-
-            default:
-                return Error(LinuxErrno.NotImplemented);
-        }
     }
 
     // ---- Signals ----

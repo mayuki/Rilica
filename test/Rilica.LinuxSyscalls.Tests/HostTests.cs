@@ -21,14 +21,16 @@ public abstract class HostTests(AddressModel model) : IDisposable
                 write_to(1, count == 2 ? "two:" : "not two:");
                 for (; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
                 for (p++; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
-                int page = 0, random = 0, others = 0;
+                int page = 0, random = 0, threads = 0, others = 0;
                 for (p++; *p; p += 2)
                 {
                     if (p[0] == 6) page = p[1] == 4096;
                     else if (p[0] == 25) random = ((char *)p[1])[0] == 7 && ((char *)p[1])[15] == 7;
+                    else if (p[0] == 0x10000) threads = p[1] == 1;
                     else if (p[0] < 11 || p[0] > 14) others++;
                 }
                 write_to(1, page && random && !others ? "ok" : "wrong");
+                if (threads) write_to(1, ", of several threads");
                 CALL(94, 0x105, 0, 0, 0, 0);
                 write_to(1, "not here");
             }
@@ -39,7 +41,7 @@ public abstract class HostTests(AddressModel model) : IDisposable
 
         // (a code has 8 bits)
         Assert.Equal(5, program.Run());
-        Assert.Equal("two:program;à;HOME=/home;ok", program.Output);
+        Assert.Equal("two:program;à;HOME=/home;ok" + (model == AddressModel.Host ? ", of several threads" : ""), program.Output);
     }
 
     [Fact]
@@ -250,11 +252,16 @@ public abstract class HostTests(AddressModel model) : IDisposable
 
         Assert.Equal(0, program.Call<long>("wake"));
         Assert.Equal(-(long)LinuxErrno.Again, program.Call<long>("wait_for", 2));
-        var error = Assert.Throws<InvalidOperationException>(() => program.Call<long>("wait_for", 1));
-        Assert.Contains("wait forever", error.Message);
         Assert.Equal(-(long)LinuxErrno.TimedOut, program.Call<long>("wait_a_time"));
-        Assert.Equal([TimeSpan.FromSeconds(1)], slept);
-        Assert.Equal(1, program.Call<long>("same_process"));
+        if (model == AddressModel.Isolated)
+        {
+            // There is nobody else: it is a sleep, or would be a wait without an end
+            Assert.Equal([TimeSpan.FromSeconds(1)], slept);
+            var error = Assert.Throws<InvalidOperationException>(() => program.Call<long>("wait_for", 1));
+            Assert.Contains("wait forever", error.Message);
+            Assert.Equal(1, program.Call<long>("same_process"));
+        }
+
         Assert.Equal(-(long)LinuxErrno.NotTerminal, program.Call<long>("is_terminal"));
         Assert.Equal(1, program.Call<long>("machine"));
         Assert.Equal(-1, program.Call<long>("limit"));
@@ -282,7 +289,7 @@ public abstract class HostTests(AddressModel model) : IDisposable
                 *before = (void *)old.handler;
                 return error;
             }
-            static long self(int signal) { return CALL(131, 1, 1, signal, 0, 0); }
+            static long self(int signal) { return CALL(131, 1, CALL(178, 0, 0, 0, 0, 0), signal, 0, 0); }
             long mask(void)
             {
                 long block = 6, old = -1;
@@ -523,6 +530,42 @@ public sealed class HostAddressHostTests() : HostTests(AddressModel.Host)
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ThreadsWaitForEachOther()
+    {
+        // (each number of the count is said by one of two threads, which wait for the other's)
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static int turn;
+            long play(int mine, int last)
+            {
+                for (int now; (now = __atomic_load_n(&turn, __ATOMIC_ACQUIRE)) < last;)
+                {
+                    if (now % 2 != mine) { CALL(98, &turn, 0x80, now, 0, 0); continue; }
+                    __atomic_store_n(&turn, now + 1, __ATOMIC_RELEASE);
+                    CALL(98, &turn, 0x81, 1, 0, 0);
+                }
+                return turn;
+            }
+            long nobody(void) { long t[2] = { 0, 1500000 }; return CALL(98, &turn, 0x80, turn, t, 0); }
+            long number(void) { return CALL(178, 0, 0, 0, 0, 0); }
+            """, AddressModel.Host);
+
+        long[] results = new long[2], numbers = new long[2];
+        var threads = Enumerable.Range(0, 2).Select(i => new Thread(() =>
+        {
+            numbers[i] = program.Call<long>("number");
+            results[i] = program.Call<long>("play", i, 20_000);
+        })
+        { IsBackground = true }).ToArray();
+        Array.ForEach(threads, static thread => thread.Start());
+        Assert.All(threads, static thread => Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "A wake was lost."));
+
+        Assert.Equal([20_000, 20_000], results);
+        Assert.NotEqual(numbers[0], numbers[1]);
+        Assert.Equal(-(long)LinuxErrno.TimedOut, program.Call<long>("nobody"));
     }
 
     [Fact]
