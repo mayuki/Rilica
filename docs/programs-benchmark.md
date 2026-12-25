@@ -422,6 +422,32 @@ its time at the geometric mean, and the module on Wasmtime 1.01 of its own. Noth
 vectors carry. The one path that differs in both is `lz4.decompress`, 1.19 and 1.18 of its time with vectors, so
 by what clang makes of it and not by how it is run.
 
+**With vectors, for AArch64.** clang makes vectors for AArch64 without being asked, and among them some of more
+than 512 bits, which an assembly computes in parts ([design.md](design.md#vectors)). Three runs of `native`,
+`musl --address-model host -march=armv8-a+nosimd` and `musl --address-model host` (700 ms of warm-up, 300 ms and
+five passes timed), on a Xeon of 2.1 GHz with AVX-512, .NET 11.0.1 and clang 18. The least time of a pass against
+the host's, as geometric means, and the paths that vectors change by more than a tenth of their time:
+
+| Paths | Without vectors | With |
+|---|---:|---:|
+| zlib (6) | 1.05 | 1.06 |
+| Zstandard (5) | 1.21 | 1.17 |
+| LZ4 (3) | 1.07 | 1.17 |
+| bzip2 (2) | 1.19 | 1.20 |
+| SQLite (7) | 1.21 | 1.21 |
+| The five libraries (23) | 1.15 | 1.15 |
+| `vector` (10) | 3.30 | 0.85 |
+| `zstd.decompress` | 1.27 | 1.09 |
+| `lz4.decompress` | 0.93 | 1.15 |
+
+- **Loops of arithmetic take a quarter of their time**, and less than the host's where the JIT has 512 bits for what
+  clang compiled to 128 for x86-64 (`vector.sum`, `count` and `max`: 0.48, 0.38 and 0.64).
+- **The libraries take the time that they took.** LZ4's decompression is slower with vectors, as it is for WebAssembly
+  with `-msimd128`, on Wasmtime too. Why is not looked into.
+- Every subject made the same of every path. With `DOTNET_EnableAVX512=0` an assembly with vectors still takes 0.03 to
+  0.71 of its time without them in `vector`, and 0.85 to 1.21 in the libraries. Arm64 is not measured: .NET has 128 bits
+  there, and computes wider vectors by halves.
+
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
 runs is mostly of the faster, and the medians are a tenth to a third above the least. The table tells 1.2 from

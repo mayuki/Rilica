@@ -17,7 +17,7 @@ clang="${RILICA_CLANG:-clang}"
 if [ "${1:-}" = --compile ]; then
     # One file, as xargs calls this script below: the object's name, the source, and the directory of the build
     # (musl's include order; what this directory has comes before musl's own arch/aarch64)
-    exec "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -std=c99 -nostdinc -ffreestanding \
+    exec "$clang" --target=aarch64-unknown-linux-musl -std=c99 -nostdinc -ffreestanding \
         -fno-pic -fno-strict-aliasing -fno-stack-protector -D_XOPEN_SOURCE=700 -O2 -w \
         -I"$here/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/aarch64" -I"$RILICA_MUSL_TREE/arch/generic" \
         -I"$4/internal" -I"$RILICA_MUSL_TREE/src/include" -I"$RILICA_MUSL_TREE/src/internal" \
@@ -171,7 +171,7 @@ done
 # (a clang that knows more functions than those says so here, and not in a program)
 for header in $headers; do
     echo "#include <$header>"
-done | "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -D_GNU_SOURCE -nostdinc \
+done | "$clang" --target=aarch64-unknown-linux-musl -D_GNU_SOURCE -nostdinc \
     -isystem "$sysroot/include" -isystem "$("$clang" -print-resource-dir)/include" -fsyntax-only -x c -
 
 cp "$musl/COPYRIGHT" "$sysroot/COPYRIGHT"

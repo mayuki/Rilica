@@ -59,7 +59,7 @@ mkdir -p "$bitcode"
 resources="$("$clang" -print-resource-dir)"
 for file in "$source/zlib-$version"/*.c; do
     name="$(basename "$file" .c)"
-    "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -nostdinc \
+    "$clang" --target=aarch64-unknown-linux-musl -nostdinc \
         -isystem "$sysroot/include" -isystem "$resources/include" -O2 -fno-pic \
         -D_LARGEFILE64_SOURCE=1 -DHAVE_UNISTD_H -DHAVE_STDARG_H \
         -c -emit-llvm "$file" -o "$bitcode/$name.bc"

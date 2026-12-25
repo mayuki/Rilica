@@ -97,7 +97,7 @@ the rest of the process. A library that C# code calls can have the process's own
 library has, so that a buffer is passed as it is and nothing is copied:
 
 ```sh
-clang --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -O2 -ffreestanding -nostdlib -c -emit-llvm sum.c -o sum.bc
+clang --target=aarch64-unknown-linux-musl -O2 -ffreestanding -nostdlib -c -emit-llvm sum.c -o sum.bc
 rilica compile sum.bc --export sum --address-model host -o Sum.dll
 ```
 
@@ -169,7 +169,7 @@ A program can be built for Linux on AArch64 instead, with musl:
 
 ```sh
 eng/musl/build.sh                               # once; the sysroot is in artifacts/musl-sysroot/aarch64 ($MUSL)
-clang --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -nostdinc -isystem $MUSL/include \
+clang --target=aarch64-unknown-linux-musl -nostdinc -isystem $MUSL/include \
     -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \

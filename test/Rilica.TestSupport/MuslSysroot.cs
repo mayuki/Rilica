@@ -54,10 +54,7 @@ public static class MuslSysroot
         return System.IO.Path.Combine(directory, "include");
     }
 
-    /// <summary>
-    /// Compiles a C program against the library's headers and reads the module. Without NEON, as the library is
-    /// built: clang makes vectors of 1024 bits of a loop for it, which the compiler does not take.
-    /// </summary>
+    /// <summary>Compiles a C program against the library's headers and reads the module.</summary>
     public static Module Compile(string source, params string[] options) => CompileFile(source, "program.c", options);
 
     /// <summary>Compiles a program whose language is that of its file's name.</summary>
@@ -66,7 +63,7 @@ public static class MuslSysroot
             source,
             fileName,
             [
-                "-march=armv8-a+nosimd", "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
+                "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
                 "-O2", "-emit-llvm", .. options,
             ],
             Clang.TripleAArch64),

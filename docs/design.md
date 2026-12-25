@@ -958,9 +958,13 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, nor are its own intrinsics (`llvm.aarch64.*`). With NEON clang vectorizes some
-loops to vectors of more than 512 bits (`<16 x i64>`), which are not compiled: such a program is compiled with
-`-march=armv8-a+nosimd`, or with `-fno-vectorize`. A plain `char` is unsigned, as everywhere on AArch64.
+Assembly of AArch64 is not compiled. Of its own intrinsics (`llvm.aarch64.*`) those are that programs were seen to use:
+clang makes plain instructions of most of `arm_neon.h`, and `FunctionLowering` makes the same of the loads of structures
+(`ld2`, `ld3`, `ld4`: a load and shuffles) and of the shifts that insert (`vsli`, `vsri`). The others are reported. No
+option is needed for a program without them: clang vectorizes for AArch64 by itself, also to vectors of more than 512
+bits ([Vectors](#vectors)). `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a
+library that computes little by loops, while loops of arithmetic take several times as long without
+([programs-benchmark.md](programs-benchmark.md)). A plain `char` is unsigned, as everywhere on AArch64.
 
 ### Inlining
 
