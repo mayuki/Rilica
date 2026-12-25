@@ -4,10 +4,18 @@
 
 long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f);
 
-/* The same for a library that was started (src/thread/__set_thread_area.c). One that was not calls the host with this
- * number, which is no system call's, and does not come back. */
+/* The same for a thread that the library knows (src/thread/__set_thread_area.c) */
 __attribute__((__visibility__("hidden"))) long __rilica_call_host(long n, long a, long b, long c, long d, long e, long f);
+
+/* What the library asks of the host that is no system call. NOT_STARTED does not come back: the library was not
+ * started (0), or it was for one thread and another one calls it (1). THREAD_AREA is memory of so many bytes, all zero,
+ * which the host takes back after the thread that asks for it has ended. */
 #define RILICA_NOT_STARTED (-0x7fffffffffffffffL - 1)
+#define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
+
+/* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,
+ * and each of them has a thread pointer of its own */
+#define RILICA_AT_THREADS 0x10000
 
 static inline long __syscall0(long n)
 {

@@ -115,12 +115,10 @@ public sealed unsafe class ExportStartTests
         Assert.Null(program.Type("Exports").TypeInitializer);
     }
 
-    private const string Started = "void _initialize(void *p) { }";
+    private const string ThreadLocal = "static _Thread_local int last; int *of_thread(void) { return &last; }";
 
-    /// <param name="reason">
-    /// What there is to the program that one thread at a time runs it for: a type that starts it, or a variable.
-    /// </param>
-    private static CompiledProgram BuildWithCallback(string reason = Started) => Build(
+    /// <param name="reason">What the program has that is a thread's own, and of which there is one: one thread at a time runs it for that.</param>
+    private static CompiledProgram BuildWithCallback(string reason = ThreadLocal) => Build(
         reason +
         """
 
@@ -154,16 +152,11 @@ public sealed unsafe class ExportStartTests
         void nothing(long value) { callback(value); }
         double half(float value) { return value / 2; }
         """,
-        options =>
-        {
-            options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks));
-            options.Start = reason == Started ? BindingOf(typeof(StartTestStart)) : null;
-        });
+        static options => options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks)));
 
     [Theory]
-    [InlineData(Started)]
-    [InlineData("unsigned long __rilica_thread_pointer = 1;")]
-    [InlineData("static _Thread_local int last; int *of_thread(void) { return &last; }")]
+    [InlineData(ThreadLocal)]
+    [InlineData("long mine(void) { long value; __asm__(\"global.get mine\\nlocal.set %0\" : \"=r\"(value)); return value; }")]
     public void OneThreadAtATimeRunsTheProgram(string reason)
     {
         using var program = BuildWithCallback(reason);
@@ -216,6 +209,52 @@ public sealed unsafe class ExportStartTests
         other.Start();
         Assert.True(other.Join(TimeSpan.FromSeconds(30)));
         Assert.Equal(1, result);
+    }
+
+    [Fact]
+    public void EachThreadHasItsThreadPointer()
+    {
+        // (the variable is known by its name: musl's, of which a program that was started is run by all threads at once)
+        const string Source =
+            """
+            unsigned long __rilica_thread_pointer;
+            void _initialize(void *p) { __rilica_thread_pointer = 42; }
+            long callback(long value);
+            unsigned long exchange(unsigned long mine)
+            {
+                unsigned long before = __rilica_thread_pointer;
+                __rilica_thread_pointer = mine;
+                return callback(0) == 0 && __rilica_thread_pointer == mine ? before : -1;
+            }
+            """;
+        using var program = Build(Source, static options =>
+        {
+            options.Start = BindingOf(typeof(StartTestStart));
+            options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks));
+        });
+        var exchange = program.Type("Exports").GetMethod("exchange")!.CreateDelegate<Func<long, long>>();
+
+        // Each waits inside of the program for the others to be there as well
+        using var inside = new Barrier(4);
+        long[] before = new long[4], after = new long[4];
+        var threads = Enumerable.Range(0, before.Length).Select(i => new Thread(() =>
+        {
+            StartTestCallbacks.OnCall = value => inside.SignalAndWait(TimeSpan.FromSeconds(30)) ? value : -1;
+            before[i] = exchange(i + 1);
+            after[i] = exchange(0);
+        })).ToArray();
+        Array.ForEach(threads, static thread => thread.Start());
+        Array.ForEach(threads, static thread => thread.Join());
+        Assert.Equal([0, 0, 0, 42], before.Order());
+        Assert.Equal([1, 2, 3, 4], after);
+
+        // An instance has it in its data: a static field would be one of all instances
+        using var instances = Build(Source, static options => options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks)), StateMode.Instance);
+        StartTestCallbacks.OnCall = static value => value;
+        object[] states = [.. Enumerable.Range(0, 2).Select(_ => instances.Type("Module").GetMethod("Initialize")!.Invoke(null, [])!)];
+        Assert.Equal(0, instances.CallOn<long>(states[0], "exchange", 5L));
+        Assert.Equal(0, instances.CallOn<long>(states[1], "exchange", 6L));
+        Assert.Equal(5, instances.CallOn<long>(states[0], "exchange", 7L));
     }
 
     // ---- A start ----

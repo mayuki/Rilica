@@ -51,8 +51,8 @@ from.
   `setjmp`, processes, sockets and C++ do not yet, and a program that calls them is told so when it is compiled.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
-  starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). One thread at a time
-  runs a library that has a C library, and others that call it wait. This is new, and may change.
+  starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may
+  call it at once, as they may a native library, and the locks of the C library work. This is new, and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs

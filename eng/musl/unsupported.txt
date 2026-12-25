@@ -19,7 +19,7 @@ warning: it cannot work, since a program is the only process there is
     stdio.h popen
     sys/wait.h wait waitpid wait3 wait4 waitid
 
-warning: it always fails, since a program has one thread
+warning: it always fails, since a program starts no thread
     pthread.h pthread_create
     threads.h thrd_create
 

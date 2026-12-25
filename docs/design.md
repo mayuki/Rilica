@@ -193,7 +193,7 @@ below.)
 
 | Type | |
 |---|---|
-| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, and there is neither a memory object nor a mask |
+| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, there is neither a memory object nor a mask, and the thread pointer of a C library is a field that each thread has for itself |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program |
@@ -546,7 +546,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
-| Threads that call exports at once | Not kept apart: the host's to see to | At once, as in a native library; one after the other where the program has a C library (with static state) |
+| Threads that call exports at once | Not kept apart: the host's to see to | At once, as in a native library, with its C library too |
 
 **What it costs.** The guard is what is lost: an access by a wrong pointer reaches whatever is at that address and
 can damage the process, as in a native library, where the other model faults or stays in the program's own memory.
@@ -602,20 +602,37 @@ and fences are compiled as such (as with `--atomics`), so what a library does to
 it does not do is not done for it: variables that all calls share, and that nothing guards, are the caller's to see to,
 as in C.
 
-**One thread at a time runs a program with a C library**, for now. musl keeps what is one thread's (`errno`, the
-thread's number, its locale) behind one pointer, `__rilica_thread_pointer`, and its locks wait for no other thread while
-it knows of none. So an export takes a lock (`ProgramLock`) before it calls the program's method and gives it back
-however that ends, and calls of several threads run one after the other: where the program is started (`--start`), where
-it has that pointer, where it has a thread-local variable, which is one variable for all threads here, and where code of
-it uses a register global, which is a static field (as code does that LLVM compiled to WebAssembly, which has a stack
-pointer and so a stack in the program's data). The thread that has the lock may take it again: a function of the host's
+**A thread that calls a program with a C library is one of the library's.** What musl keeps for a thread (`errno`, the
+thread's number, its locale, the values of its keys) is behind one pointer, the thread pointer, which is a register on a
+processor. Here it is musl's variable `__rilica_thread_pointer`, which the compiler knows by its name: what is loaded
+from it and stored there is a field of `State` that each thread has for itself (`[ThreadStatic]`), null on a thread that
+is new to the library. musl looks at it where it needs it, and gives such a thread what `pthread_create` would, the
+first time that it does ([below](#musl-for-linux-on-aarch64-engmusl)); a function that needs nothing of it (`strlen`)
+costs no more than in a program without the library. musl's locks are real ones, so `malloc`, a `FILE`,
+`pthread_mutex_lock` and `pthread_once` are for several threads what POSIX has them be, and a library that is made for
+several threads (SQLite as it is configured by default, a zlib stream for each) is used as it is from .NET's. A call of
+an export costs what it does without a C library, 0.4 to 2 ns on a Xeon of 2.1 GHz, and what the function then does
+costs what it does natively: an uncontended lock of a mutex and its unlock 16 ns, `malloc` and `free` between 180 and
+200 (musl's own, for the host's processor: 16 and 200).
+
+What the threads of the caller do not have is an end that the library is told of. The memory that musl has for one is
+given back some time after the thread ended (below, `Rilica.LinuxSyscalls`), but destructors of `pthread_key_create` are
+not called, and a mutex that a thread kept stays locked.
+
+**A program with `main`** is one thread's, the one that runs it (`Run`): musl takes no locks in it, as natively while no
+second thread is there. Another thread that calls a function of it that needs musl gets an exception that says so.
+
+**One thread at a time runs what keeps a thread's state in one place for all**: a program with a thread-local variable
+of its own (`_Thread_local`), which is one variable for all threads here, or with a register global, which is a static
+field (code that LLVM compiled to WebAssembly has one, its stack pointer, and so a stack in the program's data). Its
+exports take a lock (`ProgramLock`) before they call the program's method and give it back however that ends, and calls
+of several threads run one after the other. The thread that has the lock may take it again: a function of the host's
 that the program calls may call an export. (Two libraries that call each other so, on two threads, can wait for each
-other, as with any two locks.) What the program had half done when an exception passes stays so, as in C after a
-`longjmp`: that is the library's to be ready for. The lock costs a call about 20 ns (on a Xeon of 2.1 GHz, where a call
-through P/Invoke takes 2 to 6, and a call of an export without the lock 0.4 to 2): a caller with many small calls feels
-that, and one that compresses a buffer does not. Atomic operations are plain ones while the lock is there, unless
-`--atomics` says otherwise. A program with its state in objects has no lock: an instance is one thread's where it has a
-C library, which its host sees to.
+other, as with any two locks, and so can two threads of which one has a mutex of the program's and is outside it, and
+the other waits for that inside.) What the program had half done when an exception passes stays so, as in C after a
+`longjmp`: that is the library's to be ready for. The lock costs a call about 20 ns. Atomic operations are plain ones
+while it is there, unless `--atomics` says otherwise. A program with its state in objects has no lock and no thread
+pointer for each thread: an instance is one thread's at a time, which its host sees to.
 
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
@@ -1200,7 +1217,8 @@ the place of musl's files of the same name:
 - **A system call** (`syscall_arch.h`) is a call of `__rilica_syscall(n, a, b, c, d, e, f)`, a function that is not
   defined and so is imported: the one thing the library asks of its host.
 - **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
-  writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable.
+  writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable, `__rilica_thread_pointer`, of
+  which each thread has its own where the pointers of a program are addresses of the host.
 - **The start** (`crt1.c`): the host calls `_start_c` with the address of what Linux leaves on the stack of a new
   process. The constructors are those the linker lists (`__wasm_call_ctors`), since `.init_array` is something that
   only a linker of machine code makes. `main` is called by its name, because a call through a pointer of another
@@ -1210,24 +1228,34 @@ the place of musl's files of the same name:
   it does nothing. It is an object of its own beside `crt1.o` and no member of `libc.a`, as in wasi-libc: `crt1.o`
   refers to `main`, each of the two has the one function that runs the constructors, and which of them is linked says
   what the program is.
+- **The threads that call a library.** The host says in the auxiliary vector (`RILICA_AT_THREADS`, a type that Linux
+  does not have) that any thread may call. `_initialize` then does what `pthread_create` does before the first thread
+  that it starts: it makes the locks of the standard streams, and tells the library that there are threads
+  (`libc.need_locks`), before a constructor runs. The thread pointer is looked at where it is read and before each
+  system call, and a thread that has none joins the library there (`__rilica_join_thread`, `__set_thread_area.c`): it
+  gets a `struct pthread` with a number of the host's (`gettid`) and room for the values of its keys, in memory that the
+  host is asked for with a number that is no system call's (`RILICA_THREAD_AREA`). musl's own list of threads is for
+  those that it starts, and the caller's are not on it. What goes through that list reaches none of them:
+  `pthread_key_delete` leaves the values that other threads have for the key, which a key that is made after it, and has
+  the same number, begins with there.
 - **A library that was not started** says so. Without its start there is no thread's structure for `errno` to be in and
-  no size of a page, and `errno` would be a word somewhere at the end of the memory. So the thread pointer is looked at
-  where it is read and before each system call, and where there is none the host is asked with a number that is no
-  system call's (`RILICA_NOT_STARTED`), which it answers with an exception that names `Initialize`. A function that
-  needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
+  no size of a page, and `errno` would be a word somewhere at the end of the memory. So where a thread has no thread
+  pointer and the library expects no other thread, the host is asked with another such number (`RILICA_NOT_STARTED`),
+  which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
+  that needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
-**What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the program
-is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: `setjmp` and
-`longjmp`, which the library does not define, as errors, and as warnings what the host does not serve: processes,
-threads, sockets, pipes, waiting for descriptors, timers, a file's mode and owner. `build.sh` puts the attribute in front
-of the declaration where it stands in the header it installs, so a function is marked under the conditions
-(`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang takes such an
-attribute on a function's first declaration only: a declaration after the header's would not do, a program that
-declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`, `longjmp`
-and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`) and a
-macro. What the host learns goes from the list: a test calls every function of it and says which works.
+**What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
+program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
+`setjmp` and `longjmp`, which the library does not define, as errors, and as warnings what the host does not serve:
+processes, starting a thread, sockets, pipes, waiting for descriptors, timers, a file's mode and owner. `build.sh` puts
+the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
+conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
+takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
+that declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`,
+`longjmp` and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`)
+and a macro. What the host learns goes from the list: a test calls every function of it and says which works.
 
 Where musl has a function in C as well as in assembly (`memcpy`, `sqrt`, `fma`), it is the C that is compiled. All
 of the library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`. A `long double`
@@ -1237,7 +1265,7 @@ are the functions of a `double`, as in wasi-libc.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
-`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process of one thread. It is named after what
+`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process that is alone. It is named after what
 it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit compiles. It has the
 shape of the host of WASI: a static method that the program is compiled to call
 (`--import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls`) and that finds its `LinuxSyscallHost` by the
@@ -1277,18 +1305,28 @@ thread, and a `LinuxSyscallHost.Run` that returns the exit code.
   for which musl copies.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
-- **Several threads** may make system calls of one host, since libraries share it and each is called on whichever thread:
-  the host answers one at a time, and one that waits (a sleep, a read of the standard input) has the others wait.
+- **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
+  thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
+  each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
+  answered beside the others: a sleep, `sched_yield`, and a futex.
+- **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
+  over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
+  (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
+  thread that is to be moved to another address (`FUTEX_REQUEUE`, for `pthread_cond_broadcast`) is woken instead, looks
+  at what it waits for and waits there. In a program with a memory of its own a wake wakes nobody, and a wait without a
+  time would never end, and is an exception instead.
+- **What a library has for a thread** (`RILICA_THREAD_AREA`) is native memory: 240 bytes, and 1 KiB more in a library
+  that makes keys (`pthread_key_create`). Nothing says that a thread of .NET's ended; its thread-static variables are
+  then nobody's, and one of them holds an object whose finalizer frees the memory. So it is given back at a collection
+  after the end, and 50,000 threads one after the other leave the process as large as 20,000 did.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. A lock on a range of a file (`fcntl` with `F_SETLK`) is
   given, and none is found held: the program is the only process there is. It keeps out no process of the host that
   has the same file open, so a database (SQLite locks its file so) is not to be shared with one.
-- **One thread, no signals.** A wake of a futex wakes nobody; a wait for another thread that has no time limit would
-  never end, and is an exception instead. A handler is recorded and never called. A signal that the program sends
-  itself ends it, where one would (`abort`: the code is 134, as a shell says it), and is refused where it has a
-  handler.
+- **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
+  would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line.
 
@@ -1297,16 +1335,17 @@ also `SIG_IGN`.
 
 ## What is not there yet
 
-- **For a program of Linux on AArch64**: threads (`pthread_create` fails with `EAGAIN`), signals, `setjmp`, `fork` and
-  `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. The compiler tells a call of
-  what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
-  called at the end, which the linker warns of; those of `atexit` are.
+- **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
+  `setjmp`, `fork` and `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. The compiler tells a
+  call of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are
+  not called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a program with addresses of the host**: several threads that run it at once where it has a C library, which take
-  turns today. A pointer to a function of .NET. Files on Windows for a library that starts itself. Locks on files that
-  other processes see: the host gives every lock that is asked for, which is right while nobody else has the file open,
-  and with the process's files somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`),
-  which SQLite's write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
+- **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
+  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. A pointer to
+  a function of .NET. Files on Windows for a library that starts itself. Locks on files that other processes see: the
+  host gives every lock that is asked for, which is right while nobody else has the file open, and with the process's
+  files somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`), which SQLite's
+  write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

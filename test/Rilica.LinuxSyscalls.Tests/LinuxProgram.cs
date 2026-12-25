@@ -93,6 +93,10 @@ internal sealed class LinuxProgram : IDisposable
     /// <inheritdoc cref="BuildWithLibc(string, AddressModel, string[])"/>
     public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, AddressModel.Isolated, clangOptions);
 
+    /// <summary>A program linked with musl that exports more than its start.</summary>
+    public static LinuxProgram BuildWithLibc(string source, AddressModel model, string start, string[] exports) =>
+        BuildWithLibc(source, start, exports, [], model);
+
     /// <summary>A program linked with musl that is compiled although it refers to what the host does not have.</summary>
     public static LinuxProgram BuildWithLibcUnchecked(string source, params string[] clangOptions) =>
         BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, AddressModel.Isolated, static options => options.ImportBindings["env"] = s_binding);

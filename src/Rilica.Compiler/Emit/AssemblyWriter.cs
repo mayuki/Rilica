@@ -43,6 +43,9 @@ internal sealed class FieldDef
     /// <summary>The bytes of a field whose content is part of the image (a field with an RVA).</summary>
     public byte[]? Data { get; init; }
 
+    /// <summary>The constructor of an attribute that the field has, one without arguments; nil for none.</summary>
+    public EntityHandle Attribute { get; set; }
+
     public FieldDefinitionHandle Handle { get; set; }
     public int Token => MetadataTokens.GetToken(Handle);
 }
@@ -217,6 +220,15 @@ internal sealed class AssemblyWriter
         _assemblyMetadata.Add((MetadataTokens.EntityHandle(constructor), key, value));
     }
 
+    /// <summary>Makes a static field one that each thread has for itself, zero at first (<see cref="ThreadStaticAttribute"/>).</summary>
+    /// <param name="framework">The reference to the assembly that has the attribute (<c>System.Runtime</c>).</param>
+    /// <param name="field">The field.</param>
+    public void MakeThreadStatic(AssemblyReferenceHandle framework, FieldDef field)
+    {
+        var attribute = GetTypeReference(framework, "System", nameof(ThreadStaticAttribute));
+        field.Attribute = MetadataTokens.EntityHandle(GetMemberReference(attribute, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)));
+    }
+
     /// <summary>Adds a resource that the assembly's file holds (a manifest resource), public and by its name.</summary>
     public void AddResource(string name, byte[] content) => _resources.Add((name, content));
 
@@ -385,6 +397,12 @@ internal sealed class AssemblyWriter
                 }
 
                 fieldRow++;
+                if (!field.Attribute.IsNil)
+                {
+                    // A prolog, and no named arguments either
+                    _metadata.AddCustomAttribute(fieldHandle, field.Attribute, _metadata.GetOrAddBlob((byte[])[1, 0, 0, 0]));
+                }
+
                 if (field.Constant is not null)
                 {
                     _metadata.AddConstant(fieldHandle, field.Constant);

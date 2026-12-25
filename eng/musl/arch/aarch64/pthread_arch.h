@@ -1,13 +1,15 @@
-/* The thread pointer is a variable in place of the register tpidr_el0: a program has one thread. */
+/* The thread pointer is a variable in place of the register tpidr_el0. The compiler knows it by its name: where the
+ * pointers of a program are addresses of the host each thread has one, and it is 0 on a thread that is new to the
+ * library. Otherwise it is a variable as any other, and the program has one thread. */
 extern hidden uintptr_t __rilica_thread_pointer;
 
 /* (src/thread/__set_thread_area.c) */
-hidden _Noreturn void __rilica_not_started(void);
+hidden uintptr_t __rilica_join_thread(void);
 
 static inline uintptr_t __get_tp()
 {
-	if (!__rilica_thread_pointer) __rilica_not_started();
-	return __rilica_thread_pointer;
+	uintptr_t tp = __rilica_thread_pointer;
+	return tp ? tp : __rilica_join_thread();
 }
 
 #define TLS_ABOVE_TP
