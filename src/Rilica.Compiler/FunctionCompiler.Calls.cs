@@ -66,7 +66,7 @@ internal sealed partial class FunctionCompiler
     private void EmitDirectCall(CallInst call, FunctionTarget target)
     {
         var signature = _module.LowerStrictly(target.Type);
-        EmitArguments(call, target.Type);
+        EmitArguments(call, _module.Lowered(target.Type));
         EmitStateArgument();
         int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
         _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
@@ -76,16 +76,16 @@ internal sealed partial class FunctionCompiler
     /// <summary>The type a call's arguments are passed as: the callee's own where the callee is known.</summary>
     private FunctionType CalleeTypeOf(CallInst call) => call.Callee switch
     {
-        Function function when _program.ResolveFunction(function) is { } target => target.Type,
-        GlobalAlias alias when _program.ResolveFunction(alias) is { } target => target.Type,
-        _ => call.FunctionType,
+        Function function when _program.ResolveFunction(function) is { } target => _module.Lowered(target.Type),
+        GlobalAlias alias when _program.ResolveFunction(alias) is { } target => _module.Lowered(target.Type),
+        _ => _module.Lowered(call.FunctionType),
     };
 
     private void EmitIndirectCall(CallInst call)
     {
         var signature = _module.LowerStrictly(call.FunctionType);
         int typeId = _module.TypeId(signature);
-        EmitArguments(call, call.FunctionType);
+        EmitArguments(call, _module.Lowered(call.FunctionType));
 
         // The pointer is a number in the function table: the entry it names must hold a function of the type called
         if (_indexLocal < 0)

@@ -31,12 +31,21 @@ public class ConformanceTests
 {
     private static readonly ConcurrentDictionary<string, Lazy<long[]>> s_native = new();
 
+    /// <summary>
+    /// The options of a program for a triple. The programs take a <c>char</c> to be signed, as it is on the host and
+    /// for WebAssembly, and as it is not on AArch64; and the vectorizer makes vectors of 1,024 bits of a loop of
+    /// <c>stack.c</c> for the registers of that processor, which are more than are compiled.
+    /// </summary>
+    private static string[] OptionsFor(string program, string triple, string optimization) => triple != Clang.TripleAArch64
+        ? [optimization]
+        : program == "stack.c" ? [optimization, "-fsigned-char", "-fno-vectorize"] : [optimization, "-fsigned-char"];
+
     public static TheoryData<string, string, string> Programs()
     {
         var data = new TheoryData<string, string, string>();
         foreach (string file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.c").Order(StringComparer.Ordinal))
         {
-            foreach (string triple in new[] { Clang.Triple, Clang.Triple32 })
+            foreach (string triple in new[] { Clang.Triple, Clang.Triple32, Clang.TripleAArch64 })
             {
                 foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
                 {
@@ -59,7 +68,7 @@ public class ConformanceTests
 
         using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
         {
-            ClangOptions = [optimization],
+            ClangOptions = OptionsFor(program, triple, optimization),
             Triple = triple,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
@@ -83,7 +92,7 @@ public class ConformanceTests
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = ["-O1"],
+            ClangOptions = OptionsFor(program, triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {
@@ -185,6 +194,7 @@ public class ConformanceTests
         {
             data.Add(program, Clang.Triple);
             data.Add(program, Clang.Triple32);
+            data.Add(program, Clang.TripleAArch64);
         }
 
         return data;
@@ -258,13 +268,19 @@ public class ConformanceTests
     [InlineData("calls.c", false, true, Clang.Triple32)]
     [InlineData("memory.c", true, false, Clang.Triple32)]
     [InlineData("stack.c", false, false, Clang.Triple32)]
+    [InlineData("structs.c", false, false, Clang.TripleAArch64)]
+    [InlineData("structs.c", true, false, Clang.TripleAArch64)]
+    [InlineData("structs.c", false, true, Clang.TripleAArch64)]
+    [InlineData("varargs.c", false, false, Clang.TripleAArch64)]
+    [InlineData("varargs.c", true, false, Clang.TripleAArch64)]
+    [InlineData("varargs.c", false, true, Clang.TripleAArch64)]
     public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = ["-O1"],
+            ClangOptions = OptionsFor(program, triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {

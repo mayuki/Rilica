@@ -43,6 +43,9 @@ internal sealed partial class FunctionCompiler
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
     private readonly Function _function;
+
+    /// <summary>The function's type as it is compiled: with no aggregate in it (<see cref="FunctionLowering"/>).</summary>
+    private readonly FunctionType _type;
     private ILBuilder _il = new();
     private readonly List<CilType> _locals = [];
     private readonly Dictionary<Instruction, int[]> _slots = new(ReferenceEqualityComparer.Instance);
@@ -64,6 +67,7 @@ internal sealed partial class FunctionCompiler
         _module = module;
         _program = module.Program;
         _function = function;
+        _type = module.Lowered(function.FunctionType);
 
         int count = 0;
         foreach (var block in function.Blocks)
@@ -81,10 +85,10 @@ internal sealed partial class FunctionCompiler
         _omittedConstant = new long[count];
     }
 
-    private int VarArgsParameter => _function.FunctionType.Params.Length;
+    private int VarArgsParameter => _type.Params.Length;
 
     /// <summary>The number of the argument that is the state, where the state is an object.</summary>
-    private int StateArgument => _function.FunctionType.Params.Length + (_function.FunctionType.IsVarArg ? 1 : 0);
+    private int StateArgument => _type.Params.Length + (_type.IsVarArg ? 1 : 0);
 
     private readonly Dictionary<CilType, int> _stateTemporaries = [];
 

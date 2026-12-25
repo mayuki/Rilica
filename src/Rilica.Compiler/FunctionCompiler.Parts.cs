@@ -313,7 +313,7 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EndParts(MethodDef method)
     {
-        var signature = _module.LowerStrictly(_function.FunctionType);
+        var signature = _module.LowerStrictly(_type);
         var parameters = new List<SigType>();
         foreach (var parameter in signature.Parameters)
         {

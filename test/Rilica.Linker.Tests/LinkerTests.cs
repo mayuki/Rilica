@@ -112,6 +112,16 @@ public class LinkerTests
         Assert.Contains("wasm32-*, wasm64-* or aarch64-*-linux-*", refused.Message);
     }
 
+    [Theory]
+    [InlineData("llvm.sin.f64", "sin")]
+    [InlineData("llvm.pow.f128", "powl")]
+    [InlineData("llvm.experimental.constrained.exp.f32", "expf")]
+    [InlineData("llvm.experimental.constrained.ldexp.f64.i32", "ldexp")]
+    [InlineData("llvm.experimental.constrained.fadd.f64", null)]
+    [InlineData("llvm.sqrt.f64", null)]
+    public void KnowsTheFunctionThatAnIntrinsicIsACallOf(string intrinsic, string? function) =>
+        Assert.Equal(function, Libcalls.NameOf(intrinsic));
+
     [Fact]
     public void RefusesModulesOfTwoTargets()
     {

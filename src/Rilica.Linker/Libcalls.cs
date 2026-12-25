@@ -20,13 +20,14 @@ public static class Libcalls
     /// </summary>
     public static string? NameOf(string intrinsic)
     {
-        const string Prefix = "llvm.";
+        // (The same intrinsic with a rounding mode and exceptions to say calls the same function)
+        const string Prefix = "llvm.", Constrained = "llvm.experimental.constrained.";
         if (!intrinsic.StartsWith(Prefix, StringComparison.Ordinal))
         {
             return null;
         }
 
-        var rest = intrinsic.AsSpan(Prefix.Length);
+        var rest = intrinsic.AsSpan(intrinsic.StartsWith(Constrained, StringComparison.Ordinal) ? Constrained.Length : Prefix.Length);
         int dot = rest.IndexOf('.');
         if (dot < 0)
         {
