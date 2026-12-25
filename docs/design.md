@@ -542,23 +542,23 @@ With `--address-model host` a pointer of the program is an address of the proces
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
-| Its stack | In the memory, after the data | The same: behind the data, in the same allocation |
+| Its stack | In the memory, after the data | That of the thread that runs it |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
-| Threads that call exports at once | Not kept apart: the host's to see to | One after the other: an export holds a lock (with static state) |
+| Threads that call exports at once | Not kept apart: the host's to see to | At once, as in a native library; one after the other where the program has a C library (with static state) |
 
 **What it costs.** The guard is what is lost: an access by a wrong pointer reaches whatever is at that address and
 can damage the process, as in a native library, where the other model faults or stays in the program's own memory.
 With it go the snapshot of a memory, since the image has addresses that are of one process; a most memory that a
 program may have; and `memory.size` and `memory.grow` (`llvm.wasm.memory.*`), which are reported as not compiled, since
 there is no memory to ask about. An access to null is a `NullReferenceException`, as in .NET's own code. A stack
-that runs over runs into the data, as it does in the other model.
+that runs over ends the process, as .NET's own does; in the other model it runs into the data.
 
 **What it does not go with** is refused, by the link or by the compiler, rather than ignored: a linker script
 (`--script`), whose addresses are numbers of its own; `--max-memory`, `--unused-low-memory` and a link for a shared
-memory (`rilica ld --shared-memory`), which say something of a memory; `--host rulidot`, whose host gives a program
-its memory; and modules for `wasm32`.
+memory (`rilica ld --shared-memory`), which say something of a memory; `--stack-size`, since there is no stack of the
+program's; `--host rulidot`, whose host gives a program its memory; and modules for `wasm32`.
 
 **The start.** `Module.Initialize()` allocates the data (`Ops.CreateImage`), copies the image there and adds its address
 to the words that the link listed (Relocations, under The linker). They are in the assembly as offsets of 64 bits. To
@@ -588,16 +588,34 @@ looked for by reflection and the start works compiled ahead (Native AOT). What `
 whose state is an object has as many instances as its host makes, and each is started by it. With `--reference` the
 compiler looks whether the type has the method.
 
-**One thread at a time runs the program.** It has one stack, whose pointer is in a static field, and nothing in it says so
-to a caller that sees static methods. An export takes a lock (`ProgramLock`) before it calls the program's method and
-gives it back however that ends, so calls of several threads run one after the other. The thread that has it may take it
-again: a function of the host's that the program calls may call an export. (Two libraries that call each other so, on two
-threads, can wait for each other, as with any two locks.) When an exception passes an export, the
-functions it passed have not given their frames back, so the export puts the stack pointer back to what it was. What the
-program itself had half done stays so, as in C after a `longjmp`: that is the library's to be ready for. The lock costs a
-call about 20 ns (on a Xeon of 2.1 GHz, where a call through P/Invoke takes 2 to 6): a caller with many small calls feels
-that, and one that compresses a buffer does not. A program with its state in objects has no lock: an instance is one thread's, which its host
-sees to.
+**The stack is the thread's.** The variables of a function are in a frame of its method, on the stack of the .NET thread
+that runs it ([The stack](#the-stack)), and the program has none of its own. So the program's calls may be as deep as
+the thread's stack is large, which .NET code of the caller's and the JIT's own frames share: 8 MB on Linux and 1.5 MB on
+Windows and macOS unless the program that calls says otherwise (`new Thread(start, maxStackSize)`, or
+`System.Threading.DefaultStackSize` in `runtimeconfig.json` from .NET 10). What needs more ends the process with a
+"Stack overflow", which nothing catches. An exception that passes functions of the program gives their frames back, as
+it does those of any method.
+
+**Several threads run the program at once**, as they do a native library: nothing of it is one thread's but the frames,
+and an export is a call of the program's method and no more, which the JIT inlines where it is small. Atomic operations
+and fences are compiled as such (as with `--atomics`), so what a library does to be used by several threads works. What
+it does not do is not done for it: variables that all calls share, and that nothing guards, are the caller's to see to,
+as in C.
+
+**One thread at a time runs a program with a C library**, for now. musl keeps what is one thread's (`errno`, the
+thread's number, its locale) behind one pointer, `__rilica_thread_pointer`, and its locks wait for no other thread while
+it knows of none. So an export takes a lock (`ProgramLock`) before it calls the program's method and gives it back
+however that ends, and calls of several threads run one after the other: where the program is started (`--start`), where
+it has that pointer, where it has a thread-local variable, which is one variable for all threads here, and where code of
+it uses a register global, which is a static field (as code does that LLVM compiled to WebAssembly, which has a stack
+pointer and so a stack in the program's data). The thread that has the lock may take it again: a function of the host's
+that the program calls may call an export. (Two libraries that call each other so, on two threads, can wait for each
+other, as with any two locks.) What the program had half done when an exception passes stays so, as in C after a
+`longjmp`: that is the library's to be ready for. The lock costs a call about 20 ns (on a Xeon of 2.1 GHz, where a call
+through P/Invoke takes 2 to 6, and a call of an export without the lock 0.4 to 2): a caller with many small calls feels
+that, and one that compresses a buffer does not. Atomic operations are plain ones while the lock is there, unless
+`--atomics` says otherwise. A program with its state in objects has no lock: an instance is one thread's where it has a
+C library, which its host sees to.
 
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
@@ -738,6 +756,28 @@ in memory, in one area for all the calls of a function:
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
 size known only at run time, keeps the stack pointer of entry to restore it.
 
+**With addresses of the host the frame is on the thread's own stack** (`FunctionCompiler.Frame.cs`), and there is no
+stack pointer. It is one local variable of the method, of a type that is only a size (`Frame48`), and an address in it
+is the local's address and a constant (`ldloca`, `conv.u`), which the JIT makes one operand of the instruction that
+reads or writes there. The local is not cleared (`InitLocals` is off), as a variable of C is not.
+
+- **Not `localloc`**, which would do as well for the memory: the JIT inlines no method that has more than 32 bytes of
+  it, keeps its address in a register, and checks before the method returns that nothing ran over its end. A small
+  function with a frame took 3.8 ns a call so, and 2.9 with a local, against 3.2 with a stack in the memory.
+- **Alignment.** The JIT puts a structure at an address of 8, whatever its type says. A frame with something in it that
+  is to be aligned beyond that has so many bytes more, and its address is rounded up when the function is entered and
+  kept in a local. The space for variadic arguments asks for 16 only where one of them does.
+- **A function that is several methods** ([below](#a-function-as-several-methods)) has the frame in the method that is
+  called, and its parts are given the address.
+- **A variable of a size known only at run time** takes its bytes from a region that `localloc` gave, from its end
+  downwards. `llvm.stacksave` is how far that has gone and `llvm.stackrestore` goes back there, so an array in a loop
+  has the same bytes in every round, where a `localloc` for each would use the stack up. Where the region has not enough
+  left a new one is begun, at least twice as large. Going back to a place in one before it means that nothing in the new
+  one is in use any more, since it was begun after that place was noted.
+- **Inlining.** A caller has the frame of what is inlined into it for as long as it runs, and one that calls itself has
+  it each time. So a function with a frame of more than 1 KiB (`InliningOptions.Frame`) is not inlined, and one that
+  comes to more with what is inlined into it is left to the JIT.
+
 ### Calls
 
 - A call of a function the program defines is a `call`. Where the call's type is not the callee's own (C allows
@@ -850,10 +890,11 @@ an error.
 
 ### Atomic operations
 
-`CompilerOptions.Atomics` says whether several threads run the program at once. When they do not (a kernel for one
-CPU, whose tasks take turns), an atomic operation is the plain one and a fence is nothing, as LLVM's back end makes
-them for a WebAssembly module without atomics. When they do, they are `Interlocked` operations through the
-runtime's helpers, and a fence is the barrier of its ordering:
+`CompilerOptions.Atomics` says whether several threads run the program at once; a program with addresses of the host
+whose exports hold no lock is compiled as if it did. When they do not (a kernel for one CPU, whose tasks take turns), an
+atomic operation is the plain one and a fence is nothing, as LLVM's back end makes them for a WebAssembly module without
+atomics. When they do, they are `Interlocked` operations through the runtime's helpers, and a fence is the barrier of
+its ordering:
 
 | | | In a function of a few accesses and a return (x64) |
 |---|---|---|
@@ -1098,7 +1139,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
   guard, and a longer one could reach the host's own memory. `CreateImage`, `CopyBlock` and `FillBlock` are for a
   program with addresses of the host.
-- `ProgramLock`: what an export of a program with addresses of the host holds while it runs.
+- `ProgramLock`: what an export of a program with addresses of the host holds while it runs, where one thread at a time
+  is to run it.
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -1260,18 +1302,19 @@ also `SIG_IGN`.
   what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a program with addresses of the host**: several threads that run it at once, which take turns today. A pointer to
-  a function of .NET. Files on Windows for a library that starts itself. Locks on files that other processes see: the host
-  gives every lock that is asked for, which is right while nobody else has the file open, and with the process's files
-  somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`), which SQLite's write-ahead log
-  needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
+- **For a program with addresses of the host**: several threads that run it at once where it has a C library, which take
+  turns today. A pointer to a function of .NET. Files on Windows for a library that starts itself. Locks on files that
+  other processes see: the host gives every lock that is asked for, which is right while nobody else has the file open,
+  and with the process's files somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`),
+  which SQLite's write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **Exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none, and they are
+- **A thread-local variable for each thread.** It is compiled as one variable, which all threads have.
+- **Exceptions and `setjmp`, threads, `half`**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
