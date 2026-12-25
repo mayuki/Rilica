@@ -10,6 +10,7 @@
 #   eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 #   eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 #   eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
+#   eng/bench/programs.sh --programs sqlite aot "split=aot --whole-functions=false"
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
@@ -21,8 +22,8 @@
 #   r2r                the same assembly and its host published with their code compiled ahead beside their CIL
 #                      (ReadyToRun, eng/bench/programs/r2r): the runtime starts with that code, and its JIT
 #                      compiles again what runs often
-#   aot                the same assembly and its host as one executable that the SDK compiled ahead (Native
-#                      AOT, eng/bench/programs/aot): no JIT, so nothing is compiled while it runs
+#   aot                the program and its host as one Native AOT executable (eng/bench/programs/aot).
+#                      Defaults to --whole-functions because the JIT's size limits do not apply
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
 #                      wasmtime) or on Node.js (NODE, default node)
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
@@ -74,7 +75,7 @@ while [[ $# -gt 0 ]]; do
     --work) work="$(realpath -m "$2")"; shift 2 ;;
     --clang) clang="$2"; shift 2 ;;
     --clean) clean=1; shift ;;
-    -h|--help) sed -n '2,58p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '1d; /^#/!q; p' "${BASH_SOURCE[0]}"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) subjects+=("$1"); shift ;;
   esac
@@ -114,6 +115,10 @@ for subject in "${subjects[@]}"; do
       publish+=" $word"
     elif [[ "$word" == [A-Za-z_]*=* ]]; then environment+=" $word"; else compile+=" $word"; fi
   done
+  # Only Native AOT can dispense with splitting large functions for the JIT. Respect an explicit override.
+  if [[ "$ahead" == aot && "$compile" != *" --whole-functions"* ]]; then
+    compile+=" --whole-functions"
+  fi
   [[ " ${labels[*]} " != *" $label "* ]] || { echo "two subjects are named $label: give one a LABEL=" >&2; exit 2; }
   labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment") aheads+=("$ahead") publishes+=("$publish")
   clangs+=("$machine") flavors+=("${machine// /}")
