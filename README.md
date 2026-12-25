@@ -45,9 +45,9 @@ from.
   function by function, instead of compiled wrongly.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
-  memory) take 1.46 times what the same C takes compiled for the host, at the geometric mean; the same programs
-  take 1.41 times on Wasmtime and 1.30 times on Node.js. Two functions that are too large for the JIT to
-  optimize, bzip2's decoder and the loop of SQLite's bytecode, are where an assembly is the slowest of the three.
+  memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
+  take 1.40 times on Wasmtime and 1.31 times on Node.js. A function that is more than the JIT optimizes as one
+  method, as the loop of SQLite's bytecode is, is compiled as several.
   See [docs/programs-benchmark.md](docs/programs-benchmark.md).
 
 ## How it is used

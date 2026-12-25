@@ -83,78 +83,84 @@ without that after the first.
 
 ## What was measured
 
-Measured for Rilica `1ddbba1` on a virtual machine of four cores (an Intel Xeon at 2.1 GHz) with clang 18.1.3,
-.NET 11.0.1, Wasmtime 52.0.0 and Node.js 22.24.0, seven runs of each subject in turns. The time of a pass as a
-multiple of the host's own code, by the least of the runs:
+Measured on a virtual machine of four cores (an Intel Xeon at 2.1 GHz) with clang 18.1.3, .NET 11.0.1, Wasmtime
+52.0.0 and Node.js 22.24.0, seven runs of each subject in turns. `before` is Rilica `49180d9`, and `rilica` the
+compiler after two changes that the first measurement led to (below). The time of a pass as a multiple of the
+host's own code, by the least of the runs:
 
-| Path | `native` | `rilica` | `wasmtime` | `node` |
-|---|---|---|---|---|
-| `zlib.deflate.1` | 104 ms | 1.60 | 1.27 | 1.39 |
-| `zlib.deflate.6` | 327 ms | 1.21 | 1.17 | 1.13 |
-| `zlib.deflate.9` | 255 ms | 1.30 | 1.28 | 1.27 |
-| `zlib.inflate` | 36.3 ms | 1.10 | 1.13 | 1.01 |
-| `zlib.crc32` | 2.87 ms | 1.30 | 2.43 | 1.42 |
-| `zlib.adler32` | 3.70 ms | 1.13 | 1.90 | 1.04 |
-| `zstd.compress.1` | 26.7 ms | 1.34 | 1.38 | 1.32 |
-| `zstd.compress.3` | 47.9 ms | 1.36 | 1.28 | 1.27 |
-| `zstd.compress.9` | 164 ms | 2.66 | 2.28 | 2.38 |
-| `zstd.compress.19` | 210 ms | 1.23 | 1.33 | 1.25 |
-| `zstd.decompress` | 9.60 ms | 1.50 | 1.51 | 1.70 |
-| `lz4.compress` | 23.9 ms | 1.40 | 1.13 | 1.20 |
-| `lz4.compress.9` | 312 ms | 1.28 | 1.24 | 1.24 |
-| `lz4.decompress` | 7.43 ms | 0.87 | 0.98 | 0.97 |
-| `bzip2.compress` | 305 ms | 1.46 | 1.17 | 1.12 |
-| `bzip2.decompress` | 123 ms | 2.76 | 1.12 | 1.05 |
-| `sqlite.insert` | 54.5 ms | 2.28 | 1.99 | 1.81 |
-| `sqlite.index` | 59.2 ms | 1.32 | 1.81 | 1.27 |
-| `sqlite.lookup` | 180 ms | 1.54 | 1.42 | 1.34 |
-| `sqlite.scan` | 18.3 ms | 1.99 | 1.48 | 1.52 |
-| `sqlite.group` | 190 ms | 1.36 | 1.29 | 1.37 |
-| `sqlite.join` | 50.3 ms | 1.44 | 1.39 | 1.26 |
-| `sqlite.change` | 66.6 ms | 1.50 | 1.46 | 1.27 |
-| Geometric mean | | 1.46 | 1.41 | 1.30 |
-| of the medians | | 1.49 | 1.44 | 1.36 |
+| Path | `native` | `before` | `rilica` | `wasmtime` | `node` |
+|---|---|---|---|---|---|
+| `zlib.deflate.9` | 277 ms | 1.26 | 1.27 | 1.27 | 1.25 |
+| `zlib.deflate.1` | 107 ms | 1.65 | 1.60 | 1.36 | 1.33 |
+| `zlib.deflate.6` | 313 ms | 1.33 | 1.33 | 1.29 | 1.21 |
+| `zlib.inflate` | 35.4 ms | 1.10 | 1.03 | 1.24 | 1.12 |
+| `zlib.crc32` | 2.68 ms | 1.37 | 1.37 | 1.91 | 1.60 |
+| `zlib.adler32` | 3.84 ms | 1.08 | 1.09 | 1.47 | 1.03 |
+| `zstd.compress.19` | 210 ms | 1.19 | 1.15 | 1.24 | 1.26 |
+| `zstd.compress.1` | 27.8 ms | 1.37 | 1.29 | 1.39 | 1.34 |
+| `zstd.compress.9` | 166 ms | 2.24 | 2.21 | 2.21 | 2.15 |
+| `zstd.compress.3` | 43.8 ms | 1.43 | 1.43 | 1.37 | 1.33 |
+| `zstd.decompress` | 9.74 ms | 1.56 | 1.53 | 1.52 | 1.55 |
+| `lz4.compress.9` | 323 ms | 1.33 | 1.24 | 1.18 | 1.18 |
+| `lz4.compress` | 22.9 ms | 1.41 | 1.42 | 1.31 | 1.29 |
+| `lz4.decompress` | 7.58 ms | 0.98 | 0.97 | 1.04 | 0.96 |
+| `bzip2.compress` | 300 ms | 1.42 | 1.46 | 1.21 | 1.14 |
+| `bzip2.decompress` | 118 ms | 2.74 | 1.16 | 1.21 | 1.16 |
+| `sqlite.insert` | 52.6 ms | 2.33 | 1.45 | 2.02 | 1.85 |
+| `sqlite.index` | 55.4 ms | 1.43 | 1.20 | 1.44 | 1.32 |
+| `sqlite.lookup` | 179 ms | 1.60 | 1.16 | 1.39 | 1.30 |
+| `sqlite.scan` | 19.4 ms | 1.88 | 1.34 | 1.54 | 1.31 |
+| `sqlite.group` | 174 ms | 1.47 | 1.18 | 1.39 | 1.30 |
+| `sqlite.join` | 47.0 ms | 1.44 | 1.21 | 1.36 | 1.27 |
+| `sqlite.change` | 65.8 ms | 1.67 | 1.30 | 1.44 | 1.34 |
+| Geometric mean | | 1.49 | 1.30 | 1.40 | 1.31 |
+| of the medians | | 1.45 | 1.27 | 1.38 | 1.31 |
 
-By library, the geometric means are 1.26, 1.47 and 1.20 for zlib (`rilica`, `wasmtime`, `node`), 1.55, 1.52 and
-1.53 for Zstandard, 1.16, 1.11 and 1.13 for LZ4, 2.01, 1.14 and 1.08 for bzip2, and 1.60, 1.53 and 1.39 for
+By library, the geometric means are 1.27, 1.41 and 1.24 for zlib (`rilica`, `wasmtime`, `node`), 1.48, 1.51 and
+1.49 for Zstandard, 1.20, 1.17 and 1.13 for LZ4, 1.30, 1.21 and 1.15 for bzip2, and 1.26, 1.50 and 1.37 for
 SQLite. So:
 
-- **All five compile and run as they are.** Nothing of the compiler was changed for them, and every path made
-  what it made on Wasmtime and on Node.js, in every run.
-- **An assembly is as fast as the same program on a runtime of WebAssembly**: 1.46 times the host's own code,
-  where Wasmtime has 1.41 and Node.js 1.30; a path takes 1.03 times what it takes on Wasmtime and 1.12 times
-  what it takes on Node.js (geometric means). It is the fastest of the three in `crc32` (1.30 for 2.43 and
-  1.42) and in LZ4's decompression, which is copies for the most part and takes about what the host's own code
-  takes (0.87 by the least of the seven runs).
+- **All five compile and run as they are.** Nothing of the compiler was changed to make them run, and every path
+  made what it made on Wasmtime and on Node.js, in every run.
+- **An assembly is as fast as the same program on a runtime of WebAssembly**: 1.30 times the host's own code,
+  where Wasmtime has 1.40 and Node.js 1.31; a path takes 0.93 times what it takes on Wasmtime and 1.00 times
+  what it takes on Node.js (geometric means). It is the fastest of the three in SQLite (0.84 of Wasmtime's time
+  and 0.92 of Node.js's), in `crc32` (1.37 for 1.91 and 1.60), and LZ4's decompression, which is copies for the
+  most part, takes what the host's own code takes in all three.
 - **What is slower in all three is the program itself**, of 32 bits and with another C library than the host's.
-  Zstandard at level 9 takes 2.3 to 2.7 times the host's and its decompression 1.5 to 1.7, and SQLite's inserts
-  1.8 to 2.3, whatever runs them.
-- **Two functions are past what the JIT optimizes**, and those are where an assembly is slower than both
-  runtimes. The JIT compiles a method without optimizing it when the method is past one of its limits (60,000
-  bytes of CIL, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals), at every tier.
-  `BZ2_decompress`, which is all of bzip2's decoding in one function, is 105,029 bytes of CIL here (33,427
-  instructions, 2,086 locals): `bzip2.decompress` is 2.76 for 1.12 and 1.05. `sqlite3VdbeExec`, the loop that
-  runs SQLite's bytecode, is 78,418 bytes (43,750 instructions, 3,269 blocks): every path of SQLite goes
-  through it, and those that do little else are `sqlite.scan` (1.99 for 1.48 and 1.52) and `sqlite.insert`
-  (2.28 for 1.99 and 1.81). No other function of the five is past a limit (the next are 29,032 bytes in SQLite
-  and 27,987 in bzip2), and none of a kernel is ([kernel.md](kernel.md), What was measured). What the compiler
-  would do about such a function is with what it does not do yet ([design.md](design.md#what-is-not-there-yet)).
-- **Not looked into**: `zlib.deflate.1` (1.60 for 1.27 and 1.39), `lz4.compress` (1.40 for 1.13 and 1.20) and
-  `bzip2.compress` (1.46 for 1.17 and 1.12) are slower than on both runtimes with every function optimized.
+  Zstandard at level 9 takes 2.2 times the host's and its decompression 1.5, whatever runs them.
+- **Two functions were past what the JIT optimizes**, and those were where an assembly was slower than both
+  runtimes (`before`). The JIT compiles a method without optimizing it when the method is past one of its limits
+  (60,000 bytes of CIL, 20,000 instructions, 2,000 blocks, 2,000 locals, 8,000 uses of locals), at every tier.
+  `BZ2_decompress`, which is all of bzip2's decoding in one function, was 105,029 bytes of CIL (33,427
+  instructions, 2,086 locals), and seven tenths of its instructions loaded or stored a local, for the values of
+  phis in the main. With a phi and
+  its values in one local it is 21,295 bytes with 88 locals, and `bzip2.decompress` is 1.16 for 2.74.
+  `sqlite3VdbeExec`, the loop that runs SQLite's bytecode, was 78,418 bytes (43,750 instructions, 3,269 blocks),
+  and still 65,014 with the phis' locals shared. It is compiled as 40 methods now, the loop with the short
+  instructions (28,725 bytes) and 39 of the long ones, each of which the JIT optimizes: SQLite's paths take 0.76 of
+  the time they took (`sqlite.insert` 0.62, `sqlite.scan` 0.71). Both are in [design.md](design.md) (Where values
+  are held, A function as several methods). No other function of the five is past a limit (the next are 27,790
+  bytes in SQLite and 25,275 in bzip2), and none of a kernel is ([kernel.md](kernel.md), What was measured).
+- **The phis' locals are a little everywhere**: the other three libraries take 0.98 to 0.99 of the time they
+  took, with a fifth less CIL in their largest functions (`inflate` is 11,442 bytes with 41 locals for 16,323 with
+  144).
+- **Not looked into**: `zlib.deflate.1` (1.60 for 1.36 and 1.33), `lz4.compress` (1.42 for 1.31 and 1.29) and
+  `bzip2.compress` (1.46 for 1.21 and 1.14) are slower than on both runtimes with every function optimized.
 
 **The first pass and the start.** The first pass of a path has in it what compiled the code, and the code as it
-was first compiled. At the median of the runs it takes 2.6 times the host's in an assembly (the geometric mean
-over the paths; 1.3 to 10.7), and 1.5 times on Wasmtime, which compiles the module before it starts it, and on
-Node.js. A driver that reads the input and measures nothing ends after 70 ms as an assembly, 7 ms compiled for
-the host, 15 ms on Wasmtime (with the code it kept from the run before) and 55 ms on Node.js.
+was first compiled. At the median of the runs it takes 2.3 times the host's in an assembly (the geometric mean
+over the paths; 1.2 to 11), and 1.4 times on Wasmtime, which compiles the module before it starts it, and on
+Node.js. A driver that reads the input and measures nothing ends after 57 ms as an assembly (75 ms for SQLite's),
+6 ms compiled for the host, 12 to 15 ms on Wasmtime (with the code it kept from the run before) and 45 ms on
+Node.js.
 
-**Other ways to compile and to run an assembly** were five runs of four subjects, against `rilica` as it is by
-default: with `--lto` a pass takes 1.01 times as long at the geometric mean, without the JIT's profile
-(`DOTNET_TieredPGO=0`) 1.00 times and without its tiers (`DOTNET_TieredCompilation=0`) 0.99 times, which is
-nothing on this machine, where single paths were a tenth apart either way. `bzip2.decompress` is the same in all
-four (0.96 to 0.99): no tier optimizes its function. The first passes take 0.88 of their time without the profile
-and 0.80 without the tiers, where the code is optimized when it is first compiled, and a start is 100 ms for
-65 ms then.
+**Other ways to compile and to run an assembly** were five runs of four subjects, before the two changes, against
+`rilica` as it was by default: with `--lto` a pass takes 1.01 times as long at the geometric mean, without the
+JIT's profile (`DOTNET_TieredPGO=0`) 1.00 times and without its tiers (`DOTNET_TieredCompilation=0`) 0.99 times,
+which is nothing on this machine, where single paths were a tenth apart either way. The first passes take 0.88 of
+their time without the profile and 0.80 without the tiers, where the code is optimized when it is first compiled,
+and a start is 100 ms for 65 ms then.
 
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
@@ -167,7 +173,9 @@ machine with more runs.
 - **Assemblies compiled ahead.** A program's assembly precompiled by crossgen2, or linked into a Native AOT
   executable, is not a subject yet; a kernel is measured both ways ([kernel.md](kernel.md), Speed). The JIT
   applies its limits only where it compiles while the program runs (`!IsAot()` in its `compSetOptimizationLevel`),
-  so the two functions above would be optimized there.
+  so a function could stay whole there (`--whole-functions`): whether it is faster whole is not measured.
+- **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
+  well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
   the processor's counters, and is not used for these programs yet.
 - **Other kinds of program**: C++, floating point, and an interpreter (Lua needs `longjmp`, which is not
