@@ -43,6 +43,12 @@ from.
   assembly). So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
   functions, static objects and their destructors. What a program has that is not compiled yet is listed,
   function by function, instead of compiled wrongly.
+- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is
+  compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
+  `Rilica.Linux` is a small host of the Linux system calls the library makes (files, memory, clocks, the standard
+  streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of `<math.h>` and
+  `<complex.h>` and `atexit` work ([samples/LinuxRun](samples/LinuxRun) runs such an assembly). Threads, signals,
+  `setjmp`, processes, sockets and C++ do not yet.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -105,6 +111,25 @@ wasi.Preopen("/", Environment.CurrentDirectory);
 int exitCode = wasi.Run(Hello.Exports._start);
 ```
 
+A program can be built for Linux on AArch64 instead, with musl:
+
+```sh
+eng/musl/build.sh                               # once; the sysroot is in artifacts/musl-sysroot/aarch64 ($MUSL)
+clang --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -nostdinc -isystem $MUSL/include \
+    -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm hello.c -o hello.bc
+rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
+    --import env=Rilica.Linux.LinuxSystemCalls,Rilica.Linux -o Hello.dll
+```
+
+```csharp
+using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);
+memory.Maximum = memory.Capacity;
+Hello.Module.Initialize(memory);
+
+using var linux = new LinuxHost(memory, Hello.Module.MemoryMinimum) { Arguments = { "hello" }, RootDirectory = "." };
+int exitCode = linux.Run(Hello.Exports._start_c);
+```
+
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
 
@@ -119,6 +144,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
 | `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
+| `Rilica.Linux` | The host of Linux system calls for a program built for AArch64 with musl: memory, files, clocks, the standard streams |
 | `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.
@@ -131,9 +157,9 @@ dotnet test
 ```
 
 It needs the .NET 10 SDK or later. The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`),
-which must have the WebAssembly target. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
-The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and are skipped
-without it.
+which must have the WebAssembly and AArch64 targets. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
+The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and musl's, which
+`eng/musl/build.sh` builds, and are skipped without them.
 
 The tool can be compiled ahead of time:
 
