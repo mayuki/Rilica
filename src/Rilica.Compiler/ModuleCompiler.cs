@@ -628,6 +628,7 @@ internal sealed partial class ModuleCompiler
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     FunctionLowering.Lower(this, target.Function);
+                    SubtractionPacking.Run(this, target.Function);
 
                     // Again where the method is past what the JIT optimizes: as several methods then
                     for (MethodPlan? plan = null; ;)

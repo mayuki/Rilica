@@ -180,10 +180,8 @@ internal sealed partial class FunctionCompiler
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
             bool atBlockStart = true;
-            for (int i = 0; i < block.Instructions.Count; i++)
+            foreach (var instruction in block.Instructions)
             {
-                var instruction = block.Instructions[i];
-
                 // A value kept on the stack is emitted where it is used
                 if (_inlined[instruction.Id] || IsDead(instruction))
                 {
@@ -198,10 +196,7 @@ internal sealed partial class FunctionCompiler
                         atBlockStart = false;
                     }
 
-                    if (instruction is not GetElementPtrInst || !TryEmitPackedSubtract(block.Instructions, ref i))
-                    {
-                        EmitInstruction(instruction);
-                    }
+                    EmitInstruction(instruction);
                 }
                 catch (Exception e) when (e is CompileException or LinkException)
                 {
@@ -1092,8 +1087,11 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    /// <summary>The constant part of a getelementptr's offset, and whether an index that is a value adds to it.</summary>
-    private static (long Constant, bool HasVariable) OffsetOf(GetElementPtrInst gep)
+    /// <summary>
+    /// The constant part of a getelementptr's offset, and whether an index that is a value adds to it. Such indices are
+    /// added to a list where one is given, each with the size that it is multiplied by.
+    /// </summary>
+    internal static (long Constant, bool HasVariable) OffsetOf(GetElementPtrInst gep, List<(Value Index, long Size)>? indices = null)
     {
         long constant = 0;
         bool hasVariable = false;
@@ -1131,6 +1129,7 @@ internal sealed partial class FunctionCompiler
             else if (size != 0)
             {
                 hasVariable = true;
+                indices?.Add((index, size));
             }
         }
 

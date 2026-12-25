@@ -386,28 +386,35 @@ bits a helper that has no jump either. Here the jump was one that data decides: 
 table of positions by such a subtraction when its window moves, and `deflate` at level 1 takes 0.80 of its time
 without it.
 
-**Four saturating subtractions in one word.** In an unrolled loop clang can emit the same operation
-four times on consecutive unsigned shorts. For example, zlib's `fill_window` walks back through a table.
-`FunctionCompiler.TryEmitPackedSubtract` recognizes four repetitions of this sequence within one block,
-at byte offsets −2, −4, −6 and −8 from the same pointer:
+**Such subtractions of neighbors in memory are one of a vector.** A loop over a table of unsigned shorts
+(`*p = *p > by ? *p - by : 0`, as zlib has it) has several of them in a turn where clang unrolled it. The target it was
+told of has no vectors, so it made none, but the processor that runs the assembly has an instruction for eight at a
+time. `SubtractionPacking` finds them before a function is compiled and puts IR of a vector in their place, which is
+compiled as any other ([Vectors](#vectors)). An element is a load of 16 bits, `zext`, `llvm.usub.sat.i32`, `trunc` and a
+store to where it was loaded from, each used by the next alone. Eight, four or two of them become one:
 
 ```text
-p = getelementptr inbounds ...
-x = zext (load i16, p) to i32
-store (trunc (llvm.usub.sat.i32(x, amount)) to i16), p
+load <4 x i16>, llvm.usub.sat.v4i16, store <4 x i16>
 ```
 
-The replacement reads and writes exactly eight bytes, unaligned, at the last address. Only that address
-can be used again, for instance as the pointer for the next iteration. The amount must be the same value
-in all four operations. The compiler checks uses after address planning and leaves the scalar code in place
-for folded addresses, volatile or atomic accesses, multithreaded programs and pointers wider than 32 bits.
-With 32-bit pointers the inbounds offsets cannot wrap in a defined execution. A mask on a wider pointer
-could split the eight bytes across the ends of memory.
+- **What is beside each other is computed.** Each target and version of clang writes the addresses in another way. For
+  wasm32 it unrolls the loop four times, and the addresses are one pointer less 2, 4, 6 and 8. For AArch64 without
+  vectors it interleaves two turns, and each address is made from the number of the turn, as `last - 2 * i` and
+  `last + (~i << 1)`. So an address is taken apart into a sum: values, each so many times, and a constant
+  (`getelementptr`, `add`, `sub`, `mul`, `shl`, and `xor` with -1). Two whose values are the same are as far apart as
+  their constants are.
+- **Nothing else may touch memory between the first load and the last store**, but the other elements of the same sum.
+  They are at other places. The amount is the same value for all. It may be more than an element can be, and is cut to
+  65535, which takes every element to 0 as well. The vector of it is made before the loop, where the loop is one block.
+- **The bytes read and written are those of the scalar code**, so nothing faults that did not. For that no address may
+  wrap around between two neighbors. With 32-bit pointers it has to be `inbounds`. Addresses of the host do not wrap. A
+  masked pointer may be at the end of the memory where its neighbor is at the start, so a program with 64-bit pointers
+  and a memory of its own (a kernel) is left as it is.
+- **Other threads** may see the accesses in another order, or as one, as they may those of any code that is not atomic.
+  Volatile and atomic ones are left alone.
 
-`Ops.SubtractSaturate16x4` narrows the unsigned amount with saturation before subtracting it from every
-lane. An amount above 65535 must clear all four entries. The JIT can move the broadcast and narrowing
-out of the loop. The upper half of the vector needs no memory access. The scalar prefix handles whatever
-iterations clang left out of the unrolled loop. See [the measurements](programs-benchmark.md#packed-subtraction-and-jit-timing).
+The times are in [the benchmark](programs-benchmark.md#packed-subtraction-and-jit-timing). (An assembly compiled before
+this was done so calls `Ops.SubtractSaturate16x4`.)
 
 **A rotation.** C has no rotation, and LLVM makes `llvm.fshl` (a shift of two words joined) with one value for
 both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
