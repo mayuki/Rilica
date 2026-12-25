@@ -484,7 +484,7 @@ same check value on every path. The last two rows are geometric means of the per
 Treat differences of a few percent with caution on this VM.
 
 **What the JIT generated.** In `fill_window`, clang unrolled a backwards loop four times. The compiler
-now [packs four independent saturating subtractions](design.md#values) into one word. With
+then [packed four independent saturating subtractions](design.md#values) into one word. With
 `DOTNET_JitDisasm='*fill_window*'`, the Tier1 loop on this processor loads eight bytes with `vmovq`,
 subtracts with `vpsubusw` and stores eight bytes with `vmovq`. The JIT moved the broadcast and saturating
 narrowing of the amount out of the loop. A prototype with `Math.Min` on the amount instead still had a
@@ -534,6 +534,26 @@ varied. Level 1 improved in all five pairs. A separate run of level 1 alone with
 (three rounds, 700 ms warm-up, at least 350 ms and five passes timed) also improved, from 142.50
 to 134.66 ms.
 
+**With addresses of the host.** The change above recognized the loop as clang writes it for wasm32, and only
+with 32-bit pointers. Level 1 was therefore slower for `musl --address-model host` than for wasm32, while
+the other levels were faster. Samples of the running code showed that the whole difference was in
+`fill_window`: 23 ms of a pass at level 1, where wasm32 took 6 ms (with `adler32_z`, which the JIT inlined
+into it for the host). Every other function was as fast or faster. The compiler now finds the neighbors by
+[computing with their addresses](design.md#values), and `fill_window` takes 9 ms. Five rounds of all of
+zlib's paths, in turns, the least milliseconds of each and the ratio to native:
+
+| Path | Native | wasm32 before | wasm32 | Host before | Host |
+|---|---:|---:|---:|---:|---:|
+| `zlib.deflate.9` | 277 | 341 (1.23) | 329 (1.19) | 301 (1.08) | 282 (1.02) |
+| `zlib.deflate.1` | 117 | 136 (1.16) | 131 (1.12) | 148 (1.27) | 127 (1.09) |
+| `zlib.deflate.6` | 321 | 380 (1.18) | 373 (1.16) | 364 (1.13) | 334 (1.04) |
+| `zlib.inflate` | 35.6 | 37.1 (1.04) | 37.3 (1.05) | 35.1 (0.99) | 34.3 (0.96) |
+| `zlib.crc32` | 2.30 | 3.30 (1.44) | 3.30 (1.44) | 2.58 (1.12) | 2.58 (1.12) |
+| `zlib.adler32` | 3.60 | 3.85 (1.07) | 3.86 (1.07) | 3.88 (1.08) | 3.86 (1.07) |
+
+For wasm32 the loop still subtracts from four entries at a time, so the differences between its two columns
+are mostly the machine's. Level 1 run alone gave 151.5 to 135.6 ms for the host on .NET 11.0.1, and 145.4
+to 131.9 ms on .NET 10.0.16. The assemblies of Zstandard, LZ4, bzip2 and SQLite are the same as before.
 ## What is not measured
 
 - **Compiled ahead with a profile.** Native AOT and ReadyToRun take a profile that was counted in an earlier run
