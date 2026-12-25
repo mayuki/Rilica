@@ -6,6 +6,9 @@ it, in several ways, and the ways are run in turns. This says what the benchmark
 what it measured. How such a program is compiled is in [design.md](design.md) (The host of WASI), and the
 benchmarks of a kernel are in [kernel.md](kernel.md) (Speed).
 
+For a side-by-side comparison of the final x86-64 instructions, timings after the packed subtraction change
+and experiments with word width, see [Native AOT and clang](native-aot-comparison.md).
+
 ## The programs
 
 | Library | Release | Paths |
@@ -46,7 +49,7 @@ A subject is a way to compile the drivers and to run them:
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
-| `aot` | The same assembly and the host that runs it ([eng/bench/programs/aot](../eng/bench/programs/aot)) as one executable that the SDK compiled ahead (Native AOT, for speed): there is no JIT, so nothing is compiled while it runs, and no method is too large to be optimized |
+| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program. |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
@@ -59,9 +62,13 @@ eng/bench/programs.sh                                   # native, rilica, and wa
 eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
-eng/bench/programs.sh native rilica aot "whole=aot --whole-functions"
+eng/bench/programs.sh --programs sqlite native rilica aot "split=aot --whole-functions=false"
 eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 ```
+
+The `rilica` and `r2r` subjects keep the usual JIT limits. Use `"split=aot --whole-functions=false"`
+to compile the same way for Native AOT. The historical tables below use that setting for `aot` and
+`aot-v3`. The old `aot-whole` subject corresponds to today's `aot`.
 
 An option of clang that begins with `-m`, after any subject, is for the clang that compiles the C for it:
 `-msimd128` has it make the vectors of WebAssembly, of which `rilica compile` makes those of .NET
@@ -188,9 +195,10 @@ which is `rilica` of the table above):
   9, and is as fast as on the two runtimes.
 - **bzip2's compression is slow by the JIT's profile, and not by its code.** Run without the profile
   (`DOTNET_TieredPGO=0`) or without tiers, `main` takes 1.23 to 1.25 times the host's, which is Wasmtime's time.
-  `BZ2_blockSort` and `BZ2_compressBlock` are called once for a block of 900 kB, 13 times in a pass. Without the
-  profile they are compiled for good within the driver's warm-up (after 30 calls). With it they are not while the
-  driver runs (`DOTNET_JitDisasmSummary` lists them as counted and as compiled for a loop only): each call starts
+  `BZ2_blockSort` and `BZ2_compressBlock` are called once per 900 kB block (five times per pass with
+  the current input cap, as measured below). Without the profile in that run they were compiled for good
+  after 30 calls. With it they did not reach that point during the run. The listing from
+  `DOTNET_JitDisasmSummary` shows instrumentation and loop replacement only. Each call starts
   in the code that counts and goes over to code compiled for the loop it is in (on-stack replacement). And where
   they are compiled for good with the profile (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0` counts from the first
   call) the pass is no faster, 1.5 times the host's still: what was counted is the turns before each loop was left
@@ -229,7 +237,7 @@ profile is worth most to SQLite (its inserts 1.41 for 1.80, its paths 1.2 to 1.4
 compression at level 9 (1.22 for 1.30), and costs bzip2's compression (1.50 for 1.23). So an assembly is run as .NET runs it
 by default.
 
-**Compiled ahead (Native AOT).** Five runs of six subjects, later and with both changes in:
+**Compiled ahead (Native AOT).** This five-run comparison used the earlier benchmark command
 `eng/bench/programs.sh --runs 5 native rilica aot "aot-whole=aot --whole-functions" wasmtime node`. `aot` is the
 assembly and its host as one executable, `aot-whole` the same with no function compiled as several methods. The
 first column is the least of the runs compiled for the host, the others are the least against it.
@@ -342,7 +350,7 @@ against it.
 with the samples laid over every version of a method that the JIT made in a run.
 
 - **The code that runs was compiled for a loop, with the counts of the loop before it.** `BZ2_blockSort` (the
-  sort of a block, with what is inlined into it) is called 13 times in a pass and stays in loops, one after
+  sort of a block, with what is inlined into it) is called once per block and stays in loops, one after
   another. Its first loop only clears a table. A call starts in code that counts, and when a loop has turned
   often enough the JIT compiles the method from that loop on (on-stack replacement), optimized with what was
   counted until then: the first loop, and nothing of the loops that follow, where the time is. The JIT's listing
@@ -416,6 +424,112 @@ a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for 
 runs is mostly of the faster, and the medians are a tenth to a third above the least. The table tells 1.2 from
 1.5; it does not tell 1.30 from 1.35, and a change of the compiler of a few percent is to be measured on a quiet
 machine with more runs.
+
+## Packed subtraction and JIT timing
+
+A separate run on a Xeon Platinum 8573C VM (Debian 13 x64, clang 19.1.7, .NET 11.0.1,
+Wasmtime 52.0.0 and Node.js 24.22.3) compared two changes independently. The old compiler was
+`c2db47f`. The first change is in the generated assembly. The second is an experiment with runtime
+settings and changes no CIL.
+
+The same drivers, input, bitcode and WebAssembly modules were reused across three rounds. The order
+of the subjects rotated each round. The table gives the median of the three per-run medians, in
+milliseconds per warm pass. Each path warmed up for at least 500 ms and three passes, then ran for
+at least 250 ms and three more passes. This is a shorter run than the historical measurements above.
+The first pass is reported separately. To repeat the comparison with an unmodified checkout beside this one
+(the script prints minimums as well, and runs both checkouts even where they emit identical code):
+
+```sh
+eng/bench/programs.sh --runs 3 --warm-up 500 --time 250 --passes 3 --values results.txt \
+  before=../Rilica-before rilica \
+  "timing=rilica DOTNET_TC_CallCountThreshold=2 DOTNET_TC_CallCountingDelayMs=0 DOTNET_OSR_HitLimit=1000" \
+  wasmtime node
+```
+
+| Path | Before | Rilica | Timing | Wasmtime | Node.js |
+|---|---:|---:|---:|---:|---:|
+| `bzip2.compress` | 433.97 | 433.97 | 343.63 | 336.79 | 327.42 |
+| `bzip2.decompress` | 131.41 | 131.41 | 125.31 | 121.80 | 124.92 |
+| `zlib.deflate.9` | 326.29 | 340.67 | 322.06 | 356.69 | 364.86 |
+| `zlib.deflate.1` | 149.26 | 138.87 | 131.11 | 145.30 | 135.46 |
+| `zlib.deflate.6` | 400.34 | 367.76 | 387.05 | 387.15 | 386.34 |
+| `zlib.inflate` | 35.57 | 35.28 | 35.39 | 41.39 | 38.10 |
+| `zlib.crc32` | 3.28 | 3.26 | 3.26 | 4.57 | 3.87 |
+| `zlib.adler32` | 3.81 | 3.80 | 3.80 | 4.62 | 3.65 |
+| `lz4.compress.9` | 389.69 | 389.69 | 382.60 | 365.27 | 397.77 |
+| `lz4.compress` | 30.18 | 30.18 | 30.56 | 28.33 | 29.16 |
+| `lz4.decompress` | 6.66 | 6.66 | 6.65 | 6.74 | 6.67 |
+| `zstd.compress.19` | 238.47 | 238.47 | 208.26 | 223.82 | 222.32 |
+| `zstd.compress.1` | 35.26 | 35.26 | 35.17 | 35.74 | 35.12 |
+| `zstd.compress.9` | 263.52 | 263.52 | 261.53 | 265.13 | 251.80 |
+| `zstd.compress.3` | 53.44 | 53.44 | 53.22 | 51.21 | 50.70 |
+| `zstd.decompress` | 12.76 | 12.76 | 14.41 | 12.67 | 13.10 |
+| `sqlite.insert` | 78.92 | 78.92 | 84.09 | 108.49 | 95.56 |
+| `sqlite.index` | 62.00 | 62.00 | 60.40 | 65.15 | 59.98 |
+| `sqlite.lookup` | 206.52 | 206.52 | 202.21 | 220.29 | 205.40 |
+| `sqlite.scan` | 25.53 | 25.53 | 26.38 | 27.73 | 25.03 |
+| `sqlite.group` | 201.69 | 201.69 | 188.61 | 216.30 | 200.86 |
+| `sqlite.join` | 50.66 | 50.66 | 49.39 | 55.65 | 52.13 |
+| `sqlite.change` | 77.49 | 77.49 | 77.49 | 84.87 | 78.35 |
+| Warm, relative to before | 1.000 | 0.994 | 0.976 | 1.042 | 0.993 |
+| First, relative to before | 1.000 | 0.988 | 0.859 | 0.571 | 0.660 |
+
+The Timing column runs the new assembly with three CoreCLR settings changed. Only zlib matched the
+packed operation. For the other four libraries the old and new assemblies were identical, so
+the Before and Rilica columns share one observation in each round. All 32-bit subjects produced the
+same check value on every path. The last two rows are geometric means of the per-path ratios.
+Treat differences of a few percent with caution on this VM.
+
+**What the JIT generated.** In `fill_window`, clang unrolled a backwards loop four times. The compiler
+now [packs four independent saturating subtractions](design.md#values) into one word. With
+`DOTNET_JitDisasm='*fill_window*'`, the Tier1 loop on this processor loads eight bytes with `vmovq`,
+subtracts with `vpsubusw` and stores eight bytes with `vmovq`. The JIT moved the broadcast and saturating
+narrowing of the amount out of the loop. A prototype with `Math.Min` on the amount instead still had a
+comparison, a branch and a broadcast per four entries. The scalar code handles the remainder in both.
+
+**What the runtime settings changed.** Call counting starts immediately and requests promotion after
+two calls. Raising the OSR hit limit delays replacement of a running loop (CoreCLR reads the numeric
+environment variable as hexadecimal, so `1000` is 4096 hits, not a number of loop iterations).
+These are implementation settings for experiments. They apply to the entire process and are not set
+by Rilica. In a separate three-run check of `bzip2.compress` alone the default median was 421 ms.
+Changing only the OSR hit limit gave 404 ms. Combining it with the two call-counting settings gave
+331 ms. Turning on instrumentation from the first call as well gave 338 ms.
+
+**Other trials.** In LZ4, the IR clamps distances to 65535 before storing them in a table.
+Compiling `llvm.umin.i32(x, 65535)` without a jump, by OR-ing in the negative of the unsigned comparison
+and keeping the low 16 bits, gave 378 ms against 384 ms at level 9 and 30.1 against 30.3 ms at the
+default level (three runs). Compiling the library at `-Os` gave 390 and 30.5 ms. Neither provided
+enough evidence for a change.
+
+**When to use the settings.** The measured warm geometric mean was close to Node.js with or without
+the settings. Most of the improvement from changing JIT timing came from bzip2 compression and
+Zstandard level 19. Zstandard decompression went the other way. At the first pass of bzip2 compression
+the cost rose from 628 to 754 ms. An application doing one pass could lose more than a warm pass saves.
+Measure the particular workload before using these settings.
+
+The current driver caps bzip2 input at 4 MiB. Relinking the native driver with GNU ld
+`--wrap=BZ2_blockSort` and `--wrap=BZ2_compressBlock` and counting both functions gave **five** calls
+of each per pass, with the same result hash as the 32-bit subjects. At three warm-up and three timed
+passes that is just 30 calls in the entire run, before allowing for any delay in counting. In a separate
+JIT listing of the short run, `BZ2_blockSort` had only instrumented Tier0 and Tier1-OSR versions
+(10,202 bytes for the latter) by default. With the settings it also reached ordinary Tier1 (7,544 bytes).
+Both optimized listings reported synthesized PGO. Code size by itself does not explain the difference.
+
+**Does the difference last?** Two longer comparisons ran only `bzip2.compress` with 1 s of warm-up
+(at least three passes) and 24 timed passes, reversing the order for the second pair. In the first
+pair the JIT listings confirmed that **both** configurations reached ordinary Tier1 for both methods.
+The medians of the final ten passes were 433 ms by default and 341 ms with the settings. With the
+listing off in the second pair they were 371 and 338 ms. The default improved over time (437 ms in
+the first five timed passes of that second run). The short test overstates what a long job can expect
+in that run, and the two pairs do not establish a single steady-state speedup.
+
+**The compiler change alone.** The packed code reduced the time of zlib levels 1 and 6 in each
+round. Level 9 had a higher median but a lower minimum (320 vs 323 ms). Five more rounds running just
+levels 9 and 1 in alternating subject order (850 ms warm-up, at least 450 ms and five passes timed)
+gave 337.31 to 332.13 ms at level 9 and 145.67 to 134.18 ms at level 1. The direction at level 9
+varied. Level 1 improved in all five pairs. A separate run of level 1 alone with .NET 10.0.16
+(three rounds, 700 ms warm-up, at least 350 ms and five passes timed) also improved, from 142.50
+to 134.66 ms.
 
 ## What is not measured
 

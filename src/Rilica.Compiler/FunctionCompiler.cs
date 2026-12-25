@@ -177,8 +177,10 @@ internal sealed partial class FunctionCompiler
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
             bool atBlockStart = true;
-            foreach (var instruction in block.Instructions)
+            for (int i = 0; i < block.Instructions.Count; i++)
             {
+                var instruction = block.Instructions[i];
+
                 // A value kept on the stack is emitted where it is used
                 if (_inlined[instruction.Id] || IsDead(instruction))
                 {
@@ -193,7 +195,10 @@ internal sealed partial class FunctionCompiler
                         atBlockStart = false;
                     }
 
-                    EmitInstruction(instruction);
+                    if (instruction is not GetElementPtrInst || !TryEmitPackedSubtract(block.Instructions, ref i))
+                    {
+                        EmitInstruction(instruction);
+                    }
                 }
                 catch (Exception e) when (e is CompileException or LinkException)
                 {

@@ -162,6 +162,10 @@ using (linux.Enter())
 
 What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a program.
 
+When the assembly will only run under Native AOT, pass `--whole-functions` to `rilica compile` to avoid
+splitting large functions for the JIT. The [program benchmark](docs/programs-benchmark.md) does this for
+`aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
+
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
 
