@@ -26,7 +26,8 @@ public sealed class InliningOptions
 
     /// <summary>
     /// The most locals a method is estimated to come to in the JIT with what is inlined into it. The JIT inlines
-    /// nothing more into a method that has 512, the runtime's helpers included, so this stays well under it.
+    /// nothing more into a method that has nine tenths of the 1,024 locals it tracks, its own temporaries and
+    /// the runtime's helpers included, which was at 540 to 600 by the estimate, so this stays well under it.
     /// </summary>
     public int RootLocals { get; set; } = 400;
 }
@@ -95,8 +96,8 @@ internal readonly record struct InliningSummary(int Inlined, int Never, int Kept
 /// </summary>
 /// <remarks>
 /// The limit that matters is the JIT's count of locals in the method it compiles: a method inlined into it adds
-/// its locals and temporaries for its arguments, and at 512 the JIT inlines nothing more there, not even the
-/// runtime's helper that is a conditional move. The time it allows itself for inlining ("inline exceeds budget")
+/// its locals and temporaries for its arguments, and at nine tenths of the 1,024 locals that the JIT tracks it
+/// inlines nothing more there, not even the runtime's helper that is a conditional move. The time it allows itself for inlining ("inline exceeds budget")
 /// was never what stopped it in a kernel, the locals were. What a method comes to is estimated as it was measured
 /// with the JIT's events: its own locals and parameters, 3 for a helper it inlines, and four tenths of the locals
 /// and parameters of each function inlined (the JIT stopped at 540 to 600 by this estimate). Where a method would

@@ -48,7 +48,8 @@ from.
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
   take 1.40 times on Wasmtime and 1.31 times on Node.js. A function that is more than the JIT optimizes as one
   method, as the loop of SQLite's bytecode is, is compiled as several.
-  As one executable compiled ahead (Native AOT) they take as long, and start in 10 ms for 60.
+  As one executable compiled ahead (Native AOT) they take as long, and start in 10 ms for 60; precompiled for
+  the runtime (ReadyToRun) they take as long as well, and the first pass of a path 1.4 times the host's for 2.3.
   See [docs/programs-benchmark.md](docs/programs-benchmark.md).
 
 ## How it is used

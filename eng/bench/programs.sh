@@ -9,12 +9,16 @@
 #   eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 #   eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 #   eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
+#   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 #
 # A SUBJECT is a way to compile the drivers and to run them:
 #
 #   native             for the host, by the same clang at -O2: what the C costs with nothing in between
 #   rilica             for wasm32-wasip1 with wasi-libc, to an assembly by this checkout's rilica, which
 #                      samples/WasiRun runs
+#   r2r                the same assembly and its host published with their code compiled ahead beside their CIL
+#                      (ReadyToRun, eng/bench/programs/r2r): the runtime starts with that code, and its JIT
+#                      compiles again what runs often
 #   aot                the same assembly and its host as one executable that the SDK compiled ahead (Native
 #                      AOT, eng/bench/programs/aot): no JIT, so nothing is compiled while it runs
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
@@ -22,9 +26,10 @@
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
 #   LABEL=SUBJECT      any of them under a name of its own
 #
-# After rilica, aot or a directory there may be more words (so the subject is quoted): an option of `rilica compile`
-# (--lto), or VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0). Without subjects they are
-# native, rilica, and wasmtime and node where those are installed.
+# After rilica, r2r, aot or a directory there may be more words (so the subject is quoted): an option of
+# `rilica compile` (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for r2r and
+# aot -p:PROPERTY=VALUE for the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects they
+# are native, rilica, and wasmtime and node where those are installed.
 #
 # A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then
 # times its passes one by one (--time, for 500 ms, and --passes, 5 of them, at least). The first subject is what
@@ -34,8 +39,8 @@
 # compiled the code for it, with the geometric mean of those, and the start: a run of the driver that measures
 # nothing.
 #
-# What a path made is compared as well (a number of it, bench.h). rilica, aot, wasmtime and node run the same program of
-# 32 bits: if one of them made something else than another, that is said and the script fails. Where the host made
+# What a path made is compared as well (a number of it, bench.h). rilica, r2r, aot, wasmtime and node run the same
+# program of 32 bits: if one of them made something else than another, that is said and the script fails. Where the host made
 # something else, that is said only: a library may do its work in another way on a machine of 64 bits (LZ4 does).
 #
 # The libraries are fetched as their releases (checked by SHA-256) and the C library as wasi-sdk's sysroot
@@ -78,17 +83,18 @@ if [[ ${#subjects[@]} -eq 0 ]]; then
 fi
 
 # A subject in its parts: its label, its kind (native, wasmtime, node, rilica), and for rilica the checkout, the
-# options of `rilica compile` and the environment of the run
-labels=() kinds=() checkouts=() compiles=() environments=() aheads=()
+# options of `rilica compile`, the environment of the run, and what publishes it compiled ahead (r2r, aot) with
+# which properties
+labels=() kinds=() checkouts=() compiles=() environments=() aheads=() publishes=()
 for subject in "${subjects[@]}"; do
   read -r -a words <<< "$subject"
   what="${words[0]}" label="${words[0]}"
   if [[ "$what" == *=* ]]; then label="${what%%=*}" what="${what#*=}"; fi
-  checkout='' compile='' environment='' ahead=''
+  checkout='' compile='' environment='' ahead='' publish=''
   case "$what" in
     native|wasmtime|node) kind="$what" ;;
     rilica) kind=rilica checkout="$root" ;;
-    aot) kind=rilica checkout="$root" ahead=1 ;;
+    r2r|aot) kind=rilica checkout="$root" ahead="$what" ;;
     *)
       [[ -f "$what/src/Rilica.Cli/Rilica.Cli.csproj" ]] || { echo "$what is no subject and no checkout of Rilica" >&2; exit 2; }
       kind=rilica checkout="$(cd "$what" && pwd)"
@@ -96,10 +102,13 @@ for subject in "${subjects[@]}"; do
   esac
   for word in "${words[@]:1}"; do
     [[ "$kind" == rilica ]] || { echo "$subject: only rilica takes more words" >&2; exit 2; }
-    if [[ "$word" == [A-Za-z_]*=* ]]; then environment+=" $word"; else compile+=" $word"; fi
+    if [[ "$word" == -p:* ]]; then
+      [[ -n "$ahead" ]] || { echo "$subject: $word is for r2r and aot, which the SDK publishes" >&2; exit 2; }
+      publish+=" $word"
+    elif [[ "$word" == [A-Za-z_]*=* ]]; then environment+=" $word"; else compile+=" $word"; fi
   done
   [[ " ${labels[*]} " != *" $label "* ]] || { echo "two subjects are named $label: give one a LABEL=" >&2; exit 2; }
-  labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment") aheads+=("$ahead")
+  labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment") aheads+=("$ahead") publishes+=("$publish")
 done
 needs() { [[ " ${kinds[*]} " == *" $1 "* ]]; }
 
@@ -248,9 +257,11 @@ for name in "${programs[@]}"; do
         -o "$work/build/rilica/${labels[s]}/$name.dll"
       [[ -n "${aheads[s]}" ]] || continue
 
-      # The assembly and its host as one executable, compiled ahead by the SDK's compiler (Native AOT)
-      dotnet publish "$here/programs/aot" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" \
-        -o "$work/build/aot/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+      # The assembly and its host compiled ahead by the SDK: with their CIL for the runtime (ReadyToRun), or as
+      # one executable (Native AOT)
+      read -r -a words <<< "${publishes[s]}"
+      dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
+        -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
     done
   fi
 done
@@ -268,8 +279,10 @@ command_of() {
     node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm/$name/$name.wasm") ;;
     rilica)
       read -r -a command <<< "${environments[s]}"
-      if [[ -n "${aheads[s]}" ]]; then
+      if [[ "${aheads[s]}" == aot ]]; then
         command=(env "${command[@]}" "$work/build/aot/${labels[s]}/$name/run" --dir "/=$work/input")
+      elif [[ "${aheads[s]}" == r2r ]]; then
+        command=(env "${command[@]}" dotnet "$work/build/r2r/${labels[s]}/$name/run.dll" --dir "/=$work/input")
       else
         command=(env "${command[@]}" dotnet "${tools[s]}/run/WasiRun.dll" --dir "/=$work/input" "$work/build/rilica/${labels[s]}/$name.dll")
       fi ;;

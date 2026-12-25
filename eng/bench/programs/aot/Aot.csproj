@@ -5,6 +5,9 @@
        namespace Bench, so that this host names its types. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- The SDK's own version, which is the runtime that the assembly runs on under the JIT (the latest
+         installed), so that the compiler ahead is the one of that runtime and not the repository's net10.0 -->
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
     <RootNamespace>Rilica.Bench.Aot</RootNamespace>
     <AssemblyName>run</AssemblyName>
     <PublishAot>true</PublishAot>

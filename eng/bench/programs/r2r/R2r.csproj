@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A program that rilica compiled, with the host that runs it, published with their code compiled ahead beside
+       their CIL (ReadyToRun, by crossgen2), for the runtime the SDK is of:
+       dotnet publish -c Release -p:Program=/path/to/program.dll -o DIRECTORY, then dotnet DIRECTORY/run.dll.
+       The runtime starts with that code and its JIT compiles again what turns out to run often. The host is the
+       one of the executable compiled ahead (../aot), and the program is compiled with namespace Bench as for it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The SDK's own version, as for the executable compiled ahead (../aot) -->
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <RootNamespace>Rilica.Bench.R2r</RootNamespace>
+    <AssemblyName>run</AssemblyName>
+    <RuntimeIdentifier>$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- No list of the assemblies (run.deps.json): the project's intermediate files are those of the program
+         published before, and the list would name that one. Without a list the host takes the assemblies that
+         are in the directory. -->
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\aot\Program.cs" />
+    <ProjectReference Include="..\..\..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
+    <ProjectReference Include="..\..\..\..\src\Rilica.Wasi\Rilica.Wasi.csproj" />
+    <Reference Include="$(Program)" />
+  </ItemGroup>
+
+</Project>
