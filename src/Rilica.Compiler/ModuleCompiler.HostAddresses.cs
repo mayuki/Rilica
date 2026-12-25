@@ -221,33 +221,59 @@ internal sealed partial class ModuleCompiler
         return type.Handle;
     }
 
-    // ---- One thread at a time ----
+    // ---- The threads ----
 
     /// <summary>
-    /// The variable of musl (<c>eng/musl</c>) that has the address of what its thread has for itself: the program has
-    /// one, whichever thread runs it.
+    /// The variable of musl (<c>eng/musl</c>) that has the address of what the thread has for itself: its register for
+    /// that, on a processor.
     /// </summary>
     private const string ThreadPointerName = "__rilica_thread_pointer";
+
+    private GlobalValue? _threadPointer;
+
+    /// <summary>
+    /// The field that is the thread pointer of the program's C library, of which each thread has its own; null where
+    /// the thread pointer is a variable in the data like any other (<see cref="IsThreadPointer"/>).
+    /// </summary>
+    public FieldDef? ThreadPointerField { get; private set; }
+
+    /// <summary>
+    /// Whether an address is that of the thread pointer, and what is loaded from it and stored there is
+    /// <see cref="ThreadPointerField"/>. The C library does nothing else with the variable.
+    /// </summary>
+    public bool IsThreadPointer(Value address) => _threadPointer is not null && address is GlobalValue variable && variable.Resolved == _threadPointer;
+
+    /// <summary>
+    /// Finds the thread pointer of a program that any thread may call. (An instance of a program with its state in an
+    /// object has it in its data: a static field would be that of all instances.)
+    /// </summary>
+    private void FindThreadPointer()
+    {
+        if (InitializesItself && Program.Definitions.TryGetValue(ThreadPointerName, out _threadPointer))
+        {
+            ThreadPointerField = AddStateField("ThreadPointer", SigType.Int64);
+            Writer.MakeThreadStatic(_systemRuntime, ThreadPointerField);
+        }
+    }
 
     private bool? _keepsStateOfThread;
 
     /// <summary>
     /// Whether the program keeps something that is one thread's in a place that all of them share: a register global,
-    /// which is a static field (a stack pointer of its own is one, in code that LLVM compiled to WebAssembly), the
-    /// thread pointer of its C library, or a thread-local variable, of which there is one like any other. What the
-    /// compiler makes itself is on the stack of the thread.
+    /// which is a static field (a stack pointer of its own is one, in code that LLVM compiled to WebAssembly), or a
+    /// thread-local variable, of which there is one like any other. What the compiler makes itself is on the stack of
+    /// the thread, and what a C library keeps for one is behind its thread pointer.
     /// </summary>
     private bool KeepsStateOfThread => _keepsStateOfThread ??=
         _registerGlobals.Count > 0 ||
-        Program.Definitions.ContainsKey(ThreadPointerName) ||
         Program.Modules.Any(module => module.Globals.Any(variable => variable.IsThreadLocal && !variable.IsDeclaration));
 
     /// <summary>
     /// Whether an export holds a lock while it runs, so that one thread at a time is in the program: where the threads
-    /// would have something of each other's, and where a type starts the program, which is to have a C library. Other
-    /// programs are run by whichever threads call them at once, as a native library is.
+    /// would have something of each other's. Other programs are run by whichever threads call them at once, as a native
+    /// library is.
     /// </summary>
-    private bool HoldsLock => InitializesItself && (Options.Start is not null || KeepsStateOfThread);
+    private bool HoldsLock => InitializesItself && KeepsStateOfThread;
 
     /// <summary>
     /// Begins an export that one thread at a time runs. A program with a stack pointer of its own gets that back as it

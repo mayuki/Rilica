@@ -688,6 +688,7 @@ internal sealed partial class ModuleCompiler
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
         ScanRegisterGlobals();
+        FindThreadPointer();
 
         DeclareFunctions(DefinedFunctions(), new HashSet<string>(StringComparer.Ordinal) { "__fill" }, firstNumber: 0);
 

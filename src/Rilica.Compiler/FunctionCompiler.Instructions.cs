@@ -708,6 +708,12 @@ internal sealed partial class FunctionCompiler
 
     private void EmitLoad(LoadInst load)
     {
+        if (_module.IsThreadPointer(load.Operands[0]))
+        {
+            EmitLoadState(_module.ThreadPointerField!);
+            return;
+        }
+
         // An atomic load is one the JIT must not move or merge: a volatile one
         EmitAccessAddress(load);
         EmitLoadFromAddress(load.Type, load.Align, load.IsVolatile || load.Ordering != AtomicOrdering.NotAtomic);
@@ -779,6 +785,13 @@ internal sealed partial class FunctionCompiler
         if (IsBarrierWord(store.Operands[1]))
         {
             // (what a barrier's word holds is nobody's to read)
+            return;
+        }
+
+        if (_module.IsThreadPointer(store.Operands[1]))
+        {
+            EmitTyped(value, Extension.Any);
+            EmitStoreState(_module.ThreadPointerField!, CilType.I8);
             return;
         }
 
