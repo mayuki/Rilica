@@ -459,6 +459,8 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | `float`, `double` | The same of `float` or `double` |
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
+| More than 512 bits | Several, of 512 bits but for the last |
+| `i128`, `fp128` | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -484,10 +486,23 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
 
-Not compiled, and reported as such: a vector of more than 512 bits (`<16 x i64>`, which the vectorizer makes of
-a loop over bytes with indices of 64 bits at a width of 16), the masked loads, stores and gathers
-(`llvm.masked.*`), a vector of `i1` that is loaded, stored or made of an integer, and a structure with such a
-vector in it.
+- **A vector of more than 512 bits** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
+  bits at a width of 16, and `<64 x i64>` where it takes 64 bytes at once) is taken apart before its function is
+  compiled (`FunctionLowering`), so that nothing after knows of it. It is there as the leaves of an aggregate are: for
+  a parameter, a result, a load, a store, a phi and a `select` as a whole there is one for each 512 bits. What computes
+  each element from the same element of its operands is done in stretches of as many elements as the widest of them has
+  in 512 bits: `zext <64 x i8> to <64 x i64>` is eight times one of 8 elements, each of a part of the one vector that
+  the bytes are, and the `trunc` back puts eight parts together. A comparison of wide vectors makes its truth values in
+  the same stretches, and they stay so for a `select` of vectors as wide, for `and`, `or` and `xor` of them, for their
+  bits as an integer and for a reduction; one vector is made of them only where something else wants it. A shuffle
+  takes, for each 512 bits of its result, what it names of two operands' parts at a time. A reduction combines the parts
+  element by element and then reduces one, but for sums of floating point in order. An element at an index that is no
+  constant is looked up in each part and chosen. A function without such a vector is not touched.
+
+Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
+loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`, `<8 x half>`), those whose
+length is the processor's (`<vscale x 4 x i32>`), and of more than 512 bits what the intrinsics do that are not by
+elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
 
 What is known and not done:
 

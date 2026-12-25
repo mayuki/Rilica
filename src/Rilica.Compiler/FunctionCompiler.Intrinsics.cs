@@ -498,7 +498,7 @@ internal sealed partial class FunctionCompiler
     private static CompileException Unsupported(string intrinsic) => new($"the intrinsic '{intrinsic}' is not supported");
 
     /// <summary>"llvm.umin.i32" is "umin", "llvm.memcpy.p0.p0.i64" is "memcpy": the name without the types.</summary>
-    private static string BaseName(string name)
+    internal static string BaseName(string name)
     {
         var parts = name.Split('.');
         int end = parts.Length;

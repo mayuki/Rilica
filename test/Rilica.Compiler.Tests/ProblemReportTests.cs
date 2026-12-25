@@ -45,20 +45,21 @@ public class ProblemReportTests
     [Fact]
     public void ReportsATypeThatIsNotSupportedWhereverItIs()
     {
-        // A vector of more than 512 bits, in a signature, in a body, in a call: the functions that have nothing of it are not named
+        // A number of 16 bits, in a signature, in a body, in a call: the functions that have nothing of it are not named
         var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
             """
-            typedef long wide __attribute__((vector_size(128)));
-            __attribute__((noinline)) wide twice(wide v) { return v + v; }
-            long narrow(wide *v) { return twice(*v)[0]; }
+            typedef _Float16 half;
+            __attribute__((noinline)) half twice(half v) { return v + v; }
+            long narrow(half *v) { return twice(*v); }
             long fine(long v) { return v + 1; }
-            extern wide host(wide v);
-            long asks(void) { wide v = { 1, 2, 3, 4 }; return host(v)[1]; }
-            """));
+            extern half host(half v);
+            long asks(void) { half v = 3; return host(v); }
+            """,
+            new CompiledProgram.Options { Triple = Clang.TripleAArch64 }));
 
-        Assert.Contains(error.Problems, p => p.Function == "twice" && p.Message.Contains("<16 x i64>"));
-        Assert.Contains(error.Problems, p => p.Function == "narrow" && p.Message.Contains("<16 x i64>"));
-        Assert.Contains(error.Problems, p => p.Function == "asks" && p.Message.Contains("<16 x i64>"));
+        Assert.Contains(error.Problems, p => p.Function == "twice" && p.Message.Contains("half"));
+        Assert.Contains(error.Problems, p => p.Function == "narrow" && p.Message.Contains("half"));
+        Assert.Contains(error.Problems, p => p.Function == "asks" && p.Message.Contains("half"));
         Assert.DoesNotContain(error.Problems, p => p.Function == "fine");
     }
 
