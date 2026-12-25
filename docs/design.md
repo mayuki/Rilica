@@ -477,7 +477,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   conversions between widths and between integers and floating point, the least and greatest, the saturating
   sums, `abs`, `sqrt`, the roundings, `fma`, the sums and the other reductions, the elements taken and put, and
   a `shufflevector` that is a splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of
-  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like.
+  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like. A shuffle to a vector of another
+  width (every fourth byte of `<64 x i8>`) is made for each 128 bits of the result, by a `Vector128.Shuffle` of each 128
+  bits of the operands that it has elements of: every processor has that as an instruction.
 - **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder,
   shifts whose counts differ by element or may be past the width (LLVM's result is then poison, .NET's shift
   takes the count modulo), the counts of bits, `bswap`, `bitreverse`, `round`, and the sums of floating point in
