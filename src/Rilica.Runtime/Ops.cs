@@ -201,7 +201,7 @@ public static unsafe class Ops
 
     /// <summary>Unsigned saturating subtraction of two values, both zero-extended.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long SubtractSaturateUnsigned(long left, long right) => (ulong)left > (ulong)right ? left - right : 0;
+    public static long SubtractSaturateUnsigned(long left, long right) => (left - right) & -(long)((ulong)left > (ulong)right ? 1 : 0);
 
     /// <summary>Signed saturating addition of two values of a width, both sign-extended.</summary>
     public static long AddSaturateSigned(long left, long right, int bits)

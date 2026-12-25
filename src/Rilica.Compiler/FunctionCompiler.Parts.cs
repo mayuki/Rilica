@@ -284,6 +284,12 @@ internal sealed partial class FunctionCompiler
         var held = new List<int>();
         foreach (int local in locals)
         {
+            // (A local that one instruction's code writes and reads holds nothing from one block to another)
+            if (_scratchLocals.Contains(local))
+            {
+                continue;
+            }
+
             if (!_sharedLocals.Contains(local) || live.Contains(local))
             {
                 held.Add(local);

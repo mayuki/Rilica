@@ -145,8 +145,54 @@ SQLite. So:
 - **The phis' locals are a little everywhere**: the other three libraries take 0.98 to 0.99 of the time they
   took, with a fifth less CIL in their largest functions (`inflate` is 11,442 bytes with 41 locals for 16,323 with
   144).
-- **Not looked into**: `zlib.deflate.1` (1.60 for 1.36 and 1.33), `lz4.compress` (1.42 for 1.31 and 1.29) and
-  `bzip2.compress` (1.46 for 1.21 and 1.14) are slower than on both runtimes with every function optimized.
+- **Slower than on both runtimes with every function optimized** were `zlib.deflate.1` (1.60 for 1.36 and 1.33),
+  `lz4.compress` (1.42 for 1.31 and 1.29) and `bzip2.compress` (1.46 for 1.21 and 1.14). What they were looked
+  into for is below.
+
+**The three that were slower than on both runtimes** were looked into with samples of the processor's clock
+(`perf record -e cpu-clock`, with `DOTNET_PerfMapEnabled=1` and `DOTNET_EnableWriteXorExecute=0` so that a sample
+has its method's name) laid over the JIT's listing of a method (`DOTNET_JitDisasm`, `DOTNET_JitDisasmWithCodeBytes`).
+Measured again after what that led to, five runs, on the same machine at another time (`main` is Rilica `0454db0`,
+which is `rilica` of the table above):
+
+| Path | `main` | after | `wasmtime` | `node` |
+|---|---|---|---|---|
+| `zlib.deflate.1` | 1.57 | 1.25 | 1.26 | 1.23 |
+| `zlib.deflate.6` | 1.31 | 1.20 | 1.25 | 1.21 |
+| `zlib.deflate.9` | 1.26 | 1.22 | 1.26 | 1.22 |
+| `lz4.compress` | 1.36 | 1.37 | 1.28 | 1.32 |
+| `lz4.compress.9` | 1.25 | 1.26 | 1.18 | 1.18 |
+| `bzip2.compress` | 1.47 | 1.50 | 1.23 | 1.15 |
+| Geometric mean of the 23 | 1.30 | 1.28 | 1.39 | 1.33 |
+
+- **zlib: a jump that data decides.** When its window moves, `deflate` subtracts the window's size from every
+  entry of its table of positions and stops at zero (`slide_hash`), which LLVM makes `llvm.usub.sat` of. The helper
+  for it was a comparison and a jump in the JIT's code, taken or not by what the data is. The JIT makes a
+  conditional move of such code only outside a loop, so in a loop every helper that chooses (a `select`, the least
+  of two) is a jump; for most of them that is as well, and for this one it is not. Without a jump
+  ([design.md](design.md), Values) `deflate` takes 0.80 of its time at level 1, 0.92 at level 6 and 0.96 at level
+  9, and is as fast as on the two runtimes.
+- **bzip2's compression is slow by the JIT's profile, and not by its code.** Run without the profile
+  (`DOTNET_TieredPGO=0`) or without tiers, `main` takes 1.23 to 1.25 times the host's, which is Wasmtime's time.
+  `BZ2_blockSort` and `BZ2_compressBlock` are called once for a block of 900 kB, 13 times in a pass. Without the
+  profile they are compiled for good within the driver's warm-up (after 30 calls). With it they are not while the
+  driver runs (`DOTNET_JitDisasmSummary` lists them as counted and as compiled for a loop only): each call starts
+  in the code that counts and goes over to code compiled for the loop it is in (on-stack replacement). And where
+  they are compiled for good with the profile (`DOTNET_TieredPGO_InstrumentOnlyHotCode=0` counts from the first
+  call) the pass is no faster, 1.5 times the host's still: what was counted is the turns before each loop was left
+  for its replacement. Nothing in the CIL says how a method is to be profiled. A
+  method that is marked to be optimized at once (`AggressiveOptimization`) would have neither, and no profile
+  where it helps: the same programs with every loop compiled so (`DOTNET_TC_QuickJitForLoops=0`) take 1.37 at the
+  geometric mean for 1.30, SQLite's inserts 1.77 for 1.41. Not changed.
+- **LZ4's compression is not explained.** Its functions are optimized, and their selects and least-of-two are no
+  calls now, which changed nothing in the time. What the samples show is values moved between registers and the
+  frame in its loops, which is the JIT's choice of registers; what in the CIL would have it choose better is not
+  found.
+- **Some methods called their helpers.** In the code of bzip2's five methods that take the time, 44 selects were
+  calls of `Ops.Select32`, as were 22 of the least or greatest of two and 5 shifts of two words: the JIT had
+  stopped inlining into them, as it does in a method that has come to its count of locals
+  ([design.md](design.md), The JIT's limits). They are compiled without a helper now, which changed nothing that
+  the times of these programs tell.
 
 **The first pass and the start.** The first pass of a path has in it what compiled the code, and the code as it
 was first compiled. At the median of the runs it takes 2.3 times the host's in an assembly (the geometric mean
@@ -161,6 +207,12 @@ JIT's profile (`DOTNET_TieredPGO=0`) 1.00 times and without its tiers (`DOTNET_T
 which is nothing on this machine, where single paths were a tenth apart either way. The first passes take 0.88 of
 their time without the profile and 0.80 without the tiers, where the code is optimized when it is first compiled,
 and a start is 100 ms for 65 ms then.
+
+The same four ways again with the compiler of `main`, three runs: 1.30 by default, 1.36 without the profile, 1.37
+with every method that has a loop optimized at once (`DOTNET_TC_QuickJitForLoops=0`) and 1.34 without tiers. The
+profile is worth most to SQLite (its inserts 1.41 for 1.80, its paths 1.2 to 1.4 for 1.3 to 1.8) and to LZ4's
+compression at level 9 (1.22 for 1.30), and costs bzip2's compression (1.50 for 1.23). So an assembly is run as .NET runs it
+by default.
 
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
@@ -177,6 +229,9 @@ machine with more runs.
 - **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
   well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
-  the processor's counters, and is not used for these programs yet.
+  the processor's counters, and is not used for these programs yet. Valgrind does not count them for an assembly:
+  under it the JIT gives up optimizing some methods and compiles them without (its listing has the method twice,
+  the second time as `MinOpts`; `handle_compress` and `BZ2_compressBlock` were such), so an assembly ran twice the
+  instructions of the module on Wasmtime there, which it does not on a processor.
 - **Other kinds of program**: C++, floating point, and an interpreter (Lua needs `longjmp`, which is not
   compiled). Every path here is in memory: what a file costs through the host of WASI is not measured.

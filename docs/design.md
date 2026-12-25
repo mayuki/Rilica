@@ -301,6 +301,27 @@ A narrow integer is extended where an operation needs it and not before (`Extens
 right shift, a widening conversion, an argument or result that the IR marks `zeroext` or `signext`. What is known
 without looking (a load, a comparison, an extension) is not extended again.
 
+**One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
+stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
+conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
+make each turn wait for the turn before (`optIfConversion`, "Skipping if-conversion inside loop"), and it has no
+other way to a conditional move. So the code is what the JIT made of the helper that a `select` was
+(`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that has come to the JIT's 512
+locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
+functions of a program. All three operands are computed first, in the order they were, since one that is computed
+in place may be a call; the local is one that the instructions of a method share (`RentScratch`), and a method that
+is a part of a function hands none of them on. `llvm.umin`, `umax`, `smin` and `smax` are compiled the same way,
+and a shift of two words joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an `or`.
+A select without a jump at all (`f ^ ((t ^ f) & -c)`) was measured and gained nothing over the programs of
+[programs-benchmark.md](programs-benchmark.md): the selects that a processor predicts well cost more that way than
+the others gain.
+
+**A subtraction that stops at zero** (`llvm.usub.sat`, what a compiler makes of `a > b ? a - b : 0`) of fewer than
+64 bits is the difference of the two as numbers of 64 bits, cleared by its own sign (`d & ~(d >> 63)`), and of 64
+bits a helper that has no jump either. Here the jump was one that data decides: zlib moves every entry of its
+table of positions by such a subtraction when its window moves, and `deflate` at level 1 takes 0.80 of its time
+without it.
+
 **A rotation.** C has no rotation, and LLVM makes `llvm.fshl` (a shift of two words joined) with one value for
 both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
 (`Ops.RotateLeft32`, ...), which the JIT compiles to the processor's instruction. Of the helper of two words, which
@@ -521,7 +542,8 @@ one of them stops the JIT:
   parameters), so it is not asked for.
 - A method that the JIT compiles may come to 512 locals, counting what it inlines: the locals of each method
   inlined and temporaries for its arguments. Past that it inlines *nothing* more into that method, the runtime's
-  helpers included, so a `select` becomes a call. This is the limit that was reached; the time the JIT allows
+  helpers included, so what a helper does becomes a call (a `select` and the least or greatest of two are not
+  helpers for that reason: One of two values). This is the limit that was reached; the time the JIT allows
   itself for inlining ("inline exceeds budget") never was.
 
 What a method comes to is estimated as the JIT's events showed it (`MethodJitInliningFailed` with its reason, in a

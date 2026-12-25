@@ -182,13 +182,59 @@ internal sealed partial class FunctionCompiler
             {
                 string operation = BaseName(name);
                 var extension = operation[0] == 'u' ? Extension.Zero : Extension.Sign;
+                bool least = operation.EndsWith("min", StringComparison.Ordinal);
+                if (type is not (CilType.I4 or CilType.I8))
+                {
+                    EmitValue(arguments[0], extension);
+                    EmitValue(arguments[1], extension);
+                    Ops((operation[0] == 'u' ? "Unsigned" : "Signed") + (least ? "Min" : "Max") + Width(type, name), type, type, type);
+                    break;
+                }
+
+                // The first, and the second in its place where that is the lesser (or the greater): no helper is
+                // called for it, as for a select (EmitSelect)
+                int result = RentScratch(type), second = -1;
                 EmitValue(arguments[0], extension);
-                EmitValue(arguments[1], extension);
-                Ops(
-                    (operation[0] == 'u' ? "Unsigned" : "Signed") + (operation.EndsWith("min", StringComparison.Ordinal) ? "Min" : "Max") + Width(type, name),
-                    type,
-                    type,
-                    type);
+                _il.StoreLocal(result);
+                if (IsInlined(arguments[1]))
+                {
+                    second = RentScratch(type);
+                    EmitValue(arguments[1], extension);
+                    _il.StoreLocal(second);
+                }
+
+                void LoadSecond()
+                {
+                    if (second >= 0)
+                    {
+                        _il.LoadLocal(second);
+                    }
+                    else
+                    {
+                        EmitValue(arguments[1], extension);
+                    }
+                }
+
+                var end = _il.DefineLabel();
+                LoadSecond();
+                _il.LoadLocal(result);
+                _il.Branch((operation[0] == 'u', least) switch
+                {
+                    (true, true) => ILOpCode.Bge_un,
+                    (true, false) => ILOpCode.Ble_un,
+                    (false, true) => ILOpCode.Bge,
+                    (false, false) => ILOpCode.Ble,
+                }, end);
+                LoadSecond();
+                _il.StoreLocal(result);
+                _il.MarkLabel(end);
+                _il.LoadLocal(result);
+                ReturnScratch(type, result);
+                if (second >= 0)
+                {
+                    ReturnScratch(type, second);
+                }
+
                 break;
             }
 
@@ -200,6 +246,20 @@ internal sealed partial class FunctionCompiler
             case "fshl" or "fshr":
             {
                 bool left = BaseName(name) == "fshl";
+                if (type is CilType.I4 or CilType.I8 && bits == CilTypes.BitsOf(type) && !ReferenceEquals(arguments[0], arguments[1]) &&
+                    arguments[2] is ConstantInt { Value: var constant } && (int)(constant % (UInt128)bits) is > 0 and var by)
+                {
+                    // By a constant: two shifts and an or, for which nothing is called
+                    EmitValue(arguments[left ? 0 : 1]);
+                    _il.LoadConstant(left ? by : bits - by);
+                    _il.Emit(left ? ILOpCode.Shl : ILOpCode.Shr_un);
+                    EmitValue(arguments[left ? 1 : 0]);
+                    _il.LoadConstant(left ? bits - by : by);
+                    _il.Emit(left ? ILOpCode.Shr_un : ILOpCode.Shl);
+                    _il.Emit(ILOpCode.Or);
+                    break;
+                }
+
                 if (type == CilType.I8 && bits == 64 && ReferenceEquals(arguments[0], arguments[1]))
                 {
                     // Both halves are one value: a rotation, which the JIT has an instruction for. (Of the helper
@@ -513,6 +573,17 @@ internal sealed partial class FunctionCompiler
             case "uadd.sat":
                 _il.LoadConstant(bits);
                 Ops("AddSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
+                break;
+            case "usub.sat" when bits < 64:
+                // The difference of two numbers of fewer than 64 bits is negative where it would be under zero,
+                // and is then cleared by its own sign: no jump, which a helper is in a loop (EmitSelect), where the
+                // jump is one that data decides (zlib moves its table of positions by such a subtraction)
+                _il.Emit(ILOpCode.Sub);
+                _il.Emit(ILOpCode.Dup);
+                _il.LoadConstant(63);
+                _il.Emit(ILOpCode.Shr);
+                _il.Emit(ILOpCode.Not);
+                _il.Emit(ILOpCode.And);
                 break;
             case "usub.sat":
                 Ops("SubtractSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8);
