@@ -167,6 +167,17 @@ public sealed class CompilerOptions
     public ImportBinding? Start { get; set; }
 
     /// <summary>
+    /// How many methods of its caller's the program can call through a pointer at a time (<c>Callbacks.Create</c>), for
+    /// each of which the function table has an entry of 16 bytes. Null (the default):
+    /// <see cref="DefaultCallbackSlots"/> where the program's pointers are addresses of the host, and none otherwise. A
+    /// program that calls nothing through a pointer has none.
+    /// </summary>
+    public int? CallbackSlots { get; set; }
+
+    /// <summary>What <see cref="CallbackSlots"/> is for a program whose pointers are addresses of the host.</summary>
+    public const int DefaultCallbackSlots = 256;
+
+    /// <summary>
     /// Assemblies to look into for the methods that <see cref="ImportBindings"/> binds imports to: an import that the
     /// type of its module does not have is an error of the compilation. Of an assembly that is not here nothing is
     /// known, and such an import is an exception of the runtime when the function that calls it is first run.

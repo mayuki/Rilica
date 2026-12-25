@@ -157,6 +157,13 @@ public sealed class CompiledProgram : IDisposable
 
     public T Call<T>(string name, params object[] arguments) => (T)Call(name, arguments)!;
 
+    /// <summary>
+    /// Compiles C# that refers to the program's assembly, as a project that uses it does, and loads it beside the
+    /// program.
+    /// </summary>
+    public Assembly LoadUser(string source, params byte[][] references) =>
+        _context.LoadFromStream(new MemoryStream(CSharp.CompileLibrary("Rilica.Test.User", source, [Image, .. references])));
+
     /// <summary>Binds an import that no type was bound to when the program was compiled to a static method.</summary>
     public void BindImport(string module, string name, MethodInfo method)
     {

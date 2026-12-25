@@ -29,6 +29,7 @@ var exportAll = new Option<bool>("--export-all") { Description = "Make every fun
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
 var references = new Option<string[]>("--reference") { Description = "An assembly that --import or --start names the types of: an import that its type does not have is an error then, and not an exception when the function that calls it is first run" };
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
+var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
@@ -52,7 +53,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, start, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, start, callbackSlots, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -120,6 +121,7 @@ compile.SetAction(result =>
         Namespace = result.GetValue(@namespace),
         Atomics = result.GetValue(atomics) || request.SharedMemory,
         UnusedLowMemory = result.GetValue(unusedLowMemory),
+        CallbackSlots = result.GetValue(callbackSlots),
     };
     options.Inlining.Enabled = !result.GetValue(noInlining);
     options.MethodLimits.Split = !result.GetValue(wholeFunctions);

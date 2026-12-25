@@ -327,6 +327,14 @@ public class RulidotHostTests
     }
 
     [Fact]
+    public void AKernelHasNoCallbacks()
+    {
+        var options = new RulidotProgram.Options { Compile = static options => options.CallbackSlots = 1 };
+        var error = Assert.Throws<CompileException>(() => RulidotProgram.Build("int call(int (*f)(int)) { return f(1); }", options));
+        Assert.Contains("callbacks", error.Message);
+    }
+
+    [Fact]
     public void ReadsTheProvidersAnAssemblyNames()
     {
         byte[] assembly = File.ReadAllBytes(typeof(TestDevice).Assembly.Location);
