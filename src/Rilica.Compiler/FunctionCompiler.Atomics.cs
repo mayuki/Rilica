@@ -18,7 +18,7 @@ internal sealed partial class FunctionCompiler
     private void EmitFence(AtomicOrdering ordering = AtomicOrdering.SequentiallyConsistent)
     {
         // With one thread in the program's code at a time there is nothing to order
-        if (!_module.Options.Atomics)
+        if (!_module.HasAtomics)
         {
             return;
         }
@@ -157,7 +157,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (!_module.Options.Atomics)
+        if (!_module.HasAtomics)
         {
             EmitPlainReadModifyWrite(rmw, type);
             return;
@@ -277,7 +277,7 @@ internal sealed partial class FunctionCompiler
         var slots = SlotsOf(exchange);
         int found = slots[0], succeeded = slots[1];
 
-        if (!_module.Options.Atomics)
+        if (!_module.HasAtomics)
         {
             int address = AddressLocal;
             var done = _il.DefineLabel();

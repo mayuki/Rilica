@@ -34,6 +34,15 @@ internal sealed partial class ModuleCompiler
         _compiling?.Calls.Add(_inliningPositions[callee]);
     }
 
+    /// <summary>Notes the bytes that the function being compiled has on the stack of the thread.</summary>
+    public void NoteFrame(long size)
+    {
+        if (_compiling is not null)
+        {
+            _compiling.FrameSize = size;
+        }
+    }
+
     private void NoteHelperCall()
     {
         if (_compiling is not null)

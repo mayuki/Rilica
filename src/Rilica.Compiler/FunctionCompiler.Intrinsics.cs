@@ -112,8 +112,20 @@ internal sealed partial class FunctionCompiler
                 return;
 
             case "stacksave":
-                EmitLoadState(_module.StackPointer.Field);
+                if (_module.UsesHostAddresses)
+                {
+                    EmitRegionTop();
+                }
+                else
+                {
+                    EmitLoadState(_module.StackPointer.Field);
+                }
+
                 StoreResult(call);
+                return;
+
+            case "stackrestore" when _module.UsesHostAddresses:
+                EmitRestoreRegion(arguments[0]);
                 return;
 
             case "stackrestore":
@@ -587,7 +599,7 @@ internal sealed partial class FunctionCompiler
     {
         // Each lane is a GEP, load, zero extension, saturating subtract, truncation and store.
         const int lanes = 4, length = 6;
-        if (code.Count - at < lanes * length || _module.PointerType != CilType.I4 || _module.Options.Atomics ||
+        if (code.Count - at < lanes * length || _module.PointerType != CilType.I4 || _module.HasAtomics ||
             code[at + 3] is not CallInst { IntrinsicName: "llvm.usub.sat.i32", Operands: [_, var amount] })
         {
             return false;

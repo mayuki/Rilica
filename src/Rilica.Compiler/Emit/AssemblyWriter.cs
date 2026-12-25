@@ -110,6 +110,7 @@ internal sealed class AssemblyWriter
 {
     private readonly MetadataBuilder _metadata = new();
     private readonly List<TypeDef> _types = [];
+    private readonly List<TypeDef> _lateTypes = [];
     private readonly string _name;
     private readonly Version _version;
     private readonly Lock _lock = new();
@@ -288,6 +289,21 @@ internal sealed class AssemblyWriter
         _handlesAssigned = true;
     }
 
+    /// <summary>
+    /// Adds a type without members while code is being generated: a size, that a local variable has. Its row follows
+    /// those of the types that were declared, whose members can still become more (<see cref="AddLateMethod"/>).
+    /// </summary>
+    public TypeDef AddLateType(string @namespace, string name, TypeAttributes attributes, EntityHandle baseType, int layoutSize)
+    {
+        lock (_lock)
+        {
+            var type = new TypeDef { Namespace = @namespace, Name = name, Attributes = attributes, BaseType = baseType, LayoutSize = layoutSize };
+            type.Handle = MetadataTokens.TypeDefinitionHandle(_types.Count + _lateTypes.Count + 2);
+            _lateTypes.Add(type);
+            return type;
+        }
+    }
+
     /// <summary>Adds a method to the last type while code is being generated.</summary>
     public MethodDef AddLateMethod(MethodDef method)
     {
@@ -341,7 +357,7 @@ internal sealed class AssemblyWriter
         }
 
         int fieldRow = 1, methodRow = 1, propertyRow = 1;
-        foreach (var type in _types)
+        foreach (var type in _types.Concat(_lateTypes))
         {
             var handle = _metadata.AddTypeDefinition(
                 type.Attributes,

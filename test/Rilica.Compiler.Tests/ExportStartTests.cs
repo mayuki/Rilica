@@ -40,7 +40,8 @@ public static class StartTestNoStart
 
 /// <summary>
 /// What a program whose pointers are addresses of the host does for a caller that only calls its exports: it is
-/// initialized, and started, by the first call, and one thread at a time runs it.
+/// initialized, and started, by the first call; and where a type starts it, or it keeps something of its thread's in a
+/// place that every thread would find, one thread at a time runs it.
 /// </summary>
 public sealed unsafe class ExportStartTests
 {
@@ -114,8 +115,15 @@ public sealed unsafe class ExportStartTests
         Assert.Null(program.Type("Exports").TypeInitializer);
     }
 
-    private static CompiledProgram BuildWithCallback() => Build(
+    private const string Started = "void _initialize(void *p) { }";
+
+    /// <param name="reason">
+    /// What there is to the program that one thread at a time runs it for: a type that starts it, or a variable.
+    /// </param>
+    private static CompiledProgram BuildWithCallback(string reason = Started) => Build(
+        reason +
         """
+
         long callback(long value);
         static volatile int inside, met;
         static void fill(volatile char *p, long n, char value) { for (long i = 0; i < n; i++) p[i] = value; }
@@ -146,12 +154,19 @@ public sealed unsafe class ExportStartTests
         void nothing(long value) { callback(value); }
         double half(float value) { return value / 2; }
         """,
-        static options => options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks)));
+        options =>
+        {
+            options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks));
+            options.Start = reason == Started ? BindingOf(typeof(StartTestStart)) : null;
+        });
 
-    [Fact]
-    public void OneThreadAtATimeRunsTheProgram()
+    [Theory]
+    [InlineData(Started)]
+    [InlineData("unsigned long __rilica_thread_pointer = 1;")]
+    [InlineData("static _Thread_local int last; int *of_thread(void) { return &last; }")]
+    public void OneThreadAtATimeRunsTheProgram(string reason)
     {
-        using var program = BuildWithCallback();
+        using var program = BuildWithCallback(reason);
         var work = program.Type("Exports").GetMethod("work")!.CreateDelegate<Func<long, int, long>>();
         long[] wrong = new long[4];
         using var start = new Barrier(wrong.Length);
@@ -183,10 +198,8 @@ public sealed unsafe class ExportStartTests
     public void AnExceptionLeavesTheProgramAsAnotherCallFindsIt()
     {
         using var program = BuildWithCallback();
-        var stack = program.Type("State").GetField("__stack_pointer")!;
         StartTestCallbacks.OnCall = static value => value;
         Assert.Equal(7, program.Call<long>("through", 7L));
-        long before = (long)stack.GetValue(null)!;
 
         // So often that the stack would be used up, were what each call has of it not given back
         StartTestCallbacks.OnCall = static value => value == 1 ? throw new InvalidOperationException("thrown") : value;
@@ -196,7 +209,6 @@ public sealed unsafe class ExportStartTests
         }
 
         Assert.Throws<InvalidOperationException>(() => program.Call("nothing", 1L));
-        Assert.Equal(before, (long)stack.GetValue(null)!);
 
         // The thread has let go of the program
         long result = 0;

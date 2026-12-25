@@ -64,6 +64,73 @@ static __attribute__((noinline)) long long big_frame(long long seed)
     return sum(items, 5000) + items[4999];
 }
 
+// Blocks that stay until the function returns, with arrays between them that do not
+struct block { struct block *next; long long items[]; };
+
+static __attribute__((noinline)) long long chain(int count)
+{
+    struct block *last = 0;
+    long long total = 0;
+    for (int i = 1; i <= count; i++) {
+        struct block *block = __builtin_alloca(sizeof(struct block) + i * sizeof(long long));
+        block->next = last;
+        fill(block->items, i, i);
+        last = block;
+        {
+            long long between[i * 5];
+            fill(between, i * 5, 3);
+            total += sum(between, i * 5) % 1000;
+        }
+    }
+    int i = count;
+    for (struct block *block = last; block; block = block->next, i--) total = total * 3 + sum(block->items, i);
+    return total + i;
+}
+
+// Arrays that grow and shrink inside of one that stays, and the same again after it
+static __attribute__((noinline)) long long nested(int count, long long seed)
+{
+    long long total = 0;
+    for (int round = 0; round < 3; round++) {
+        long long kept[count + round];
+        fill(kept, count + round, seed);
+        for (int size = 1; size < 4000; size = size * 3 + round) {
+            long long outer[size];
+            fill(outer, size, size);
+            for (int part = size; part > 0; part /= 4) {
+                long long inner[part];
+                fill(inner, part, -part);
+                total += sum(inner, part) + sum(outer, size) % 100;
+            }
+        }
+        total = total * 5 + sum(kept, count + round);
+    }
+    return total;
+}
+
+static __attribute__((noinline)) long long aligned_of_any_size(int count, long long seed)
+{
+    long long total = 0;
+    for (int i = 1; i <= count; i++) {
+        long long *wide = __builtin_alloca_with_align(i * sizeof(long long), 128 * 8);
+        long long *plain = __builtin_alloca(i * sizeof(long long));
+        fill(wide, i, seed);
+        fill(plain, i, seed + 1);
+        total += sum(wide, i) - sum(plain, i) + ((unsigned long long)wide % 128) + ((unsigned long long)plain % 16);
+    }
+    return total;
+}
+
+static __attribute__((noinline)) long long aligned_to_a_page(int depth, long long seed)
+{
+    _Alignas(4096) long long page[3];
+    _Alignas(16) char small[5];
+    fill(page, 3, seed);
+    for (int i = 0; i < 5; i++) small[i] = (char)(seed + i);
+    long long below = depth ? aligned_to_a_page(depth - 1, seed + 1) : 0;
+    return below + sum(page, 3) + small[4] + ((unsigned long long)page % 4096) + ((unsigned long long)small % 16);
+}
+
 static __attribute__((noinline)) void out_parameters(long long in, long long *doubled, int *low, char *sign)
 {
     *doubled = in * 2;
@@ -82,6 +149,10 @@ void run(void)
     long long doubled; int low; char sign;
     out_parameters(-0x100000003LL, &doubled, &low, &sign);
     emit(doubled + low + sign);
+    emit(chain(30));
+    emit(nested(9, 4));
+    emit(aligned_of_any_size(20, 6));
+    emit(aligned_to_a_page(5, 7));
     // The stack is where it was: a second pass gives what the first gave
     emit(variable(17, 3) - variable(17, 3) + deep(10, 1) - deep(10, 1));
 }

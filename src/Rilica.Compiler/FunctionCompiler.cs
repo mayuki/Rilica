@@ -37,7 +37,8 @@ internal enum Extension
 /// <para>
 /// Variables whose address is taken (<c>alloca</c>) are in a frame on the program's own stack, which is in the
 /// memory: the stack pointer less the frame's size when the function is entered. The frame also has the space for
-/// what calls pass in memory: the arguments of variadic calls, and the copies of structures passed by value.
+/// what calls pass in memory: the arguments of variadic calls, and the copies of structures passed by value. Where
+/// pointers are the host's addresses the program has no stack: the frame is on that of the thread.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionCompiler
@@ -58,7 +59,7 @@ internal sealed partial class FunctionCompiler
     // Locals of the prologue; -1 until the function needs them
     private int _memoryLocal = -1, _maskLocal = -1, _frameLocal = -1, _frameAddressLocal = -1, _entryStackLocal = -1;
     private long _frameSize;
-    private int _frameAlign = 16;
+    private int _frameAlign;
     private bool _needsEntryStack;
     private bool _callsOut;
 
@@ -229,27 +230,37 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitPrologue();
-        byte[]? locals = null;
+        byte[]? locals = null, partLocals = null;
         if (_locals.Count > 0)
         {
             var types = new SigType[_locals.Count];
             for (int i = 0; i < types.Length; i++)
             {
-                types[i] = _module.Sig(_locals[i]);
+                types[i] = i == _frameVariable ? SigType.ValueType(_module.FrameType(FrameVariableSize)) : _module.Sig(_locals[i]);
             }
 
             locals = Signature.Locals(types);
+
+            if (_frameVariable >= 0)
+            {
+                _module.NoteFrame(FrameVariableSize);
+            }
+
+            // (the parts are given the frame's address, and have none of their own: it is the last local, which only
+            // the prologue has asked for)
+            partLocals = IsSplit && _frameVariable >= 0 ? Signature.Locals(types[..^1]) : locals;
         }
 
         // Every method of the function has all its locals: a value has the same local in each
         foreach (var made in IsSplit ? _parts.Select(part => (part.Method ?? method, part.Il)) : [(method, _il)])
         {
             var (definition, il) = made;
+            bool isPart = definition != method;
             definition.Body = il.Assemble();
             definition.InitLocals = _keptOffsets is not null;
             definition.SequencePoints = SequencePointsOf(definition.Body);
-            definition.LocalsSignature = locals;
-            definition.LocalCount = _locals.Count;
+            definition.LocalsSignature = isPart ? partLocals : locals;
+            definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
         }
 
         PlanNext(method, blockStarts, blocksEnd);
@@ -336,6 +347,7 @@ internal sealed partial class FunctionCompiler
     private void Analyze()
     {
         long outgoing = 0;
+        int outgoingAlign = 1;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -359,6 +371,7 @@ internal sealed partial class FunctionCompiler
                     {
                         _callsOut = true;
                         outgoing = Math.Max(outgoing, OutgoingSize(call));
+                        outgoingAlign = Math.Max(outgoingAlign, OutgoingAlign(call));
                     }
                 }
             }
@@ -366,6 +379,7 @@ internal sealed partial class FunctionCompiler
 
         // The frame: what calls pass in memory first, then the variables
         FindBarrierWords();
+        _frameAlign = Math.Max(LeastFrameAlign, outgoingAlign);
         long offset = AlignUp(outgoing, 16);
         foreach (var instruction in _function.Blocks[0].Instructions)
         {
@@ -390,8 +404,9 @@ internal sealed partial class FunctionCompiler
         PlaceValues();
 
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
-        // stack pointer by an amount that the return cannot compute: the entry's value is kept
-        _needsEntryStack = _frameAlign > 16;
+        // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
+        // the former is an address that is rounded, and nothing is given back)
+        _needsEntryStack = _frameAlign > 16 && !_module.UsesHostAddresses;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -589,7 +604,11 @@ internal sealed partial class FunctionCompiler
             prologue.StoreLocal(_maskLocal);
         }
 
-        if (HasFrame || _frameLocal >= 0)
+        if (_module.UsesHostAddresses)
+        {
+            EmitFrameOnThreadStack(prologue);
+        }
+        else if (HasFrame || _frameLocal >= 0)
         {
             var stack = _module.StackPointer.Field;
             EmitLoadState(stack, prologue);
@@ -634,7 +653,7 @@ internal sealed partial class FunctionCompiler
     /// <summary>Gives the frame back before a return. The value returned, if any, is on the stack and stays there.</summary>
     private void EmitFrameRelease()
     {
-        if (!HasFrame)
+        if (!HasFrame || _module.UsesHostAddresses)
         {
             return;
         }
@@ -668,7 +687,7 @@ internal sealed partial class FunctionCompiler
                 break;
 
             case AllocaInst alloca when _frameOffsets.TryGetValue(alloca, out long offset):
-                _il.LoadLocal(FrameLocal);
+                EmitFrame();
                 if (offset != 0)
                 {
                     EmitPointerConstant(offset);
@@ -1177,8 +1196,7 @@ internal sealed partial class FunctionCompiler
     {
         if (pointer is AllocaInst alloca && _frameOffsets.TryGetValue(alloca, out long offset))
         {
-            _il.LoadLocal(FrameLocal);
-            _il.Emit(ILOpCode.Conv_u);
+            EmitFrameAddress();
             EmitAddToAddress(offset + displacement);
             return;
         }
@@ -1349,6 +1367,12 @@ internal sealed partial class FunctionCompiler
 
     private void EmitDynamicAlloca(AllocaInst alloca)
     {
+        if (_module.UsesHostAddresses)
+        {
+            EmitAllocaInRegion(alloca);
+            return;
+        }
+
         // The stack pointer goes down by the size, aligned; the variable is where it then points
         var stack = _module.StackPointer.Field;
         EmitLoadState(stack);
