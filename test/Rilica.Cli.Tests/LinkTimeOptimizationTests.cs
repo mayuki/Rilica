@@ -106,4 +106,17 @@ public sealed class LinkTimeOptimizationTests : IDisposable
         Assert.All(new[] { "compute", "scale" }, name => Assert.False(one.Functions.Single(f => f.Name == name).IsDeclaration));
         Assert.DoesNotContain(one.Functions.Single(f => f.Name == "compute").Blocks.SelectMany(static b => b.Instructions), static i => i is CallInst);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMarkOfAFunctionThatCannotWorkIsNotLostWhereAnotherModuleDeclaresItWithout(bool isFirst)
+    {
+        string plain = Object("plain.o", "int fork(void); int a(void) { return fork(); }");
+        string marked = Object("marked.o", "__attribute__((warning(\"no processes\"))) int fork(void); int b(void) { return fork(); }");
+        string[] inputs = isFirst ? [marked, plain] : [plain, marked];
+
+        Assert.Equal(0, Rilica(["compile", .. inputs, "-o", At("program.dll"), "--export-all", "--lto"]));
+        Assert.Equal(1, Rilica(["compile", .. inputs, "-o", At("program.dll"), "--export-all", "--lto", "--unsupported-calls", "error"]));
+    }
 }

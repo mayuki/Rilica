@@ -111,9 +111,32 @@ public sealed class CompileCommandTests : IDisposable
     [Theory]
     [InlineData("--debug", "full")]
     [InlineData("--debug-inlined", "both")]
+    [InlineData("--unsupported-calls", "maybe")]
     public void RefusesAValueOfAnOptionThatItDoesNotKnow(string option, string value)
     {
         Assert.Equal(2, Compile("program.dll", option, value));
         Assert.False(File.Exists(At("program.dll")));
+    }
+
+    /// <summary>Compiles a program that calls a function its header warns of and one that it does not let it call.</summary>
+    private int CompileCalls(string calls, params string[] options)
+    {
+        File.WriteAllBytes(At("calls.bc"), Clang.CompileToBitcode(
+            $$"""
+            __attribute__((warning("no processes"))) int fork(void);
+            __attribute__((error("no jumps"))) void jump(void);
+            void f(void) { {{calls}} }
+            """));
+        return Rilica(["compile", At("calls.bc"), "-o", At("calls.dll"), "--export-all", .. options]);
+    }
+
+    [Fact]
+    public void CallsThatCannotWorkAreWarningsAndErrorsAsTheOptionSays()
+    {
+        Assert.Equal(0, CompileCalls("fork();"));
+        Assert.Equal(0, CompileCalls("fork();", "--unsupported-calls", "warn"));
+        Assert.Equal(1, CompileCalls("jump();"));
+        Assert.Equal(1, CompileCalls("fork();", "--unsupported-calls", "error"));
+        Assert.Equal(0, CompileCalls("fork(); jump();", "--unsupported-calls", "ignore"));
     }
 }

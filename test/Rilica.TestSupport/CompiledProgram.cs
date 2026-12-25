@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.Loader;
+using Microsoft.Extensions.Logging;
 using Rilica.Compiler;
 using Rilica.Linker;
 using Rilica.Runtime;
@@ -48,6 +49,9 @@ public sealed class CompiledProgram : IDisposable
         public List<IR.Module[]> Archives { get; } = [];
         public Action<CompilerOptions>? Compile { get; set; }
         public long MemorySize { get; set; } = 8 << 20;
+
+        /// <summary>What the compiler says of the program.</summary>
+        public ILogger? Log { get; set; }
     }
 
     public static CompiledProgram Build(string source, Options? options = null) => Build([source], options);
@@ -80,7 +84,7 @@ public sealed class CompiledProgram : IDisposable
         options.Compile?.Invoke(compilerOptions);
         using var stream = new MemoryStream();
         using var symbolsStream = compilerOptions.DebugInformation == DebugInformation.Portable ? new MemoryStream() : null;
-        Compiler.Compiler.Compile(linked, compilerOptions, stream, symbolsStream);
+        Compiler.Compiler.Compile(linked, compilerOptions, stream, symbolsStream, options.Log);
         byte[] image = stream.ToArray();
         byte[]? symbols = symbolsStream?.ToArray();
 

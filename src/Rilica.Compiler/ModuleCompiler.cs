@@ -625,6 +625,7 @@ internal sealed partial class ModuleCompiler
     {
         var timer = Stopwatch.StartNew();
         CheckSignatures();
+        CheckCalls();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);

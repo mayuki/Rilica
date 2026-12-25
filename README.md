@@ -48,7 +48,7 @@ from.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly). Threads, signals,
-  `setjmp`, processes, sockets and C++ do not yet.
+  `setjmp`, processes, sockets and C++ do not yet, and a program that calls them is told so when it is compiled.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -129,6 +129,9 @@ Hello.Module.Initialize(memory);
 using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arguments = { "hello" }, RootDirectory = "." };
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
+
+A call of something that cannot work there (`fork`, `socket`, `pthread_create`) is a warning, and one of what the library
+does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
 
 A C library that is called from C# has no `main`: it is linked with the other start, initialized once, and called as
 often as its caller likes:

@@ -10,7 +10,7 @@ The projects are in `src` and `test` under the repository root.
 			- rulidot: what Rulidot needs changed for that, as patches
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), and what they share
 		- kbuild: the tools a kernel's build runs for Rilica
-		- musl: the script that builds musl as bitcode for Linux on AArch64, and the files that take the place of its assembly
+		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
 	- docs

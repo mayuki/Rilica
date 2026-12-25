@@ -14,9 +14,10 @@ internal sealed class LinuxProgram : IDisposable
 
     private readonly MemoryStream _output = new(), _error = new();
 
-    private LinuxProgram(CompiledProgram program)
+    private LinuxProgram(CompiledProgram program, WarningLog? log = null)
     {
         Program = program;
+        Warnings = log?.Messages ?? [];
         program.Memory.Maximum = Math.Min(program.Memory.Capacity, 1L << 30);
         Host = new LinuxSyscallHost(program.Memory, program.Linked.MemoryEnd)
         {
@@ -30,6 +31,9 @@ internal sealed class LinuxProgram : IDisposable
 
     public CompiledProgram Program { get; }
     public LinuxSyscallHost Host { get; }
+
+    /// <summary>What the compiler warned of.</summary>
+    public IReadOnlyList<string> Warnings { get; }
 
     /// <summary>What the host said of system calls it does not have.</summary>
     public List<string> Logged { get; } = [];
@@ -71,6 +75,7 @@ internal sealed class LinuxProgram : IDisposable
     private static LinuxProgram BuildWithLibc(string source, string start, string[] exports, string[] clangOptions)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
+        var log = new WarningLog();
         var options = new CompiledProgram.Options
         {
             Link = options =>
@@ -79,9 +84,10 @@ internal sealed class LinuxProgram : IDisposable
                 options.Exports.AddRange(exports);
             },
             Compile = static options => options.ImportBindings["env"] = s_binding,
+            Log = log,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());
-        return new LinuxProgram(CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options));
+        return new LinuxProgram(CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options), log);
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>

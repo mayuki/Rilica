@@ -74,6 +74,41 @@ public static class ModuleLoader
         }
     }
 
+    /// <summary>The attributes by which a header says that a function is not to be called (clang's <c>warning</c> and <c>error</c>).</summary>
+    private static readonly string[] s_marks = ["dontcall-warn", "dontcall-error"];
+
+    /// <summary>The functions that a module declares with such a mark.</summary>
+    private static List<(string Function, LLVMAttributeRef Mark)> MarksOf(LLVMModuleRef module)
+    {
+        var marks = new List<(string, LLVMAttributeRef)>();
+        for (var function = module.FirstFunction; function.Handle != 0; function = function.NextFunction)
+        {
+            if (function.IsDeclaration)
+            {
+                marks.AddRange(function.GetAttributesAtIndex(LLVMAttributeIndex.LLVMAttributeFunctionIndex)
+                    .Where(static attribute => attribute.IsStringAttribute && s_marks.Contains(attribute.KindAsString))
+                    .Select(attribute => (function.Name, attribute)));
+            }
+        }
+
+        return marks;
+    }
+
+    /// <summary>
+    /// Gives the marks of a module that was linked to the declarations of the whole: of two declarations LLVM keeps
+    /// the first with its attributes, and the calls that were compiled against the other would have lost the mark.
+    /// </summary>
+    private static unsafe void KeepMarks(LLVMModuleRef whole, List<(string Function, LLVMAttributeRef Mark)> marks)
+    {
+        foreach (var (name, mark) in marks)
+        {
+            if (whole.GetNamedFunction(name) is { Handle: not 0, IsDeclaration: true } function)
+            {
+                LLVM.AddAttributeAtIndex(function, LLVMAttributeIndex.LLVMAttributeFunctionIndex, mark);
+            }
+        }
+    }
+
     /// <summary>
     /// Reads modules as one: LLVM links them in the order given, as its own linker does for a link-time
     /// optimization, and runs passes over the result, which see every function with all of its callers.
@@ -119,6 +154,8 @@ public static class ModuleLoader
                         continue;
                     }
 
+                    var marks = MarksOf(module);
+
                     // (the module that is linked in is LLVM's to dispose of, whether the link succeeds or not)
                     errors.Clear();
                     if (LLVM.LinkModules2(whole, module) != 0)
@@ -126,6 +163,8 @@ public static class ModuleLoader
                         string why = errors.Count > 0 ? string.Join("; ", errors) : "it gives no reason";
                         throw new ModuleLoadException($"{source.Name}: LLVM does not link the module with those before it: {why}");
                     }
+
+                    KeepMarks(whole, marks);
                 }
 
                 if (passes is not null)

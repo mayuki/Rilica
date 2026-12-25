@@ -289,6 +289,38 @@ rilica: error: 3 functions have what is not supported (3 kinds):
   it are still compiled and report what they have themselves.
 - `CompileException.Problems` has the list; its message groups it by what is not supported, the most frequent first.
 
+### Calls that cannot work
+
+A program can call what is there and does not work where it is going to run: `fork` on a host with one process is
+compiled, linked and answered `ENOSYS`. The one who builds the program is to know that before it is run, so a header can
+say it: clang's attributes `warning("...")` and `error("...")` on a declaration, which the IR has as the function's
+attributes `dontcall-warn` and `dontcall-error`. clang leaves telling it to the code generator, which sees the calls
+that are left after the optimizations, and which does not run for `-emit-llvm`; so the compiler tells it, before it
+compiles the functions (`ModuleCompiler.CheckCalls`):
+
+```text
+warn: rilica[0] start (program.c:8) calls fork: it cannot work, since a program is the only process there is
+rilica: error: 1 function has what is not supported (1 kind):
+  a call of setjmp: the library does not have it, since compiled code cannot jump to another place of its stack
+      in parse (parser.c:120)
+```
+
+- A warning is logged once for each function and what it calls, with the line of the first such call where the program
+  has lines (`-g`); an error is one more thing that is not compiled (above), and no assembly is written.
+  `rilica compile --unsupported-calls error` (`CompilerOptions.UnsupportedCalls`) makes the warnings errors, and `ignore`
+  says nothing of either: a call is a call then, and does at run time what it does.
+- The mark is that of the declaration in the module of the call, or of what an alias of that module names, and not
+  that of the definition it is linked to: a library's own calls of `fork` were compiled without the header that marks
+  it, and are not told. A program that has a function of a marked name itself, and includes the header, is warned as
+  well, as it would be by clang.
+- An address that is taken is no call: what a program calls through a pointer or a table is not told.
+- Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
+  all are put on it (`ModuleLoader.KeepMarks`), so there the calls of a module without the mark are told as well. Of a
+  function that is defined in one of those modules (a C library given with `--whole-archive`) the marks are lost.
+
+musl's sysroot has such marks (below). A kernel uses the same attributes for its checks at compile time
+(`BUILD_BUG_ON`), whose calls are gone after the optimizations where the check holds.
+
 ### Values
 
 | IR | CIL |
@@ -993,6 +1025,17 @@ the place of musl's files of the same name:
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
+**What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the program
+is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: `setjmp` and
+`longjmp`, which the library does not define, as errors, and as warnings what the host does not serve: processes,
+threads, sockets, pipes, waiting for descriptors, timers, a file's mode and owner. `build.sh` puts the attribute in front
+of the declaration where it stands in the header it installs, so a function is marked under the conditions
+(`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang takes such an
+attribute on a function's first declaration only: a declaration after the header's would not do, a program that
+declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`, `longjmp`
+and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`) and a
+macro. What the host learns goes from the list: a test calls every function of it and says which works.
+
 Where musl has a function in C as well as in assembly (`memcpy`, `sqrt`, `fma`), it is the C that is compiled. All
 of the library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`. A `long double`
 has 128 bits, and musl's `printf` and `strtod` compute every number as one, in software (Values, above): converting
@@ -1044,10 +1087,9 @@ also `SIG_IGN`.
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads (`pthread_create` fails with `EAGAIN`), signals, `setjmp`, `fork` and
-  `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. A call of `setjmp` is not found by the
-  compiler: it is an import that the host's type does not have, and an exception (`MissingMethodException`) when the
-  function that calls it is first run. Functions that C marks `destructor` are not called at the end, which the
-  linker warns of; those of `atexit` are.
+  `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. The compiler tells a call of
+  what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
+  called at the end, which the linker warns of; those of `atexit` are.
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

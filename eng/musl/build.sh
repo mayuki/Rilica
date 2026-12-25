@@ -119,6 +119,61 @@ mkdir -p "$sysroot/include/bits"
 cp "$musl"/arch/generic/bits/*.h "$sysroot/include/bits/"
 cp "$musl"/arch/aarch64/bits/*.h "$sysroot/include/bits/"
 cp "$work"/include/bits/*.h "$sysroot/include/bits/"
+
+# What does not work here is marked where its header declares it (clang's attributes warning and error), so that it is
+# declared and marked under the same conditions. The library was compiled without the marks: its own calls are not told.
+#
+# clang takes such an attribute on the first declaration of a function only, and for C it has declared the functions it
+# knows itself before any header does. Those are declared under another name that stands for the same symbol.
+unsupported="$here/unsupported.txt"
+known="setjmp _setjmp sigsetjmp longjmp _longjmp siglongjmp vfork"
+headers="$(awk '/^[ \t]/ { print $1 }' "$unsupported" | sort -u)"
+for header in $headers; do
+    awk -v header="$header" -v known="$known" '
+        BEGIN {
+            count = split(known, names)
+            for (i = 1; i <= count; i++) renamed[names[i]] = 1
+        }
+        FNR == NR {
+            if (match($0, /^(warning|error): /)) {
+                mark = "__attribute__((__" substr($0, 1, RLENGTH - 2) "__(\"" substr($0, RLENGTH + 1) "\"))) "
+            } else if (/^[ \t]/ && $1 == header) {
+                for (i = 2; i <= NF; i++) marks[$i] = mark
+            }
+            next
+        }
+        /^[A-Za-z_]/ && match($0, /[A-Za-z_][A-Za-z0-9_]*[ \t]*\(/) {
+            name = substr($0, RSTART, RLENGTH)
+            sub(/[ \t]*\($/, "", name)
+            if (name in marks) {
+                if (name in renamed) {
+                    print "#define " name " __rilica_" name
+                    sub(/\)/, ") __asm__(\"" name "\")")
+                }
+                $0 = marks[name] $0
+                found[name] = 1
+            }
+        }
+        /^#define/ && $2 == $3 && ($2 in renamed) { next }
+        { print }
+        END {
+            for (name in marks) {
+                if (!(name in found)) {
+                    print header " does not declare " name > "/dev/stderr"
+                    failed = 1
+                }
+            }
+            exit failed
+        }' "$unsupported" "$sysroot/include/$header" > "$work/marked.h"
+    cp "$work/marked.h" "$sysroot/include/$header"
+done
+
+# (a clang that knows more functions than those says so here, and not in a program)
+for header in $headers; do
+    echo "#include <$header>"
+done | "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -D_GNU_SOURCE -nostdinc \
+    -isystem "$sysroot/include" -isystem "$("$clang" -print-resource-dir)/include" -fsyntax-only -x c -
+
 cp "$musl/COPYRIGHT" "$sysroot/COPYRIGHT"
 cp "$work/crt1.o" "$work/crt1-reactor.o" "$sysroot/lib/"
 (cd "$work/lib" && "$archiver" rcS "$sysroot/lib/libc.a" *.o)

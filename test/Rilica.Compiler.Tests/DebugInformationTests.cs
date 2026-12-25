@@ -410,28 +410,10 @@ public class DebugInformationTests
         Assert.Equal(first.Symbols, second.Symbols);
     }
 
-    private sealed class Warnings : ILogger
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            if (logLevel >= LogLevel.Warning)
-            {
-                Messages.Add(formatter(state, exception));
-            }
-        }
-    }
-
     [Fact]
     public void AProgramThatWasCompiledWithoutLinesGetsAPdbOfNoneAndAWarning()
     {
-        var warnings = new Warnings();
+        var warnings = new WarningLog();
         var (image, symbols) = Compile(Clang.CompileToBitcode(Source), DebugInformation.Portable, warnings);
 
         Assert.Contains("clang -g", Assert.Single(warnings.Messages));
