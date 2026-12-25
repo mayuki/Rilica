@@ -113,6 +113,8 @@ public sealed class CompileCommandTests : IDisposable
     [InlineData("--debug-inlined", "both")]
     [InlineData("--unsupported-calls", "maybe")]
     [InlineData("--address-model", "flat")]
+    [InlineData("--start", "Rilica.LinuxSyscalls.LibraryStart")]
+    [InlineData("--start", "Rilica.LinuxSyscalls.LibraryStart,")]
     public void RefusesAValueOfAnOptionThatItDoesNotKnow(string option, string value)
     {
         Assert.Equal(2, Compile("program.dll", option, value));
@@ -181,6 +183,31 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal(File.ReadAllBytes(At("default.dll")), File.ReadAllBytes(At("isolated.dll")));
         Assert.Contains("ImageSize", FieldsOf(At("host.dll")));
         Assert.DoesNotContain("ImageSize", FieldsOf(At("default.dll")));
+    }
+
+    [Fact]
+    public void StartsALibraryByTheTypeItIsGiven()
+    {
+        int CompileLibrary(string source, params string[] options)
+        {
+            File.WriteAllBytes(At("library.bc"), Clang.CompileToBitcode(source));
+            return Rilica(["compile", At("library.bc"), "-o", At("library.dll"), "--export", "f", "--start", "Host.Starts,Host", .. options]);
+        }
+
+        const string Library = "void _initialize(long *p) { } int f(void) { return 1; }";
+        Assert.Equal(0, CompileLibrary(Library, "--address-model", "host"));
+        using (var image = new PEReader(File.OpenRead(At("library.dll"))))
+        {
+            var metadata = image.GetMetadataReader();
+            Assert.Contains("Host", metadata.AssemblyReferences.Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name)));
+            Assert.Contains("Starts", metadata.TypeReferences.Select(handle => metadata.GetString(metadata.GetTypeReference(handle).Name)));
+        }
+
+        File.Delete(At("library.dll"));
+        Assert.Equal(1, CompileLibrary(Library));
+        Assert.Equal(1, CompileLibrary("int f(void) { return 1; }", "--address-model", "host"));
+        Assert.Equal(1, CompileLibrary(Library, "--address-model", "host", "--state", "instance"));
+        Assert.False(File.Exists(At("library.dll")));
     }
 
     private static string[] FieldsOf(string assembly)

@@ -393,8 +393,16 @@ internal sealed class AssemblyWriter
                         : (StandaloneSignatureHandle)MetadataTokens.EntityHandle(GetStandaloneSignature(method.LocalsSignature));
 
                     var attributes = method.InitLocals ? MethodBodyAttributes.InitLocals : MethodBodyAttributes.None;
-                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, 0, true, locals, attributes);
+                    bool small = ExceptionRegionEncoder.IsSmallRegionCount(body.Finallys.Length) && Array.TrueForAll(
+                        body.Finallys,
+                        static f => ExceptionRegionEncoder.IsSmallExceptionRegion(f.Try, f.Handler - f.Try) && ExceptionRegionEncoder.IsSmallExceptionRegion(f.Handler, f.End - f.Handler));
+                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, body.Finallys.Length, small, locals, attributes);
                     new BlobWriter(encoded.Instructions).WriteBytes(body.Code);
+                    foreach (var region in body.Finallys)
+                    {
+                        encoded.ExceptionRegions.AddFinally(region.Try, region.Handler - region.Try, region.Handler, region.End - region.Handler);
+                    }
+
                     offset = encoded.Offset;
                 }
 

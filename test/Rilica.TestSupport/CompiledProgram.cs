@@ -59,6 +59,12 @@ public sealed class CompiledProgram : IDisposable
         public Action<CompilerOptions>? Compile { get; set; }
         public long MemorySize { get; set; } = 8 << 20;
 
+        /// <summary>
+        /// Whether the program is initialized before it is returned. One with addresses of the host may be left to do that
+        /// by itself, when its first export is called.
+        /// </summary>
+        public bool Initialize { get; set; } = true;
+
         /// <summary>What the compiler says of the program.</summary>
         public ILogger? Log { get; set; }
     }
@@ -107,8 +113,12 @@ public sealed class CompiledProgram : IDisposable
             : LinearMemory.Allocate(Math.Max(options.MemorySize, linked.MemoryEnd + (1 << 20)));
         var program = new CompiledProgram(context, assembly, linked, memory, image) { Symbols = symbols };
 
-        // With the state as an object, Initialize returns the instance, which every exported function then takes
-        program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, memory is null ? [] : [memory]);
+        if (options.Initialize)
+        {
+            // With the state as an object, Initialize returns the instance, which every exported function then takes
+            program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, memory is null ? [] : [memory]);
+        }
+
         return program;
     }
 

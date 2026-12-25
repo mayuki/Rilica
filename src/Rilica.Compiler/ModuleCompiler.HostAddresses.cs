@@ -4,6 +4,7 @@ using Rilica.Compiler.Emit;
 using Rilica.IR;
 using Rilica.Linker;
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
+using TypeReferenceHandle = System.Reflection.Metadata.TypeReferenceHandle;
 
 namespace Rilica.Compiler;
 
@@ -88,6 +89,156 @@ internal sealed partial class ModuleCompiler
     // ---- The start ----
 
     /// <summary>
+    /// Whether the assembly initializes the program by itself, when the first of its exports is called: a program with
+    /// addresses of the host needs nothing of its host for that. (With its state in objects, the host makes them.)
+    /// </summary>
+    private bool InitializesItself => UsesHostAddresses && !HasStateArgument;
+
+    /// <summary>What a program is started by: what <c>crt1-reactor.o</c> has, and the start of the host's calls.</summary>
+    private const string InitializeName = "_initialize", StartName = "Start";
+
+    private bool IsStart(FunctionExport export) => Options.Start is not null && export.Name == InitializeName;
+
+    /// <summary>Whether what is to start the program can: it is called with a function that this program has.</summary>
+    private void CheckStart()
+    {
+        if (Options.Start is not { } start)
+        {
+            return;
+        }
+
+        if (!UsesHostAddresses)
+        {
+            throw new CompileException("a program with a memory of its own is not started by a type: its host gives it the memory, and starts it then");
+        }
+
+        if (HasStateArgument)
+        {
+            throw new CompileException("a program whose state is an object is not started by a type: its host makes the objects, and starts each");
+        }
+
+        if (Program.FunctionExports.FirstOrDefault(IsStart) is not { } export)
+        {
+            throw new CompileException(
+                $"the program exports no function '{InitializeName}', which {start.TypeName} is to start it by: a library with a C library is linked with its crt1-reactor.o");
+        }
+
+        var type = export.Target.Type;
+        if (type.IsVarArg || type.Return is not VoidType || type.Params is not [IR.PointerType])
+        {
+            throw new CompileException($"'{InitializeName}' is not a function that {start.TypeName} can start the program by: it takes one pointer and returns nothing");
+        }
+
+        if (ReferenceTo(start) is { } reference && reference.FunctionsOf(start.TypeName)?.Contains(StartName) != true)
+        {
+            throw new CompileException($"{reference.Path} has no public type {start.TypeName} with a public static method '{StartName}', which is to start the program");
+        }
+    }
+
+    private MethodDef? _exportsInitializer;
+    private FieldDef? _exportsLock;
+    private TypeReferenceHandle _lockType;
+
+    /// <summary>
+    /// Declares what initializes the program at the first call of an export: the initializer of the exports' type, which
+    /// the runtime runs once, before the call goes on, and which another thread's call waits for.
+    /// </summary>
+    private void DefineExportsInitializer(TypeDef exports)
+    {
+        _lockType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "ProgramLock");
+        _exportsLock = new FieldDef
+        {
+            Name = "s_lock",
+            Attributes = FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly,
+            Signature = Signature.Field(SigType.Class(_lockType)),
+        };
+        exports.Fields.Add(_exportsLock);
+        exports.Methods.Add(_exportsInitializer = DefineTypeInitializer());
+    }
+
+    private static MethodDef DefineTypeInitializer() => new()
+    {
+        Name = ".cctor",
+        Attributes = MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+        Signature = Signature.Method(SigType.Void, []),
+    };
+
+    private void EmitExportsInitializer(MethodDef initialize)
+    {
+        var il = new ILBuilder();
+        il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(_lockType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 0, 1);
+        il.EmitToken(ILOpCode.Stsfld, _exportsLock!.Token, 1, 0);
+        il.EmitToken(ILOpCode.Call, initialize.Token, 0, 0);
+        if (Options.Start is { } start)
+        {
+            // (what the start calls is an export, and this thread is the one that may call it before this has ended)
+            var export = _exportMethods.First(e => IsStart(e.Export)).Method;
+            il.EmitToken(ILOpCode.Ldsfld, MemoryField.Token, 0, 1);
+            il.LoadConstant(Program.MemoryEnd);
+            il.EmitToken(ILOpCode.Ldftn, export.Token, 0, 1);
+            byte[] signature = Signature.Method(SigType.Void, [s_pointer, SigType.Int64, SigType.FunctionPointer(export.Signature)]);
+            il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(HostType(start), StartName, signature), 3, 0);
+        }
+
+        il.Emit(ILOpCode.Ret);
+        _exportsInitializer!.Body = il.Assemble();
+    }
+
+    // ---- One thread at a time ----
+
+    /// <summary>The locals of an export: the stack pointer before the call, and what the call returns.</summary>
+    private const int StackLocal = 0, ResultLocal = 1;
+
+    /// <summary>
+    /// Begins an export: the program has one stack, and one thread at a time has it. The stack pointer is put back to
+    /// where it was whichever way the call ends, since an exception passes the functions that would do it.
+    /// </summary>
+    /// <returns>Where the export goes on when it has ended (<see cref="EndHeld"/>).</returns>
+    private ILLabel BeginHeld(ILBuilder il, FunctionType type, MethodDef method)
+    {
+        var returns = Lower(type).Return;
+        List<SigType> locals = [Sig(PointerType)];
+        if (returns != CilType.Void)
+        {
+            locals.Add(ReturnsPointer(type) ? s_pointer : Sig(returns));
+        }
+
+        method.LocalsSignature = Signature.Locals(locals);
+        method.LocalCount = locals.Count;
+
+        il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
+        il.EmitToken(ILOpCode.Callvirt, LockMethod("Enter"), 1, 0);
+        il.EmitToken(ILOpCode.Ldsfld, StackPointer.Field.Token, 0, 1);
+        il.StoreLocal(StackLocal);
+        il.BeginTry();
+        return il.DefineLabel();
+    }
+
+    private void EndHeld(ILBuilder il, FunctionType type, ILLabel end)
+    {
+        bool returns = Lower(type).Return != CilType.Void;
+        if (returns)
+        {
+            il.StoreLocal(ResultLocal);
+        }
+
+        il.Branch(ILOpCode.Leave, end);
+        il.BeginFinally();
+        il.LoadLocal(StackLocal);
+        il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
+        il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
+        il.EmitToken(ILOpCode.Callvirt, LockMethod("Exit"), 1, 0);
+        il.EndFinally();
+        il.MarkLabel(end);
+        if (returns)
+        {
+            il.LoadLocal(ResultLocal);
+        }
+    }
+
+    private int LockMethod(string name) => Writer.GetMemberReference(_lockType, name, Signature.Method(SigType.Void, [], hasThis: true));
+
+    /// <summary>
     /// The class that initializes a program whose state is in static fields: by its type initializer, which the runtime
     /// runs once, whichever thread is the first to call the class's one method, and which every other then waits for.
     /// </summary>
@@ -96,12 +247,7 @@ internal sealed partial class ModuleCompiler
         // (without BeforeFieldInit: the initializer is run by the call, and not at any time before it)
         var type = Writer.DefineType(
             _namespace, "Start", TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed, ObjectType);
-        var initializer = new MethodDef
-        {
-            Name = ".cctor",
-            Attributes = MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
-            Signature = Signature.Method(SigType.Void, []),
-        };
+        var initializer = DefineTypeInitializer();
         var run = new MethodDef
         {
             Name = "Run",

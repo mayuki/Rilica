@@ -21,7 +21,11 @@ internal readonly record struct ILMeasure(int Instructions, int LocalReferences,
 
 /// <summary>The code of a method, assembled.</summary>
 /// <param name="Marks">The offsets in the code of the places that were marked (<see cref="ILBuilder.Mark"/>), in the order of the code.</param>
-internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks);
+/// <param name="Finallys">The code that is run whichever way other code before it is left (<see cref="ILBuilder.BeginTry"/>).</param>
+internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks, FinallyRegion[] Finallys);
+
+/// <summary>A <c>try</c> with its <c>finally</c>, which follows it: where in the code each begins, and where the latter ends.</summary>
+internal readonly record struct FinallyRegion(int Try, int Handler, int End);
 
 /// <summary>
 /// Collects the instructions of one method and assembles them: it picks the short form of a branch where the
@@ -55,6 +59,7 @@ internal sealed class ILBuilder
     }
 
     private readonly List<Instruction> _instructions = [];
+    private readonly List<(ILLabel Try, ILLabel Handler, ILLabel End)> _finallys = [];
     private int _labels;
     private int _marks;
 
@@ -178,6 +183,28 @@ internal sealed class ILBuilder
         {
             _left = true;
         }
+    }
+
+    /// <summary>
+    /// Begins code that is followed by code to run however it is left (<see cref="BeginFinally"/>). The evaluation stack
+    /// is empty here, and the code is left by a <c>leave</c>. (One is not begun inside of another.)
+    /// </summary>
+    public void BeginTry() => _finallys.Add((MarkHere(), default, default));
+
+    /// <summary>Ends the code of the last <see cref="BeginTry"/>, and begins what is run after it, up to <see cref="EndFinally"/>.</summary>
+    public void BeginFinally() => _finallys[^1] = _finallys[^1] with { Handler = MarkHere() };
+
+    public void EndFinally()
+    {
+        Emit(ILOpCode.Endfinally);
+        _finallys[^1] = _finallys[^1] with { End = MarkHere() };
+    }
+
+    private ILLabel MarkHere()
+    {
+        var label = DefineLabel();
+        MarkLabel(label);
+        return label;
     }
 
     /// <summary>
@@ -467,7 +494,11 @@ internal sealed class ILBuilder
             }
         }
 
-        return new ILBody(code, ComputeMaxStack(instructions), marks);
+        return new ILBody(
+            code,
+            ComputeMaxStack(instructions),
+            marks,
+            [.. _finallys.Select(f => new FinallyRegion(labelOffsets[f.Try.Id], labelOffsets[f.Handler.Id], labelOffsets[f.End.Id]))]);
     }
 
     private int ComputeMaxStack(ReadOnlySpan<Instruction> instructions)
@@ -534,7 +565,7 @@ internal sealed class ILBuilder
                     break;
 
                 default:
-                    if (instruction.Op is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow)
+                    if (instruction.Op is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Endfinally)
                     {
                         reachable = false;
                         depth = 0;
@@ -592,6 +623,7 @@ internal sealed class ILBuilder
 
         // The compiler emits the value before this where there is one, and the stack is empty afterwards
         ILOpCode.Ret => (0, 0),
+        ILOpCode.Endfinally => (0, 0),
 
         ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
             or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
