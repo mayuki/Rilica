@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Rilica.LinuxSyscalls" />
     <InternalsVisibleTo Include="Rilica.Runtime.Tests" />
   </ItemGroup>
 

@@ -157,6 +157,16 @@ public sealed class CompilerOptions
     public Dictionary<string, ImportBinding> ImportBindings { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// The type of the host that starts the program before the first call of any of its exports, or null: then the
+    /// program's data is made at that time, and nothing of the program is run. The type has a method
+    /// <c>static void Start(void* data, long size, delegate*&lt;void*, void&gt; initialize)</c>, which is given where the
+    /// data is, how large it is, and the program's <c>_initialize</c>. Only for a program whose pointers are addresses
+    /// of the host (<see cref="Linker.AddressModel.Host"/>) and whose state is static, and which exports
+    /// <c>_initialize</c>; that is not public then.
+    /// </summary>
+    public ImportBinding? Start { get; set; }
+
+    /// <summary>
     /// Assemblies to look into for the methods that <see cref="ImportBindings"/> binds imports to: an import that the
     /// type of its module does not have is an error of the compilation. Of an assembly that is not here nothing is
     /// known, and such an import is an exception of the runtime when the function that calls it is first run.

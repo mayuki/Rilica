@@ -52,8 +52,6 @@ for project in Rilica.Cli Rilica.LinuxSyscalls; do
     }
 done
 
-# The gz* files are left out: they are zlib's stdio for .gz files, and the program gives the library no files
-# (LinuxSyscallHost.RootDirectory)
 echo "Compiling zlib $version"
 bitcode="$output/bitcode"
 rm -rf "$bitcode"
@@ -61,17 +59,16 @@ mkdir -p "$bitcode"
 resources="$("$clang" -print-resource-dir)"
 for file in "$source/zlib-$version"/*.c; do
     name="$(basename "$file" .c)"
-    case "$name" in gz*) continue ;; esac
     "$clang" --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -nostdinc \
         -isystem "$sysroot/include" -isystem "$resources/include" -O2 -fno-pic \
         -D_LARGEFILE64_SOURCE=1 -DHAVE_UNISTD_H -DHAVE_STDARG_H \
         -c -emit-llvm "$file" -o "$bitcode/$name.bc"
 done
 
-# crt1-reactor.o is the start of a library, which has no main. malloc and free are for the caller, which puts what it
-# passes to the library into the library's memory.
+# crt1-reactor.o is the start of a library, which has no main. With pointers that are addresses of the process the
+# caller passes its own, and --start has the assembly start the library when its first function is called.
 dotnet "$output/tools/Rilica.Cli/rilica.dll" compile "$bitcode"/*.bc "$sysroot/lib/crt1-reactor.o" "$sysroot/lib/libc.a" \
-    --export _initialize --export malloc --export free \
+    --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls \
     --export compress2 --export uncompress --export compressBound --export crc32 --export zlibVersion \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
     --reference "$output/tools/Rilica.LinuxSyscalls/Rilica.LinuxSyscalls.dll" -o "$output/ZLib.dll"

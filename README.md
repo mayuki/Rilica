@@ -49,8 +49,10 @@ from.
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly). Threads, signals,
   `setjmp`, processes, sockets and C++ do not yet, and a program that calls them is told so when it is compiled.
-  This is a first trial: how a host starts such a program or library (`LinuxSyscallHost`, the names of the starts)
-  is expected to change.
+- **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
+  that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
+  starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). One thread at a time
+  runs it, and others that call it wait. This is new, and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -99,7 +101,6 @@ rilica compile sum.bc --export sum --address-model host -o Sum.dll
 ```
 
 ```csharp
-Sum.Module.Initialize();                        // no memory to give; again, or from several threads, is harmless
 int[] values = [1, 2, 3];
 fixed (int* p = values)
 {
@@ -107,10 +108,10 @@ fixed (int* p = values)
 }
 ```
 
-It is for programs of 64-bit pointers (`wasm64`, AArch64), and for now for those without a C library. What is lost is
-the isolation: a wrong pointer damages the process, as in a native library. `--script`, `--max-memory`,
-`--unused-low-memory`, `--host rulidot` and a shared memory do not go with it.
-[docs/design.md](docs/design.md#addresses-of-the-host) has the details.
+There is nothing to initialize before: the first call does that. Any thread may call, and one at a time runs the
+library. It is for programs of 64-bit pointers (`wasm64`, AArch64). What is lost is the isolation: a wrong pointer
+damages the process, as in a native library. `--script`, `--max-memory`, `--unused-low-memory`, `--host rulidot` and a
+shared memory do not go with it. [docs/design.md](docs/design.md#addresses-of-the-host) has the details.
 
 A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
 
@@ -165,28 +166,36 @@ int exitCode = linux.Run(Hello.Exports._start_c);
 A call of something that cannot work there (`fork`, `socket`, `pthread_create`) is a warning, and one of what the library
 does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
 
-A C library that is called from C# has no `main`: it is linked with the other start, initialized once, and called as
-often as its caller likes:
+A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
+pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:
 
 ```sh
-rilica compile library.bc $MUSL/lib/crt1-reactor.o $MUSL/lib/libc.a --export _initialize --export compress \
+rilica compile library.bc $MUSL/lib/crt1-reactor.o $MUSL/lib/libc.a --export compress --address-model host \
+    --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
     --reference Rilica.LinuxSyscalls.dll -o Library.dll
 ```
 
 ```csharp
-// (the memory as above; no RootDirectory: the library has no files)
-using var linux = new LinuxSyscallHost(memory, Library.Module.MemoryMinimum);
-linux.Initialize(Library.Exports._initialize);
-
-using (linux.Enter())
+static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 {
-    long size = Library.Exports.compress(output, outputSize, input, inputSize);     // addresses in the memory
+    fixed (byte* from = input, to = output)
+    {
+        return Library.Exports.compress(to, output.Length, from, input.Length);
+    }
 }
 ```
 
-What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a program.
-[samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib this way, behind a small class that takes and returns `byte[]`.
+The project refers to `Library.dll`, `Rilica.Runtime` and `Rilica.LinuxSyscalls`, and may be published with Native AOT.
+The library is a part of the process: it has the process's environment, standard streams, current directory and files
+(but on Windows, where it has no files yet). A `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before
+the first call, gives it another output or less to see. What such a library prints is written when it calls `fflush`:
+nothing ends it, as `exit` ends a program. A lock it takes on a file is not seen by other processes, so a database is not
+to be shared with one. [samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib this way, behind a small class that takes
+spans.
+
+Without the two options a library has a memory of its own, as the program above, and its host starts it
+(`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.
 
 When the assembly will only run under Native AOT, pass `--whole-functions` to `rilica compile` to avoid
 splitting large functions for the JIT. The [program benchmark](docs/programs-benchmark.md) does this for

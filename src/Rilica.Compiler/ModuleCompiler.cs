@@ -106,6 +106,8 @@ internal sealed partial class ModuleCompiler
             }
         }
 
+        CheckStart();
+
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
         _pointer = new PointerType { Bits = program.PointerBits, Size = program.PointerBits / 8, StoreSize = program.PointerBits / 8, Align = program.PointerBits / 8 };
         PointerType = program.PointerBits switch
@@ -702,8 +704,13 @@ internal sealed partial class ModuleCompiler
         };
         _imports.Methods.Add(importsFill);
 
-        var exports = Writer.DefineType(_namespace, "Exports", StaticClass, ObjectType);
-        var exportMethods = DeclareExports(exports);
+        // (without BeforeFieldInit, a first call of an export is what runs the type's initializer, and nothing before it)
+        var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : StaticClass, ObjectType);
+        _exportMethods = DeclareExports(exports);
+        if (InitializesItself)
+        {
+            DefineExportsInitializer(exports);
+        }
 
         byte[] image = SerializeImage(), relocations = SerializeRelocations();
         var imageType = DefineDataType("DataImage", image);
@@ -711,7 +718,7 @@ internal sealed partial class ModuleCompiler
         var data = Writer.DefineType(_namespace, "Data", TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, ObjectType);
         var imageField = AddData(data, "Image", imageType, image);
         var relocationsField = relocationsType is null ? null : AddData(data, "Relocations", relocationsType, relocations);
-        var once = UsesHostAddresses && !HasStateArgument ? DefineOnce() : default;
+        var once = InitializesItself ? DefineOnce() : default;
 
         var module = Writer.DefineType(_namespace, "Module", StaticClass, ObjectType);
         module.Fields.Add(Literal(UsesHostAddresses ? "ImageSize" : "MemoryMinimum", SigType.Int64, Program.MemoryEnd));
@@ -751,7 +758,7 @@ internal sealed partial class ModuleCompiler
 
         EmitImportThunks();
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
-        EmitExports(exportMethods);
+        EmitExports(_exportMethods);
         if (stateConstructor is not null)
         {
             EmitStateConstructor(stateConstructor);
@@ -760,6 +767,7 @@ internal sealed partial class ModuleCompiler
         if (once.Run is not null)
         {
             EmitOnce(once.Run, initialize, @base!);
+            EmitExportsInitializer(initialize);
         }
 
         EmitInitialize(once.Initializer ?? initialize, fills, importsFill, imageField, image.Length, relocationsField, stateConstructor, loadImage: true);
@@ -882,9 +890,24 @@ internal sealed partial class ModuleCompiler
 
     // ---- Imports ----
 
+    private readonly Dictionary<string, AssemblyReferenceHandle> _hostAssemblies = new(StringComparer.Ordinal);
+
+    /// <summary>The reference to a type of the host's.</summary>
+    private TypeReferenceHandle HostType(ImportBinding binding)
+    {
+        if (!_hostAssemblies.TryGetValue(binding.AssemblyName, out var assembly))
+        {
+            _hostAssemblies[binding.AssemblyName] = assembly = binding.AssemblyName == Options.RuntimeAssemblyName
+                ? _runtime
+                : Writer.AddAssemblyReference(binding.AssemblyName, new Version(0, 0, 0, 0));
+        }
+
+        int split = binding.TypeName.LastIndexOf('.');
+        return Writer.GetTypeReference(assembly, split < 0 ? "" : binding.TypeName[..split], binding.TypeName[(split + 1)..]);
+    }
+
     private void DeclareImports()
     {
-        var assemblies = new Dictionary<string, AssemblyReferenceHandle>(StringComparer.Ordinal);
         foreach (var import in Program.Imports)
         {
             var signature = Lower(import.Type);
@@ -892,17 +915,7 @@ internal sealed partial class ModuleCompiler
             if (Options.ImportBindings.TryGetValue(import.ImportModule, out var binding))
             {
                 // A static method of the host's type, named as the import
-                if (!assemblies.TryGetValue(binding.AssemblyName, out var assembly))
-                {
-                    assemblies[binding.AssemblyName] = assembly = binding.AssemblyName == Options.RuntimeAssemblyName
-                        ? _runtime
-                        : Writer.AddAssemblyReference(binding.AssemblyName, new Version(0, 0, 0, 0));
-                }
-
-                int split = binding.TypeName.LastIndexOf('.');
-                var type = Writer.GetTypeReference(
-                    assembly, split < 0 ? "" : binding.TypeName[..split], binding.TypeName[(split + 1)..]);
-                hostMethod = Writer.GetMemberReference(type, import.ImportName, HostSignature(signature));
+                hostMethod = Writer.GetMemberReference(HostType(binding), import.ImportName, HostSignature(signature));
                 if (!HasStateArgument)
                 {
                     _importTokens[import] = hostMethod;
@@ -988,6 +1001,8 @@ internal sealed partial class ModuleCompiler
 
     // ---- Exports ----
 
+    private List<(FunctionExport Export, MethodDef Method)> _exportMethods = [];
+
     private List<(FunctionExport Export, MethodDef Method)> DeclareExports(TypeDef exports)
     {
         var methods = new List<(FunctionExport, MethodDef)>();
@@ -1002,7 +1017,7 @@ internal sealed partial class ModuleCompiler
             var method = new MethodDef
             {
                 Name = export.Name,
-                Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Attributes = (IsStart(export) ? MethodAttributes.Assembly : MethodAttributes.Public) | MethodAttributes.Static | MethodAttributes.HideBySig,
                 Signature = UsesHostAddresses ? PointerSignature(export.Target.Type) : MethodSignature(Lower(export.Target.Type)),
             };
             exports.Methods.Add(method);
@@ -1035,6 +1050,7 @@ internal sealed partial class ModuleCompiler
         {
             var signature = Lower(export.Target.Type);
             var il = new ILBuilder();
+            ILLabel? end = InitializesItself ? BeginHeld(il, export.Target.Type, method) : null;
             int arguments = ArgumentCount(signature);
             for (int i = 0; i < arguments; i++)
             {
@@ -1050,6 +1066,11 @@ internal sealed partial class ModuleCompiler
             if (UsesHostAddresses && ReturnsPointer(export.Target.Type))
             {
                 il.Emit(ILOpCode.Conv_u);
+            }
+
+            if (end is { } ended)
+            {
+                EndHeld(il, export.Target.Type, ended);
             }
 
             il.Emit(ILOpCode.Ret);

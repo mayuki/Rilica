@@ -196,7 +196,7 @@ below.)
 | `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, and there is neither a memory object nor a mask |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
-| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, and an exported address is a method that returns it |
+| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program |
 | `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
 
 ### The state
@@ -541,11 +541,12 @@ With `--address-model host` a pointer of the program is an address of the proces
 | A pointer | An offset into the program's `LinearMemory` | An address of the process; null is 0 in both |
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
-| The program's data | Copied into the memory that the host gives | Allocated by `Module.Initialize()`, page aligned (or as its most aligned variable), for as long as the process runs |
+| The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
 | Its stack | In the memory, after the data | The same: behind the data, in the same allocation |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
+| Threads that call exports at once | Not kept apart: the host's to see to | One after the other: an export holds a lock (with static state) |
 
 **What it costs.** The guard is what is lost: an access by a wrong pointer reaches whatever is at that address and
 can damage the process, as in a native library, where the other model faults or stays in the program's own memory.
@@ -566,6 +567,37 @@ type initializer of a class of its own (`Start`), which the runtime runs exactly
 class has no `beforefieldinit`, so nothing but the call runs it. `Module.Base` is the address of the data, null before.
 With the state as an object, `Initialize()` makes an instance with data of its own each time, whose place is the
 state's `Memory`, and `Attach(State)` makes one that shares the data of another.
+
+**Whoever calls an export has nothing to do before.** Such a program needs nothing of its host to be initialized, so the
+class `Exports` has a type initializer of the same kind, which calls `Module.Initialize()`: the runtime runs it before the
+first call of any export goes on, and another thread's call waits for it. A program with a C library is to be started as
+well, which is more than the assembly can do by itself: something has to answer its system calls. `rilica compile --start
+TYPE,ASSEMBLY` (`CompilerOptions.Start`) names a type whose method
+
+```csharp
+public static unsafe void Start(void* data, long size, delegate*<void*, void> initialize)
+```
+
+that initializer then calls, with the place and the size of the program's data and the program's `_initialize`
+(`crt1-reactor.o`), which the type calls when it is ready. `_initialize` is an export for that and no public method. The
+assembly refers to the type by its name and signature, as it does to the methods that imports are bound to, so nothing is
+looked for by reflection and the start works compiled ahead (Native AOT). What `Start` or the constructors throw is a
+`TypeInitializationException` of every call from then on, as .NET has it for a type that could not be initialized.
+`Rilica.LinuxSyscalls.LibraryStart` is such a type, for a library with musl ([below](#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
+`--start` is for this model with static state: a program with a memory of its own is given that by its host, and one
+whose state is an object has as many instances as its host makes, and each is started by it. With `--reference` the
+compiler looks whether the type has the method.
+
+**One thread at a time runs the program.** It has one stack, whose pointer is in a static field, and nothing in it says so
+to a caller that sees static methods. An export takes a lock (`ProgramLock`) before it calls the program's method and
+gives it back however that ends, so calls of several threads run one after the other. The thread that has it may take it
+again: a function of the host's that the program calls may call an export. (Two libraries that call each other so, on two
+threads, can wait for each other, as with any two locks.) When an exception passes an export, the
+functions it passed have not given their frames back, so the export puts the stack pointer back to what it was. What the
+program itself had half done stays so, as in C after a `longjmp`: that is the library's to be ready for. The lock costs a
+call about 20 ns (on a Xeon of 2.1 GHz, where a call through P/Invoke takes 2 to 6): a caller with many small calls feels
+that, and one that compresses a buffer does not. A program with its state in objects has no lock: an instance is one thread's, which its host
+sees to.
 
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
@@ -1066,6 +1098,7 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
   guard, and a longer one could reach the host's own memory. `CreateImage`, `CopyBlock` and `FillBlock` are for a
   program with addresses of the host.
+- `ProgramLock`: what an export of a program with addresses of the host holds while it runs.
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -1181,11 +1214,29 @@ thread, and a `LinuxSyscallHost.Run` that returns the exit code.
   `exit`, which is always linked and has only to be exported (`--export exit`): `linux.Run(_ => Exports.exit(0))` runs
   what was registered with `atexit`, writes the buffers, and returns the code. Nothing of the library is to be called
   after that. A function that calls `exit` or `abort` itself throws `LinuxExitException` to its caller.
-- **Memory** is the program's own `LinearMemory` after what the linker laid out (`Module.MemoryMinimum`), which grows
-  up to its `Maximum`. The break has 1 MiB to grow in, and pages (`mmap`) come after it: the first run of free ones
-  that is long enough, cleared, or new ones at the end. Only private pages of no file are there, and none at an
-  address the program names. `mprotect` says yes and changes nothing; `mremap` says that it has no memory, for which
-  musl copies.
+- **A library that starts itself** (`--address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls`)
+  needs none of this from its caller. `LibraryStart` makes one host for all such libraries of the process, puts it into
+  `LinuxSyscallHost.Default`, where a system call of any thread finds it, and calls the library's `_initialize`. The
+  library is then a part of the process as a native library is: it sees the process's environment variables, its
+  standard streams, and its files, whose paths are the process's own (`RootDirectory` is `/`, and `CurrentDirectory` the
+  process's as it was at the start). On Windows it has no files, since what a path of Linux is among drives is not
+  decided. A caller that wants less, or another output, sets `LinuxSyscallHost.Default` before the first call: that host is
+  used as it is. The host of a thread (`Run`, `Enter`) goes before `Default`, so a library that is called from a function
+  that a program running there calls is to be given its own (`LinuxSyscallHost.Default.Enter()`) for the time.
+- **Memory** is behind `ProgramMemory`, one class for each address model. For a program with a memory of its own it is
+  that `LinearMemory` after what the linker laid out (`Module.MemoryMinimum`), which grows up to its `Maximum`. The break
+  has 1 MiB to grow in, and pages (`mmap`) come after it: the first run of free ones that is long enough, cleared, or
+  new ones at the end. For programs with addresses of the host (`new LinuxSyscallHost()`) pages are the operating
+  system's, which gets back what it gave for a request when the program has unmapped all of it; what is unmapped of it
+  before that is only noted, since Windows takes no part back and a page of the system may be larger than the 4 KiB the
+  program is told. There is no break: it would be one for all the libraries of the host, and each one's C library would
+  take it for its own. musl's allocator maps pages where it is refused. In both only private pages of no file are there,
+  and none at an address the program names. `mprotect` says yes and changes nothing; `mremap` says that it has no memory,
+  for which musl copies.
+- **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
+  host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
+- **Several threads** may make system calls of one host, since libraries share it and each is called on whichever thread:
+  the host answers one at a time, and one that waits (a sleep, a read of the standard input) has the others wait.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
@@ -1209,9 +1260,11 @@ also `SIG_IGN`.
   what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a program with addresses of the host**: a C library. `Rilica.Wasi` is for `wasm32`, and
-  `Rilica.LinuxSyscalls` reads what a program passes to it from a `LinearMemory`; so the model is for programs without
-  one today, or for one whose host functions are written for it. A pointer to a function of .NET.
+- **For a program with addresses of the host**: several threads that run it at once, which take turns today. A pointer to
+  a function of .NET. Files on Windows for a library that starts itself. Locks on files that other processes see: the host
+  gives every lock that is asked for, which is right while nobody else has the file open, and with the process's files
+  somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`), which SQLite's write-ahead log
+  needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

@@ -11,16 +11,19 @@ internal sealed class SigType
     private readonly SigType? _element;
     private readonly SigType[]? _arguments;
     private readonly int _index;
+    private readonly byte[]? _method;
 
     private readonly bool _isValueType;
 
-    private SigType(byte code, EntityHandle type = default, SigType? element = null, SigType[]? arguments = null, int index = 0, bool isValueType = false)
+    private SigType(
+        byte code, EntityHandle type = default, SigType? element = null, SigType[]? arguments = null, int index = 0, bool isValueType = false, byte[]? method = null)
     {
         _code = code;
         _type = type;
         _element = element;
         _arguments = arguments;
         _index = index;
+        _method = method;
         _isValueType = isValueType;
     }
 
@@ -47,6 +50,9 @@ internal sealed class SigType
     public static SigType Pointer(SigType element) => new(0x0F, element: element);
 
     public static SigType ByRef(SigType element) => new(0x10, element: element);
+
+    /// <summary>The address of a static method, by the method's signature (<c>delegate*&lt;void*, void&gt;</c>).</summary>
+    public static SigType FunctionPointer(byte[] method) => new(0x1B, method: method);
 
     /// <summary>An array of one dimension that starts at 0 (<c>T[]</c>).</summary>
     public static SigType Array(SigType element) => new(0x1D, element: element);
@@ -84,6 +90,10 @@ internal sealed class SigType
         else if (_code is 0x13 or 0x1E)
         {
             Signature.WriteCompressed(signature, _index);
+        }
+        else if (_method is not null)
+        {
+            signature.AddRange(_method);
         }
         else if (_element is not null)
         {

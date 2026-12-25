@@ -1,21 +1,23 @@
 using System.Text;
+using Rilica.Linker;
 
 namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>
 /// Whole C programs with a C library (musl as bitcode, linked and compiled with the program): what they print and how
-/// they end. They need the sysroot that <c>eng/musl/build.sh</c> builds, and are skipped without it.
+/// they end, whichever memory they have. They need the sysroot that <c>eng/musl/build.sh</c> builds, and are skipped
+/// without it.
 /// </summary>
-public sealed class LibcTests : IDisposable
+public abstract class LibcTests(AddressModel model) : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-musl-").FullName;
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 
     /// <summary>Builds and runs a program that is to end with 0 and make no system call the host does not have, and returns what it printed.</summary>
-    private static string Run(string source, params string[] clangOptions)
+    private string Run(string source, params string[] clangOptions)
     {
-        using var program = LinuxProgram.BuildWithLibc(source, clangOptions);
+        using var program = LinuxProgram.BuildWithLibc(source, model, clangOptions);
         int code = program.Run();
         Assert.Equal("", program.Error);
         Assert.Empty(program.Logged);
@@ -119,7 +121,7 @@ public sealed class LibcTests : IDisposable
                 void *aligned = aligned_alloc(4096, 8192);
                 if (!aligned || (size_t)aligned % 4096) return 5;
                 free(aligned);
-                volatile size_t too_much = (size_t)1 << 45;
+                volatile size_t too_much = (size_t)1 << 56;
                 void *volatile none = malloc(too_much);
                 if (none) return 6;
                 puts("ok");
@@ -186,7 +188,7 @@ public sealed class LibcTests : IDisposable
                 if (rmdir("/data") != -1 || errno != ENOTEMPTY || remove("renamed.txt") || remove("/data") || rmdir("/tmp")) return 13;
                 return 0;
             }
-            """);
+            """, model);
         program.Host.RootDirectory = _directory;
 
         int code = program.Run();
@@ -216,7 +218,7 @@ public sealed class LibcTests : IDisposable
                 if (fcntl(1, F_SETLK, &lock) != -1 || errno != EINVAL) return 5;
                 return close(fd) || unlink("/locked");
             }
-            """);
+            """, model);
         program.Host.RootDirectory = _directory;
 
         Assert.Equal(0, program.Run());
@@ -240,7 +242,7 @@ public sealed class LibcTests : IDisposable
                 fprintf(stderr, "%s %s", getenv("NONE"), program_invocation_short_name);
                 return argc;
             }
-            """, "-D_GNU_SOURCE");
+            """, model, "-D_GNU_SOURCE");
         program.Host.Arguments.AddRange(["one", "", "drei ä"]);
         program.Host.EnvironmentVariables["NAME"] = "a value";
 
@@ -260,7 +262,7 @@ public sealed class LibcTests : IDisposable
     [InlineData("#include <assert.h>\n#line 4 \"program.c\"\nint main(int argc, char **argv) { assert(argc == 9); return 0; }", 134, "")]
     public void EndsWithACode(string source, int code, string output)
     {
-        using var program = LinuxProgram.BuildWithLibc("#include <stdio.h>\n#include <stdlib.h>\n" + source);
+        using var program = LinuxProgram.BuildWithLibc("#include <stdio.h>\n#include <stdlib.h>\n" + source, model);
 
         Assert.Equal(code, program.Run());
         Assert.Equal(output, program.Output);
@@ -443,7 +445,7 @@ public sealed class LibcTests : IDisposable
                 nanosleep(&(struct timespec){ 0, 1000000 }, NULL);
                 return sleep(2);
             }
-            """);
+            """, model);
         var slept = new List<TimeSpan>();
         program.Host.TimeProvider = new Clock();
         program.Host.Sleep = slept.Add;
@@ -471,10 +473,16 @@ public sealed class LibcTests : IDisposable
                 printf("%ld\n", total);
                 return 0;
             }
-            """, "-D_GNU_SOURCE");
+            """, model, "-D_GNU_SOURCE");
         program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes("first\n1 2 3\n4\n"));
 
         Assert.Equal(0, program.Run());
         Assert.Equal("first\n10\n", program.Output);
     }
 }
+
+/// <summary>Programs with a memory of their own.</summary>
+public sealed class IsolatedLibcTests() : LibcTests(AddressModel.Isolated);
+
+/// <summary>Programs whose pointers are addresses of the host.</summary>
+public sealed class HostAddressLibcTests() : LibcTests(AddressModel.Host);

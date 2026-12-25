@@ -81,8 +81,7 @@ internal sealed partial class ModuleCompiler
     {
         foreach (var imports in Program.Imports.GroupBy(static import => import.ImportModule))
         {
-            if (!Options.ImportBindings.TryGetValue(imports.Key, out var binding) ||
-                Options.References.Find(reference => reference.Name.Equals(binding.AssemblyName, StringComparison.OrdinalIgnoreCase)) is not { } reference)
+            if (!Options.ImportBindings.TryGetValue(imports.Key, out var binding) || ReferenceTo(binding) is not { } reference)
             {
                 continue;
             }
@@ -102,6 +101,10 @@ internal sealed partial class ModuleCompiler
             }
         }
     }
+
+    /// <summary>The assembly that has a type of the host's, where the compiler was given it to look into.</summary>
+    private ReferenceAssembly? ReferenceTo(ImportBinding binding) =>
+        Options.References.Find(reference => reference.Name.Equals(binding.AssemblyName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The modules that call an import or take its address, the first few by name.</summary>
     private string ReferrersOf(ImportedFunction import)
