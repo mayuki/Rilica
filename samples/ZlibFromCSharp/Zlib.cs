@@ -8,7 +8,7 @@ namespace Rilica.Samples.ZlibFromCSharp;
 /// in and comes out is where the caller has it. A pointer that C is given is one to memory that does not move, which
 /// <c>fixed</c> sees to for as long as the call lasts.
 /// </summary>
-/// <remarks>Any thread may call these: the library is run by one at a time, and the others wait.</remarks>
+/// <remarks>Any threads may call these, and at once: what zlib works on is the caller's in each call.</remarks>
 internal static unsafe class Zlib
 {
     /// <summary>zlib's version, as the library says it.</summary>
