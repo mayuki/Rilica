@@ -463,6 +463,8 @@ public sealed partial class LinuxHost
     private long ControlDescriptor(long descriptor, long command, long argument)
     {
         const long GetDescriptorFlags = 1, SetDescriptorFlags = 2, GetStatusFlags = 3, SetStatusFlags = 4;
+        const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
+        const short Unlocked = 2;
         if (Get(descriptor) is not { } open)
         {
             return Error(LinuxErrno.BadDescriptor);
@@ -490,6 +492,22 @@ public sealed partial class LinuxHost
                     changed.Append = (argument & OpenAppend) != 0;
                 }
 
+                return 0;
+
+            // A lock on a range of a file is one against other processes, and the program is the only one there is:
+            // it gets every lock it asks for, and finds none held. (A process of the host's that has the same file
+            // open is not kept out by it: a database that two such share is not safe.)
+            case SetLock or SetLockAndWait or SetOpenFileLock or SetOpenFileLockAndWait:
+                return open is FileDescriptor ? 0 : Error(LinuxErrno.Invalid);
+
+            case GetLock or GetOpenFileLock:
+                // (struct flock begins with the kind of the lock that is in the way)
+                if (open is not FileDescriptor)
+                {
+                    return Error(LinuxErrno.Invalid);
+                }
+
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(_memory.GetSpan(argument, 2), Unlocked);
                 return 0;
 
             default:

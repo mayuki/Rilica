@@ -196,6 +196,34 @@ public sealed class LibcTests : IDisposable
     }
 
     [Fact]
+    public void LocksARangeOfAFile()
+    {
+        // (what a database does before it reads or writes its file; a lock on what is no file is refused)
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int fd = open("/locked", O_RDWR | O_CREAT, 0644);
+                if (fd < 0) return 1;
+                struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 100, .l_len = 10 };
+                if (fcntl(fd, F_SETLK, &lock) || fcntl(fd, F_SETLKW, &lock)) return 2;
+                if (fcntl(fd, F_GETLK, &lock) || lock.l_type != F_UNLCK) return 3;
+                lock.l_type = F_UNLCK;
+                if (fcntl(fd, F_SETLK, &lock)) return 4;
+                if (fcntl(1, F_SETLK, &lock) != -1 || errno != EINVAL) return 5;
+                return close(fd) || unlink("/locked");
+            }
+            """);
+        program.Host.RootDirectory = _directory;
+
+        Assert.Equal(0, program.Run());
+        Assert.Empty(program.Logged);
+    }
+
+    [Fact]
     public void HasArgumentsAndAnEnvironment()
     {
         using var program = LinuxProgram.BuildWithLibc(

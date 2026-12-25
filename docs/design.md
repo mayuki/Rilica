@@ -1008,7 +1008,9 @@ and that finds its `LinuxHost` by the thread, and a `LinuxHost.Run` that returns
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
-  sandbox against a directory that has links out of it.
+  sandbox against a directory that has links out of it. A lock on a range of a file (`fcntl` with `F_SETLK`) is
+  given, and none is found held: the program is the only process there is. It keeps out no process of the host that
+  has the same file open, so a database (SQLite locks its file so) is not to be shared with one.
 - **One thread, no signals.** A wake of a futex wakes nobody; a wait for another thread that has no time limit would
   never end, and is an exception instead. A handler is recorded and never called. A signal that the program sends
   itself ends it, where one would (`abort`: the code is 134, as a shell says it), and is refused where it has a
