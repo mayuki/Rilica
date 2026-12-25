@@ -221,7 +221,10 @@ public static unsafe partial class Ops
         return (long)Int128.Clamp(difference, minimum, maximum);
     }
 
-    /// <summary>Four unsigned shorts, each decreased by the same unsigned amount, stopping at zero.</summary>
+    /// <summary>
+    /// Four unsigned shorts, each decreased by the same unsigned amount, stopping at zero. (The compiler makes a vector's
+    /// subtraction of these now. Assemblies that it compiled before call this.)
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long SubtractSaturate16x4(long values, int amount)
     {

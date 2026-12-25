@@ -592,61 +592,6 @@ internal sealed partial class FunctionCompiler
 
     // ---- Arithmetic that says whether it overflowed ----
 
-    // An unrolled loop can update four adjacent unsigned shorts in one unaligned word. Only the last
-    // address may escape (typically the pointer carried around the loop). Its local and the subtrahend
-    // are both live at the last subtraction, so we can use them there with the existing local allocation.
-    private bool TryEmitPackedSubtract(List<Instruction> code, ref int at)
-    {
-        // Each lane is a GEP, load, zero extension, saturating subtract, truncation and store.
-        const int lanes = 4, length = 6;
-        if (code.Count - at < lanes * length || _module.PointerType != CilType.I4 || _module.HasAtomics ||
-            code[at + 3] is not CallInst { IntrinsicName: "llvm.usub.sat.i32", Operands: [_, var amount] })
-        {
-            return false;
-        }
-
-        var end = code[at].Operands[0];
-        for (int lane = 0; lane < lanes; lane++)
-        {
-            int i = at + lane * length;
-            // Inbounds on a 32-bit pointer rules out wrapping through zero. A masked address could
-            // still wrap at the mask, hence the restriction to programs with 32-bit pointers.
-            if (code[i] is not GetElementPtrInst { IsInBounds: true, Operands: [var pointer, ConstantInt] } p ||
-                pointer != end || OffsetOf(p) != (-2L * (lane + 1), false) || (lane < lanes - 1 && _uses[p.Id] != 2))
-            {
-                return false;
-            }
-
-            // PlanAddresses may have folded an offset from an earlier GEP into the access. We need
-            // the actual pointer local here, and use counts that include both accesses through it.
-            if (code[i + 1] is not LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } load ||
-                load.Type is not IntType { Bits: 16 } || OperandOf(load, 0) != p || _uses[load.Id] != 1 ||
-                code[i + 2] is not { Op: Opcode.ZExt } wide || wide.Operands[0] != load || _uses[wide.Id] != 1 ||
-                code[i + 3] is not CallInst { IntrinsicName: "llvm.usub.sat.i32" } sub ||
-                sub.Operands[0] != wide || sub.Operands[1] != amount || _uses[sub.Id] != 1 ||
-                code[i + 4] is not { Op: Opcode.Trunc, Type: IntType { Bits: 16 } } narrow ||
-                narrow.Operands[0] != sub || _uses[narrow.Id] != 1 ||
-                code[i + 5] is not StoreInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } store ||
-                store.Operands[0] != narrow || OperandOf(store, 1) != p)
-            {
-                return false;
-            }
-        }
-
-        var start = code[at + (lanes - 1) * length];
-        EmitInstruction(start);
-        EmitAddress(start);
-        _il.Emit(ILOpCode.Dup);
-        _il.Unaligned(1);
-        _il.Emit(ILOpCode.Ldind_i8);
-        EmitValue(amount);
-        Ops("SubtractSaturate16x4", CilType.I8, CilType.I8, CilType.I4);
-        _il.Unaligned(1);
-        _il.Emit(ILOpCode.Stind_i8);
-        at += lanes * length - 1;
-        return true;
-    }
-
     private void EmitSaturating(CallInst call, string operation, CilType type, int bits)
     {
         if (type == CilType.I128)

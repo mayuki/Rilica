@@ -231,6 +231,9 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>Whether an intrinsic neither reads nor writes what others do.</summary>
+    internal static bool IsPureIntrinsic(string name) => IntrinsicEffects(name) == Effects.None;
+
     private static Effects IntrinsicEffects(string name)
     {
         foreach (string ignored in s_ignoredIntrinsics)
