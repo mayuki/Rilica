@@ -197,6 +197,7 @@ below.)
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
 | `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program |
+| `Callbacks` | `Create`, which makes a method of .NET a pointer to a function for the program, once for each type that the program calls through a pointer, and `Free` ([Callbacks](#callbacks)). It is there with addresses of the host, and otherwise with `--callback-slots` |
 | `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
 
 ### The state
@@ -644,8 +645,80 @@ length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
 structure of two pointers is two `long`), and such a pointer is a number to the caller too. The program's own
-methods, and the imports that a host binds, have numbers in both models. A method of .NET cannot be passed as a
-pointer to a function, whose numbers are of the program's own table.
+methods, and the imports that a host binds, have numbers in both models. A pointer to a function is a `void*` as well,
+though it is a number and no address: what is to be passed for one is made by `Callbacks` (below).
+
+### Callbacks
+
+A C library takes pointers to functions of its caller: the comparison of `qsort`, the row function of `sqlite3_exec`. A
+method of .NET becomes one with the class `Callbacks` of the assembly:
+
+```csharp
+static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
+static readonly unsafe void* s_compare = Library.Callbacks.Create(&Compare);    // int (*)(const void *, const void *)
+
+fixed (int* p = values)
+{
+    Library.Exports.sort(p, values.Length, s_compare);
+}
+```
+
+**There is a `Create` for each type that the program calls through a pointer**, which takes a method of that type
+(`delegate*<void*, void*, int>`), so the C# compiler says whether the program can call the method at all. A type that
+the program never calls has none. The types are those of the exports (`void*` for each pointer, whatever it points to;
+C# finds the overload only when the method has exactly these) and are read from the calls and not from the C headers:
+a function that takes a callback and only stores it is served by the call elsewhere, and a variadic callback is left
+out. A method that is given for a type of another call than it is made for (C's cast of a function pointer) is a trap
+at the call, as a function of the program's own is.
+
+- **A callback is a number of the function table**, as every pointer to a function is. The table has entries for them
+  after the program's own functions, `Create` writes the method's address and the number of its type into one, and what
+  the program does to call it is what it does to call its own functions: nothing is added there, and the check of the
+  type stands. The one difference is the constant that is the size of the table.
+- **The entries are as many as were asked for when the program was compiled** (`rilica compile --callback-slots`,
+  `CompilerOptions.CallbackSlots`), 256 by default with addresses of the host, which is 4 KiB. The table does not grow,
+  since a call takes its address and size as they are. `Create` with none left is an `InvalidOperationException`. Each
+  `Create` takes an entry, also for a method that has one already: a method is static, so its callback is made once, in
+  a static field, and there are as many as there are such methods in the caller's source. `Free` is for a caller that
+  makes them for a time. An entry that was freed is used again after all that never were, and the longest free first;
+  until then a call of the old number is a trap. Whether the program still has the number somewhere is the caller's to
+  know, as with a native library. Several threads may call both at once.
+- **What belongs to one call is passed as C passes it**, by the `void *` that a function with a callback nearly always
+  has for it. A delegate or a lambda has no address that a method has, and none is taken: `GCHandle` makes an object
+  such a pointer, as with P/Invoke, and the method gets it back.
+
+  ```csharp
+  static unsafe int Row(void* user, int columns, void* values, void* names)     // for sqlite3_exec
+  {
+      var rows = (List<string?>)GCHandle.FromIntPtr((nint)user).Target!;
+      rows.Add(Marshal.PtrToStringUTF8(*(nint*)values));
+      return 0;
+  }
+  ```
+
+- **An integer of less than 32 bits is an `int` whose upper bits say nothing.** The calling convention of AArch64 leaves
+  it to the function that is called to extend a `char` or a `short`, which a C compiler does and a method of .NET has to
+  do: `(sbyte)value`, `(ushort)value`. (For wasm the caller extends.) A `_Bool` is the lowest bit.
+- **An exception passes through the C functions** that are between the method and the call of the export, and the caller
+  can catch it. They are methods of .NET like any other, so the process does not end, as it does where an exception
+  reaches native code. But C has nothing that runs on the way: what they were about to give back is not given back, as
+  after a `longjmp` (a mutex that is held, memory, a statement of SQLite's, whose database then cannot be closed). A
+  method that may fail catches, keeps the exception behind `user` and tells the library to stop, where it can be told.
+- **A callback may call exports**, on the thread it is called on.
+- **The method has pointers where the program's call has numbers of 64 bits.** ECMA-335 asks that the signature of a
+  `calli` is the method's, and these differ in `void*` and `int64`, which every calling convention of a 64-bit machine
+  passes alike: in the same registers and places of the stack, with nothing to extend. The JIT and Native AOT compile
+  the call as that of any function pointer (it was tried with both, with up to 13 arguments of mixed types and with
+  results that are pointers).
+- **With a memory of its own** a program has callbacks where `--callback-slots` asks for them. The methods then have
+  `long` (or `int`, for 32-bit pointers) for pointers, as the exports have, which are offsets into the memory, and
+  `Create` is for after `Module.Initialize`. With the state as an object, `Create` and `Free` take the `State` last, a
+  callback is one of that instance, and the method gets the `State` as its last argument, as every function of the
+  program does. Rulidot's host has no callbacks: the table of its assemblies is its own.
+
+A call from C to a method of .NET costs what a call through a pointer costs in C# itself, since it is one: 1.7 to
+2.0 ns on a Xeon of 2.1 GHz, where native C takes 8.2 ns to call an `UnmanagedCallersOnly` method under the JIT and
+3.9 ns with Native AOT. `Create` and `Free` take 40 ns together.
 
 ### The width of a pointer
 
@@ -1150,7 +1223,9 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   built on) asks the memory, and `memory.size` reads its size, so every instance on it sees it grow. `Maximum` is
   the memory's size until the host says more: a kernel is given all of its memory at once and gets no more. On
   Rulidot's host the size is a number in the state, and a request for more is refused.
-- `FunctionTable`: 16-byte entries, a method's address and the number of its type.
+- `FunctionTable`: 16-byte entries, a method's address and the number of its type. After those of the program's
+  functions there may be some for methods of its caller's (`AddCallback`, `RemoveCallback`), which are given out under a
+  lock.
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
   the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
@@ -1342,10 +1417,12 @@ also `SIG_IGN`.
 
 - **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
   variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. A pointer to
-  a function of .NET. Files on Windows for a library that starts itself. Locks on files that other processes see: the
-  host gives every lock that is asked for, which is right while nobody else has the file open, and with the process's
-  files somebody may (a SQLite database that two processes use). A file that is mapped (`mmap`), which SQLite's
-  write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
+  one of the program's own functions for the caller to pass on (`sqlite3_free` as the destructor of a value), which an
+  export does not give: the program needs a function that returns it. Files on Windows for a library that starts itself.
+  Locks on files that other processes see: the host gives every lock that is asked for, which is right while nobody else
+  has the file open, and with the process's files somebody may (a SQLite database that two processes use). A file that
+  is mapped (`mmap`), which SQLite's write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an
+  I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

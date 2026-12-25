@@ -47,6 +47,7 @@ internal sealed record RegisterGlobal(string Name, CilType Type, FieldDef Field)
 /// <item><c>F0</c>, <c>F1</c>, ...: the program's functions as static methods named after their symbols.</item>
 /// <item><c>Imports</c>: for each import that no type of the host is bound to, a pointer and a method that calls it.</item>
 /// <item><c>Exports</c>: the functions and addresses the program makes known, under their exported names.</item>
+/// <item><c>Callbacks</c>: gives methods of the caller's the numbers that the program calls them by, where there is room for some.</item>
 /// <item><c>Module</c>: <c>Initialize</c>, which the host calls with a memory before anything else.</item>
 /// </list>
 /// A program whose pointers are addresses of the host (<see cref="UsesHostAddresses"/>) is initialized without a memory
@@ -107,6 +108,7 @@ internal sealed partial class ModuleCompiler
         }
 
         CheckStart();
+        CheckCallbackSlots();
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
         _pointer = new PointerType { Bits = program.PointerBits, Size = program.PointerBits / 8, StoreSize = program.PointerBits / 8, Align = program.PointerBits / 8 };
@@ -260,8 +262,8 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public FieldDef BarrierField { get; private set; } = null!;
 
-    /// <summary>The number of entries of the function table, entry 0 included.</summary>
-    public int TableSize => Program.Table.Count;
+    /// <summary>The number of entries of the function table: entry 0, the program's functions, and those for callbacks.</summary>
+    public int TableSize => Program.Table.Count + _callbackSlots;
 
     // ---- What function compilers ask ----
 
@@ -723,6 +725,7 @@ internal sealed partial class ModuleCompiler
             DefineExportsInitializer(exports);
         }
 
+        DefineCallbacks();
         byte[] image = SerializeImage(), relocations = SerializeRelocations();
         var imageType = DefineDataType("DataImage", image);
         var relocationsType = UsesHostAddresses ? DefineDataType("DataRelocations", relocations) : null;
@@ -770,6 +773,7 @@ internal sealed partial class ModuleCompiler
         EmitImportThunks();
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
         EmitExports(_exportMethods);
+        EmitCallbacks(initialize);
         if (stateConstructor is not null)
         {
             EmitStateConstructor(stateConstructor);
@@ -1215,8 +1219,16 @@ internal sealed partial class ModuleCompiler
 
         Store(FunctionsField, () =>
         {
-            il.LoadConstant(TableSize);
-            il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);
+            il.LoadConstant(Program.Table.Count);
+            if (_callbackSlots == 0)
+            {
+                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32], hasThis: true)), 1, 1);
+            }
+            else
+            {
+                il.LoadConstant(_callbackSlots);
+                il.EmitToken(ILOpCode.Newobj, Writer.GetMemberReference(TableType, ".ctor", Signature.Method(SigType.Void, [SigType.Int32, SigType.Int32], hasThis: true)), 2, 1);
+            }
         });
         Store(TableField, () =>
         {

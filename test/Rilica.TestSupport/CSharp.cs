@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 
 namespace Rilica.TestSupport;
 
-/// <summary>Compiles C# for the tests: a library of hooks for a kernel, as its author's build would make it.</summary>
+/// <summary>Compiles C# for the tests: a library of hooks for a kernel, or what uses a compiled program, as its author's build would make it.</summary>
 public static class CSharp
 {
     private static readonly Lazy<MetadataReference[]> s_framework = new(() =>
@@ -21,7 +21,7 @@ public static class CSharp
             assemblyName,
             [CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest))],
             [.. s_framework.Value, MetadataReference.CreateFromImage(KernelModulesApi), .. references.Select(static image => MetadataReference.CreateFromImage(image))],
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, nullableContextOptions: NullableContextOptions.Enable));
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true, allowUnsafe: true, nullableContextOptions: NullableContextOptions.Enable));
         using var stream = new MemoryStream();
         var result = compilation.Emit(stream);
         if (!result.Success)

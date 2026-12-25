@@ -52,7 +52,8 @@ from.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may
-  call it at once, as they may a native library, and the locks of the C library work. This is new, and may change.
+  call it at once, as they may a native library, and the locks of the C library work, and a static method of C# can be
+  what it calls back. This is new, and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -113,6 +114,22 @@ is written for it, and its variables are on the stack of the thread that calls. 
 (`wasm64`, AArch64). What is lost is the isolation: a wrong pointer damages the process, as in a native library.
 `--script`, `--max-memory`, `--stack-size`, `--unused-low-memory`, `--host rulidot` and a shared memory do not go with
 it. [docs/design.md](docs/design.md#addresses-of-the-host) has the details.
+
+Where the library takes a pointer to a function, a static method is made one by the class `Callbacks`, which has a
+`Create` for each type of function that the library calls so:
+
+```csharp
+static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
+static readonly unsafe void* s_compare = Library.Callbacks.Create(&Compare);
+
+fixed (int* p = values)
+{
+    Library.Exports.sort(p, values.Length, s_compare);  // void sort(int *, long, int (*)(const void *, const void *))
+}
+```
+
+An object of the caller's goes through the `void *` that such a function has for it, as a `GCHandle`. There may be 256
+callbacks at a time unless `--callback-slots` says otherwise ([Callbacks](docs/design.md#callbacks)).
 
 A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
 

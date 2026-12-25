@@ -26,7 +26,7 @@ public sealed class LibraryStartTests : IDisposable
         Directory.Delete(_directory, recursive: true);
     }
 
-    private static readonly string[] s_exports = ["constructed", "copy_variable", "directory", "save", "load", "turns", "end", "malloc", "free"];
+    private static readonly string[] s_exports = ["constructed", "copy_variable", "directory", "save", "load", "turns", "end", "malloc", "free", "sort"];
 
     private const string Source =
         """
@@ -79,6 +79,7 @@ public sealed class LibraryStartTests : IDisposable
             return 0;
         }
         void end(int code) { exit(code); }
+        void sort(int *values, long count, int (*compare)(const void *, const void *)) { qsort(values, count, sizeof *values, compare); }
         """;
 
     private static CompiledProgram Build() => LinuxProgram.BuildSelfStarting(Source, s_exports);
@@ -247,10 +248,15 @@ public sealed class LibraryStartTests : IDisposable
                 byte[] value = new byte[100];
                 fixed (byte* name = "RILICA_START_TEST"u8, to = value, path = "saved.txt"u8, text = "saved"u8)
                 {
+                    int* numbers = stackalloc int[] { 5, -3, 9, 0 };
+                    Exports.sort(numbers, 4, Callbacks.Create(&Compare));
+                    Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]}");
                     long length = Exports.copy_variable(name, to, value.Length);
                     int saved = Exports.save(path, text);
                     Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved}");
                 }
+
+                static int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
             }
             """);
 
@@ -264,7 +270,7 @@ public sealed class LibraryStartTests : IDisposable
         }
 
         Assert.True(code == 0, output);
-        Assert.Equal((0, "0 1 a value 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
+        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
         Assert.Equal("saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }

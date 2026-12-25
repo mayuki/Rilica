@@ -366,6 +366,69 @@ public sealed class ThreadTests : IDisposable
     }
 
     [Fact]
+    public void CallsMethodsOfItsCallerOnTheirThreads()
+    {
+        // musl's own functions are given a method: qsort, qsort_r with something of the caller's, and pthread_once
+        using var library = Build(
+            """
+            int once(void (*make)(void)) { static pthread_once_t control = PTHREAD_ONCE_INIT; pthread_once(&control, make); return errno; }
+            void set_error(int error) { errno = error; }
+            void sort(int *values, long count, int (*compare)(const void *, const void *)) { qsort(values, count, sizeof *values, compare); }
+            void sort_by(int *values, long count, int (*compare)(const void *, const void *, void *), void *state) { qsort_r(values, count, sizeof *values, compare, state); }
+            """,
+            "sort", "sort_by", "once", "set_error");
+        var user = library.LoadUser(
+            """
+            using System;
+            using System.Runtime.InteropServices;
+            using System.Threading;
+            using Rilica.Test.Program;
+            public static unsafe class User
+            {
+                public static int Made;
+                static readonly void* s_compare = Callbacks.Create(&Compare), s_compareBy = Callbacks.Create(&CompareBy), s_make = Callbacks.Create(&Make);
+                static int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
+
+                // (what the caller has is passed as C passes it: a pointer that only the method looks behind)
+                static int CompareBy(void* a, void* b, void* state)
+                {
+                    var turns = (int[])GCHandle.FromIntPtr((nint)state).Target!;
+                    turns[0]++;
+                    return (*(int*)b).CompareTo(*(int*)a);
+                }
+
+                // (a method may call the library that calls it)
+                static void Make() { Thread.Sleep(20); Made++; Exports.set_error(12); }
+
+                public static bool Sorts(int seed)
+                {
+                    int[] values = new int[5000], expected = new int[5000], turns = new int[1];
+                    var random = new Random(seed);
+                    for (int i = 0; i < values.Length; i++) values[i] = expected[i] = random.Next();
+                    Array.Sort(expected);
+                    fixed (int* p = values) Exports.sort(p, values.Length, s_compare);
+                    if (!values.AsSpan().SequenceEqual(expected)) return false;
+                    var handle = GCHandle.Alloc(turns);
+                    fixed (int* p = values) Exports.sort_by(p, values.Length, s_compareBy, (void*)GCHandle.ToIntPtr(handle));
+                    handle.Free();
+                    expected.AsSpan().Reverse();
+                    return values.AsSpan().SequenceEqual(expected) && turns[0] >= values.Length;
+                }
+
+                public static int Once() => Exports.once(s_make);
+            }
+            """).GetType("User")!;
+
+        var sorts = user.GetMethod("Sorts")!.CreateDelegate<Func<int, bool>>();
+        Assert.All(OnThreads(Threads, i => Enumerable.Range(i * 10, 10).All(sorts)), Assert.True);
+
+        // (errno is that of the one thread that made it)
+        var once = user.GetMethod("Once")!.CreateDelegate<Func<int>>();
+        Assert.Equal(12, OnThreads(Threads, _ => once()).Sum());
+        Assert.Equal(1, (int)user.GetField("Made")!.GetValue(null)!);
+    }
+
+    [Fact]
     public void AProgramWithMainIsOneThreads()
     {
         using var program = LinuxProgram.BuildWithLibc(

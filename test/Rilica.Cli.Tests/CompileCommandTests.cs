@@ -217,6 +217,25 @@ public sealed class CompileCommandTests : IDisposable
         return [.. metadata.FieldDefinitions.Select(handle => metadata.GetString(metadata.GetFieldDefinition(handle).Name))];
     }
 
+    [Fact]
+    public void MakesRoomForCallbacks()
+    {
+        File.WriteAllBytes(At("calls.bc"), Clang.CompileToBitcode("int call(int (*f)(int)) { return f(1); }"));
+        bool HasCallbacks(params string[] options)
+        {
+            Assert.Equal(0, Rilica(["compile", At("calls.bc"), "-o", At("calls.dll"), "--export", "call", .. options]));
+            using var image = new PEReader(File.OpenRead(At("calls.dll")));
+            var metadata = image.GetMetadataReader();
+            return metadata.TypeDefinitions.Any(handle => metadata.GetString(metadata.GetTypeDefinition(handle).Name) == "Callbacks");
+        }
+
+        Assert.False(HasCallbacks());
+        Assert.True(HasCallbacks("--callback-slots", "4"));
+        Assert.True(HasCallbacks("--address-model", "host"));
+        Assert.False(HasCallbacks("--address-model", "host", "--callback-slots", "0"));
+        Assert.Equal(1, Rilica(["compile", At("calls.bc"), "-o", At("none.dll"), "--callback-slots", "-1"]));
+    }
+
     [Theory]
     [InlineData("--max-memory", "4294967296")]
     [InlineData("--unused-low-memory", "4096")]
