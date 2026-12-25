@@ -51,9 +51,9 @@ The projects are in `src` and `test` under the repository root.
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
 - [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
-  kernel is built with it and what was measured, [programs.md](programs.md) how fast programs
-  other than a kernel are and how that is measured; [kernel-direct-cil.md](kernel-direct-cil.md)
-  is the study it started from
+  kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
+  how the benchmark of programs other than a kernel is run and what it measured;
+  [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)

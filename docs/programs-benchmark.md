@@ -1,10 +1,10 @@
-# Programs other than a kernel
+# The benchmark of programs
 
-Rilica compiles a C program with its C library to an assembly ([design.md](design.md), The host of WASI). How fast
-such an assembly is, is measured on libraries that many programs are made of, by
-[eng/bench/programs.sh](../eng/bench/programs.sh): each library is compiled with a driver that times paths of it,
-in several ways, and the ways are run in turns. [kernel.md](kernel.md) has what was measured of a kernel; this is
-what is measured of everything else.
+[eng/bench/programs.sh](../eng/bench/programs.sh) measures how fast a program of C is as an assembly that Rilica
+compiled, on libraries that many programs are made of: each library is compiled with a driver that times paths of
+it, in several ways, and the ways are run in turns. This says what the benchmark runs, how its tables are read and
+what it measured. How such a program is compiled is in [design.md](design.md) (The host of WASI), and the
+benchmarks of a kernel are in [kernel.md](kernel.md) (Speed).
 
 ## The programs
 
@@ -137,7 +137,8 @@ SQLite. So:
   runs SQLite's bytecode, is 78,418 bytes (43,750 instructions, 3,269 blocks): every path of SQLite goes
   through it, and those that do little else are `sqlite.scan` (1.99 for 1.48 and 1.52) and `sqlite.insert`
   (2.28 for 1.99 and 1.81). No other function of the five is past a limit (the next are 29,032 bytes in SQLite
-  and 27,987 in bzip2), and none of a kernel is ([kernel.md](kernel.md), What was measured).
+  and 27,987 in bzip2), and none of a kernel is ([kernel.md](kernel.md), What was measured). What the compiler
+  would do about such a function is with what it does not do yet ([design.md](design.md#what-is-not-there-yet)).
 - **Not looked into**: `zlib.deflate.1` (1.60 for 1.27 and 1.39), `lz4.compress` (1.40 for 1.13 and 1.20) and
   `bzip2.compress` (1.46 for 1.17 and 1.12) are slower than on both runtimes with every function optimized.
 
@@ -161,12 +162,8 @@ runs is mostly of the faster, and the medians are a tenth to a third above the l
 1.5; it does not tell 1.30 from 1.35, and a change of the compiler of a few percent is to be measured on a quiet
 machine with more runs.
 
-## What is left
+## What is not measured
 
-- **The functions past the JIT's limits.** A function of C that is very large is compiled to a method that the
-  JIT does not optimize. What would bring one under the limits (fewer locals and shorter CIL for what a phi
-  copies, as `BZ2_decompress` needs; a function compiled as several methods, as `sqlite3VdbeExec` would need) is
-  not designed.
 - **Assemblies compiled ahead.** A program's assembly precompiled by crossgen2, or linked into a Native AOT
   executable, is not a subject yet; a kernel is measured both ways ([kernel.md](kernel.md), Speed). The JIT
   applies its limits only where it compiles while the program runs (`!IsAot()` in its `compSetOptimizationLevel`),

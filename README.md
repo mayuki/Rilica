@@ -48,7 +48,7 @@ from.
   memory) take 1.46 times what the same C takes compiled for the host, at the geometric mean; the same programs
   take 1.41 times on Wasmtime and 1.30 times on Node.js. Two functions that are too large for the JIT to
   optimize, bzip2's decoder and the loop of SQLite's bytecode, are where an assembly is the slowest of the three.
-  See [docs/programs.md](docs/programs.md).
+  See [docs/programs-benchmark.md](docs/programs-benchmark.md).
 
 ## How it is used
 
