@@ -30,7 +30,9 @@ internal enum Extension
 /// <para>
 /// A pointer is an offset into the program's memory. An access adds the memory's address to the pointer: after
 /// masking it where pointers have 64 bits, and as it is where they have 32, so that no pointer of the program reaches
-/// outside what the memory reserves.
+/// outside what the memory reserves. Where the program's pointers are the host's addresses
+/// (<see cref="ModuleCompiler.UsesHostAddresses"/>), an access is of the pointer as it is, and it is a constant that
+/// the memory's address, there the place of the program's data, is added to.
 /// </para>
 /// <para>
 /// Variables whose address is taken (<c>alloca</c>) are in a frame on the program's own stack, which is in the
@@ -508,7 +510,11 @@ internal sealed partial class FunctionCompiler
         {
             if (_frameAddressLocal < 0)
             {
-                _ = MemoryLocal;
+                if (!_module.UsesHostAddresses)
+                {
+                    _ = MemoryLocal;
+                }
+
                 if (_module.MasksAddresses)
                 {
                     _ = MaskLocal;
@@ -883,7 +889,20 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        UInt128 value = _program.Evaluate(constant);
+        var (value, isAddress) = _program.Evaluate(constant);
+        if (isAddress)
+        {
+            _il.LoadLocal(MemoryLocal);
+            _il.Emit(ILOpCode.Conv_u8);
+            if (value != UInt128.Zero)
+            {
+                EmitInteger(value, type);
+                _il.Emit(ILOpCode.Add);
+            }
+
+            return;
+        }
+
         int bits = constant.Type.IntegerBits;
         if (signExtend && bits is > 0 and < 128 && (value >> (bits - 1) & 1) != 0)
         {
@@ -973,11 +992,15 @@ internal sealed partial class FunctionCompiler
     /// <item>A variable of the frame is at a constant offset from the frame's address, which is masked once when
     /// the function is entered.</item>
     /// </list>
-    /// An offset that is negative or not below what the program leaves unused is added to the pointer, as before.
+    /// An offset that is negative or not below what the program leaves unused is added to the pointer, as before. A
+    /// pointer that is an address of the host is not masked: to add to it before or after is the same, and every offset
+    /// that an instruction can have is the access's.
     /// </remarks>
     private void PlanAddresses()
     {
-        long limit = _module.UnusedLowMemory;
+        bool anyOffset = _module.UsesHostAddresses;
+        long limit = anyOffset ? int.MaxValue : _module.UnusedLowMemory;
+        long least = anyOffset ? int.MinValue : 0;
         if (limit <= 0)
         {
             return;
@@ -1032,7 +1055,7 @@ internal sealed partial class FunctionCompiler
                 {
                     // An index and a constant: the constant is every access's own, when nothing else uses the sum
                     if (pointer is GetElementPtrInst mixed && uses[mixed.Id] == asAddress[mixed.Id] &&
-                        OffsetOf(mixed).Constant is > 0 and var part && part < limit)
+                        OffsetOf(mixed).Constant is not 0 and var part && part >= least && part < limit)
                     {
                         _omittedConstant[mixed.Id] = part;
                         _displacement[instruction.Id] = part;
@@ -1041,7 +1064,7 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
-                if (displacement >= 0 && displacement < limit)
+                if (displacement >= least && displacement < limit)
                 {
                     _addressBase[instruction.Id] = pointer;
                     _displacement[instruction.Id] = displacement;
@@ -1106,6 +1129,12 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EmitAddress(Value pointer, long displacement = 0, Instruction? access = null)
     {
+        if (_module.UsesHostAddresses)
+        {
+            EmitHostAddress(pointer, displacement);
+            return;
+        }
+
         if (pointer is AllocaInst alloca && _module.UnusedLowMemory > 0 && _frameOffsets.TryGetValue(alloca, out long offset))
         {
             // A variable of the frame, whose address was masked when the function was entered
@@ -1117,7 +1146,7 @@ internal sealed partial class FunctionCompiler
         if (pointer is Constant constant)
         {
             // (a constant is evaluated in more bits than a pointer of 32 has)
-            ulong value = (ulong)_program.Evaluate(constant);
+            ulong value = (ulong)_program.Evaluate(constant).Number;
             long address = (long)(_module.MasksAddresses ? value : (uint)value) + displacement;
             if (address is >= 0 and <= int.MaxValue)
             {
@@ -1140,6 +1169,29 @@ internal sealed partial class FunctionCompiler
 
         _il.LoadLocal(MemoryLocal);
         _il.Emit(ILOpCode.Add);
+        EmitAddToAddress(displacement);
+    }
+
+    /// <summary>The same for a pointer that is an address of the host: the pointer, and the constant.</summary>
+    private void EmitHostAddress(Value pointer, long displacement)
+    {
+        if (pointer is AllocaInst alloca && _frameOffsets.TryGetValue(alloca, out long offset))
+        {
+            _il.LoadLocal(FrameLocal);
+            _il.Emit(ILOpCode.Conv_u);
+            EmitAddToAddress(offset + displacement);
+            return;
+        }
+
+        if (pointer is Constant constant && _program.Evaluate(constant) is (var address, true))
+        {
+            _il.LoadLocal(MemoryLocal);
+            EmitAddToAddress((long)(ulong)address + displacement);
+            return;
+        }
+
+        EmitValue(pointer);
+        _il.Emit(ILOpCode.Conv_u);
         EmitAddToAddress(displacement);
     }
 
@@ -1168,14 +1220,17 @@ internal sealed partial class FunctionCompiler
     /// Turns the pointer on the stack into an address in the host. A pointer of 64 bits is masked to the span the
     /// memory reserves, or cut to its low 32 bits where the memory is never more than 4 GiB, which is the same
     /// address without a mask to load. One of 32 bits needs neither: taken as unsigned it is below 4 GiB, which a
-    /// guarded memory reserves whatever its size.
+    /// guarded memory reserves whatever its size. One that is an address of the host is so already.
     /// </summary>
     private void EmitAddressOfOffset(ILBuilder? il = null)
     {
         il ??= _il;
         EmitOffsetOfPointer(il);
-        il.LoadLocal(MemoryLocal);
-        il.Emit(ILOpCode.Add);
+        if (!_module.UsesHostAddresses)
+        {
+            il.LoadLocal(MemoryLocal);
+            il.Emit(ILOpCode.Add);
+        }
     }
 
     /// <summary>

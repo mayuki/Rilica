@@ -608,4 +608,85 @@ public class LinkerTests
         Assert.False(alone.TryGetSymbolAddress(Linker.InitFlagSymbol, out _));
         Assert.Null(alone.MaxMemory);
     }
+
+    // ---- Addresses of the host ----
+
+    private static LinkOptions WithHostAddresses => new() { AddressModel = AddressModel.Host };
+
+    [Fact]
+    public void ListsWhereTheImageHasAddressesForAProgramOfHostAddresses()
+    {
+        const string Source =
+            """
+            struct item { long number; const char *name; int (*run)(void); };
+            struct __attribute__((packed)) loose { char tag; int *at; };
+            static int one(void) { return 1; }
+            extern int nowhere __attribute__((weak));
+            int target[4] = { 10, 20, 30, 40 };
+            extern int same[4] __attribute__((alias("target")));
+            int *plain = &target[2];
+            int *past = target + 4;
+            struct item items[2] = { { 1, "first", one }, { 2, 0, 0 } };
+            struct loose loose[2] = { { 1, target }, { 2, &target[1] } };
+            int *aliased = &same[3];
+            int *none = &nowhere;
+            long distance = (char *)&target[3] - (char *)&target[1];
+            """;
+        var program = Link(WithHostAddresses, Source);
+
+        // Each place that has an address of the program's data, and no other: null, a function's number, a distance
+        long target = Address(program, "target"), items = Address(program, "items"), loose = Address(program, "loose");
+        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased")];
+        Assert.Equal(AddressModel.Host, program.AddressModel);
+        Assert.Equal(expected.Order(), program.Relocations);
+
+        // The image has them as the layout gave them
+        Assert.Equal(target + 8, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[0], 8)));
+        Assert.Equal(target + 4, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, loose + 10, 8)));
+        Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[5], 8)));
+
+        var isolated = Link(null, Source);
+        Assert.Equal(AddressModel.Isolated, isolated.AddressModel);
+        Assert.Empty(isolated.Relocations);
+        Assert.Equal(program.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))), isolated.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))));
+    }
+
+    [Theory]
+    [InlineData("i32 trunc (i64 ptrtoint (ptr @target to i64) to i32)")]
+    [InlineData("i64 xor (i64 ptrtoint (ptr @target to i64), i64 1)")]
+    [InlineData("i64 add (i64 ptrtoint (ptr @target to i64), i64 ptrtoint (ptr @value to i64))")]
+    public void RefusesDataThatIsMadeOfAnAddressOtherThanByAdding(string value)
+    {
+        LinkedProgram LinkIr(LinkOptions options)
+        {
+            var linker = new Linker(options);
+            linker.Add(ModuleLoader.Load(System.Text.Encoding.UTF8.GetBytes($"@target = global i32 1\n@value = global {value}\n"), "data.ll"));
+            return linker.Link();
+        }
+
+        var error = Assert.Throws<LinkException>(() => LinkIr(WithHostAddresses));
+        Assert.Contains("'value'", error.Message);
+        Assert.Contains("data.ll", error.Message);
+        Assert.Contains("address", error.Message);
+        Assert.NotNull(LinkIr(new LinkOptions()));
+    }
+
+    [Fact]
+    public void RefusesWhatDoesNotGoWithHostAddresses()
+    {
+        static string Refused(Action<LinkOptions> change, string triple = Clang.Triple)
+        {
+            var options = WithHostAddresses;
+            change(options);
+            var linker = new Linker(options);
+            linker.Add(Clang.CompileToModule("int value = 1;", triple, []));
+            return Assert.Throws<LinkException>(linker.Link).Message;
+        }
+
+        // A symbol of a script may be an address or a size; the others say something of a memory that is not there
+        Assert.Contains("linker script", Refused(static options => options.Script = ScriptParser.Parse("SECTIONS { .data : { *(*) } }", "script")));
+        Assert.Contains("most memory", Refused(static options => options.MaxMemory = 1L << 32));
+        Assert.Contains("shared memory", Refused(static options => options.SharedMemory = true));
+        Assert.Contains("64 bits", Refused(static _ => { }, Clang.Triple32));
+    }
 }

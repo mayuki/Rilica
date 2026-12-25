@@ -6,8 +6,27 @@ using Rilica.Linker.Script;
 
 namespace Rilica.Linker;
 
+/// <summary>What the value of a pointer of the program is.</summary>
+public enum AddressModel
+{
+    /// <summary>
+    /// An offset into a memory that the program is given (<c>Rilica.Runtime.LinearMemory</c>) and reaches nothing
+    /// outside of. An address of the layout is a pointer's value.
+    /// </summary>
+    Isolated,
+
+    /// <summary>
+    /// An address of the host. The program's data is somewhere in the host's memory, and an address of the layout is a
+    /// pointer once the place is added to it: where the data has one is listed (<see cref="LinkedProgram.Relocations"/>).
+    /// </summary>
+    Host,
+}
+
 public sealed class LinkOptions
 {
+    /// <summary>What the value of a pointer of the program is.</summary>
+    public AddressModel AddressModel { get; set; }
+
     /// <summary>The linker script that lays the data out, or null for the default layout.</summary>
     public LinkerScript? Script { get; set; }
 
@@ -56,7 +75,8 @@ public sealed class LinkOptions
 /// Links modules of LLVM IR into one program. It does what a linker of object files does up to the point where that
 /// one would write code: it resolves symbols, lays the data out by a linker script, numbers the functions whose
 /// address is taken and makes the image of the initial memory. Nothing is relocated: the compiler runs afterwards
-/// and has every address as a constant.
+/// and has every address as a constant. (With <see cref="AddressModel.Host"/> it is a constant from the start of the
+/// program's data, and the image has a list of the places to relocate when the program is loaded.)
 /// </summary>
 public sealed class Linker
 {
@@ -151,6 +171,7 @@ public sealed class Linker
     {
         using var activity = s_activity.StartActivity("Link");
         var timer = Stopwatch.StartNew();
+        CheckAddressModel();
 
         ExtractArchiveMembers();
         var target = Target();
@@ -222,6 +243,11 @@ public sealed class Linker
         }
 
         int pointerBits = PointerBits();
+        if (pointerBits < 64 && _options.AddressModel == AddressModel.Host)
+        {
+            throw new LinkException($"a program with addresses of the host has pointers of 64 bits, and this one of {pointerBits}");
+        }
+
         if (pointerBits < 64 && end > 1L << pointerBits)
         {
             throw new LinkException($"the program's data ends at 0x{end:x}, which pointers of {pointerBits} bits do not reach");
@@ -244,19 +270,41 @@ public sealed class Linker
             MemoryEnd = end,
             PointerBits = pointerBits,
             Target = target,
+            AddressModel = _options.AddressModel,
             SharedMemory = _options.SharedMemory,
             MaxMemory = _options.MaxMemory,
         };
 
         AssignTable(program);
-        program.DataSegments = BuildImage(program, chunks, layout);
+        (program.DataSegments, program.Relocations) = BuildImage(program, chunks, layout);
         ResolveExports(program, definitions);
         CheckUndefinedData(program);
 
         _logger.LogInformation(
-            "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
-            _modules.Count, chunks.Count, layout.End, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
+            "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Relocations} addresses to relocate, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
+            _modules.Count, chunks.Count, layout.End, program.Relocations.Count, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
         return program;
+    }
+
+    /// <summary>Refuses options that say something of a memory of the program's own, where it has none.</summary>
+    private void CheckAddressModel()
+    {
+        if (_options.AddressModel != AddressModel.Host)
+        {
+            return;
+        }
+
+        // A symbol of a script is a number, and nothing says which are addresses and which are sizes: the one is to be
+        // relocated, and the other is not
+        string? refused =
+            _options.Script is not null ? "is laid out by no linker script" :
+            _options.MaxMemory is not null ? "has no most memory that it may be given" :
+            _options.SharedMemory ? "has no shared memory" :
+            null;
+        if (refused is not null)
+        {
+            throw new LinkException($"a program with addresses of the host {refused}");
+        }
     }
 
     /// <summary>
@@ -837,7 +885,8 @@ public sealed class Linker
 
     // ---- The image ----
 
-    private List<DataSegment> BuildImage(LinkedProgram program, List<InputChunk> chunks, Layout layout)
+    /// <summary>The initial memory, and the addresses in it of the words that have an address of the program's data.</summary>
+    private (List<DataSegment> Segments, List<long> Relocations) BuildImage(LinkedProgram program, List<InputChunk> chunks, Layout layout)
     {
         long low = long.MaxValue, high = 0;
         foreach (var chunk in chunks)
@@ -857,7 +906,7 @@ public sealed class Linker
 
         if (high <= low)
         {
-            return [];
+            return ([], []);
         }
 
         if (high - low > int.MaxValue / 2)
@@ -866,6 +915,8 @@ public sealed class Linker
         }
 
         var image = new byte[high - low];
+        var relocations = new List<long>();
+        var offsets = new List<int>();
         foreach (var chunk in chunks)
         {
             if (chunk.Address < 0)
@@ -875,8 +926,18 @@ public sealed class Linker
 
             foreach (var (variable, offset) in chunk.Members)
             {
-                long address = chunk.Address + offset - low;
-                program.WriteBytes(variable.Initializer!, image.AsSpan((int)address, (int)variable.ValueType.Size));
+                long address = chunk.Address + offset;
+                try
+                {
+                    program.WriteBytes(variable.Initializer!, image.AsSpan((int)(address - low), (int)variable.ValueType.Size), offsets);
+                }
+                catch (RelocationException e)
+                {
+                    throw new LinkException($"the initial value of '{variable.Name}' ({chunk.Module.Name}) has what is not known before the program is loaded: {e.Message}");
+                }
+
+                relocations.AddRange(offsets.Select(at => address + at));
+                offsets.Clear();
             }
         }
 
@@ -885,7 +946,8 @@ public sealed class Linker
             bytes.CopyTo(image.AsSpan((int)(address - low)));
         }
 
-        return SplitAtZeros(image, low);
+        relocations.Sort();
+        return (SplitAtZeros(image, low), relocations);
     }
 
     /// <summary>

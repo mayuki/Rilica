@@ -327,6 +327,10 @@ internal sealed partial class FunctionCompiler
                 EmitWithOverflow(call, BaseName(name));
                 return;
 
+            case "wasm.memory.size" or "wasm.memory.grow" when _module.UsesHostAddresses:
+                throw new CompileException(
+                    $"the intrinsic '{name}' asks about a memory of the program's own, which one with addresses of the host does not have");
+
             case "wasm.memory.size":
                 // In pages of 64 KiB, as a WebAssembly module asks for it
                 EmitMemorySize();
@@ -536,7 +540,7 @@ internal sealed partial class FunctionCompiler
 
         EmitValue(length, Extension.Zero);
         EmitConvert(CilTypes.Of(length.Type), CilType.I8, signed: false);
-        _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryCopy", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int64), 3, 0);
+        _il.EmitToken(ILOpCode.Call, _module.MemoryCopyToken, 3, 0);
     }
 
     private void EmitMemorySet(CallInst call)
@@ -571,7 +575,7 @@ internal sealed partial class FunctionCompiler
 
         EmitValue(length, Extension.Zero);
         EmitConvert(CilTypes.Of(length.Type), CilType.I8, signed: false);
-        _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryFill", SigType.Void, SigType.NativeInt, SigType.Int32, SigType.Int64), 3, 0);
+        _il.EmitToken(ILOpCode.Call, _module.MemoryFillToken, 3, 0);
     }
 
     // ---- Arithmetic that says whether it overflowed ----

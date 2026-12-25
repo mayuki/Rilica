@@ -1,0 +1,387 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.Loader;
+using System.Text;
+using Rilica.Linker;
+using Rilica.Llvm;
+using Rilica.TestSupport;
+
+namespace Rilica.Compiler.Tests;
+
+/// <summary>
+/// A program whose pointers are addresses of the host (<see cref="AddressModel.Host"/>): what it is given is used where
+/// it is, and its own data is somewhere that is known only when it is initialized. (That it computes what it does with
+/// a memory of its own is checked by the conformance programs, <c>relocations.c</c> above all.)
+/// </summary>
+public unsafe class HostAddressTests
+{
+    private static CompiledProgram.Options OptionsOf(string triple = Clang.Triple, StateMode mode = StateMode.Static, Action<CompilerOptions>? compile = null) => new()
+    {
+        ClangOptions = ["-O1"],
+        Triple = triple,
+        Link = static options => options.AddressModel = AddressModel.Host,
+        Compile = options =>
+        {
+            options.StateMode = mode;
+            compile?.Invoke(options);
+        },
+    };
+
+    private static CompiledProgram Build(string source, string triple = Clang.Triple, StateMode mode = StateMode.Static) =>
+        CompiledProgram.Build(source, OptionsOf(triple, mode));
+
+    private static CompiledProgram BuildIr(string ir) =>
+        CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(ir), "input.ll")], OptionsOf());
+
+    private static MethodInfo Export(CompiledProgram program, string name) => program.Type("Exports").GetMethod(name)!;
+
+    private delegate long Sum(void* values, long count);
+    private delegate void* Find(void* text, int character);
+    private delegate void Reverse(void* text, long length);
+
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.TripleAArch64)]
+    public void AnExportTakesAndGivesThePointersOfItsCaller(string triple)
+    {
+        using var program = Build(
+            """
+            long long sum(const int *values, long long count) { long long s = 0; for (long long i = 0; i < count; i++) s += values[i]; return s; }
+            const char *find(const char *text, int c) { for (; *text; text++) if (*text == c) return text; return 0; }
+            void reverse(char *text, long long length) { for (long long i = 0, j = length - 1; i < j; i++, j--) { char c = text[i]; text[i] = text[j]; text[j] = c; } }
+            """,
+            triple);
+
+        // An array of the caller, where it is: nothing is copied
+        var sum = Export(program, "sum").CreateDelegate<Sum>();
+        int[] values = [3, 5, -7, 1000];
+        fixed (int* p = values)
+        {
+            Assert.Equal(1001, sum(p, values.Length));
+            Assert.Equal(-7, sum(p + 2, 1));
+        }
+
+        byte[] text = "a text\0"u8.ToArray();
+        fixed (byte* p = text)
+        {
+            var find = Export(program, "find").CreateDelegate<Find>();
+            Assert.True(p + 2 == (byte*)find(p, 't'));
+            Assert.True(null == find(p, 'z'));
+            Export(program, "reverse").CreateDelegate<Reverse>()(p, 6);
+        }
+
+        Assert.Equal("txet a\0"u8.ToArray(), text);
+    }
+
+    [Fact]
+    public void OnlyThePointersOfAnExportArePointers()
+    {
+        const string Source =
+            """
+            struct slice { const char *start; long long length; };
+            struct slice cut(struct slice slice, long long at) { slice.start += at; slice.length -= at; return slice; }
+            int count(const char *format, ...) { return format[0]; }
+            void *add(void *p, unsigned long long number, double real) { return (char *)p + number + (int)real; }
+            """;
+
+        // clang passes the structure to an AArch64 function as two numbers, whatever its members are, and one that is
+        // returned is stored where a first argument says
+        static Type[] TypesOf(MethodInfo method) => [.. method.GetParameters().Select(static p => p.ParameterType), method.ReturnType];
+        using var program = Build(Source, Clang.TripleAArch64);
+        Assert.Equal([typeof(void*), typeof(long), typeof(long), typeof(long), typeof(void)], TypesOf(Export(program, "cut")));
+        Assert.Equal([typeof(void*), typeof(void*), typeof(int)], TypesOf(Export(program, "count")));
+        Assert.Equal([typeof(void*), typeof(long), typeof(double), typeof(void*)], TypesOf(Export(program, "add")));
+
+        // The program's own methods have numbers, and so has an export of a program with a memory of its own
+        Assert.Equal([typeof(long), typeof(long), typeof(double), typeof(long)], TypesOf(program.Type("F0").GetMethod("add")!));
+        using var isolated = CompiledProgram.Build(Source, new CompiledProgram.Options { ClangOptions = ["-O1"], Triple = Clang.TripleAArch64 });
+        Assert.Equal([typeof(long), typeof(long), typeof(double), typeof(long)], TypesOf(Export(isolated, "add")));
+    }
+
+    [Fact]
+    public void AnAccessIsOfThePointerAsItIs()
+    {
+        using var program = Build(
+            """
+            struct triple { long first; long second; long third; };
+            long second(struct triple *p) { return p->second; }
+            long before(struct triple *p) { return p[-1].third; }
+            long element(struct triple *p, long i) { return p[i - 1].second; }
+            long on_frame(long a, long b) { volatile long pair[2]; pair[0] = a; pair[1] = b; return pair[0] + pair[1]; }
+            """);
+
+        // The pointer and the constant, one instruction's address: no mask, and nothing of the program's state
+        Assert.Equal(
+            [OpCodes.Ldarg_0, OpCodes.Conv_U, OpCodes.Ldc_I4_8, OpCodes.Add, OpCodes.Ldind_I8, OpCodes.Ret],
+            MethodCode.Of(program, "second"));
+        Assert.Equal(
+            [OpCodes.Ldarg_0, OpCodes.Conv_U, OpCodes.Ldc_I4_S, OpCodes.Add, OpCodes.Ldind_I8, OpCodes.Ret],
+            MethodCode.Of(program, "before"));
+        Assert.DoesNotContain(OpCodes.Ldsfld, MethodCode.Of(program, "element"));
+        Assert.DoesNotContain(OpCodes.And, MethodCode.Of(program, "on_frame"));
+
+        long[] values = [1, 2, 3, 4, 5, 6];
+        fixed (long* p = values)
+        {
+            Assert.Equal(5L, program.Call<long>("second", (nint)(p + 3)));
+            Assert.Equal(3L, program.Call<long>("before", (nint)(p + 3)));
+            Assert.Equal(2L, program.Call<long>("element", (nint)p, 1L));
+        }
+
+        Assert.Equal(42L, program.Call<long>("on_frame", 40L, 2L));
+    }
+
+    [Fact]
+    public void TheProgramsDataIsAtItsBase()
+    {
+        using var program = CompiledProgram.Build(
+            """
+            int table[3] = { 5, 6, 7 };
+            int *second = &table[1];
+            int *where(void) { return table; }
+            int read(void) { return *second; }
+            """,
+            new CompiledProgram.Options
+            {
+                Link = static options =>
+                {
+                    options.AddressModel = AddressModel.Host;
+                    options.Exports.AddRange(["table", "second"]);
+                },
+            });
+
+        // What an address of the layout is in the host is known when the program runs: an exported one is asked for
+        nint table = program.Base + (nint)program.AddressOf("table");
+        Assert.NotEqual(0, program.Base);
+        Assert.Equal(table, program.Call<nint>("where"));
+        Assert.Equal(table, program.Call<nint>("table"));
+        Assert.Equal(table + 4, *(nint*)program.Call<nint>("second"));
+
+        var module = program.Type("Module");
+        Assert.True((void*)program.Base == Pointer.Unbox(module.GetProperty("Base")!.GetValue(null)!));
+        Assert.Equal(program.Linked.MemoryEnd, (long)module.GetField("ImageSize")!.GetRawConstantValue()!);
+        Assert.Null(module.GetField("MemoryMinimum"));
+
+        ((int*)table)[1] = 60;
+        Assert.Equal(60, program.Call<int>("read"));
+    }
+
+    private const string Counter = "int count = 5; int *at = &count; int next(void) { return ++*at; }";
+
+    [Fact]
+    public void AnInstanceHasDataOfItsOwnAndSharesItWithWhatIsAttached()
+    {
+        using var program = Build(Counter, mode: StateMode.Instance);
+        object first = program.State!, second = program.Type("Module").GetMethod("Initialize")!.Invoke(null, [])!;
+        object attached = program.Type("Module").GetMethod("Attach")!.Invoke(null, [first])!;
+        Assert.Equal(6, program.CallOn<int>(first, "next"));
+        Assert.Equal(7, program.CallOn<int>(attached, "next"));
+        Assert.Equal(6, program.CallOn<int>(second, "next"));
+
+        nint Of(object state, string field) => program.Type("State").GetField(field)!.GetValue(state) is nint address ? address
+            : (nint)(long)program.Type("State").GetField(field)!.GetValue(state)!;
+        Assert.Equal(Of(first, "Memory"), Of(attached, "Memory"));
+        Assert.NotEqual(Of(first, "Memory"), Of(second, "Memory"));
+
+        // Each has its data and its stack from its own base
+        long stack = program.Linked.ScriptSymbols["__stack_pointer"];
+        Assert.Equal(Of(first, "Memory") + (nint)stack, Of(first, "__stack_pointer"));
+        Assert.Equal(Of(second, "Memory") + (nint)stack, Of(second, "__stack_pointer"));
+    }
+
+    [Fact]
+    public void InitializingAgainChangesNothing()
+    {
+        using var program = Build(Counter);
+        nint @base = program.Base;
+        Assert.Equal(6, program.Call<int>("next"));
+        program.Type("Module").GetMethod("Initialize")!.Invoke(null, []);
+        Assert.Equal(@base, program.Base);
+        Assert.Equal(7, program.Call<int>("next"));
+    }
+
+    [Fact]
+    public void IsInitializedByOneOfTheThreadsThatAskForIt()
+    {
+        // Every thread that comes back from Initialize finds the program there, whoever made it. (Often enough, with
+        // an assembly that is loaded anew each time, for two threads to meet in it)
+        byte[] image;
+        using (var program = Build(Counter + " int peek(void) { return *at; }"))
+        {
+            image = program.Image;
+        }
+
+        for (int round = 0; round < 20; round++)
+        {
+            var context = new AssemblyLoadContext("rilica-threads", isCollectible: true);
+            var assembly = context.LoadFromStream(new MemoryStream(image));
+            var initialize = assembly.GetType("Rilica.Test.Program.Module")!.GetMethod("Initialize")!.CreateDelegate<Action>();
+            var peek = assembly.GetType("Rilica.Test.Program.Exports")!.GetMethod("peek")!.CreateDelegate<Func<int>>();
+            var memory = assembly.GetType("Rilica.Test.Program.State")!.GetField("Memory")!;
+            const int Threads = 4;
+            var seen = new (nint Base, int Value)[Threads];
+            using var start = new Barrier(Threads);
+            var threads = Enumerable.Range(0, Threads).Select(i => new Thread(() =>
+            {
+                start.SignalAndWait();
+                initialize();
+                seen[i] = ((nint)memory.GetValue(null)!, peek());
+            })).ToArray();
+            Array.ForEach(threads, static thread => thread.Start());
+            Array.ForEach(threads, static thread => thread.Join());
+
+            Assert.NotEqual(0, seen[0].Base);
+            Assert.All(seen, one => Assert.Equal((seen[0].Base, 5), one));
+            context.Unload();
+        }
+    }
+
+    [Fact]
+    public void TheDataIsAlignedAsItAsksToBe()
+    {
+        using var program = Build(
+            """
+            _Alignas(1 << 18) char large[3] = "ab";
+            const void *where(void) { return large; }
+            """);
+        nint large = program.Call<nint>("where");
+        Assert.Equal(0, large % (1 << 18));
+        Assert.Equal((byte)'b', ((byte*)large)[1]);
+    }
+
+    [Fact]
+    public void AVectorOfAddressesIsMadeWithTheBase()
+    {
+        // All addresses; an address among numbers, null and a function; and as integers
+        using var program = BuildIr(
+            """
+            @a = global [4 x i32] [i32 1, i32 2, i32 3, i32 4]
+            @b = global i32 9
+            define i32 @f() {
+              ret i32 77
+            }
+            define void @both(ptr %to) {
+              store <2 x ptr> <ptr getelementptr (i8, ptr @a, i64 8), ptr @b>, ptr %to
+              ret void
+            }
+            define void @mixed(ptr %to) {
+              store <4 x ptr> <ptr null, ptr @b, ptr @f, ptr inttoptr (i64 -4096 to ptr)>, ptr %to
+              ret void
+            }
+            define void @numbers(ptr %to) {
+              store <2 x i64> <i64 5, i64 ptrtoint (ptr @a to i64)>, ptr %to
+              ret void
+            }
+            """);
+        nint a = program.Base + (nint)program.AddressOf("a"), b = program.Base + (nint)program.AddressOf("b");
+        nint* to = stackalloc nint[4];
+        program.Call("both", (nint)to);
+        Assert.Equal([a + 8, b], new ReadOnlySpan<nint>(to, 2).ToArray());
+        program.Call("mixed", (nint)to);
+        Assert.Equal([0, b, program.Linked.Table.Single(static f => f?.Name == "f")!.TableIndex, -4096], new ReadOnlySpan<nint>(to, 4).ToArray());
+        program.Call("numbers", (nint)to);
+        Assert.Equal([5, a], new ReadOnlySpan<nint>(to, 2).ToArray());
+    }
+
+    [Fact]
+    public void ADistanceBetweenAddressesIsANumber()
+    {
+        using var program = BuildIr(
+            """
+            @a = global [4 x i32] zeroinitializer
+            @b = global i32 9
+            define i64 @distance() {
+              ret i64 sub (i64 ptrtoint (ptr @b to i64), i64 ptrtoint (ptr @a to i64))
+            }
+            define i32 @narrow() {
+              ret i32 sub (i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 trunc (i64 ptrtoint (ptr @b to i64) to i32))
+            }
+            define i64 @above() {
+              ret i64 add (i64 sub (i64 24, i64 ptrtoint (ptr @a to i64)), i64 ptrtoint (ptr @a to i64))
+            }
+            """);
+        long distance = program.AddressOf("b") - program.AddressOf("a");
+        Assert.Equal(distance, program.Call<long>("distance"));
+        Assert.Equal((int)-distance, program.Call<int>("narrow"));
+        Assert.Equal(24L, program.Call<long>("above"));
+    }
+
+    [Fact]
+    public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
+    {
+        // Each is a number that only the place of the program's data says, and that no sum with it gives
+        var error = Assert.Throws<CompileException>(() => BuildIr(
+            """
+            @a = global i32 1
+            @b = global i32 2
+            define i32 @cut() {
+              ret i32 trunc (i64 ptrtoint (ptr @a to i64) to i32)
+            }
+            define i64 @flipped() {
+              ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 1)
+            }
+            define i64 @summed() {
+              ret i64 add (i64 ptrtoint (ptr @a to i64), i64 ptrtoint (ptr @b to i64))
+            }
+            define i64 @negated() {
+              ret i64 sub (i64 0, i64 ptrtoint (ptr @a to i64))
+            }
+            define void @cut_in_a_vector(ptr %to) {
+              store <2 x i32> <i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 0>, ptr %to
+              ret void
+            }
+            define ptr @right() {
+              ret ptr @a
+            }
+            """));
+        Assert.Equal(["cut", "cut_in_a_vector", "flipped", "negated", "summed"], error.Problems.Select(static p => p.Function).Order());
+        Assert.All(error.Problems, static problem => Assert.Contains("address", problem.Message));
+    }
+
+    [Fact]
+    public void ReportsWhatAsksForAMemoryOfItsOwn()
+    {
+        var error = Assert.Throws<CompileException>(() => Build(
+            """
+            __SIZE_TYPE__ pages(void) { return __builtin_wasm_memory_size(0); }
+            __SIZE_TYPE__ grow(__SIZE_TYPE__ delta) { return __builtin_wasm_memory_grow(0, delta); }
+            """));
+        Assert.Equal(["grow", "pages"], error.Problems.Select(static p => p.Function).Order());
+        Assert.All(error.Problems, static problem => Assert.Contains("addresses of the host", problem.Message));
+    }
+
+    [Fact]
+    public void RefusesWhatSaysSomethingOfAMemoryOfItsOwn()
+    {
+        var error = Assert.Throws<CompileException>(() =>
+            CompiledProgram.Build("int f(void) { return 1; }", OptionsOf(compile: static options => options.UnusedLowMemory = 4096)));
+        Assert.Contains("addresses of the host", error.Message);
+
+        // Rulidot's host gives a program its memory
+        error = Assert.Throws<CompileException>(() => RulidotProgram.Build(
+            "int f(void) { return 1; }", new RulidotProgram.Options { Link = static options => options.AddressModel = AddressModel.Host }));
+        Assert.Contains("addresses of the host", error.Message);
+    }
+
+    [Fact]
+    public void ABlockIsCopiedAndFilledWhereItIs()
+    {
+        using var program = Build(
+            """
+            void copy(void *to, const void *from, long long n) { __builtin_memcpy(to, from, n); }
+            void move(void *to, const void *from, long long n) { __builtin_memmove(to, from, n); }
+            void fill(void *to, int value, long long n) { __builtin_memset(to, value, n); }
+            """);
+        byte[] from = [.. Enumerable.Range(0, 5000).Select(static i => (byte)(i * 7))], to = new byte[5000];
+        fixed (byte* p = from, q = to)
+        {
+            program.Call("copy", (nint)q, (nint)p, 5000L);
+            Assert.Equal(from, to);
+            program.Call("move", (nint)(q + 100), (nint)q, 4900L);
+            Assert.Equal(from[..4900], to[100..]);
+            program.Call("fill", (nint)(q + 1), 0x5A, 4998L);
+        }
+
+        Assert.Equal((from[0], (byte)0x5A, (byte)0x5A, from[4899]), (to[0], to[1], to[4998], to[4999]));
+    }
+}

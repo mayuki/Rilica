@@ -133,6 +133,54 @@ public class ConformanceTests
         Assert.Equal(expected, actual);
     }
 
+    /// <summary>
+    /// With pointers that are addresses of the host (<see cref="Linker.AddressModel.Host"/>), a program does what it
+    /// does in a memory of its own.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ProgramsWithHostAddresses))]
+    public void RunsTheSameWithAddressesOfTheHost(string program, string optimization, string triple, StateMode mode)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
+        {
+            ClangOptions = OptionsFor(program, triple, optimization),
+            Triple = triple,
+            Link = options => options.AddressModel = Linker.AddressModel.Host,
+            Compile = options =>
+            {
+                options.StateMode = mode;
+                options.ImportBindings["env"] =
+                    new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!);
+            },
+        });
+
+        ConformanceHost.Take();
+        compiled.Call("run");
+        long[] actual = [.. ConformanceHost.Take()];
+        Assert.Equal(expected, actual);
+    }
+
+    public static TheoryData<string, string, string, StateMode> ProgramsWithHostAddresses()
+    {
+        var data = new TheoryData<string, string, string, StateMode>();
+        foreach (string program in ProgramNames())
+        {
+            foreach (string triple in new[] { Clang.Triple, Clang.TripleAArch64 })
+            {
+                foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
+                {
+                    data.Add(program, level, triple, StateMode.Static);
+                }
+
+                data.Add(program, "-O1", triple, StateMode.Instance);
+            }
+        }
+
+        return data;
+    }
+
     public static TheoryData<string, string> ProgramsAndLevels()
     {
         var data = new TheoryData<string, string>();
@@ -208,7 +256,16 @@ public class ConformanceTests
     /// </summary>
     [Theory]
     [MemberData(nameof(ProgramsAsObjects))]
-    public void RunsTheSameReadFromAnObjectOfWebAssembly(string program, string optimization, string triple, string feature)
+    public void RunsTheSameReadFromAnObjectOfWebAssembly(string program, string optimization, string triple, string feature) =>
+        RunFromObject(program, optimization, triple, feature, Linker.AddressModel.Isolated);
+
+    /// <summary>The same with addresses of the host: an object computes its addresses as numbers of 64 bits.</summary>
+    [Theory]
+    [MemberData(nameof(ObjectsWithHostAddresses))]
+    public void RunsTheSameReadFromAnObjectWithAddressesOfTheHost(string program, string optimization) =>
+        RunFromObject(program, optimization, Clang.Triple, feature: "", Linker.AddressModel.Host);
+
+    private static void RunFromObject(string program, string optimization, string triple, string feature, Linker.AddressModel model)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
@@ -217,6 +274,7 @@ public class ConformanceTests
         using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
         {
             Triple = triple,
+            Link = options => options.AddressModel = model,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
         });
@@ -227,6 +285,21 @@ public class ConformanceTests
         Assert.Equal(expected, actual);
     }
 
+    private static readonly string[] s_programsAsObjects =
+        ["addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "conditions.c", "control.c", "floats.c", "memory.c", "phi.c", "relocations.c", "reuse.c", "stack.c"];
+
+    public static TheoryData<string, string> ObjectsWithHostAddresses()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (string program in s_programsAsObjects)
+        {
+            data.Add(program, "-O0");
+            data.Add(program, "-O2");
+        }
+
+        return data;
+    }
+
     public static TheoryData<string, string, string, string> ProgramsAsObjects()
     {
         var data = new TheoryData<string, string, string, string>();
@@ -234,7 +307,7 @@ public class ConformanceTests
         {
             foreach (string level in new[] { "-O0", "-O1", "-O2", "-Os" })
             {
-                foreach (string program in new[] { "addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "conditions.c", "control.c", "floats.c", "memory.c", "phi.c", "reuse.c", "stack.c" })
+                foreach (string program in s_programsAsObjects)
                 {
                     data.Add(program, level, triple, "");
                 }

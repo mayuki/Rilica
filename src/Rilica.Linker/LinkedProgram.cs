@@ -57,6 +57,12 @@ public sealed record FunctionExport(string Name, FunctionTarget Target);
 public sealed record AddressExport(string Name, long Address);
 
 /// <summary>
+/// The value of a constant of a linked program: a number, or with <see cref="AddressModel.Host"/> an address of the
+/// program's data, which is the number and the place where the data is.
+/// </summary>
+public readonly record struct LinkedValue(UInt128 Number, bool IsAddress);
+
+/// <summary>
 /// A linked program: the modules with every symbol resolved, an address for every variable, a number for every
 /// function whose address is taken, and the image of the initial memory. Code has no address: it is compiled from the
 /// modules afterwards, with these addresses as constants.
@@ -97,6 +103,13 @@ public sealed class LinkedProgram
 
     public IReadOnlyList<ImportedFunction> Imports { get; internal set; } = [];
     public IReadOnlyList<DataSegment> DataSegments { get; internal set; } = [];
+
+    /// <summary>
+    /// The addresses of the words of 64 bits in the initial memory that have an address of the program's data, in their
+    /// order: to each, the place where the data is has to be added when the program is loaded. Nothing says that they
+    /// are aligned. Empty but for <see cref="AddressModel.Host"/>.
+    /// </summary>
+    public IReadOnlyList<long> Relocations { get; internal set; } = [];
     public IReadOnlyList<OutputSectionRange> OutputSections { get; internal set; } = [];
 
     /// <summary>Every piece of data that has an address, in the order of the addresses (<see cref="LinkMap"/> lists them).</summary>
@@ -115,6 +128,9 @@ public sealed class LinkedProgram
 
     /// <summary>What the program's modules were compiled for, which says how its functions pass their arguments.</summary>
     public ProgramTarget Target { get; internal set; }
+
+    /// <summary>What the value of a pointer of the program is.</summary>
+    public AddressModel AddressModel { get; internal set; }
 
     /// <summary>Whether several instances of the program run on one memory (<see cref="LinkOptions.SharedMemory"/>).</summary>
     public bool SharedMemory { get; internal set; }
@@ -155,7 +171,7 @@ public sealed class LinkedProgram
                     return false;
                 }
 
-                address = (long)(ulong)Evaluate(alias);
+                address = (long)(ulong)Evaluate(alias).Number;
                 return true;
             }
         }
@@ -186,10 +202,13 @@ public sealed class LinkedProgram
 
     /// <summary>
     /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
-    /// table, constant expressions computed.
+    /// table, constant expressions computed. With <see cref="AddressModel.Host"/>, <see cref="LinkedValue.IsAddress"/>
+    /// says of which the place of the program's data is a part, and what is neither a number nor one address and a
+    /// number is an error (<see cref="LinkException"/>).
     /// </summary>
-    public UInt128 Evaluate(Constant constant) => _evaluator.Evaluate(constant);
+    public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 
     /// <summary>Writes the bytes of a constant of a type, as it lies in memory.</summary>
-    public void WriteBytes(Constant constant, Span<byte> destination) => _evaluator.Write(constant, destination);
+    /// <param name="addresses">Gets the offset of every word of 64 bits written that is an address (<see cref="LinkedValue.IsAddress"/>).</param>
+    public void WriteBytes(Constant constant, Span<byte> destination, ICollection<int> addresses) => _evaluator.Write(constant, destination, 0, addresses);
 }
