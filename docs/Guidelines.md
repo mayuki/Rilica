@@ -6,8 +6,9 @@ The projects are in `src` and `test` under the repository root.
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
 	- eng
-		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; and the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns
+		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns; and the script that times programs other than a kernel
 			- rulidot: what Rulidot needs changed for that, as patches
+			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), and what they share
 		- kbuild: the tools a kernel's build runs for Rilica
 		- kernel: the script that builds a kernel
 			- rulidot: the build of the kernels that Rulidot's host starts, and the C that goes into them for it
@@ -50,8 +51,9 @@ The projects are in `src` and `test` under the repository root.
 - Before committing, review whether anything new needs to be specified and write
   it into the docs
 - [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
-  kernel is built with it and what was measured; [kernel-direct-cil.md](kernel-direct-cil.md) is
-  the study it started from
+  kernel is built with it and what was measured, [programs.md](programs.md) how fast programs
+  other than a kernel are and how that is measured; [kernel-direct-cil.md](kernel-direct-cil.md)
+  is the study it started from
 
 ## Coding rules
 - Practice test-driven development (always Red → Green)

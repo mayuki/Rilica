@@ -29,7 +29,8 @@
 # the others are compared with. For each path the script prints every subject's least and median milliseconds for
 # a pass, and the ratio of its least to the first subject's; the last lines are the geometric means of those
 # ratios, and of the ratios of the medians. A second table has the first pass of each path, which has in it what
-# compiled the code for it, and the start: a run of the driver that measures nothing.
+# compiled the code for it, with the geometric mean of those, and the start: a run of the driver that measures
+# nothing.
 #
 # What a path made is compared as well (a number of it, bench.h). rilica, wasmtime and node run the same program of
 # 32 bits: if one of them made something else than another, that is said and the script fails. Where the host made
@@ -61,7 +62,7 @@ while [[ $# -gt 0 ]]; do
     --work) work="$(realpath -m "$2")"; shift 2 ;;
     --clang) clang="$2"; shift 2 ;;
     --clean) clean=1; shift ;;
-    -h|--help) sed -n '2,45p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) subjects+=("$1"); shift ;;
   esac
@@ -104,7 +105,7 @@ mkdir -p "$work/src" "$work/build" "$work/input"
 
 # An archive of a release, checked and unpacked under src/NAME
 fetch() {
-  local name="$1" url="$2" sum="$3" directory="$work/src/$1"
+  local url="$2" sum="$3" directory="$work/src/$1"
   [[ ! -f "$directory/.fetched-$sum" ]] || return 0
   rm -rf "${directory:?}"
   mkdir -p "$directory"
@@ -365,7 +366,8 @@ awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
     split("", logs); split("", ratios)
     heading("median  ratio", "ms for the first pass, and for a start")
     for (i = 1; i <= names; i++) {
-      column = order[i] ~ /\(start\)$/ ? 3 : 5
+      start = order[i] ~ /\(start\)$/
+      column = start ? 3 : 5
       size = load(column, label[1], order[i])
       base = size ? median(size) : 0
       printf "%-17s", order[i]
@@ -373,12 +375,12 @@ awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
         size = load(column, label[s], order[i])
         if (!size) { printf "%28s", "-"; continue }
         ratio = base > 0 ? median(size) / base : 0
-        if (ratio > 0) { logs[s] += log(ratio); ratios[s]++ }
+        if (ratio > 0 && !start) { logs[s] += log(ratio); ratios[s]++ }
         printf "%19.2f %7.2fx", median(size), ratio
       }
       printf "\n"
     }
-    geomean("geomean", logs, ratios)
+    geomean("of first passes", logs, ratios)
 
     # What each subject made of a path. Those that run the program of 32 bits (rilica, wasmtime, node) made the
     # same, or one of them is wrong; the host may have made something else, where a library does on 64 bits

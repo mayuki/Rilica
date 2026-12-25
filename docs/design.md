@@ -780,3 +780,6 @@ and static objects work. An exception that is thrown is not there yet (below).
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **Vectors (SIMD), exceptions and `setjmp`, threads and thread-local variables, `half`**: the kernel has none,
   and they are reported as not compiled, in bitcode and in an object of WebAssembly alike.
+- **Functions past what the JIT optimizes.** A method of more than 60,000 bytes of CIL (or 20,000 instructions,
+  2,000 blocks, 2,000 locals) is compiled by the JIT without optimization. A kernel has no such function; bzip2's
+  decoder and the loop of SQLite's bytecode are such, and are slow as assemblies ([programs.md](programs.md)).

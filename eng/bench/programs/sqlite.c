@@ -2,8 +2,7 @@
  * SQLite on a database in memory (eng/bench/programs.sh): rows inserted, an index built, rows looked up by their
  * key and by an index, a table read through with a condition, groups and an order, a join, and rows changed and
  * deleted. The database is a table of 100,000 rows that the driver makes of its own numbers, so the input is not
- * read; no file is touched, and no number is converted from or to text, which SQLite does in the long double of
- * the C library.
+ * read, and no file is touched.
  */
 #include "bench.h"
 #include "sqlite3.h"
@@ -170,23 +169,28 @@ static uint64_t check(void) { return made; }
 
 int main(int argc, char **argv)
 {
+	/* The paths that read the table `item` and leave it as it was */
+	static const struct { const char *name; void (*pass)(void); } paths[] = {
+		{ "sqlite.index", index_pass }, { "sqlite.lookup", lookup_pass }, { "sqlite.scan", scan_pass },
+		{ "sqlite.group", group_pass }, { "sqlite.join", join_pass }, { "sqlite.change", change_pass },
+	};
+	const int count = sizeof paths / sizeof paths[0];
+	int any = 0;
+
 	bench_begin(argc, argv, 0);
 	if (sqlite3_open(":memory:", &database) != SQLITE_OK) sql_fail("open");
 
 	bench_path("sqlite.insert", insert_pass, check);
 
-	/* The table of the other paths, with the index that rows are looked up and joined by */
-	run("BEGIN");
-	fill("item");
-	run("CREATE INDEX item_number ON item(number)");
-	run("COMMIT");
-
-	bench_path("sqlite.index", index_pass, check);
-	bench_path("sqlite.lookup", lookup_pass, check);
-	bench_path("sqlite.scan", scan_pass, check);
-	bench_path("sqlite.group", group_pass, check);
-	bench_path("sqlite.join", join_pass, check);
-	bench_path("sqlite.change", change_pass, check);
+	/* The table, with the index that rows are looked up and joined by: made if a path is run that reads it */
+	for (int i = 0; i < count; i++) any |= bench_chosen(paths[i].name);
+	if (any) {
+		run("BEGIN");
+		fill("item");
+		run("CREATE INDEX item_number ON item(number)");
+		run("COMMIT");
+	}
+	for (int i = 0; i < count; i++) bench_path(paths[i].name, paths[i].pass, check);
 
 	sqlite3_close(database);
 	return 0;
