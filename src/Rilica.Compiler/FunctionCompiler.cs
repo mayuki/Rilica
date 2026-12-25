@@ -907,7 +907,7 @@ internal sealed partial class FunctionCompiler
         if (isAddress)
         {
             _il.LoadLocal(MemoryLocal);
-            _il.Emit(ILOpCode.Conv_u8);
+            _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
             if (value != UInt128.Zero)
             {
                 EmitInteger(value, type);

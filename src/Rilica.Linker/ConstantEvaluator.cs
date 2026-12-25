@@ -35,7 +35,10 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         public Sum Truncate(int bits) => new(ConstantEvaluator.Truncate(Number, bits), ConstantEvaluator.Truncate(Bases, bits));
     }
 
-    /// <summary>The value of a constant as an integer of its type's width (a pointer: of the pointer's width).</summary>
+    /// <summary>
+    /// The value of a constant as an integer of its type's width (a pointer: of the pointer's width). One of 32 bits
+    /// may be an address as well, of which it is the lower half.
+    /// </summary>
     public LinkedValue Evaluate(Constant constant)
     {
         var sum = Compute(constant);
@@ -44,13 +47,16 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             return new LinkedValue(sum.Number, IsAddress: false);
         }
 
-        if (sum.Bases == UInt128.One && Bits(constant.Type) == 64)
+        if (sum.Bases == UInt128.One && Bits(constant.Type) is 32 or 64)
         {
             return new LinkedValue(sum.Number, IsAddress: true);
         }
 
-        throw new RelocationException($"a value of type {constant.Type} that is computed from an address, and is not one address and a number");
+        throw NoRelocation(constant);
     }
+
+    private static RelocationException NoRelocation(Constant constant) =>
+        new($"a value of type {constant.Type} that is computed from an address, and is not one address and a number");
 
     /// <summary>The value of a constant that has to be a number: an operand of what does not only add.</summary>
     private UInt128 Number(Constant constant, Opcode of)
@@ -314,12 +320,13 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             {
                 // An integer or an address: the bytes of its store size, least significant first
                 var (value, isAddress) = Evaluate(constant);
+                int size = (int)constant.Type.StoreSize;
                 if (isAddress)
                 {
-                    addresses.Add(offset);
+                    // (a word that is relocated is a whole one)
+                    addresses.Add(size == 8 ? offset : throw NoRelocation(constant));
                 }
 
-                int size = (int)constant.Type.StoreSize;
                 for (int i = 0; i < size; i++)
                 {
                     destination[i] = (byte)(value >> (8 * i));

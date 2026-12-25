@@ -175,8 +175,8 @@ below.)
   once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
   32 bits (the tables of distances that clang makes for AArch64); null and the number of a function never had it.
   What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
-  written as a relocation, and the link says in which variable it is. A word may be at any address: that of a packed
-  structure is not aligned.
+  written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
+  one cut to 32 bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C

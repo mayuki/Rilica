@@ -204,7 +204,8 @@ public sealed class LinkedProgram
     /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
     /// table, constant expressions computed. With <see cref="AddressModel.Host"/>, <see cref="LinkedValue.IsAddress"/>
     /// says of which the place of the program's data is a part, and what is neither a number nor one address and a
-    /// number is an error (<see cref="LinkException"/>).
+    /// number is an error (<see cref="LinkException"/>). An integer of 32 bits that is an address is the lower half of
+    /// the sum.
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 
