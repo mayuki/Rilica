@@ -2,11 +2,11 @@
 # `rilica compile` tells a call of one before the program is run (docs/design.md, Calls that cannot work).
 #
 # A line that begins with `warning:` or `error:` says what a call of the functions after it is, and why. The indented
-# lines after it each name a header and functions that it declares. An error is what the library does not define; a
-# warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that the function fails, mostly with
-# ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap gives memory), nor what does no
-# harm (a signal's handler is recorded, and never called). When the host learns a system call, its functions go from
-# here: a test (UnsupportedCallTests) calls each of them and says which one works.
+# lines after it each name a header and functions that it declares. An error is what the library does not define (or
+# defines by what it does not); a warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that
+# the function fails, mostly with ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap
+# gives memory), nor what does no harm (a signal's handler is recorded, and never called). When the host learns a system
+# call, its functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
 
 error: the library does not have it, since compiled code cannot jump to another place of its stack
     setjmp.h setjmp _setjmp sigsetjmp longjmp _longjmp siglongjmp

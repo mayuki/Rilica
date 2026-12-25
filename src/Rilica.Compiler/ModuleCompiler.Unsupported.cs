@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Rilica.IR;
+using Rilica.Linker;
 
 namespace Rilica.Compiler;
 
@@ -66,5 +67,50 @@ internal sealed partial class ModuleCompiler
         }
 
         return callee as Function;
+    }
+
+    /// <summary>What <see cref="CheckImports"/> found, for each import module that has something missing.</summary>
+    private readonly List<string> _missingImports = [];
+
+    /// <summary>
+    /// Looks for every import that is bound to a type in that type, where its assembly was given
+    /// (<see cref="CompilerOptions.References"/>). A binding is a name that the runtime looks up when a method that
+    /// calls it is compiled by the JIT: what is not there would be found then, function by function.
+    /// </summary>
+    private void CheckImports()
+    {
+        foreach (var imports in Program.Imports.GroupBy(static import => import.ImportModule))
+        {
+            if (!Options.ImportBindings.TryGetValue(imports.Key, out var binding) ||
+                Options.References.Find(reference => reference.Name.Equals(binding.AssemblyName, StringComparison.OrdinalIgnoreCase)) is not { } reference)
+            {
+                continue;
+            }
+
+            if (reference.FunctionsOf(binding.TypeName) is not { } functions)
+            {
+                _missingImports.Add($"{reference.Path} has no public type {binding.TypeName}, to which the module '{imports.Key}' is bound");
+                continue;
+            }
+
+            var missing = imports.Where(import => !functions.Contains(import.ImportName)).ToList();
+            if (missing.Count > 0)
+            {
+                _missingImports.Add(
+                    $"{binding.TypeName} ({binding.AssemblyName}) has no public static method for these imports of the module '{imports.Key}':" +
+                    string.Concat(missing.Select(import => $"\n  {import.ImportName} (referenced by {ReferrersOf(import)})")));
+            }
+        }
+    }
+
+    /// <summary>The modules that call an import or take its address, the first few by name.</summary>
+    private string ReferrersOf(ImportedFunction import)
+    {
+        const int Named = 3;
+        var modules = Program.Modules
+            .Where(module => module.Functions.Exists(function => function.IsDeclaration && Program.ResolveFunction(function) == import))
+            .Select(static module => module.Name)
+            .ToList();
+        return string.Join(", ", modules.Take(Named)) + (modules.Count > Named ? $" and {modules.Count - Named} more" : "");
     }
 }

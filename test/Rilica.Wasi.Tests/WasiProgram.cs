@@ -11,6 +11,15 @@ namespace Rilica.Wasi.Tests;
 internal sealed class WasiProgram : IDisposable
 {
     private static readonly ImportBinding s_binding = new(typeof(WasiSnapshotPreview1).Assembly.GetName().Name!, typeof(WasiSnapshotPreview1).FullName!);
+    private static readonly ReferenceAssembly s_reference = ReferenceAssembly.Read(
+        File.ReadAllBytes(typeof(WasiSnapshotPreview1).Assembly.Location), typeof(WasiSnapshotPreview1).Assembly.Location);
+
+    /// <summary>Binds the functions of WASI to the host, and has the compiler look whether the host has all that is imported.</summary>
+    private static void Bind(CompilerOptions options)
+    {
+        options.ImportBindings["wasi_snapshot_preview1"] = s_binding;
+        options.References.Add(s_reference);
+    }
 
     private readonly MemoryStream _output = new(), _error = new();
 
@@ -79,7 +88,7 @@ internal sealed class WasiProgram : IDisposable
     public static WasiProgram BuildFreestanding(string source) => new(CompiledProgram.Build(Declarations + source, new CompiledProgram.Options
     {
         Triple = Clang.Triple32,
-        Compile = static options => options.ImportBindings["wasi_snapshot_preview1"] = s_binding,
+        Compile = Bind,
     }));
 
     /// <summary>A program linked with wasi-libc: its start is <c>_start</c>, which <see cref="Run"/> calls.</summary>
@@ -101,7 +110,7 @@ internal sealed class WasiProgram : IDisposable
         Assert.SkipWhen(WasiSdk.Sysroot is null, "The sysroot of wasi-sdk is not there (eng/wasi/fetch-sysroot.sh fetches it).");
         var options = new CompiledProgram.Options
         {
-            Compile = static options => options.ImportBindings["wasi_snapshot_preview1"] = s_binding,
+            Compile = Bind,
         };
         foreach (string library in libraries)
         {

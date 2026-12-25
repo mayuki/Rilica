@@ -11,6 +11,15 @@ namespace Rilica.LinuxSyscalls.Tests;
 internal sealed class LinuxProgram : IDisposable
 {
     private static readonly ImportBinding s_binding = new(typeof(SyscallImports).Assembly.GetName().Name!, typeof(SyscallImports).FullName!);
+    private static readonly ReferenceAssembly s_reference = ReferenceAssembly.Read(
+        File.ReadAllBytes(typeof(SyscallImports).Assembly.Location), typeof(SyscallImports).Assembly.Location);
+
+    /// <summary>Binds the system calls to the host, and has the compiler look whether the host has all that is imported.</summary>
+    private static void Bind(CompilerOptions options)
+    {
+        options.ImportBindings["env"] = s_binding;
+        options.References.Add(s_reference);
+    }
 
     private readonly MemoryStream _output = new(), _error = new();
 
@@ -62,17 +71,21 @@ internal sealed class LinuxProgram : IDisposable
     {
         Triple = Clang.TripleAArch64,
         ClangOptions = ["-march=armv8-a+nosimd"],
-        Compile = static options => options.ImportBindings["env"] = s_binding,
+        Compile = Bind,
     }));
 
     /// <summary>A program linked with musl, which <see cref="Run"/> starts.</summary>
     public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions);
 
+    /// <summary>A program linked with musl that is compiled although it refers to what the host does not have.</summary>
+    public static LinuxProgram BuildWithLibcUnchecked(string source, params string[] clangOptions) =>
+        BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, static options => options.ImportBindings["env"] = s_binding);
+
     /// <summary>A library without <c>main</c> linked with musl: <see cref="Initialize"/> starts it, and what it exports is called after that.</summary>
     public static LinuxProgram BuildLibrary(string source, params string[] exports) =>
         BuildWithLibc(source, "crt1-reactor.o", ["_initialize", .. exports], []);
 
-    private static LinuxProgram BuildWithLibc(string source, string start, string[] exports, string[] clangOptions)
+    private static LinuxProgram BuildWithLibc(string source, string start, string[] exports, string[] clangOptions, Action<CompilerOptions>? compile = null)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
         var log = new WarningLog();
@@ -83,7 +96,7 @@ internal sealed class LinuxProgram : IDisposable
                 options.ExportAllFunctions = false;
                 options.Exports.AddRange(exports);
             },
-            Compile = static options => options.ImportBindings["env"] = s_binding,
+            Compile = compile ?? Bind,
             Log = log,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());

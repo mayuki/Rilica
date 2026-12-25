@@ -51,6 +51,17 @@ public sealed class UnsupportedCallTests : IDisposable
     }
 
     [Fact]
+    public void TellsWhatTheHostDoesNotHaveWhereNoHeaderSaysIt()
+    {
+        var error = Assert.Throws<CompileException>(() => LinuxProgram.BuildWithLibc(
+            "int setjmp(long *); int elsewhere(void); int main(void) { long b[40]; return setjmp(b) + elsewhere(); }", "-fno-builtin"));
+
+        Assert.Empty(error.Problems);
+        Assert.Contains("setjmp (referenced by program.c)", error.Message);
+        Assert.Contains("elsewhere (referenced by program.c)", error.Message);
+    }
+
+    [Fact]
     public void SaysNothingOfWhatTheLibraryCallsItself()
     {
         // (popen's own part of the library is linked with a call through a pointer, which is no call of it, and has
@@ -133,7 +144,8 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void NoFunctionOfTheListWorks()
     {
-        using var program = LinuxProgram.BuildWithLibc(CallsOfTheList);
+        // (the library's own timer_create calls setjmp, which is not there)
+        using var program = LinuxProgram.BuildWithLibcUnchecked(CallsOfTheList);
         program.Host.RootDirectory = _directory;
         int code = program.Run();
 

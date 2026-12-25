@@ -318,7 +318,22 @@ rilica: error: 1 function has what is not supported (1 kind):
   all are put on it (`ModuleLoader.KeepMarks`), so there the calls of a module without the mark are told as well. Of a
   function that is defined in one of those modules (a C library given with `--whole-archive`) the marks are lost.
 
-musl's sysroot has such marks (below). A kernel uses the same attributes for its checks at compile time
+**An import that nobody has.** An import module is bound to a type by names alone (`--import`), and the runtime looks a
+method up when the JIT first compiles a function that calls it: one that is not there is a `MissingMethodException` in
+the middle of a run. With the type's assembly at hand (`rilica compile --reference FILE`, as often as there are
+assemblies; `CompilerOptions.References`), the compiler reads it with System.Reflection.Metadata, without loading it, and
+fails with every import that the type has no public static method of the name for, and who refers to it:
+
+```text
+rilica: error: Rilica.LinuxSyscalls.SyscallImports (Rilica.LinuxSyscalls) has no public static method for these imports of the module 'env':
+  setjmp (referenced by lua.bc)
+```
+
+Only names are compared, not signatures. It serves any host's type, and what no header marks: a function that was
+forgotten in the link is an import too. It also sees what a library refers to by itself: musl's `timer_create` calls
+`setjmp`, so that a program with a call of it is such an error.
+
+musl's sysroot has marks (below). A kernel uses the same attributes for its checks at compile time
 (`BUILD_BUG_ON`), whose calls are gone after the optimizations where the check holds.
 
 ### Values

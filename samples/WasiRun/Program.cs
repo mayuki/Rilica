@@ -6,7 +6,8 @@
 // The program is compiled with its imports of WASI bound to the host's type:
 //
 //   rilica compile program.bc crt1-command.o libc.a --export _start \
-//       --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Program.dll
+//       --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi \
+//       --reference Rilica.Wasi.dll -o Program.dll
 using System.Collections;
 using System.Reflection;
 using Rilica.Runtime;

@@ -27,6 +27,7 @@ var exports = new Option<string[]>("--export") { Description = "A symbol to make
 var exportsIfDefined = new Option<string[]>("--export-if-defined") { Description = "A symbol to make known to the host if the program defines it" };
 var exportAll = new Option<bool>("--export-all") { Description = "Make every function that is not local to its module known to the host" };
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
+var references = new Option<string[]>("--reference") { Description = "An assembly that --import names the types of: an import that its type does not have is an error then, and not an exception when the function that calls it is first run" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
@@ -49,7 +50,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, assemblyName, @namespace, stateMode, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -189,6 +190,19 @@ compile.SetAction(result =>
         }
 
         options.ImportBindings[binding[..equals]] = new ImportBinding(binding[(comma + 1)..].Trim(), binding[(equals + 1)..comma].Trim());
+    }
+
+    try
+    {
+        foreach (string reference in result.GetValue(references) ?? [])
+        {
+            options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(reference), reference));
+        }
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)
+    {
+        Console.Error.WriteLine($"rilica: error: {e.Message}");
+        return 1;
     }
 
     switch (result.GetValue(host))

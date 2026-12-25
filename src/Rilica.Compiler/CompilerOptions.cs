@@ -156,6 +156,13 @@ public sealed class CompilerOptions
     /// </summary>
     public Dictionary<string, ImportBinding> ImportBindings { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Assemblies to look into for the methods that <see cref="ImportBindings"/> binds imports to: an import that the
+    /// type of its module does not have is an error of the compilation. Of an assembly that is not here nothing is
+    /// known, and such an import is an exception of the runtime when the function that calls it is first run.
+    /// </summary>
+    public List<ReferenceAssembly> References { get; } = [];
+
     /// <summary>What a call of a function that its header marks as one that cannot work is.</summary>
     public UnsupportedCalls UnsupportedCalls { get; set; }
 

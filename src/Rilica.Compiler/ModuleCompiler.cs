@@ -402,9 +402,9 @@ internal sealed partial class ModuleCompiler
     /// <summary>Fails with everything that was reported, if anything was.</summary>
     private void ThrowIfProblems()
     {
-        if (_problems.Count > 0)
+        if (_problems.Count > 0 || _missingImports.Count > 0)
         {
-            throw new CompileException([.. _problems]);
+            throw new CompileException([.. _problems], _missingImports);
         }
     }
 
@@ -626,6 +626,7 @@ internal sealed partial class ModuleCompiler
         var timer = Stopwatch.StartNew();
         CheckSignatures();
         CheckCalls();
+        CheckImports();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);

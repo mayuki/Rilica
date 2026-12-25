@@ -6,7 +6,8 @@
 // The program is compiled with its system calls bound to the host's type:
 //
 //   rilica compile program.bc crt1.o libc.a --export _start_c \
-//       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Program.dll
+//       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
+//       --reference Rilica.LinuxSyscalls.dll -o Program.dll
 using System.Collections;
 using System.Reflection;
 using Rilica.LinuxSyscalls;

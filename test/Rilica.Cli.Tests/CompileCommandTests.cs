@@ -139,4 +139,35 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal(1, CompileCalls("fork();", "--unsupported-calls", "error"));
         Assert.Equal(0, CompileCalls("fork(); jump();", "--unsupported-calls", "ignore"));
     }
+
+    /// <summary>Compiles a program that imports a function of WASI and, if it is asked to, one that is none.</summary>
+    private int CompileImports(bool withMissing, params string[] options)
+    {
+        string assembly = typeof(Wasi.WasiSnapshotPreview1).Assembly.Location;
+        File.WriteAllBytes(At("imports.bc"), Clang.CompileToBitcode(
+            $$"""
+            __attribute__((import_module("wasi_snapshot_preview1"))) int fd_close(int);
+            __attribute__((import_module("wasi_snapshot_preview1"))) int fd_none(int);
+            int f(int v) { return fd_close(v){{(withMissing ? " + fd_none(v)" : "")}}; }
+            """,
+            Clang.Triple32,
+            []));
+        return Rilica([
+            "compile", At("imports.bc"), "-o", At("imports.dll"), "--export-all",
+            "--import", "wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi", .. options.Select(option => option == "WASI" ? assembly : option)]);
+    }
+
+    [Fact]
+    public void AReferenceTellsAnImportThatItsTypeDoesNotHave()
+    {
+        Assert.Equal(0, CompileImports(withMissing: false, "--reference", "WASI"));
+        Assert.Equal(0, CompileImports(withMissing: true));
+        File.Delete(At("imports.dll"));
+        Assert.Equal(1, CompileImports(withMissing: true, "--reference", "WASI"));
+
+        // (repeated, with one that no import is bound to; and one that is no file)
+        Assert.Equal(1, CompileImports(withMissing: true, "--reference", typeof(Clang).Assembly.Location, "--reference", "WASI"));
+        Assert.Equal(1, CompileImports(withMissing: false, "--reference", At("none.dll")));
+        Assert.False(File.Exists(At("imports.dll")));
+    }
 }

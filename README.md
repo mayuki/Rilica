@@ -93,12 +93,14 @@ A program with a C library is linked with it, and its host gives it what the lib
 # wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
 clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --export _start \
-    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Hello.dll
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi \
+    --reference Rilica.Wasi.dll -o Hello.dll
 
 # C++: compiled without exceptions, with libc++ and libc++abi before the C library
 clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -fno-exceptions -c -emit-llvm shapes.cpp -o shapes.bc
 rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO/libc.a --export _start \
-    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi -o Shapes.dll
+    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi \
+    --reference Rilica.Wasi.dll -o Shapes.dll
 ```
 
 ```csharp
@@ -111,6 +113,10 @@ wasi.Preopen("/", Environment.CurrentDirectory);
 int exitCode = wasi.Run(Hello.Exports._start);
 ```
 
+`--import` names the type that has the functions the program imports. With `--reference`, the path of that type's
+assembly, a function that it does not have is an error of the compilation; without it, an exception when the program
+runs.
+
 A program can be built for Linux on AArch64 instead, with musl:
 
 ```sh
@@ -118,7 +124,8 @@ eng/musl/build.sh                               # once; the sysroot is in artifa
 clang --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -nostdinc -isystem $MUSL/include \
     -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
-    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Hello.dll
+    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
+    --reference Rilica.LinuxSyscalls.dll -o Hello.dll
 ```
 
 ```csharp
@@ -138,7 +145,8 @@ often as its caller likes:
 
 ```sh
 rilica compile library.bc $MUSL/lib/crt1-reactor.o $MUSL/lib/libc.a --export _initialize --export compress \
-    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Library.dll
+    --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
+    --reference Rilica.LinuxSyscalls.dll -o Library.dll
 ```
 
 ```csharp
