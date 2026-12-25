@@ -1,71 +1,58 @@
-using Rilica.Runtime;
+using System.Runtime.InteropServices;
 using ZLib;
 
 namespace Rilica.Samples.ZlibFromCSharp;
 
 /// <summary>
-/// zlib as a C# program would like to call it. The functions of the assembly are C's: they take addresses in the
-/// library's own memory, so what goes in and comes out is copied, through blocks of the library's <c>malloc</c>.
+/// zlib as a C# program would like to call it. The functions of the assembly are C's: they take pointers, and what goes
+/// in and comes out is where the caller has it. A pointer that C is given is one to memory that does not move, which
+/// <c>fixed</c> sees to for as long as the call lasts.
 /// </summary>
-/// <remarks>
-/// It is called inside <c>LinuxSyscallHost.Enter</c>, since <c>malloc</c> asks the host for memory, and by one thread
-/// at a time.
-/// </remarks>
-/// <param name="memory">The memory that the library was initialized with.</param>
-internal sealed class Zlib(LinearMemory memory)
+/// <remarks>Any thread may call these: the library is run by one at a time, and the others wait.</remarks>
+internal static unsafe class Zlib
 {
     /// <summary>zlib's version, as the library says it.</summary>
-    public string Version => memory.ReadCString(Exports.zlibVersion());
+    public static string Version => Marshal.PtrToStringUTF8((nint)Exports.zlibVersion())!;
 
-    /// <summary>Compresses data to the format of zlib (RFC 1950).</summary>
+    /// <summary>The most bytes that <see cref="Compress"/> makes of so many.</summary>
+    public static int CompressBound(int length) => checked((int)Exports.compressBound(length));
+
+    /// <summary>Compresses data to the format of zlib (RFC 1950), and returns how many bytes that is.</summary>
+    /// <param name="destination">Where the compressed data goes; <see cref="CompressBound"/> says how much room is enough.</param>
     /// <param name="level">From 0 (stored) to 9 (smallest), or -1 for zlib's default.</param>
-    public byte[] Compress(ReadOnlySpan<byte> data, int level)
+    public static int Compress(ReadOnlySpan<byte> data, Span<byte> destination, int level)
     {
-        using var source = Copy(data);
-        long bound = Exports.compressBound(data.Length);
-        using var target = Allocate(bound);
-        using var length = Allocate(sizeof(long));
-
         // C's uLongf *destLen: the room there is, and then what was written
-        memory.WriteInt64(length.Address, bound);
-        Check(Exports.compress2(target.Address, length.Address, source.Address, data.Length, level));
-        return Read(target, length);
+        long length = destination.Length;
+        fixed (byte* source = data, target = destination)
+        {
+            Check(Exports.compress2(target, &length, source, data.Length, level));
+        }
+
+        return (int)length;
     }
 
-    /// <summary>Restores data that was compressed.</summary>
-    /// <param name="size">The most bytes the data may have: the format does not say how many there are.</param>
-    public byte[] Uncompress(ReadOnlySpan<byte> data, int size)
+    /// <summary>Restores data that was compressed, and returns how many bytes it is.</summary>
+    /// <param name="destination">Where the data goes, with room for all of it: the format does not say how much there is.</param>
+    public static int Uncompress(ReadOnlySpan<byte> data, Span<byte> destination)
     {
-        using var source = Copy(data);
-        using var target = Allocate(size);
-        using var length = Allocate(sizeof(long));
+        long length = destination.Length;
+        fixed (byte* source = data, target = destination)
+        {
+            Check(Exports.uncompress(target, &length, source, data.Length));
+        }
 
-        memory.WriteInt64(length.Address, size);
-        Check(Exports.uncompress(target.Address, length.Address, source.Address, data.Length));
-        return Read(target, length);
+        return (int)length;
     }
 
     /// <summary>The CRC-32 of data.</summary>
-    public uint Crc32(ReadOnlySpan<byte> data)
+    public static uint Crc32(ReadOnlySpan<byte> data)
     {
-        using var source = Copy(data);
-        return (uint)Exports.crc32(0, source.Address, data.Length);
+        fixed (byte* source = data)
+        {
+            return (uint)Exports.crc32(0, source, data.Length);
+        }
     }
-
-    private Block Copy(ReadOnlySpan<byte> data)
-    {
-        var block = Allocate(data.Length);
-        data.CopyTo(memory.GetSpan(block.Address, data.Length));
-        return block;
-    }
-
-    private byte[] Read(Block block, Block length) =>
-        memory.GetSpan(block.Address, checked((int)memory.ReadInt64(length.Address))).ToArray();
-
-    private static Block Allocate(long size) =>
-        Exports.malloc(size) is not 0 and var address
-            ? new Block(address)
-            : throw new OutOfMemoryException($"The library's malloc has no {size} bytes.");
 
     private static void Check(int result)
     {
@@ -73,11 +60,5 @@ internal sealed class Zlib(LinearMemory memory)
         {
             throw new InvalidDataException($"zlib failed with the error {result} (zlib.h names them, Z_DATA_ERROR is -3).");
         }
-    }
-
-    /// <summary>A block of the library's memory, freed when it is disposed.</summary>
-    private readonly record struct Block(long Address) : IDisposable
-    {
-        public void Dispose() => Exports.free(Address);
     }
 }

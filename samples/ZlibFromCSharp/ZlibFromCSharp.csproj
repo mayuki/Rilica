@@ -3,9 +3,11 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Rilica.Samples.ZlibFromCSharp</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ZLibAssembly>$(MSBuildThisFileDirectory)..\..\artifacts\samples\zlib\ZLib.dll</ZLibAssembly>
   </PropertyGroup>
 
+  <!-- (ZLib.dll refers to the two projects: the runtime of the code, and the host that answers its C library) -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
     <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />

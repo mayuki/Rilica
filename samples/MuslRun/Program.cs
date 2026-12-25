@@ -8,6 +8,9 @@
 //   rilica compile program.bc crt1.o libc.a --export _start_c \
 //       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
 //       --reference Rilica.LinuxSyscalls.dll -o Program.dll
+//
+// One compiled with `--address-model host` runs as well. It has no memory of its own to be given: what a wrong pointer
+// of the program's reaches is this process.
 using System.Collections;
 using System.Reflection;
 using Rilica.LinuxSyscalls;
@@ -31,16 +34,30 @@ if (first >= args.Length)
 var assembly = Assembly.LoadFrom(Path.GetFullPath(args[first]));
 var module = assembly.GetTypes().Single(static type => type.Name == "Module");
 var exports = assembly.GetTypes().Single(static type => type.Name == "Exports");
-var start = exports.GetMethod("_start_c")?.CreateDelegate<Action<long>>()
+var entry = exports.GetMethod("_start_c")
     ?? throw new InvalidOperationException("The program exports no _start_c: link it with crt1.o and --export _start_c.");
 
-// The memory the program is linked to; what it asks for comes after it, as far as its addresses reach
-long programEnd = (long)module.GetField("MemoryMinimum")!.GetRawConstantValue()!;
-using var memory = LinearMemory.Allocate(programEnd);
-memory.Maximum = memory.Capacity;
-module.GetMethod("Initialize")!.Invoke(null, [memory]);
+using var memory = module.GetField("MemoryMinimum") is { } minimum ? LinearMemory.Allocate((long)minimum.GetRawConstantValue()!) : null;
+Action<long> start;
+if (memory is not null)
+{
+    // The memory is what the program is linked to; what it asks for comes after it, as far as its addresses reach
+    memory.Maximum = memory.Capacity;
+    module.GetMethod("Initialize")!.Invoke(null, [memory]);
+    start = entry.CreateDelegate<Action<long>>();
+}
+else
+{
+    // The pointers of the program are addresses of the process, and it initializes itself
+    unsafe
+    {
+        var startAt = entry.CreateDelegate<StartAt>();
+        start = block => startAt((void*)block);
+    }
+}
 
-using var linux = new LinuxSyscallHost(memory, programEnd) { RootDirectory = root };
+using var linux = memory is null ? new LinuxSyscallHost() : new LinuxSyscallHost(memory);
+linux.RootDirectory = root;
 linux.Arguments.AddRange(args[first..]);
 foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 {
@@ -48,3 +65,5 @@ foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 }
 
 return linux.Run(start);
+
+internal unsafe delegate void StartAt(void* block);
