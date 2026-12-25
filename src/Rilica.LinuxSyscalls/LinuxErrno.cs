@@ -1,4 +1,4 @@
-namespace Rilica.Linux;
+namespace Rilica.LinuxSyscalls;
 
 /// <summary>What went wrong with a system call, by Linux's numbers: the call answers the number's negative.</summary>
 public enum LinuxErrno

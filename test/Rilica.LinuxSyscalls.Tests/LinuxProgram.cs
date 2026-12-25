@@ -2,15 +2,15 @@ using System.Text;
 using Rilica.Compiler;
 using Rilica.TestSupport;
 
-namespace Rilica.Linux.Tests;
+namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>
-/// A C program compiled for Linux on AArch64 with its system calls bound to the host of <c>Rilica.Linux</c>, and a
-/// host for it whose standard streams the test reads.
+/// A C program compiled for Linux on AArch64 with its system calls bound to the host of <c>Rilica.LinuxSyscalls</c>,
+/// and a host for it whose standard streams the test reads.
 /// </summary>
 internal sealed class LinuxProgram : IDisposable
 {
-    private static readonly ImportBinding s_binding = new(typeof(LinuxSystemCalls).Assembly.GetName().Name!, typeof(LinuxSystemCalls).FullName!);
+    private static readonly ImportBinding s_binding = new(typeof(SyscallImports).Assembly.GetName().Name!, typeof(SyscallImports).FullName!);
 
     private readonly MemoryStream _output = new(), _error = new();
 
@@ -18,7 +18,7 @@ internal sealed class LinuxProgram : IDisposable
     {
         Program = program;
         program.Memory.Maximum = Math.Min(program.Memory.Capacity, 1L << 30);
-        Host = new LinuxHost(program.Memory, program.Linked.MemoryEnd)
+        Host = new LinuxSyscallHost(program.Memory, program.Linked.MemoryEnd)
         {
             StandardInput = Stream.Null,
             StandardOutput = _output,
@@ -29,7 +29,7 @@ internal sealed class LinuxProgram : IDisposable
     }
 
     public CompiledProgram Program { get; }
-    public LinuxHost Host { get; }
+    public LinuxSyscallHost Host { get; }
 
     /// <summary>What the host said of system calls it does not have.</summary>
     public List<string> Logged { get; } = [];

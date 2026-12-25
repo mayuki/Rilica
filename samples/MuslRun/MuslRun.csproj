@@ -2,12 +2,12 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <RootNamespace>Rilica.Samples.LinuxRun</RootNamespace>
+    <RootNamespace>Rilica.Samples.MuslRun</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
-    <ProjectReference Include="..\..\src\Rilica.Linux\Rilica.Linux.csproj" />
+    <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
   </ItemGroup>
 
 </Project>

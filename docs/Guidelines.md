@@ -16,7 +16,7 @@ The projects are in `src` and `test` under the repository root.
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
-		- LinuxRun: a host that runs a compiled C program for Linux on AArch64 with its C library (musl)
+		- MuslRun: a host that runs a compiled C program for Linux on AArch64 with its C library (musl)
 		- WasiRun: a host that runs a compiled C program with its C library (wasi-libc)
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on
@@ -25,7 +25,7 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
-		- Rilica.Linux: what a program built for Linux on AArch64 asks of its kernel (musl's system calls)
+		- Rilica.LinuxSyscalls: what a program built for Linux on AArch64 asks of its kernel (musl's system calls)
 		- Rilica.Wasi: what a program built for WASI asks of its host (wasi-libc's files, clocks, arguments)
 		- Rilica.Cli: the `rilica` command
 	- test
@@ -88,7 +88,7 @@ of the repository: `eng/wasi/fetch-sysroot.sh` fetches the sysroot to `artifacts
 `RILICA_WASI_SYSROOT` names one). Without it those tests are skipped, so fetch it before a change that could
 matter to a C library.
 
-Those of programs for Linux on AArch64 (`Rilica.Linux.Tests`) link musl, which `eng/musl/build.sh` builds as bitcode in
-`artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute, fetches
-musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well before such
-a change, and again after a change of `eng/musl`.
+Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl, which `eng/musl/build.sh` builds as
+bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
+fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
+before such a change, and again after a change of `eng/musl`.

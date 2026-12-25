@@ -1,10 +1,10 @@
 using Rilica.Runtime;
 
-namespace Rilica.Linux;
+namespace Rilica.LinuxSyscalls;
 
 // The memory a program asks for: the break (brk), and pages of its own (mmap). Both are the program's linear memory
 // after what the linker laid out, which grows as they are asked for.
-public sealed partial class LinuxHost
+public sealed partial class LinuxSyscallHost
 {
     private const long PageSize = 4096, GrowthUnit = 65536;
 

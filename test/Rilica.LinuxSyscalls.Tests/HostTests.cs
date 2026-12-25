@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Rilica.Linux.Tests;
+namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>What the host answers to system calls, asked by programs without a C library.</summary>
 public sealed class HostTests : IDisposable

@@ -1,15 +1,15 @@
 // Runs a program that `rilica compile` made of a C program for Linux on AArch64 and its C library (musl), as a host
 // of its own would: it gives the program a memory that can grow and a host of system calls, and calls its start.
 //
-//   dotnet run --project samples/LinuxRun -- [--root DIRECTORY] Program.dll [ARGUMENTS]...
+//   dotnet run --project samples/MuslRun -- [--root DIRECTORY] Program.dll [ARGUMENTS]...
 //
 // The program is compiled with its system calls bound to the host's type:
 //
 //   rilica compile program.bc crt1.o libc.a --export _start_c \
-//       --import env=Rilica.Linux.LinuxSystemCalls,Rilica.Linux -o Program.dll
+//       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls -o Program.dll
 using System.Collections;
 using System.Reflection;
-using Rilica.Linux;
+using Rilica.LinuxSyscalls;
 using Rilica.Runtime;
 
 // The directory that is the program's /: without one it has no files
@@ -23,7 +23,7 @@ if (args.Length > 1 && args[0] == "--root")
 
 if (first >= args.Length)
 {
-    Console.Error.WriteLine("usage: LinuxRun [--root DIRECTORY] Program.dll [ARGUMENTS]...");
+    Console.Error.WriteLine("usage: MuslRun [--root DIRECTORY] Program.dll [ARGUMENTS]...");
     return 2;
 }
 
@@ -39,7 +39,7 @@ using var memory = LinearMemory.Allocate(programEnd);
 memory.Maximum = memory.Capacity;
 module.GetMethod("Initialize")!.Invoke(null, [memory]);
 
-using var linux = new LinuxHost(memory, programEnd) { RootDirectory = root };
+using var linux = new LinuxSyscallHost(memory, programEnd) { RootDirectory = root };
 linux.Arguments.AddRange(args[first..]);
 foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 {

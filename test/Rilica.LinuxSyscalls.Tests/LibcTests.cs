@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Rilica.Linux.Tests;
+namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>
 /// Whole C programs with a C library (musl as bitcode, linked and compiled with the program): what they print and how

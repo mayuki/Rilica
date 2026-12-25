@@ -1,7 +1,7 @@
-namespace Rilica.Linux;
+namespace Rilica.LinuxSyscalls;
 
 // The table of system calls, by the numbers of AArch64 (those of asm-generic, which every newer architecture has).
-public sealed partial class LinuxHost
+public sealed partial class LinuxSyscallHost
 {
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
@@ -123,7 +123,7 @@ public sealed partial class LinuxHost
             default:
                 if (_unknown.Add(number))
                 {
-                    Log($"Rilica.Linux: the system call {number} is not supported (ENOSYS)");
+                    Log($"Rilica.LinuxSyscalls: the system call {number} is not supported (ENOSYS)");
                 }
 
                 return Error(LinuxErrno.NotImplemented);

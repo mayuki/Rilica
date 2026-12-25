@@ -1,10 +1,10 @@
 using System.Buffers.Binary;
 using System.Text;
 
-namespace Rilica.Linux;
+namespace Rilica.LinuxSyscalls;
 
 // The descriptors: the standard streams, and the files and directories the program opened under its root.
-public sealed partial class LinuxHost
+public sealed partial class LinuxSyscallHost
 {
     private const int CurrentDirectoryDescriptor = -100;
     private const long OpenAccessMode = 3, OpenWriteOnly = 1, OpenReadWrite = 2, OpenCreate = 0x40, OpenExclusive = 0x80,

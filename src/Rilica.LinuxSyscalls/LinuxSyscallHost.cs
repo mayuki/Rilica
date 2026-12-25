@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Rilica.Runtime;
 
-namespace Rilica.Linux;
+namespace Rilica.LinuxSyscalls;
 
 /// <summary>Fills a buffer with bytes that cannot be foreseen.</summary>
 public delegate void LinuxRandomSource(Span<byte> buffer);
@@ -12,7 +12,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// What a program built for Linux on AArch64 asks of its kernel, as one process with one thread needs it: its
 /// arguments and environment, memory, files under one directory of the host, the standard streams, clocks and random
 /// bytes. The program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the
-/// imports of the module <c>env</c> bound to <see cref="LinuxSystemCalls"/>.
+/// imports of the module <c>env</c> bound to <see cref="SyscallImports"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,13 +29,13 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// leave it.
 /// </para>
 /// </remarks>
-public sealed partial class LinuxHost : IDisposable
+public sealed partial class LinuxSyscallHost : IDisposable
 {
     /// <summary>The program's process and its one thread, and its user and group, which is not the one that may do anything.</summary>
     private const int ProcessId = 1, UserId = 1000;
 
     [ThreadStatic]
-    private static LinuxHost? t_current;
+    private static LinuxSyscallHost? t_current;
 
     private readonly LinearMemory _memory;
     private readonly HashSet<long> _unknown = [];
@@ -47,7 +47,7 @@ public sealed partial class LinuxHost : IDisposable
     /// <paramref name="programEnd"/>, where the linker's layout of it ends (<c>Module.MemoryMinimum</c>), or after
     /// the size the memory has now; the memory grows for it up to <see cref="LinearMemory.Maximum"/>.
     /// </summary>
-    public LinuxHost(LinearMemory memory, long? programEnd = null)
+    public LinuxSyscallHost(LinearMemory memory, long? programEnd = null)
     {
         ArgumentNullException.ThrowIfNull(memory);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(programEnd ?? 1);
@@ -64,12 +64,12 @@ public sealed partial class LinuxHost : IDisposable
     }
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
-    public static LinuxHost? Default { get; set; }
+    public static LinuxSyscallHost? Default { get; set; }
 
     /// <summary>The host of the program that this thread runs.</summary>
-    internal static LinuxHost Current =>
+    internal static LinuxSyscallHost Current =>
         t_current ?? Default ?? throw new InvalidOperationException(
-            "A program made a system call on a thread that has no host: call it inside LinuxHost.Run or LinuxHost.Enter, or set LinuxHost.Default.");
+            "A program made a system call on a thread that has no host: call it inside LinuxSyscallHost.Run or LinuxSyscallHost.Enter, or set LinuxSyscallHost.Default.");
 
     /// <summary>The program's arguments, its name first.</summary>
     public List<string> Arguments { get; } = [];
@@ -162,9 +162,9 @@ public sealed partial class LinuxHost : IDisposable
     /// <summary>The time for which a host is its thread's.</summary>
     public readonly struct Scope : IDisposable
     {
-        private readonly LinuxHost? _previous;
+        private readonly LinuxSyscallHost? _previous;
 
-        internal Scope(LinuxHost? previous) => _previous = previous;
+        internal Scope(LinuxSyscallHost? previous) => _previous = previous;
 
         public void Dispose() => t_current = _previous;
     }
@@ -484,7 +484,7 @@ public sealed partial class LinuxHost : IDisposable
 
         if (handler != 0 || signal is Stop or TerminalStop or TerminalInput or TerminalOutput)
         {
-            Log($"Rilica.Linux: the signal {signal} is not sent: a program has no signals here");
+            Log($"Rilica.LinuxSyscalls: the signal {signal} is not sent: a program has no signals here");
             return Error(LinuxErrno.NotImplemented);
         }
 

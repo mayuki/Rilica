@@ -14,7 +14,7 @@ C files
   │ rilica compile every function to a method; the assembly
   ▼
 Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
-                and, for a program with a C library, Rilica.Wasi or Rilica.Linux (the hosts of WASI and of
+                and, for a program with a C library, Rilica.Wasi or Rilica.LinuxSyscalls (the hosts of WASI and of
                 Linux system calls, below)
                 or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
 ```
@@ -988,15 +988,17 @@ has 128 bits, and musl's `printf` and `strtod` compute every number as one, in s
 a `double` takes about ten microseconds. Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl`
 are the functions of a `double`, as in wasi-libc.
 
-## The host of Linux system calls (`Rilica.Linux`)
+## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
-`Rilica.Linux` answers `__rilica_syscall` as the kernel answers a process of one thread. It has the shape of the host
-of WASI: a static method that the program is compiled to call (`--import env=Rilica.Linux.LinuxSystemCalls,Rilica.Linux`)
-and that finds its `LinuxHost` by the thread, and a `LinuxHost.Run` that returns the exit code.
+`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process of one thread. It is named after what
+it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit compiles. It has the
+shape of the host of WASI: a static method that the program is compiled to call
+(`--import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls`) and that finds its `LinuxSyscallHost` by the
+thread, and a `LinuxSyscallHost.Run` that returns the exit code.
 
-- **Numbers and structures** are those of AArch64, which are Linux's generic ones (`LinuxHost.SystemCalls.cs` is the
+- **Numbers and structures** are those of AArch64, which are Linux's generic ones (`LinuxSyscallHost.SystemCalls.cs` is the
   table). An error is the negative of its number, also one of the host's own work. A system call that is not there
-  answers `ENOSYS`, and is told once to `LinuxHost.Log` with its number.
+  answers `ENOSYS`, and is told once to `LinuxSyscallHost.Log` with its number.
 - **The start.** `Run` writes the arguments, the environment and the auxiliary vector (the page's size, 16 random
   bytes, the user) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
   and no vDSO: the program has no headers in memory.
