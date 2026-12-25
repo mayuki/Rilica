@@ -26,6 +26,9 @@ internal sealed class LinkRequest
     /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>).</summary>
     public long? MaxMemory { get; set; }
 
+    /// <summary>What a pointer of the program is (<c>rilica compile</c> says it, and no link that a build kept).</summary>
+    public AddressModel AddressModel { get; set; }
+
     /// <summary>
     /// The passes of a link-time optimization, or null for none: LLVM links the modules that are certainly of the
     /// program into one and runs the passes over it, before the link (<see cref="InputFiles.Load"/>).
@@ -35,7 +38,7 @@ internal sealed class LinkRequest
     /// <summary>Links the inputs.</summary>
     public LinkedProgram Link(ILogger logger)
     {
-        var options = new LinkOptions { ExportAllFunctions = ExportAll, SharedMemory = SharedMemory, MaxMemory = MaxMemory };
+        var options = new LinkOptions { ExportAllFunctions = ExportAll, SharedMemory = SharedMemory, MaxMemory = MaxMemory, AddressModel = AddressModel };
         if (Script is not null)
         {
             options.Script = ScriptParser.Parse(Script, ScriptName);

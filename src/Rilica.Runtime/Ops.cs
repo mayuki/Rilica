@@ -294,6 +294,31 @@ public static unsafe partial class Ops
             throw RunTooLong(count);
         }
 
+        CopyFirstByteFirst(destination, source, count);
+    }
+
+    /// <summary>
+    /// Copies bytes between addresses of the host; the ranges may overlap. For a program whose pointers are such
+    /// addresses, which has no memory of its own whose end a block could be too long for.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void CopyBlock(nint destination, nint source, long count)
+    {
+        if ((ulong)count > FirstByteFirst)
+        {
+            CopyLongBlock(destination, source, count);
+            return;
+        }
+
+        NativeMemory.Copy((void*)source, (void*)destination, (nuint)count);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void CopyLongBlock(nint destination, nint source, long count) => CopyFirstByteFirst(destination, source, count);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void CopyFirstByteFirst(nint destination, nint source, long count)
+    {
         // The first byte before the block (FirstByteFirst), unless the destination begins inside the source: that
         // byte is still to be copied from
         if ((ulong)(destination - source) >= (ulong)count)
@@ -314,6 +339,11 @@ public static unsafe partial class Ops
 
         NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
     }
+
+    /// <summary>Fills bytes at an address of the host (<see cref="CopyBlock"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void FillBlock(nint destination, int value, long count) =>
+        NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
 
     // ---- The initial memory of a memory that several instances of a program run on ----
 
@@ -368,7 +398,10 @@ public static unsafe partial class Ops
     /// Copies the image of a program's initial memory into the memory. The image is a sequence of segments, each an
     /// address and a length (64 bits each, little-endian) and the bytes.
     /// </summary>
-    public static void LoadImage(nint image, long imageLength, LinearMemory memory)
+    public static void LoadImage(nint image, long imageLength, LinearMemory memory) =>
+        CopyImage(image, imageLength, (byte*)memory.Pointer, memory.Size);
+
+    private static void CopyImage(nint image, long imageLength, byte* memory, long size)
     {
         byte* position = (byte*)image, end = position + imageLength;
         while (position < end)
@@ -376,14 +409,36 @@ public static unsafe partial class Ops
             long address = Unsafe.ReadUnaligned<long>(position);
             long length = Unsafe.ReadUnaligned<long>(position + 8);
             position += 16;
-            if (address < 0 || length < 0 || address > memory.Size - length)
+            if (address < 0 || length < 0 || address > size - length)
             {
-                throw new TrapException($"the program's data at 0x{address:x} ({length} bytes) is outside the memory of 0x{memory.Size:x} bytes");
+                throw new TrapException($"the program's data at 0x{address:x} ({length} bytes) is outside the memory of 0x{size:x} bytes");
             }
 
-            NativeMemory.Copy(position, (byte*)memory.Pointer + address, (nuint)length);
+            NativeMemory.Copy(position, memory + address, (nuint)length);
             position += length;
         }
+    }
+
+    /// <summary>
+    /// Makes the data of a program whose pointers are addresses of the host: allocates it, copies its image there, and
+    /// adds its address to the words of the image that are addresses. Returns the address, which stays the program's
+    /// for as long as the process runs, as a library's data does.
+    /// </summary>
+    /// <param name="image">The image, as <see cref="LoadImage"/> takes it.</param>
+    /// <param name="relocations">The offsets of the words to add the address to, 64 bits each. A word may be unaligned.</param>
+    /// <param name="size">The size of the data, with what is zero and in no segment, and with the stack.</param>
+    /// <param name="alignment">What the address is to be a multiple of, a power of two.</param>
+    public static nint CreateImage(nint image, long imageLength, nint relocations, int relocationCount, long size, long alignment)
+    {
+        byte* memory = VirtualMemory.AllocateZeroed(checked((nuint)size), checked((nuint)alignment));
+        CopyImage(image, imageLength, memory, size);
+        for (int i = 0; i < relocationCount; i++)
+        {
+            byte* word = memory + Unsafe.ReadUnaligned<long>((long*)relocations + i);
+            Unsafe.WriteUnaligned(word, Unsafe.ReadUnaligned<long>(word) + (long)memory);
+        }
+
+        return (nint)memory;
     }
 
     // ---- Atomic operations: the old value is returned ----

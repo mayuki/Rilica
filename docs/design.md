@@ -113,7 +113,9 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## The linker (`Rilica.Linker`)
 
 It does what a linker of objects does up to the point where that one would write code: nothing is relocated,
-because the compiler runs afterwards and has every address as a constant.
+because the compiler runs afterwards and has every address as a constant. (With addresses of the host an address is
+known but for one number, the place of the program's data, and the link says what that is to be added to: The image,
+below.)
 
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
@@ -165,6 +167,16 @@ because the compiler runs afterwards and has every address as a constant.
   outside a link reads a number.
 - **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
   is zero where no segment lies.
+- **Relocations**, for a program whose pointers are addresses of the host only (`LinkOptions.AddressModel`,
+  [Addresses of the host](#addresses-of-the-host)). The image has the addresses of the layout, and
+  `LinkedProgram.Relocations` lists the words of it that are addresses, to which the place of the data is added when
+  the program is initialized. `ConstantEvaluator` finds them by computing with two numbers: a constant is a number
+  and so many times the place of the data, each modulo the constant's width. An address and an offset have the place
+  once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
+  32 bits (the tables of distances that clang makes for AArch64); null and the number of a function never had it.
+  What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
+  written as a relocation, and the link says in which variable it is. A word may be at any address: that of a packed
+  structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
@@ -181,11 +193,11 @@ because the compiler runs afterwards and has every address as a constant.
 
 | Type | |
 |---|---|
-| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below) |
+| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, and there is neither a memory object nor a mask |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
-| `Exports` | The exported functions under their exported names, and the exported addresses as constants |
-| `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize` |
+| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, and an exported address is a method that returns it |
+| `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
 
 ### The state
 
@@ -481,6 +493,11 @@ What is known and not done:
 
 ### Memory
 
+There are two models of what a pointer is (`LinkOptions.AddressModel`, `rilica compile --address-model`), and a
+program is linked and compiled for one of them. This section and most of this document are of the default,
+`isolated`, in which a program has a memory of its own. The other, `host`, is for a library that is called from C#
+([Addresses of the host](#addresses-of-the-host)).
+
 A pointer is an offset into the program's memory. An access is
 `Memory + (pointer & MemoryMask) + displacement`, checked by nothing: the memory reserves the address space that
 this can reach (`LinearMemory`), so an access outside it faults instead of reaching the host. An address the layout
@@ -513,6 +530,55 @@ each of the 512 then faults when it is written to, where the first write would h
 With the byte written first (above 512 bytes: the byte that the block puts there, and for a move not where the
 destination begins inside the source) the first access is the write. A fill by a value that is computed is left
 as it is: the JIT fills by a loop that only writes. What it gained in a kernel is in [kernel.md](kernel.md), Speed.
+
+### Addresses of the host
+
+With `--address-model host` a pointer of the program is an address of the process it runs in, as in a native library:
+.NET code passes a pointer to its own buffer and nothing is copied, and what the program returns is read where it is.
+
+| | `isolated` (the default) | `host` |
+|---|---|---|
+| A pointer | An offset into the program's `LinearMemory` | An address of the process; null is 0 in both |
+| An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
+| The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
+| The program's data | Copied into the memory that the host gives | Allocated by `Module.Initialize()`, page aligned (or as its most aligned variable), for as long as the process runs |
+| Its stack | In the memory, after the data | The same: behind the data, in the same allocation |
+| A pointer to a function | Its number in the function table | The same |
+| Pointers of 32 bits | Yes | No: an error of the link |
+| An export's pointers | `long` or `int` | `void*` |
+
+**What it costs.** The guard is what is lost: an access by a wrong pointer reaches whatever is at that address and
+can damage the process, as in a native library, where the other model faults or stays in the program's own memory.
+With it go the snapshot of a memory, since the image has addresses that are of one process; a most memory that a
+program may have; and `memory.size` and `memory.grow` (`llvm.wasm.memory.*`), which are reported as not compiled, since
+there is no memory to ask about. An access to null is a `NullReferenceException`, as in .NET's own code. A stack
+that runs over runs into the data, as it does in the other model.
+
+**What it does not go with** is refused, by the link or by the compiler, rather than ignored: a linker script
+(`--script`), whose addresses are numbers of its own; `--max-memory`, `--unused-low-memory` and a link for a shared
+memory (`rilica ld --shared-memory`), which say something of a memory; `--host rulidot`, whose host gives a program
+its memory; and modules for `wasm32`.
+
+**The start.** `Module.Initialize()` allocates the data (`Ops.CreateImage`), copies the image there and adds its address
+to the words that the link listed (Relocations, under The linker). They are in the assembly as offsets of 64 bits. To
+initialize again changes nothing, and threads that do so at once all return when it is done, once: the work is the
+type initializer of a class of its own (`Start`), which the runtime runs exactly once, and which others wait for. The
+class has no `beforefieldinit`, so nothing but the call runs it. `Module.Base` is the address of the data, null before.
+With the state as an object, `Initialize()` makes an instance with data of its own each time, whose place is the
+state's `Memory`, and `Attach(State)` makes one that shares the data of another.
+
+**The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
+reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
+the pointer's, since nothing is masked between the two. A vector constant with addresses in it is the constant, and
+the place added to the elements that are addresses. What a constant expression makes of an address otherwise is
+reported as not compiled, as for the image. Blocks are copied and filled without the limit of 4 GiB, which was the
+length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
+
+**Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
+function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
+structure of two pointers is two `long`), and such a pointer is a number to the caller too. The program's own
+methods, and the imports that a host binds, have numbers in both models. A method of .NET cannot be passed as a
+pointer to a function, whose numbers are of the program's own table.
 
 ### The width of a pointer
 
@@ -998,7 +1064,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
 - `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
   the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
   behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
-  guard, and a longer one could reach the host's own memory.
+  guard, and a longer one could reach the host's own memory. `CreateImage`, `CopyBlock` and `FillBlock` are for a
+  program with addresses of the host.
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -1141,6 +1208,10 @@ also `SIG_IGN`.
   `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file, C++. The compiler tells a call of
   what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
+
+- **For a program with addresses of the host**: a C library. `Rilica.Wasi` is for `wasm32`, and
+  `Rilica.LinuxSyscalls` reads what a program passes to it from a `LinearMemory`; so the model is for programs without
+  one today, or for one whose host functions are written for it. A pointer to a function of .NET.
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

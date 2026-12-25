@@ -41,6 +41,33 @@ internal static unsafe partial class VirtualMemory
         return mprotect(address, size, ProtReadWrite) == 0;
     }
 
+    /// <summary>
+    /// Allocates zeroed memory for good, at a multiple of an alignment (a power of two) and of a page. The platform
+    /// has no memory behind a page of it until the page is touched, where it can reserve address space.
+    /// </summary>
+    public static byte* AllocateZeroed(nuint size, nuint alignment)
+    {
+        // A page of 64 KiB is a multiple of every platform's own
+        const nuint Page = 65536;
+        nuint committed = checked(size + Page - 1) & ~(Page - 1);
+        nuint aligned = Math.Max(alignment, Page);
+        byte* reserved = Reserve(checked(committed + aligned - 1));
+        if (reserved is not null)
+        {
+            byte* address = (byte*)(((nuint)reserved + aligned - 1) & ~(aligned - 1));
+            if (Commit(address, committed))
+            {
+                return address;
+            }
+
+            Release(reserved, committed + aligned - 1);
+        }
+
+        byte* allocated = (byte*)NativeMemory.AlignedAlloc(committed, aligned);
+        NativeMemory.Clear(allocated, committed);
+        return allocated;
+    }
+
     public static void Release(byte* address, nuint size)
     {
         if (OperatingSystem.IsWindows())

@@ -49,6 +49,8 @@ internal sealed record RegisterGlobal(string Name, CilType Type, FieldDef Field)
 /// <item><c>Exports</c>: the functions and addresses the program makes known, under their exported names.</item>
 /// <item><c>Module</c>: <c>Initialize</c>, which the host calls with a memory before anything else.</item>
 /// </list>
+/// A program whose pointers are addresses of the host (<see cref="UsesHostAddresses"/>) is initialized without a memory
+/// (<see cref="EmitCreateImage"/>), and its exports take and return its pointers as such.
 /// </remarks>
 internal sealed partial class ModuleCompiler
 {
@@ -90,6 +92,19 @@ internal sealed partial class ModuleCompiler
         OpsType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "Ops");
         MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
+
+        if (UsesHostAddresses)
+        {
+            // What says something of a memory of the program's own, which it has not
+            string? refused =
+                options.Host == HostKind.Rulidot ? "is not one for Rulidot's host, which gives a program its memory" :
+                options.UnusedLowMemory is not null ? "has no start of a memory that it leaves unused" :
+                null;
+            if (refused is not null)
+            {
+                throw new CompileException($"a program with addresses of the host {refused}");
+            }
+        }
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
         _pointer = new PointerType { Bits = program.PointerBits, Size = program.PointerBits / 8, StoreSize = program.PointerBits / 8, Align = program.PointerBits / 8 };
@@ -150,11 +165,18 @@ internal sealed partial class ModuleCompiler
     public const long ReachOf32Bits = 1L << 32;
 
     /// <summary>
+    /// True for a program whose pointers are addresses of the host (<see cref="AddressModel.Host"/>): they are used as
+    /// they are, and <see cref="MemoryField"/> has the place of the program's data, which is added to the constants
+    /// that are addresses.
+    /// </summary>
+    public bool UsesHostAddresses => Program.AddressModel == AddressModel.Host;
+
+    /// <summary>
     /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
     /// they are used. A pointer of 32 bits reaches nothing outside what a guarded memory reserves, and is used as
     /// it is.
     /// </summary>
-    public bool MasksAddresses => PointerType == CilType.I8 && !CutsAddresses;
+    public bool MasksAddresses => PointerType == CilType.I8 && !CutsAddresses && !UsesHostAddresses;
 
     /// <summary>
     /// True for a program of 64-bit pointers whose memory is never more than 4 GiB (the link's
@@ -203,6 +225,9 @@ internal sealed partial class ModuleCompiler
 
     public int AtomicNotifyToken { get; }
 
+    /// <summary>
+    /// The address in the host that an address of the layout is from: the memory's, or the place of the program's data.
+    /// </summary>
     public FieldDef MemoryField { get; private set; } = null!;
     public FieldDef MaskField { get; private set; } = null!;
 
@@ -285,6 +310,17 @@ internal sealed partial class ModuleCompiler
         NoteHelperCall();
         return Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
     }
+
+    /// <summary>
+    /// The method that copies a block between two addresses of the host. A memory of the program's own has 4 GiB behind
+    /// its last address, and the method that is for one refuses more.
+    /// </summary>
+    public int MemoryCopyToken =>
+        Ops(UsesHostAddresses ? "CopyBlock" : "MemoryCopy", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int64);
+
+    /// <summary>The method that fills a block at an address of the host with a byte.</summary>
+    public int MemoryFillToken =>
+        Ops(UsesHostAddresses ? "FillBlock" : "MemoryFill", SigType.Void, SigType.NativeInt, SigType.Int32, SigType.Int64);
 
     /// <summary>The token of the method a defined function is compiled to, for a call of it.</summary>
     public int MethodToken(DefinedFunction target)
@@ -630,8 +666,12 @@ internal sealed partial class ModuleCompiler
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
-        MaskField = AddStateField("MemoryMask", SigType.Int64);
-        MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
+        if (!UsesHostAddresses)
+        {
+            MaskField = AddStateField("MemoryMask", SigType.Int64);
+            MemoryObjectField = AddStateField("LinearMemory", SigType.Class(MemoryType));
+        }
+
         TableField = AddStateField("Table", SigType.NativeInt);
         FunctionsField = AddStateField("Functions", SigType.Class(TableType));
         BarrierField = AddStateField("Barrier", SigType.Int32);
@@ -665,33 +705,25 @@ internal sealed partial class ModuleCompiler
         var exports = Writer.DefineType(_namespace, "Exports", StaticClass, ObjectType);
         var exportMethods = DeclareExports(exports);
 
-        byte[] image = SerializeImage();
-        var dataType = Writer.DefineType(
-            _namespace,
-            "DataImage",
-            TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.ExplicitLayout | TypeAttributes.BeforeFieldInit,
-            Writer.GetTypeReference(_systemRuntime, "System", "ValueType"),
-            layoutSize: Math.Max(image.Length, 1));
+        byte[] image = SerializeImage(), relocations = SerializeRelocations();
+        var imageType = DefineDataType("DataImage", image);
+        var relocationsType = UsesHostAddresses ? DefineDataType("DataRelocations", relocations) : null;
         var data = Writer.DefineType(_namespace, "Data", TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, ObjectType);
-        var imageField = new FieldDef
-        {
-            Name = "Image",
-            Attributes = FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly | FieldAttributes.HasFieldRVA,
-            Signature = Signature.Field(SigType.ValueType(dataType.Handle)),
-            Data = image.Length > 0 ? image : [0],
-        };
-        data.Fields.Add(imageField);
+        var imageField = AddData(data, "Image", imageType, image);
+        var relocationsField = relocationsType is null ? null : AddData(data, "Relocations", relocationsType, relocations);
+        var once = UsesHostAddresses && !HasStateArgument ? DefineOnce() : default;
 
         var module = Writer.DefineType(_namespace, "Module", StaticClass, ObjectType);
-        module.Fields.Add(Literal("MemoryMinimum", SigType.Int64, Program.MemoryEnd));
+        module.Fields.Add(Literal(UsesHostAddresses ? "ImageSize" : "MemoryMinimum", SigType.Int64, Program.MemoryEnd));
         module.Fields.Add(Literal("TableSize", SigType.Int32, TableSize));
         // With the state as an object, Initialize returns the instance it made, and Attach makes a further one on a
-        // memory that an instance has initialized already
+        // memory that an instance has initialized already. (With addresses of the host that is the data of an instance,
+        // so Attach takes the instance)
         var initialize = new MethodDef
         {
             Name = "Initialize",
             Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-            Signature = Signature.Method(HasStateArgument ? StateSig : SigType.Void, [SigType.Class(MemoryType)]),
+            Signature = Signature.Method(HasStateArgument ? StateSig : SigType.Void, UsesHostAddresses ? [] : [SigType.Class(MemoryType)]),
         };
         module.Methods.Add(initialize);
         MethodDef? attach = null;
@@ -701,10 +733,12 @@ internal sealed partial class ModuleCompiler
             {
                 Name = "Attach",
                 Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = Signature.Method(StateSig, [SigType.Class(MemoryType)]),
+                Signature = Signature.Method(StateSig, [UsesHostAddresses ? StateSig : SigType.Class(MemoryType)]),
             };
             module.Methods.Add(attach);
         }
+
+        var @base = once.Run is null ? null : AddBaseProperty(module);
 
         Writer.AssignHandles();
         PrepareImportTokens();
@@ -723,16 +757,42 @@ internal sealed partial class ModuleCompiler
             EmitStateConstructor(stateConstructor);
         }
 
-        EmitInitialize(initialize, fills, importsFill, imageField, image.Length, stateConstructor, loadImage: true);
+        if (once.Run is not null)
+        {
+            EmitOnce(once.Run, initialize, @base!);
+        }
+
+        EmitInitialize(once.Initializer ?? initialize, fills, importsFill, imageField, image.Length, relocationsField, stateConstructor, loadImage: true);
         if (attach is not null)
         {
-            EmitInitialize(attach, fills, importsFill, imageField, image.Length, stateConstructor, loadImage: false);
+            EmitInitialize(attach, fills, importsFill, imageField, image.Length, relocationsField, stateConstructor, loadImage: false);
         }
 
         WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
             compiled, codeBytes, _classes.Count, _typeIds.Count, _inliningSummary.Inlined, _inliningSummary.Never, timer.ElapsedMilliseconds);
+    }
+
+    /// <summary>A type as large as bytes that the assembly's file has: that of the field they are the content of.</summary>
+    private TypeDef DefineDataType(string name, byte[] content) => Writer.DefineType(
+        _namespace,
+        name,
+        TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.ExplicitLayout | TypeAttributes.BeforeFieldInit,
+        Writer.GetTypeReference(_systemRuntime, "System", "ValueType"),
+        layoutSize: Math.Max(content.Length, 1));
+
+    private static FieldDef AddData(TypeDef data, string name, TypeDef type, byte[] content)
+    {
+        var field = new FieldDef
+        {
+            Name = name,
+            Attributes = FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly | FieldAttributes.HasFieldRVA,
+            Signature = Signature.Field(SigType.ValueType(type.Handle)),
+            Data = content.Length > 0 ? content : [0],
+        };
+        data.Fields.Add(field);
+        return field;
     }
 
     private FieldDef AddStateField(string name, SigType type)
@@ -943,7 +1003,7 @@ internal sealed partial class ModuleCompiler
             {
                 Name = export.Name,
                 Attributes = MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
-                Signature = MethodSignature(Lower(export.Target.Type)),
+                Signature = UsesHostAddresses ? PointerSignature(export.Target.Type) : MethodSignature(Lower(export.Target.Type)),
             };
             exports.Methods.Add(method);
             methods.Add((export, method));
@@ -951,7 +1011,16 @@ internal sealed partial class ModuleCompiler
 
         foreach (var export in Program.AddressExports)
         {
-            if (names.Add(export.Name))
+            if (!names.Add(export.Name))
+            {
+                continue;
+            }
+
+            if (UsesHostAddresses)
+            {
+                exports.Methods.Add(DefineAddressExport(export));
+            }
+            else
             {
                 exports.Fields.Add(Literal(export.Name, SigType.Int64, export.Address));
             }
@@ -970,13 +1039,24 @@ internal sealed partial class ModuleCompiler
             for (int i = 0; i < arguments; i++)
             {
                 il.LoadArgument(i);
+                if (UsesHostAddresses && IsPointerParameter(export.Target.Type, i))
+                {
+                    il.Emit(ILOpCode.Conv_u8);
+                }
             }
 
             int token = export.Target is DefinedFunction defined ? MethodToken(defined) : ImportToken((ImportedFunction)export.Target);
             il.EmitToken(ILOpCode.Call, token, arguments, signature.Return == CilType.Void ? 0 : 1);
+            if (UsesHostAddresses && ReturnsPointer(export.Target.Type))
+            {
+                il.Emit(ILOpCode.Conv_u);
+            }
+
             il.Emit(ILOpCode.Ret);
             method.Body = il.Assemble();
         }
+
+        EmitAddressExports();
     }
 
     // ---- The table, the image, the start ----
@@ -1021,7 +1101,7 @@ internal sealed partial class ModuleCompiler
     }
 
     private void EmitInitialize(
-        MethodDef initialize, List<MethodDef> fills, MethodDef importsFill, FieldDef image, int imageLength, MethodDef? stateConstructor, bool loadImage)
+        MethodDef initialize, List<MethodDef> fills, MethodDef importsFill, FieldDef image, int imageLength, FieldDef? relocations, MethodDef? stateConstructor, bool loadImage)
     {
         int Getter(TypeReferenceHandle type, string name, SigType returns) =>
             Writer.GetMemberReference(type, name, Signature.Method(returns, [], hasThis: true));
@@ -1076,9 +1156,27 @@ internal sealed partial class ModuleCompiler
             il.EmitToken(ILOpCode.Callvirt, Getter(MemoryType, getter, type), 1, 1);
         });
 
-        FromMemory(MemoryField, "get_Pointer", SigType.NativeInt);
-        FromMemory(MaskField, "get_AddressMask", SigType.Int64);
-        Store(MemoryObjectField!, () => il.LoadArgument(0));
+        if (UsesHostAddresses)
+        {
+            Store(MemoryField, () =>
+            {
+                if (loadImage)
+                {
+                    EmitCreateImage(il, image, imageLength, relocations!);
+                }
+                else
+                {
+                    il.LoadArgument(0);
+                    il.EmitToken(ILOpCode.Ldfld, MemoryField.Token, 1, 1);
+                }
+            });
+        }
+        else
+        {
+            FromMemory(MemoryField, "get_Pointer", SigType.NativeInt);
+            FromMemory(MaskField, "get_AddressMask", SigType.Int64);
+            Store(MemoryObjectField!, () => il.LoadArgument(0));
+        }
 
         Store(FunctionsField, () =>
         {
@@ -1096,7 +1194,7 @@ internal sealed partial class ModuleCompiler
             il.EmitToken(ILOpCode.Call, fill.Token, 1, 0);
         }
 
-        if (imageLength > 0 && loadImage)
+        if (imageLength > 0 && loadImage && !UsesHostAddresses)
         {
             il.EmitToken(ILOpCode.Ldsflda, image.Token, 0, 1);
             il.Emit(ILOpCode.Conv_u);
@@ -1110,7 +1208,15 @@ internal sealed partial class ModuleCompiler
         {
             Store(StackPointer.Field, () =>
             {
-                if (PointerType == CilType.I4)
+                if (UsesHostAddresses)
+                {
+                    // (the place first: with an object, that is loaded from what is on top of the stack)
+                    Load(MemoryField);
+                    il.Emit(ILOpCode.Conv_u8);
+                    il.LoadConstant(stack);
+                    il.Emit(ILOpCode.Add);
+                }
+                else if (PointerType == CilType.I4)
                 {
                     il.LoadConstant(unchecked((int)stack));
                 }

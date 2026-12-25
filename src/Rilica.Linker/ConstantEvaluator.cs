@@ -4,13 +4,64 @@ using Rilica.IR;
 namespace Rilica.Linker;
 
 /// <summary>
+/// Thrown for a constant whose value the place of the program's data decides in another way than by being added to it.
+/// </summary>
+internal sealed class RelocationException(string message) : LinkException(message);
+
+/// <summary>
 /// Evaluates constants of a linked program: what a relocation is in an object file is here a constant whose value is
 /// known once everything has an address.
 /// </summary>
+/// <remarks>
+/// With <see cref="AddressModel.Host"/> an address is known but for the place of the program's data, its base. So a
+/// constant is computed as a number and a multiple of the base (<see cref="Sum"/>), both modulo the constant's width.
+/// Sums, differences and products with a number keep that form, and a distance between two addresses has no base in it
+/// any more, also where both were cut to 32 bits before. Every other operation takes numbers only, and what a constant
+/// comes to is a number or an address and a number.
+/// </remarks>
 internal sealed class ConstantEvaluator(LinkedProgram program)
 {
+    /// <summary>What a constant is computed as: <c>Number + Bases * base</c>.</summary>
+    private readonly record struct Sum(UInt128 Number, UInt128 Bases)
+    {
+        public static implicit operator Sum(UInt128 number) => new(number, UInt128.Zero);
+
+        public static Sum operator +(Sum left, Sum right) => new(left.Number + right.Number, left.Bases + right.Bases);
+
+        public static Sum operator -(Sum left, Sum right) => new(left.Number - right.Number, left.Bases - right.Bases);
+
+        public Sum Times(UInt128 factor) => new(Number * factor, Bases * factor);
+
+        public Sum Truncate(int bits) => new(ConstantEvaluator.Truncate(Number, bits), ConstantEvaluator.Truncate(Bases, bits));
+    }
+
     /// <summary>The value of a constant as an integer of its type's width (a pointer: of the pointer's width).</summary>
-    public UInt128 Evaluate(Constant constant)
+    public LinkedValue Evaluate(Constant constant)
+    {
+        var sum = Compute(constant);
+        if (sum.Bases == UInt128.Zero)
+        {
+            return new LinkedValue(sum.Number, IsAddress: false);
+        }
+
+        if (sum.Bases == UInt128.One && Bits(constant.Type) == 64)
+        {
+            return new LinkedValue(sum.Number, IsAddress: true);
+        }
+
+        throw new RelocationException($"a value of type {constant.Type} that is computed from an address, and is not one address and a number");
+    }
+
+    /// <summary>The value of a constant that has to be a number: an operand of what does not only add.</summary>
+    private UInt128 Number(Constant constant, Opcode of)
+    {
+        var sum = Compute(constant);
+        return sum.Bases == UInt128.Zero
+            ? sum.Number
+            : throw new RelocationException($"a constant expression of '{of}' of an address");
+    }
+
+    private Sum Compute(Constant constant)
     {
         switch (constant)
         {
@@ -21,20 +72,20 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return UInt128.Zero;
 
             case GlobalValue global:
-                return EvaluateGlobal(global);
+                return ComputeGlobal(global);
 
             case BlockAddress address:
-                return BlockNumber(address.Block);
+                return (UInt128)BlockNumber(address.Block);
 
             case ConstantExpr expression:
-                return Truncate(EvaluateExpression(expression), Bits(expression.Type));
+                return ComputeExpression(expression).Truncate(Bits(expression.Type));
 
             case ConstantFloat real:
                 return real.Type switch
                 {
-                    FloatType { Bits: 32 } => BitConverter.SingleToUInt32Bits((float)real.Value),
+                    FloatType { Bits: 32 } => (UInt128)BitConverter.SingleToUInt32Bits((float)real.Value),
                     FloatType { Bits: 128 } => real.QuadBits,
-                    _ => BitConverter.DoubleToUInt64Bits(real.Value),
+                    _ => (UInt128)BitConverter.DoubleToUInt64Bits(real.Value),
                 };
 
             default:
@@ -48,19 +99,22 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     /// </summary>
     public static uint BlockNumber(BasicBlock block) => (uint)block.Index + 1;
 
-    private UInt128 EvaluateGlobal(GlobalValue global)
+    /// <summary>An address of the layout as a pointer's value: from the base on, where pointers are the host's addresses.</summary>
+    private Sum Address(long address) => new((ulong)address, program.AddressModel == AddressModel.Host ? UInt128.One : UInt128.Zero);
+
+    private Sum ComputeGlobal(GlobalValue global)
     {
         switch (global.Resolved)
         {
             case GlobalVariable variable:
                 // A variable of a discarded section has no address; what refers to it reads null
-                return program.TryGetAddress(variable, out long address) ? (ulong)address : UInt128.Zero;
+                return program.TryGetAddress(variable, out long address) ? Address(address) : UInt128.Zero;
 
             case Function function:
                 return TableIndex(function);
 
             case GlobalAlias alias:
-                return Evaluate(alias.Aliasee);
+                return Compute(alias.Aliasee);
         }
 
         if (global is Function declaration)
@@ -70,7 +124,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
 
         if (program.ScriptSymbols.TryGetValue(global.Name!, out long value))
         {
-            return (ulong)value;
+            // (the symbols of the default layout are addresses, and no other script goes with the host's)
+            return Address(value);
         }
 
         if (global.Linkage == Linkage.ExternalWeak)
@@ -97,66 +152,85 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         return (uint)target.TableIndex;
     }
 
-    private UInt128 EvaluateExpression(ConstantExpr expression)
+    private Sum ComputeExpression(ConstantExpr expression)
     {
         var operands = expression.Operands;
-        switch (expression.Op)
+        var op = expression.Op;
+        switch (op)
         {
+            case Opcode.PtrToInt or Opcode.IntToPtr or Opcode.ZExt when Bits(expression.Type) > Bits(operands[0].Type):
+                return Number(operands[0], op);
+
             case Opcode.PtrToInt or Opcode.IntToPtr or Opcode.BitCast or Opcode.AddrSpaceCast or Opcode.Trunc or Opcode.ZExt:
-                return Evaluate(operands[0]);
+                return Compute(operands[0]);
 
             case Opcode.SExt:
-                return SignExtend(Evaluate(operands[0]), Bits(operands[0].Type));
+                return SignExtend(Number(operands[0], op), Bits(operands[0].Type));
 
             case Opcode.GetElementPtr:
-                return Evaluate(operands[0]) + (UInt128)(Int128)ElementOffset(expression.SourceElementType!, operands.AsSpan(1));
+                return Compute(operands[0]) + (UInt128)(Int128)ElementOffset(expression.SourceElementType!, operands.AsSpan(1));
 
             case Opcode.Add:
-                return Evaluate(operands[0]) + Evaluate(operands[1]);
+                return Compute(operands[0]) + Compute(operands[1]);
             case Opcode.Sub:
-                return Evaluate(operands[0]) - Evaluate(operands[1]);
+                return Compute(operands[0]) - Compute(operands[1]);
+            case Opcode.Mul when Compute(operands[0]).Bases == UInt128.Zero:
+                return Compute(operands[1]).Times(Number(operands[0], op));
             case Opcode.Mul:
-                return Evaluate(operands[0]) * Evaluate(operands[1]);
+                return Compute(operands[0]).Times(Number(operands[1], op));
             case Opcode.And:
-                return Evaluate(operands[0]) & Evaluate(operands[1]);
+                return Number(operands[0], op) & Number(operands[1], op);
             case Opcode.Or:
-                return Evaluate(operands[0]) | Evaluate(operands[1]);
+                return Number(operands[0], op) | Number(operands[1], op);
             case Opcode.Xor:
-                return Evaluate(operands[0]) ^ Evaluate(operands[1]);
+                return Number(operands[0], op) ^ Number(operands[1], op);
             case Opcode.Shl:
-                return Evaluate(operands[0]) << (int)Evaluate(operands[1]);
+                return Number(operands[0], op) << (int)Number(operands[1], op);
             case Opcode.LShr:
-                return Evaluate(operands[0]) >> (int)Evaluate(operands[1]);
+                return Number(operands[0], op) >> (int)Number(operands[1], op);
             case Opcode.AShr:
             {
                 int bits = Bits(operands[0].Type);
-                return (UInt128)((Int128)SignExtend(Evaluate(operands[0]), bits) >> (int)Evaluate(operands[1]));
+                return (UInt128)((Int128)SignExtend(Number(operands[0], op), bits) >> (int)Number(operands[1], op));
             }
 
             case Opcode.ICmp:
-            {
-                int bits = Bits(operands[0].Type);
-                UInt128 left = Evaluate(operands[0]), right = Evaluate(operands[1]);
-                Int128 signedLeft = (Int128)SignExtend(left, bits), signedRight = (Int128)SignExtend(right, bits);
-                bool result = expression.Predicate switch
-                {
-                    IntPredicate.Eq => left == right,
-                    IntPredicate.Ne => left != right,
-                    IntPredicate.Ugt => left > right,
-                    IntPredicate.Uge => left >= right,
-                    IntPredicate.Ult => left < right,
-                    IntPredicate.Ule => left <= right,
-                    IntPredicate.Sgt => signedLeft > signedRight,
-                    IntPredicate.Sge => signedLeft >= signedRight,
-                    IntPredicate.Slt => signedLeft < signedRight,
-                    _ => signedLeft <= signedRight,
-                };
-                return result ? UInt128.One : UInt128.Zero;
-            }
+                return Compare(expression) ? UInt128.One : UInt128.Zero;
 
             default:
                 throw new LinkException($"a constant expression of '{expression.Op}' is not supported");
         }
+    }
+
+    private bool Compare(ConstantExpr expression)
+    {
+        // Two addresses compare as their offsets do, since both have the base; of an address and a number nothing is
+        // known, but that no address is null
+        Sum one = Compute(expression.Operands[0]), other = Compute(expression.Operands[1]);
+        if (one.Bases != other.Bases)
+        {
+            bool withNull = one == UInt128.Zero || other == UInt128.Zero;
+            return withNull && expression.Predicate is IntPredicate.Eq or IntPredicate.Ne
+                ? expression.Predicate == IntPredicate.Ne
+                : throw new RelocationException($"a constant expression of '{expression.Op}' of an address");
+        }
+
+        int bits = Bits(expression.Operands[0].Type);
+        UInt128 left = one.Number, right = other.Number;
+        Int128 signedLeft = (Int128)SignExtend(left, bits), signedRight = (Int128)SignExtend(right, bits);
+        return expression.Predicate switch
+        {
+            IntPredicate.Eq => left == right,
+            IntPredicate.Ne => left != right,
+            IntPredicate.Ugt => left > right,
+            IntPredicate.Uge => left >= right,
+            IntPredicate.Ult => left < right,
+            IntPredicate.Ule => left <= right,
+            IntPredicate.Sgt => signedLeft > signedRight,
+            IntPredicate.Sge => signedLeft >= signedRight,
+            IntPredicate.Slt => signedLeft < signedRight,
+            _ => signedLeft <= signedRight,
+        };
     }
 
     /// <summary>The offset in bytes that constant indices of a <c>getelementptr</c> add up to.</summary>
@@ -166,7 +240,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         IRType type = sourceType;
         for (int i = 0; i < indices.Length; i++)
         {
-            long index = (long)(ulong)SignExtend(Evaluate(indices[i]), Bits(indices[i].Type));
+            long index = (long)(ulong)SignExtend(Number(indices[i], Opcode.GetElementPtr), Bits(indices[i].Type));
             if (i == 0)
             {
                 offset += index * type.Size;
@@ -211,7 +285,9 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     }
 
     /// <summary>Writes a constant as its bytes in memory. The destination is zero where nothing is written.</summary>
-    public void Write(Constant constant, Span<byte> destination)
+    /// <param name="offset">Where the destination is in what is written.</param>
+    /// <param name="addresses">Gets the offsets of the words that are addresses.</param>
+    public void Write(Constant constant, Span<byte> destination, int offset, ICollection<int> addresses)
     {
         switch (constant)
         {
@@ -223,7 +299,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return;
 
             case ConstantAggregate aggregate:
-                WriteAggregate(aggregate, destination);
+                WriteAggregate(aggregate, destination, offset, addresses);
                 return;
 
             case ConstantFloat real when real.Type is FloatType { Bits: 32 }:
@@ -237,7 +313,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             default:
             {
                 // An integer or an address: the bytes of its store size, least significant first
-                UInt128 value = Evaluate(constant);
+                var (value, isAddress) = Evaluate(constant);
+                if (isAddress)
+                {
+                    addresses.Add(offset);
+                }
+
                 int size = (int)constant.Type.StoreSize;
                 for (int i = 0; i < size; i++)
                 {
@@ -249,36 +330,18 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         }
     }
 
-    private void WriteAggregate(ConstantAggregate aggregate, Span<byte> destination)
+    private void WriteAggregate(ConstantAggregate aggregate, Span<byte> destination, int offset, ICollection<int> addresses)
     {
-        switch (aggregate.Type)
+        for (int i = 0; i < aggregate.Elements.Length; i++)
         {
-            case StructType structure:
-                for (int i = 0; i < aggregate.Elements.Length; i++)
-                {
-                    Write(aggregate.Elements[i], destination[(int)structure.Offsets[i]..]);
-                }
-
-                break;
-
-            case ArrayType array:
-                for (int i = 0; i < aggregate.Elements.Length; i++)
-                {
-                    Write(aggregate.Elements[i], destination[(int)(i * array.Element.Size)..]);
-                }
-
-                break;
-
-            case VectorType vector:
-                for (int i = 0; i < aggregate.Elements.Length; i++)
-                {
-                    Write(aggregate.Elements[i], destination[(int)(i * vector.Element.StoreSize)..]);
-                }
-
-                break;
-
-            default:
-                throw new LinkException($"an aggregate constant of type {aggregate.Type}");
+            long at = aggregate.Type switch
+            {
+                StructType structure => structure.Offsets[i],
+                ArrayType array => i * array.Element.Size,
+                VectorType vector => i * vector.Element.StoreSize,
+                _ => throw new LinkException($"an aggregate constant of type {aggregate.Type}"),
+            };
+            Write(aggregate.Elements[i], destination[(int)at..], offset + (int)at, addresses);
         }
     }
 }

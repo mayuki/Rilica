@@ -89,6 +89,29 @@ Program.Module.Initialize(memory);
 int result = Program.Exports.add(2, 3);
 ```
 
+That program has a memory of its own: its pointers are offsets into it, and an access by a wrong one does not reach
+the rest of the process. A library that C# code calls can have the process's own addresses instead, as a native
+library has, so that a buffer is passed as it is and nothing is copied:
+
+```sh
+clang --target=aarch64-unknown-linux-musl -march=armv8-a+nosimd -O2 -ffreestanding -nostdlib -c -emit-llvm sum.c -o sum.bc
+rilica compile sum.bc --export sum --address-model host -o Sum.dll
+```
+
+```csharp
+Sum.Module.Initialize();                        // no memory to give; again, or from several threads, is harmless
+int[] values = [1, 2, 3];
+fixed (int* p = values)
+{
+    long total = Sum.Exports.sum(p, values.Length);     // long long sum(const int *values, long long count)
+}
+```
+
+It is for programs of 64-bit pointers (`wasm64`, AArch64), and for now for those without a C library. What is lost is
+the isolation: a wrong pointer damages the process, as in a native library. `--script`, `--max-memory`,
+`--unused-low-memory`, `--host rulidot` and a shared memory do not go with it.
+[docs/design.md](docs/design.md#addresses-of-the-host) has the details.
+
 A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
 
 ```sh

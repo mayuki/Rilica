@@ -35,13 +35,15 @@ public class MethodPartTests
         return data;
     }
 
-    private static CompiledProgram Build(string program, string level, string triple, bool shareLocals, int instructions)
+    private static CompiledProgram Build(
+        string program, string level, string triple, bool shareLocals, int instructions, Linker.AddressModel model = Linker.AddressModel.Isolated)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         return CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = [level],
             Triple = triple,
+            Link = options => options.AddressModel = model,
             Compile = options =>
             {
                 options.ShareLocals = shareLocals;
@@ -81,6 +83,22 @@ public class MethodPartTests
             using var parted = Build(program, level, triple, shareLocals, instructions);
             Assert.Equal(expected, Run(parted));
         }
+    }
+
+    /// <summary>With addresses of the host: what a part is handed is the place of the program's data, and no mask.</summary>
+    [Theory]
+    [InlineData("dispatch.c", "-O0", 1000)]
+    [InlineData("dispatch.c", "-O2", 800)]
+    [InlineData("relocations.c", "-O0", 800)]
+    [InlineData("relocations.c", "-O2", 800)]
+    public void RunsTheSameInPartsWithAddressesOfTheHost(string program, string level, int instructions)
+    {
+        using var whole = Build(program, level, Clang.Triple, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
+        long[] expected = Run(whole);
+        Assert.Equal(0, Parts(whole));
+        using var parted = Build(program, level, Clang.Triple, shareLocals: true, instructions, Linker.AddressModel.Host);
+        Assert.NotEqual(0, Parts(parted));
+        Assert.Equal(expected, Run(parted));
     }
 
     [Fact]

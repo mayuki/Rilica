@@ -401,7 +401,7 @@ internal sealed partial class FunctionCompiler
         else
         {
             _il.LoadConstant(size);
-            _il.EmitToken(ILOpCode.Call, _module.Ops("MemoryCopy", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int64), 3, 0);
+            _il.EmitToken(ILOpCode.Call, _module.MemoryCopyToken, 3, 0);
         }
     }
 

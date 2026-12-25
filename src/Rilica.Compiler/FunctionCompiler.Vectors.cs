@@ -243,6 +243,7 @@ internal sealed partial class FunctionCompiler
         }
 
         var bytes = new byte[CilTypes.WidthOf(wanted) / 8];
+        var addresses = new List<int>();
         if (IsMask(vector))
         {
             int size = CilTypes.BitsOf(CilTypes.LaneOf(wanted)) / 8;
@@ -268,10 +269,30 @@ internal sealed partial class FunctionCompiler
                 throw new CompileException($"a constant of type {vector} as {wanted}");
             }
 
-            _program.WriteBytes(constant, bytes);
+            _program.WriteBytes(constant, bytes, addresses);
         }
 
         EmitVectorBytes(wanted, bytes);
+        if (addresses.Count > 0)
+        {
+            // The place of the program's data is added to the elements that are addresses
+            _il.LoadLocal(MemoryLocal);
+            _il.Emit(ILOpCode.Conv_u8);
+            VecMethod(CilTypes.WidthOf(wanted), "Create", VSig(CilTypes.WidthOf(wanted), s_t0), [s_t0], Elem(Lane.U64));
+            if (addresses.Count < vector.Count)
+            {
+                var only = new byte[bytes.Length];
+                foreach (int at in addresses)
+                {
+                    only.AsSpan(at, 8).Fill(0xFF);
+                }
+
+                EmitVectorBytes(wanted, only);
+                VecCall(wanted, "BitwiseAnd", 2);
+            }
+
+            VecCall(wanted, "Add", 2);
+        }
     }
 
     /// <summary>

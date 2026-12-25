@@ -15,13 +15,14 @@ public sealed class CompiledProgram : IDisposable
 {
     private readonly AssemblyLoadContext _context;
     private readonly Type _exports;
+    private readonly LinearMemory? _memory;
 
-    private CompiledProgram(AssemblyLoadContext context, Assembly assembly, LinkedProgram linked, LinearMemory memory, byte[] image)
+    private CompiledProgram(AssemblyLoadContext context, Assembly assembly, LinkedProgram linked, LinearMemory? memory, byte[] image)
     {
         _context = context;
         Assembly = assembly;
         Linked = linked;
-        Memory = memory;
+        _memory = memory;
         Image = image;
         string @namespace = assembly.GetName().Name!;
         _exports = assembly.GetType(@namespace + ".Exports", throwOnError: true)!;
@@ -29,7 +30,15 @@ public sealed class CompiledProgram : IDisposable
 
     public Assembly Assembly { get; }
     public LinkedProgram Linked { get; }
-    public LinearMemory Memory { get; }
+
+    /// <summary>The memory the program was given. One whose pointers are addresses of the host has none.</summary>
+    public LinearMemory Memory => _memory ?? throw new InvalidOperationException("a program with addresses of the host has no memory of its own");
+
+    /// <summary>
+    /// What is added to an address of the layout to make it one of the host, for a program whose pointers are such
+    /// (<see cref="AddressModel.Host"/>).
+    /// </summary>
+    public nint Base => (nint)Type("State").GetField("Memory")!.GetValue(State)!;
 
     /// <summary>The assembly's file as it was written.</summary>
     public byte[] Image { get; }
@@ -93,11 +102,13 @@ public sealed class CompiledProgram : IDisposable
         var assembly = symbols is null
             ? context.LoadFromStream(new MemoryStream(image))
             : context.LoadFromStream(new MemoryStream(image), new MemoryStream(symbols));
-        var memory = LinearMemory.Allocate(Math.Max(options.MemorySize, linked.MemoryEnd + (1 << 20)));
+        var memory = linked.AddressModel == AddressModel.Host
+            ? null
+            : LinearMemory.Allocate(Math.Max(options.MemorySize, linked.MemoryEnd + (1 << 20)));
         var program = new CompiledProgram(context, assembly, linked, memory, image) { Symbols = symbols };
 
         // With the state as an object, Initialize returns the instance, which every exported function then takes
-        program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, [memory]);
+        program.State = program.Type("Module").GetMethod("Initialize")!.Invoke(null, memory is null ? [] : [memory]);
         return program;
     }
 
@@ -105,7 +116,7 @@ public sealed class CompiledProgram : IDisposable
     public object? State { get; private set; }
 
     /// <summary>Makes another instance of the program on the same memory, and returns its state.</summary>
-    public object Attach() => Type("Module").GetMethod("Attach")!.Invoke(null, [Memory])!;
+    public object Attach() => Type("Module").GetMethod("Attach")!.Invoke(null, [_memory ?? State])!;
 
     /// <summary>Calls an exported function on an instance of the program.</summary>
     public T CallOn<T>(object state, string name, params object[] arguments) => (T)Invoke(name, [.. arguments, state])!;
@@ -121,7 +132,9 @@ public sealed class CompiledProgram : IDisposable
         var method = _exports.GetMethod(name) ?? throw new MissingMethodException($"the program exports no function '{name}'");
         try
         {
-            return method.Invoke(null, arguments);
+            // (reflection takes an nint for a pointer, and gives a box of its own back)
+            object? result = method.Invoke(null, arguments);
+            return result is Pointer pointer ? AddressIn(pointer) : result;
         }
         catch (TargetInvocationException e) when (e.InnerException is not null)
         {
@@ -129,6 +142,8 @@ public sealed class CompiledProgram : IDisposable
             throw;
         }
     }
+
+    private static unsafe nint AddressIn(Pointer pointer) => (nint)Pointer.Unbox(pointer);
 
     public T Call<T>(string name, params object[] arguments) => (T)Call(name, arguments)!;
 
@@ -145,7 +160,7 @@ public sealed class CompiledProgram : IDisposable
 
     public void Dispose()
     {
-        Memory.Dispose();
+        _memory?.Dispose();
         _context.Unload();
     }
 }

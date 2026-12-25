@@ -113,4 +113,4 @@ public static class Archive
 }
 
 /// <summary>Thrown when a program cannot be linked.</summary>
-public sealed class LinkException(string message) : Exception(message);
+public class LinkException(string message) : Exception(message);
