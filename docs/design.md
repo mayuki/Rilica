@@ -635,6 +635,10 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
 A function with a frame whose size is known only when it runs (a variable-length array) is not split, and neither
 is any function of an assembly for Rulidot's host, which says of itself that its functions are whole.
 
+The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
+not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
+take 0.93 of their time then ([programs-benchmark.md](programs-benchmark.md), Compiled ahead).
+
 ### A branch on two conditions
 
 `if (a == 0 && b < c)` reaches the compiler as one branch where the second comparison costs little and does
