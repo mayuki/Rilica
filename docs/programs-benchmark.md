@@ -44,10 +44,11 @@ A subject is a way to compile the drivers and to run them:
 |---|---|
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
+| `aot` | The same assembly and the host that runs it ([eng/bench/programs/aot](../eng/bench/programs/aot)) as one executable that the SDK compiled ahead (Native AOT, for speed): there is no JIT, so nothing is compiled while it runs, and no method is too large to be optimized |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
-After `rilica` or a directory, an option of `rilica compile` or a variable of the runtime makes one more subject,
+After `rilica`, `aot` or a directory, an option of `rilica compile` or a variable of the runtime makes one more subject,
 and `LABEL=` names it:
 
 ```sh
@@ -55,6 +56,7 @@ eng/bench/programs.sh                                   # native, rilica, and wa
 eng/bench/programs.sh --programs zlib,zstd native rilica "lto=rilica --lto"
 eng/bench/programs.sh --runs 9 before=../Rilica-before rilica
 eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
+eng/bench/programs.sh native rilica aot "whole=aot --whole-functions"
 ```
 
 The first subject is what the others are compared with. The script prints two tables: every subject's least and
@@ -73,8 +75,8 @@ Three things about the subjects are to be known when the table is read:
   and copies and fills are instructions (`-mbulk-memory`), since Rilica makes block copies of `llvm.memcpy` as
   well. Zstandard is compiled without its file of assembly for x86-64 (`ZSTD_DISABLE_ASM`), so the host runs the
   C that the others run.
-- **What the three of 32 bits made is compared.** They run the same program, so a path's number is the same for
-  `rilica`, `wasmtime` and `node`, or one of them is wrong: the script says which and fails.
+- **What those of 32 bits made is compared.** They run the same program, so a path's number is the same for
+  `rilica`, `aot`, `wasmtime` and `node`, or one of them is wrong: the script says which and fails.
 
 Node.js is run without V8's fast calls of its API (`--no-turbo-fast-api-calls`): Node.js 22 crashes in some runs
 when its collector starts inside `fd_write` called that way. The drivers call WASI a few times in a pass, so
@@ -162,6 +164,60 @@ which is nothing on this machine, where single paths were a tenth apart either w
 their time without the profile and 0.80 without the tiers, where the code is optimized when it is first compiled,
 and a start is 100 ms for 65 ms then.
 
+**Compiled ahead (Native AOT).** Five runs of six subjects, later and with both changes in:
+`eng/bench/programs.sh --runs 5 native rilica aot "aot-whole=aot --whole-functions" wasmtime node`. `aot` is the
+assembly and its host as one executable, `aot-whole` the same with no function compiled as several methods. The
+first column is the least of the runs compiled for the host, the others are the least against it.
+
+| Path | `native` | `rilica` | `aot` | `aot-whole` | `wasmtime` | `node` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `zlib.deflate.9` | 277 ms | 1.28 | 1.30 | 1.30 | 1.27 | 1.25 |
+| `zlib.deflate.1` | 114 ms | 1.57 | 1.58 | 1.58 | 1.29 | 1.26 |
+| `zlib.deflate.6` | 319 ms | 1.32 | 1.35 | 1.35 | 1.27 | 1.23 |
+| `zlib.inflate` | 36.4 ms | 1.04 | 1.08 | 1.08 | 1.23 | 1.09 |
+| `zlib.crc32` | 2.77 ms | 1.35 | 1.32 | 1.32 | 2.33 | 1.53 |
+| `zlib.adler32` | 3.82 ms | 1.08 | 1.13 | 1.08 | 1.51 | 1.09 |
+| `zstd.compress.19` | 208 ms | 1.19 | 1.27 | 1.26 | 1.27 | 1.28 |
+| `zstd.compress.1` | 27.9 ms | 1.34 | 1.47 | 1.47 | 1.39 | 1.34 |
+| `zstd.compress.9` | 166 ms | 2.30 | 2.21 | 2.23 | 2.21 | 2.09 |
+| `zstd.compress.3` | 43.0 ms | 1.45 | 1.52 | 1.51 | 1.41 | 1.36 |
+| `zstd.decompress` | 9.74 ms | 1.54 | 1.62 | 1.59 | 1.53 | 1.56 |
+| `lz4.compress.9` | 324 ms | 1.23 | 1.30 | 1.31 | 1.18 | 1.18 |
+| `lz4.compress` | 23.7 ms | 1.37 | 1.44 | 1.45 | 1.26 | 1.29 |
+| `lz4.decompress` | 7.31 ms | 1.03 | 1.07 | 1.06 | 1.10 | 1.04 |
+| `bzip2.compress` | 296 ms | 1.48 | 1.18 | 1.17 | 1.22 | 1.17 |
+| `bzip2.decompress` | 119 ms | 1.13 | 1.17 | 1.15 | 1.19 | 1.15 |
+| `sqlite.insert` | 54.0 ms | 1.43 | 1.72 | 1.60 | 1.98 | 1.86 |
+| `sqlite.index` | 56.3 ms | 1.22 | 1.21 | 1.18 | 1.37 | 1.32 |
+| `sqlite.lookup` | 180 ms | 1.16 | 1.23 | 1.18 | 1.41 | 1.31 |
+| `sqlite.scan` | 19.7 ms | 1.35 | 1.56 | 1.29 | 1.52 | 1.35 |
+| `sqlite.group` | 177 ms | 1.18 | 1.26 | 1.18 | 1.39 | 1.31 |
+| `sqlite.join` | 47.8 ms | 1.18 | 1.25 | 1.18 | 1.36 | 1.26 |
+| `sqlite.change` | 66.0 ms | 1.31 | 1.40 | 1.27 | 1.43 | 1.34 |
+| Geometric mean | | 1.31 | 1.36 | 1.32 | 1.41 | 1.32 |
+| of the medians | | 1.28 | 1.39 | 1.40 | 1.42 | 1.34 |
+| of the first passes | | 2.36 | 1.39 | 1.38 | 1.44 | 1.40 |
+
+- **The code compiled ahead is not faster than the JIT's once that is warm**: a path takes 1.04 times as long in
+  `aot` as in `rilica` at the geometric mean, which is at the edge of what this machine tells. By library it is
+  1.02 for zlib, 1.04 for Zstandard, 1.05 for LZ4, 1.08 for SQLite and 0.91 for bzip2. The JIT compiles for the
+  processor it runs on and with what it counted in the first passes; the compiler ahead has neither.
+- **`bzip2.compress` is the one path that is much faster ahead** (1.18 for 1.48), and is then what it is on
+  Wasmtime and Node.js (1.22, 1.17). It is one of the three paths that were not looked into above, so what makes
+  it slow is something the JIT does and the compiler ahead does not. The other two are as they are under the JIT
+  (`zlib.deflate.1` 1.58 for 1.57, `lz4.compress` 1.44 for 1.37).
+- **A function left whole is as fast or faster where nothing is past a limit ahead**: SQLite's paths take 0.93 of
+  their time with `sqlite3VdbeExec` as one method (`sqlite.scan` 0.83, `sqlite.insert` 0.93), and the others 0.98
+  to 1.00, which they should, as nothing of them is in parts. The calls into the parts and the locals handed
+  over are what a part costs. So `--whole-functions` is what to give for an assembly that is only compiled ahead;
+  `aot-whole` is then 1.32 over all, as `rilica` (1.31) and Node.js (1.32) are.
+- **The first pass and the start are where it is far ahead.** The first pass of a path takes 1.4 times the host's
+  for 2.4 under the JIT (`sqlite.insert` 1.7 for 10.9), as on Wasmtime and Node.js. A driver that measures
+  nothing ends after 9 to 11 ms (5 ms for SQLite's), for 60 to 80 ms under the JIT, 7 ms compiled for the host
+  (2 ms for SQLite's), 12 to 17 ms on Wasmtime and 45 to 50 ms on Node.js.
+- **The executables** are 2.0 to 2.6 MB (3.9 MB for SQLite's), with the runtime and the host in them, and the SDK
+  takes 8 to 20 seconds to make one.
+
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
 runs is mostly of the faster, and the medians are a tenth to a third above the least. The table tells 1.2 from
@@ -170,10 +226,10 @@ machine with more runs.
 
 ## What is not measured
 
-- **Assemblies compiled ahead.** A program's assembly precompiled by crossgen2, or linked into a Native AOT
-  executable, is not a subject yet; a kernel is measured both ways ([kernel.md](kernel.md), Speed). The JIT
-  applies its limits only where it compiles while the program runs (`!IsAot()` in its `compSetOptimizationLevel`),
-  so a function could stay whole there (`--whole-functions`): whether it is faster whole is not measured.
+- **Assemblies precompiled for the runtime.** A program's assembly precompiled by crossgen2 (ReadyToRun), which
+  the JIT compiles again once it is warm, is not a subject; a kernel is measured that way
+  ([kernel.md](kernel.md), Speed). Native AOT with a profile, or for the processor of the machine
+  (`IlcInstructionSet`), is not measured either.
 - **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
   well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
