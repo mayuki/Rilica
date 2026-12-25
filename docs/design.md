@@ -322,6 +322,29 @@ bits a helper that has no jump either. Here the jump was one that data decides: 
 table of positions by such a subtraction when its window moves, and `deflate` at level 1 takes 0.80 of its time
 without it.
 
+**Four saturating subtractions in one word.** In an unrolled loop clang can emit the same operation
+four times on consecutive unsigned shorts. For example, zlib's `fill_window` walks back through a table.
+`FunctionCompiler.TryEmitPackedSubtract` recognizes four repetitions of this sequence within one block,
+at byte offsets −2, −4, −6 and −8 from the same pointer:
+
+```text
+p = getelementptr inbounds ...
+x = zext (load i16, p) to i32
+store (trunc (llvm.usub.sat.i32(x, amount)) to i16), p
+```
+
+The replacement reads and writes exactly eight bytes, unaligned, at the last address. Only that address
+can be used again, for instance as the pointer for the next iteration. The amount must be the same value
+in all four operations. The compiler checks uses after address planning and leaves the scalar code in place
+for folded addresses, volatile or atomic accesses, multithreaded programs and pointers wider than 32 bits.
+With 32-bit pointers the inbounds offsets cannot wrap in a defined execution. A mask on a wider pointer
+could split the eight bytes across the ends of memory.
+
+`Ops.SubtractSaturate16x4` narrows the unsigned amount with saturation before subtracting it from every
+lane. An amount above 65535 must clear all four entries. The JIT can move the broadcast and narrowing
+out of the loop. The upper half of the vector needs no memory access. The scalar prefix handles whatever
+iterations clang left out of the unrolled loop. See [the measurements](programs-benchmark.md#packed-subtraction-and-jit-timing).
+
 **A rotation.** C has no rotation, and LLVM makes `llvm.fshl` (a shift of two words joined) with one value for
 both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
 (`Ops.RotateLeft32`, ...), which the JIT compiles to the processor's instruction. Of the helper of two words, which
@@ -689,6 +712,10 @@ call, is counted in code that is optimized as well, and is compiled again with t
 no loop taken over. bzip2 compresses in 0.82 of its time so and the other programs are as fast as they were, so
 that is what a program with such a function is to be given; Rulidot precompiles a kernel so for its containers
 ([kernel.md](kernel.md), Speed).
+
+For a JIT-only run, the timing of call counting and loop replacement can also be varied independently.
+[The measurements](programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that
+changes both without disabling dynamic PGO. These settings affect the entire process.
 
 ### A branch on two conditions
 

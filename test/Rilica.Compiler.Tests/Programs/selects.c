@@ -103,4 +103,11 @@ void run(void)
     for (int i = 0; i < 16; i++) emit(table[i]);
     slide(table, 15, 5);
     for (int i = 0; i < 16; i++) emit(table[i]);
+
+    // A partial group and full groups, including a subtraction wider than the entries.
+    for (int i = 0; i < 18; i++) {
+        for (int j = 0; j < 16; j++) table[j] = (unsigned short)edges[j + 2];
+        slide(table + 1, 13, (unsigned)edges[i]);
+        for (int j = 0; j < 16; j++) emit(table[j]);
+    }
 }

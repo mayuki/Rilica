@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Rilica.Runtime;
 
@@ -217,6 +218,16 @@ public static unsafe class Ops
         Int128 difference = (Int128)left - right;
         Int128 maximum = (Int128.One << (bits - 1)) - 1, minimum = -(Int128.One << (bits - 1));
         return (long)Int128.Clamp(difference, minimum, maximum);
+    }
+
+    /// <summary>Four unsigned shorts, each decreased by the same unsigned amount, stopping at zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long SubtractSaturate16x4(long values, int amount)
+    {
+        // The amount can be wider than a lane. Truncating it would leave some entries nonzero.
+        var by = Vector128.NarrowWithSaturation(Vector128.Create((uint)amount), Vector128<uint>.Zero);
+        var entries = Vector128.CreateScalar(values).AsUInt16();
+        return Vector128.SubtractSaturate(entries, by).AsInt64().ToScalar();
     }
 
     // ---- Memory ----

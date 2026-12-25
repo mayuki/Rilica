@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Llvm;
 using Rilica.Runtime;
@@ -21,6 +22,74 @@ public class IntrinsicTests
 
     private static CompiledProgram Build(string ir, CompiledProgram.Options? options = null) =>
         CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + ir), "intrinsics.ll")], options);
+
+    [Theory]
+    [InlineData("plain", true)]
+    [InlineData("volatile", false)]
+    [InlineData("volatileStore", false)]
+    [InlineData("gap", false)]
+    [InlineData("different", false)]
+    [InlineData("shared", false)]
+    [InlineData("wrap", false)]
+    [InlineData("threads", false)]
+    [InlineData("folded", false)]
+    public void OnlyIndependentAdjacentSaturatingSubtractionsArePacked(string shape, bool packed)
+    {
+        var ir = new StringBuilder("""
+            declare i32 @llvm.usub.sat.i32(i32, i32)
+            define i32 @slide(ptr %end, i32 %by) {
+
+            """);
+        string end = shape == "folded" ? "%advanced" : "%end";
+        ir.AppendLine("%advanced = getelementptr inbounds i8, ptr %end, i32 8");
+        for (int i = 1; i <= 4; i++)
+        {
+            int offset = shape == "gap" && i == 2 ? -10 : -2 * i;
+            string amount = shape == "different" && i == 3 ? "5" : "%by";
+            string bounds = shape == "wrap" ? "" : "inbounds";
+            string read = shape == "volatile" && i == 2 ? "volatile" : "";
+            string write = shape == "volatileStore" && i == 4 ? "volatile" : "";
+            ir.AppendLine($$"""
+                  %p{{i}} = getelementptr {{bounds}} i8, ptr {{end}}, i32 {{offset}}
+                  %v{{i}} = load {{read}} i16, ptr %p{{i}}, align 1
+                  %x{{i}} = zext i16 %v{{i}} to i32
+                  %y{{i}} = call i32 @llvm.usub.sat.i32(i32 %x{{i}}, i32 {{amount}})
+                  %z{{i}} = trunc i32 %y{{i}} to i16
+                  store {{write}} i16 %z{{i}}, ptr %p{{i}}, align 1
+                """);
+        }
+
+        ir.AppendLine(shape == "shared" ? "ret i32 %x2 }" : "ret i32 0 }");
+        using var program = Build(ir.ToString(), new CompiledProgram.Options
+        {
+            Compile = options =>
+            {
+                options.Atomics = shape == "threads";
+                options.UnusedLowMemory = 4096;
+            },
+        });
+        Assert.Equal(packed, MethodCode.CallsOf(program, "slide").Contains(nameof(Ops.SubtractSaturate16x4)));
+
+        // Deliberately unaligned, with a sentinel on either side of the four words.
+        const int address = 0x40001;
+        foreach (uint by in (uint[])[0, 1, 32768, 65534, 65535, 65536, uint.MaxValue])
+        {
+            ushort[] expected = [123, 0, 1, 32768, 65535, 456];
+            var memory = MemoryMarshal.Cast<byte, ushort>(program.Memory.GetSpan(address, 12));
+            expected.CopyTo(memory);
+            int argument = address + 10 - (shape == "folded" ? 8 : 0);
+            Assert.Equal(shape == "shared" ? 32768 : 0, program.Call<int>("slide", argument, (int)by));
+            for (int i = 1; i <= 4; i++)
+            {
+                int index = shape == "gap" && i == 2 ? 0 : 5 - i;
+                uint amount = shape == "different" && i == 3 ? 5 : by;
+                uint value = expected[index];
+                expected[index] = (ushort)(value > amount ? value - amount : 0);
+            }
+
+            Assert.Equal(expected, memory.ToArray());
+        }
+    }
 
     [Fact]
     public void AFunctionOfALibraryIsTheHostsWhereTheProgramHasNone()
