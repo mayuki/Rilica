@@ -236,6 +236,13 @@ public abstract unsafe class NarrowComputationTests(int widest)
         $"%x = mul <16 x i32> %a, {Splat(200)}\n%y = add <16 x i32> %x, %b\n%q = udiv <16 x i32> %y, {Splat(by)}\n%s = urem <16 x i32> %y, {Splat(by)}\n%z = sub <16 x i32> %q, %s\n%r = trunc <16 x i32> %z to <16 x i8>",
         (a, b, _, _) => (((a * 200) + b) / by) - (((a * 200) + b) % by));
 
+    /// <summary>A number that is divided by another that is not known, but is never 0.</summary>
+    [Fact]
+    public void ADivisionByNumbers() => IsNarrow(
+        $"%x = mul <16 x i32> %a, {Splat(257)}\n%y = call <16 x i32> @llvm.umax.v16i32(<16 x i32> %b, <16 x i32> {Splat(1)})\n%q = udiv <16 x i32> %x, %y\n%s = urem <16 x i32> %x, %y\n%z = xor <16 x i32> %q, %s\n%r = trunc <16 x i32> %z to <16 x i16>",
+        static (a, b, _, _) => (a * 257 / Math.Max(b, 1)) ^ (a * 257 % Math.Max(b, 1)),
+        bits: 16);
+
     [Theory]
     [InlineData("ult")]
     [InlineData("sge")]
