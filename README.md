@@ -48,7 +48,8 @@ from.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly). Threads, signals,
-  `setjmp`, processes, sockets and C++ do not yet, and a program that calls them is told so when it is compiled.
+  `setjmp`, processes and sockets do not yet, and a program that calls them is told so when it is compiled. C++ without
+  exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may

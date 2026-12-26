@@ -409,7 +409,8 @@ public class ConformanceTests
     /// <summary>
     /// What the program emits when it is the host's own code. Not every host's C makes what every program is written of
     /// (that of Windows has no __float128 and no roundeven, does not link a division of 128 bits, and lays out the fields
-    /// of bits otherwise): what such a program emits on Linux is recorded next to it, and is what counts on the others.
+    /// of bits otherwise; the linkers of Windows and macOS name no bounds of a section): what such a program emits on
+    /// Linux is recorded next to it, and is what counts on the others.
     /// </summary>
     private static long[] Native(string path) => s_native.GetOrAdd(path, static p => new Lazy<long[]>(() =>
     {

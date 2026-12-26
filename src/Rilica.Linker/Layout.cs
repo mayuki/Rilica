@@ -26,7 +26,9 @@ internal sealed class InputChunk
 }
 
 /// <summary>Runs a linker script over the chunks of a program and gives each an address.</summary>
-internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<string, long?> programSymbol, bool placeOrphans, ILogger logger)
+/// <param name="boundedSections">The sections whose start and end get a name of their own (<see cref="Linker.SectionStartPrefix"/>).</param>
+internal sealed class Layout(
+    LinkerScript script, List<InputChunk> chunks, Func<string, long?> programSymbol, IReadOnlySet<string> boundedSections, bool placeOrphans, ILogger logger)
 {
     private readonly Dictionary<string, long> _symbols = [];
     private readonly Dictionary<string, (long Address, long Size)> _sections = [];
@@ -127,6 +129,20 @@ internal sealed class Layout(LinkerScript script, List<InputChunk> chunks, Func<
             long address = firstContent ?? start;
             _sections[section.Name] = (address, _dot - address);
             _ranges.Add(new OutputSectionRange(section.Name, address, _dot - address));
+            if (boundedSections.Contains(section.Name))
+            {
+                DefineBound(Linker.SectionStartPrefix + section.Name, address);
+                DefineBound(Linker.SectionStopPrefix + section.Name, _dot);
+            }
+        }
+    }
+
+    /// <summary>Names a bound of a section, unless the program or the script has that name for something.</summary>
+    private void DefineBound(string symbol, long address)
+    {
+        if (programSymbol(symbol) is null)
+        {
+            _symbols.TryAdd(symbol, address);
         }
     }
 

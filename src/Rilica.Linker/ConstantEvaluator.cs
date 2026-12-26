@@ -146,6 +146,11 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             return Address(value);
         }
 
+        if (program.FunctionSectionBounds.TryGetValue(global.Name!, out int number))
+        {
+            return (UInt128)(uint)number;
+        }
+
         if (global.Linkage == Linkage.ExternalWeak)
         {
             return UInt128.Zero;

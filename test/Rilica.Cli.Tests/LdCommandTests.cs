@@ -117,6 +117,27 @@ public sealed class LdCommandTests : IDisposable
     }
 
     [Fact]
+    public void ListsTheBoundsOfSectionsWithTheSymbols()
+    {
+        string file = Object(
+            "bounds.o",
+            """
+            __attribute__((section("defaults"))) int replaceable(void) { return 1; }
+            int entry __attribute__((section("entries"))) = 1;
+            extern char __start_defaults[], __stop_defaults[], __start_entries[], __stop_entries[];
+            char *bounds[] = { __start_defaults, __stop_defaults, __start_entries, __stop_entries };
+            int (*const function)(void) = replaceable;
+            """);
+        Assert.Equal(0, LdCommand.Run(["-mwasm64", "-o", At("vmlinux"), file]));
+
+        // Those of data are addresses, and those of functions numbers of the table, as the functions' own are
+        string[] symbols = LinkBundle.ReadSymbols(At("vmlinux")).Split('\n');
+        Assert.Equal(["0000000000000001 T __start_defaults", "0000000000000001 T replaceable", "0000000000000002 T __stop_defaults"], symbols.Take(3));
+        string address = symbols.Single(static s => s.EndsWith(" D entry", StringComparison.Ordinal))[..16];
+        Assert.Contains($"{address} A __start_entries", symbols);
+    }
+
+    [Fact]
     public void WritesAMapOfTheLinkWhereOneIsAskedFor()
     {
         // What a kernel's build passes with CONFIG_VMLINUX_MAP, and what wasm-ld takes: -Map=FILE, -Map FILE, --Map=FILE

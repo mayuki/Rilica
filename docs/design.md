@@ -158,6 +158,13 @@ below.)
   data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
   the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
+  `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
+  program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
+  that the pieces of all modules lie together; without that they lie with everything else that is in a section of its
+  own name, in the order of the modules. With a script the two bound the output section of that name, and a symbol the
+  script defines itself is the script's. A weak reference to a section that is not there is null, and another is an
+  error. The variables that are a thread's own have no such bounds with addresses of the host.
 - **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
   where the two could differ: the variables of one module that name a section are one chunk; the patterns of a
   description that stand next to each other (`*(.data .data.*)`) are one, and take the chunks that match any of
@@ -174,7 +181,10 @@ below.)
   (what Kbuild passes with `CONFIG_VMLINUX_MAP`), and `rilica map BUNDLE` of a link that was kept, with the memory
   the program starts with (`--image`) and a comparison with another linker's map (`--compare`).
 - **Text has no address.** Functions are in no section: the symbols that bound text bound empty ranges, as with
-  wasm-ld.
+  wasm-ld. `__start_NAME` and `__stop_NAME` of a section that has functions are the exception, since a program compares
+  them with the address of a function: libc++ puts its own `operator new` in a section to find out whether the program
+  has another, and refuses `new (std::nothrow)` then. The address of a function is its number, so the functions of such
+  a section get the last numbers, one after another, and the two names are the numbers around them.
 - **The function table.** A function whose address is taken gets a number, from 1, in the order the program names
   them (module by module, data before code). The same program gets the same numbers: a snapshot of the memory
   holds them. They are not wasm-ld's numbers, which follow the relocations of each object (its code before its
@@ -1936,7 +1946,8 @@ also `SIG_IGN`.
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
   `setjmp`, `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, C++. The compiler tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)).
+  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
+  there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
