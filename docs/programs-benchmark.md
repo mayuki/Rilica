@@ -793,14 +793,15 @@ for that of the turn before, so that a processor which could add four vectors at
 and not what processors the code runs on: `vector.max` goes from 1.64 to 0.98 on the M4, and `webp.scale` from 1.36 to 1.31 (as
 Native AOT 1.18 to 1.14). `vector.count` goes from 0.54 to 0.57 under the JIT and the mean of SQLite's paths from 1.13 to 1.15,
 which is little more than what two runs differ by; the other paths of `image`, `vector`, `webp` and zlib stay. `vector.sum`
-stays at 2.0: machine code adds its bytes by an instruction for products of four (`udot`) besides, and takes twice as long
-itself without either of the two.
+needs the next change as well.
 
 **Loops that add everything up** take `udot` now too, though clang was not told that there is one
 ([design.md](design.md#vectors)). `vector.sum` runs 10.3 million instructions in its loop on Arm64 for 36.8 million before and 23.5
 million of the machine's program, which is compiled for any AArch64. On x64 it takes 0.73 of the time under the JIT, and as Native
-AOT 0.58 of the time for 0.38 of the instructions. No other path of the programs is such a loop. Others in C, over 16 Ki
-elements on the same machine, by how long they take of what they took, the least of three runs with vectors of 256 and of 128
+AOT 0.58 of the time for 0.38 of the instructions. On the M4 it goes from 2.05 to 1.86, and to 1.01 with `-mtune=apple-m1`:
+a turn is hardly more than two `udot`, each of which waits for that of the turn before, and four at a turn take no longer. Machine
+code takes twice as long itself without either of the two. No other path of the programs is such a loop. Others in C, over 16 Ki
+elements on the x64 machine, by how long they take of what they took, the least of three runs with vectors of 256 and of 128
 bits:
 
 | | 256 | 128 |
