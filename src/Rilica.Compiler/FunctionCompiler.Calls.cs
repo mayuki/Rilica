@@ -485,6 +485,13 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(ILOpCode.Add);
                 StoreResult(call);
                 break;
+
+            case InlineAssemblyKind.Checksum:
+                // What it writes is the low half of a register, whose upper half is zero then
+                EmitChecksum(parsed.Instruction!, call.Operands[parsed.Sources.Sum], call.Operands[parsed.Sources.Data]);
+                EmitConvert(CilType.I4, CilTypes.Of(call.Type), signed: false);
+                StoreResult(call);
+                break;
         }
     }
 }
