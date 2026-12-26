@@ -481,6 +481,44 @@ public unsafe class WideVectorTests
 
     // ---- What is not compiled ----
 
+    /// <summary>
+    /// What LLVM 22's vectorizer asks of a loop that ends at an element it looks for: which of the truth values is the
+    /// first that holds, or their number where none does.
+    /// </summary>
+    [Theory]
+    [InlineData(4, "i32", "i64")]
+    [InlineData(3, "i16", "i32")]
+    [InlineData(16, "i64", "i32")]
+    [InlineData(64, "i8", "i64")]
+    [InlineData(1, "i32", "i8")]
+    public void FindsTheFirstThatHolds(int count, string element, string result)
+    {
+        using var program = Build(
+            $$"""
+            declare {{result}} @llvm.experimental.cttz.elts.{{result}}.v{{count}}i1(<{{count}} x i1>, i1 immarg)
+            define void @first(ptr %to, ptr %p) {
+              %v = load <{{count}} x {{element}}>, ptr %p, align 1
+              %m = icmp ne <{{count}} x {{element}}> %v, zeroinitializer
+              %n = call {{result}} @llvm.experimental.cttz.elts.{{result}}.v{{count}}i1(<{{count}} x i1> %m, i1 false)
+              %w = zext {{result}} %n to i128
+              %t = trunc i128 %w to i32
+              store i32 %t, ptr %to, align 4
+              ret void
+            }
+            """);
+        int size = int.Parse(element[1..]) / 8;
+        for (int first = 0; first <= count; first++)
+        {
+            byte[] bytes = new byte[count * size];
+            for (int i = first; i < count; i += 3)
+            {
+                bytes[((i + 1) * size) - 1] = 0x80;
+            }
+
+            Assert.Equal([first], Made<int>(program, "first", 1, bytes));
+        }
+    }
+
     [Fact]
     public void WhatIsNotDoneOfWideVectorsIsReported()
     {
@@ -523,12 +561,12 @@ public unsafe class WideVectorTests
                   %w = zext <128 x i1> %t to <128 x i8>
                   store <128 x i8> %w, ptr %p
                 """),
-            ("too_wide_a_number", "<16 x i64> to i1024",
+            ("truths_of_more_bits", "i256 to <256 x i1>",
                 """
-                  %v = load <16 x i64>, ptr %p
-                  %n = bitcast <16 x i64> %v to i1024
-                  %b = trunc i1024 %n to i8
-                  store i8 %b, ptr %p
+                  %b = load i256, ptr %p
+                  %t = bitcast i256 %b to <256 x i1>
+                  %w = zext <256 x i1> %t to <256 x i8>
+                  store <256 x i8> %w, ptr %p
                 """),
             ("odd_elements", "<64 x i24>",
                 """

@@ -12,14 +12,15 @@ namespace Rilica.Compiler;
 /// each, and nothing for an <c>insertvalue</c> or an <c>extractvalue</c>. An aggregate that a function returns is
 /// stored where the caller says.</item>
 /// <item>A vector of more bits than the runtime has a type for becomes several, and so does what is computed of
-/// it.</item>
+/// it. So does an integer of more bits than it has a type for.</item>
 /// <item>The variable arguments of a call for AArch64 are stored as its procedure call standard (AAPCS64) lays them
 /// out on the stack, and <c>va_start</c> makes its <c>va_list</c>.</item>
 /// <item>An operation that says which rounding and which exceptions it is made with
 /// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
 /// <item>A load of an address from a table that holds how far each is from the table (<c>llvm.load.relative.*</c>,
 /// which clang makes of a table of strings for AArch64) becomes the load and the addition, and what
-/// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has.</item>
+/// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has. The first of some truth values
+/// that holds (<c>llvm.experimental.cttz.elts.*</c>) becomes the lowest bit of them as an integer.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
 /// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
@@ -31,7 +32,8 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed partial class FunctionLowering
 {
-    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.";
+    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.",
+        FirstPrefix = "llvm.experimental.cttz.elts.";
 
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
@@ -113,13 +115,17 @@ internal sealed partial class FunctionLowering
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
-            IsNeon(name) || IsTakenApart(instruction) ||
+            IsNeon(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
         _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
     };
 
     private static bool IsStartOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_start", StringComparison.Ordinal);
+
+    private static bool IsFirstOfTruths(Instruction call, string intrinsic) =>
+        intrinsic.StartsWith(FirstPrefix, StringComparison.Ordinal) &&
+        call.Operands[0].Type is VectorType { Count: <= 64 } vector && FunctionCompiler.IsMask(vector);
 
     private static bool IsCopyOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_copy", StringComparison.Ordinal);
 
@@ -203,6 +209,11 @@ internal sealed partial class FunctionLowering
             {
                 Keep(instruction);
             }
+        }
+
+        if (_hasWideIntegers)
+        {
+            DropUnused();
         }
 
         foreach (var block in _function.Blocks)
@@ -368,6 +379,8 @@ internal sealed partial class FunctionLowering
     {
         switch (value)
         {
+            case Parts parts:
+                return parts.Leaves;
             case Argument argument:
                 return _arguments[argument];
             case Constant constant:
@@ -447,6 +460,26 @@ internal sealed partial class FunctionLowering
                 return [Offset(code, call, table, Append(code, call, new Instruction { Type = _int64, Op = Opcode.SExt, Operands = [distance] }))];
             }
 
+            case CallInst { IntrinsicName: { } name } call when IsFirstOfTruths(call, name):
+            {
+                // (with a zero the count is that of the bits, which is the number of the truth values)
+                var bits = IntegerOf(((VectorType)call.Operands[0].Type).Count);
+                var cast = At(call, new Instruction { Type = bits, Op = Opcode.BitCast, Operands = [call.Operands[0]] });
+                Value truths;
+                if (IsTakenApart(cast))
+                {
+                    truths = ComputeApart(cast, code)[0];
+                }
+                else
+                {
+                    cast.Operands = MapAll(cast.Operands);
+                    truths = Append(code, call, cast);
+                }
+
+                var count = Append(code, call, IntrinsicOf("cttz", bits, [truths, new ConstantInt { Type = _int1, Value = UInt128.Zero }]));
+                return [Resize(code, call, count, (IntType)call.Type, isSigned: false)];
+            }
+
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
                 return LowerNeon(call, name, code);
 
@@ -503,7 +536,7 @@ internal sealed partial class FunctionLowering
     private void Keep(Instruction instruction)
     {
         instruction.Operands = MapAll(instruction.Operands);
-        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType && Aggregates.IsSplit(operand.Type)) is { } wide)
+        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType or IntType && Aggregates.IsSplit(operand.Type)) is { } wide)
         {
             _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
         }
