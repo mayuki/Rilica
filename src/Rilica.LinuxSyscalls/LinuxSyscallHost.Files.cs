@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -574,6 +575,115 @@ public sealed partial class LinuxSyscallHost
         }
 
         return Transfer(descriptor, buffers, null, write);
+    }
+
+    /// <summary>
+    /// Writes what a file has to another descriptor (<c>sendfile</c>): from the place that <paramref name="at"/> points
+    /// at, which moves on, or without it from the file's own. What it is written to may have it wait, so the host's lock
+    /// is held only where a place of a descriptor's own is asked or changed.
+    /// </summary>
+    private long SendFile(long to, long from, long at, long count)
+    {
+        const int Piece = 1 << 17;
+        FileDescriptor file;
+        SystemDescriptor? system;
+        long place;
+        lock (_lock)
+        {
+            var (source, target) = (Get(from), Get(to));
+            if (source is null or FileDescriptor { Stream.CanRead: false } ||
+                target is null or DirectoryDescriptor or FileDescriptor { Stream.CanWrite: false } or StreamDescriptor { Stream.CanWrite: false })
+            {
+                return Error(LinuxErrno.BadDescriptor);
+            }
+
+            if (source is not FileDescriptor open || target is FileDescriptor { Append: true })
+            {
+                return Error(LinuxErrno.Invalid);
+            }
+
+            (file, system, place) = (open, target as SystemDescriptor, at == 0 ? open.Stream.Position : _memory.ReadInt64(at));
+        }
+
+        if (place < 0 || count < 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        long sent = 0, error = 0;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(count, Piece));
+        try
+        {
+            count = Math.Min(count, MaximumTransfer);
+            while (sent < count)
+            {
+                var piece = buffer.AsSpan(0, (int)Math.Min(count - sent, buffer.Length));
+                piece = piece[..RandomAccess.Read(file.Handle, piece, place + sent)];
+                if (piece.IsEmpty)
+                {
+                    break;
+                }
+
+                long done = system is null ? WriteTo(to, piece) : WriteTo(system, piece);
+                if (done < 0)
+                {
+                    error = done;
+                    break;
+                }
+
+                sent += done;
+                if (done < piece.Length)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        if (sent == 0)
+        {
+            return error;
+        }
+
+        if (at != 0)
+        {
+            _memory.WriteInt64(at, place + sent);
+        }
+        else
+        {
+            lock (_lock)
+            {
+                file.Stream.Position = place + sent;
+            }
+        }
+
+        return sent;
+    }
+
+    /// <summary>Writes all of <paramref name="bytes"/> to a file or a standard stream.</summary>
+    private long WriteTo(long descriptor, ReadOnlySpan<byte> bytes)
+    {
+        lock (_lock)
+        {
+            var open = Get(descriptor);
+            var stream = open is FileDescriptor file ? file.Stream : (open as StreamDescriptor)?.Stream;
+            if (stream is null)
+            {
+                return Error(LinuxErrno.BadDescriptor);
+            }
+
+            stream.Write(bytes);
+            stream.Flush();
+            if (open is FileDescriptor { Handle: var handle })
+            {
+                HostKernel.FollowGrowth(handle);
+            }
+
+            return bytes.Length;
+        }
     }
 
     private long Seek(long descriptor, long offset, long whence)

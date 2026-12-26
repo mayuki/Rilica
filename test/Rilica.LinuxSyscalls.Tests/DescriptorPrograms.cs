@@ -29,6 +29,7 @@ internal static class DescriptorPrograms
         #include <sys/eventfd.h>
         #include <sys/ioctl.h>
         #include <sys/select.h>
+        #include <sys/sendfile.h>
         #include <sys/socket.h>
         #include <sys/stat.h>
         #include <sys/uio.h>
@@ -625,6 +626,53 @@ internal static class DescriptorPrograms
 
                 /* In place of another one, which is closed for it */
                 CHECK(dup2(ends[1], d) == d && read(ends[1], c, 8) == 0);
+                return 0;
+            }
+            """,
+        ["sendfile"] =
+            """
+            int main(void)
+            {
+                static char content[300000], got[300000];
+                int ends[2], p[2], file = open("file", O_RDWR | O_CREAT, 0644), copy = open("copy", O_RDWR | O_CREAT, 0644);
+                off_t at = 100;
+                for (int i = 0; i < 300000; i++) content[i] = (char)(i * 7 + i / 251);
+                CHECK(file >= 0 && copy >= 0 && write(file, content, 300000) == 300000);
+
+                /* From where the descriptor is, which moves on; and from a place of the call's own, where it does not */
+                CHECK(connection(ends) == 0 && lseek(file, 10, SEEK_SET) == 10);
+                CHECK(sendfile(ends[0], file, NULL, 1000) == 1000 && lseek(file, 0, SEEK_CUR) == 1010);
+                CHECK(sendfile(ends[0], file, &at, 2000) == 2000 && at == 2100 && lseek(file, 0, SEEK_CUR) == 1010);
+                CHECK(recv(ends[1], got, 3000, MSG_WAITALL) == 3000 && !memcmp(got, content + 10, 1000) && !memcmp(got + 1000, content + 100, 2000));
+
+                /* No more than there is, and no more than is taken without waiting */
+                CHECK(sendfile(ends[0], file, &at, 0) == 0 && at == 2100 && (at = 299990) && sendfile(ends[0], file, &at, 5000) == 10 && at == 300000);
+                CHECK(sendfile(ends[0], file, &at, 5000) == 0 && at == 300000 && recv(ends[1], got, 100, 0) == 10);
+                CHECK(pipe2(p, O_NONBLOCK) == 0 && (at = 0) == 0);
+                ssize_t taken = sendfile(p[1], file, &at, 300000);
+                CHECK(taken > 0 && taken < 300000 && at == taken);
+                FAILS(sendfile(p[1], file, &at, 300000), EAGAIN);
+                CHECK(at == taken);
+                for (ssize_t done = 0, count; done < taken; done += count) CHECK((count = read(p[0], got + done, 300000 - done)) > 0);
+                CHECK(!memcmp(got, content, taken));
+
+                /* To a file */
+                CHECK(lseek(copy, 5, SEEK_SET) == 5 && (at = 1) && sendfile(copy, file, &at, 299999) == 299999 && at == 300000 && lseek(copy, 0, SEEK_CUR) == 300004);
+                CHECK(pread(copy, got, 300000, 5) == 299999 && !memcmp(got, content + 1, 299999));
+
+                CHECK(close(p[0]) == 0 && (at = 0) == 0 && signal(SIGPIPE, SIG_IGN) != SIG_ERR);
+                FAILS(sendfile(p[1], file, &at, 10), EPIPE);
+                at = -1;
+                FAILS(sendfile(ends[0], file, &at, 10), EINVAL);
+                FAILS(sendfile(ends[0], ends[1], NULL, 10), EINVAL);
+                FAILS(sendfile(ends[0], 99, NULL, 10), EBADF);
+                FAILS(sendfile(99, file, NULL, 10), EBADF);
+                CHECK((copy = open("copy", O_WRONLY)) >= 0);
+                FAILS(sendfile(ends[0], copy, NULL, 10), EBADF);
+                CHECK((copy = open("copy", O_RDONLY)) >= 0);
+                FAILS(sendfile(copy, file, NULL, 10), EBADF);
+                CHECK((copy = open("copy", O_WRONLY | O_APPEND)) >= 0);
+                FAILS(sendfile(copy, file, NULL, 10), EINVAL);
                 return 0;
             }
             """,

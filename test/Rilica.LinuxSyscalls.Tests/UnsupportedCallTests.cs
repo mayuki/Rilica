@@ -205,7 +205,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/prctl.h>
         #include <sys/resource.h>
         #include <sys/sem.h>
-        #include <sys/sendfile.h>
         #include <sys/shm.h>
         #include <sys/signalfd.h>
         #include <sys/stat.h>
@@ -280,7 +279,7 @@ public sealed class UnsupportedCallTests : IDisposable
 
             FAILS(fchdir, directory);
             FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
-            FAILS(sendfile, file, file, NULL, 1); FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
+            FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
             FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs); FAILS(preadv, file, &vector, 1, 0); FAILS(pwritev, file, &vector, 1, 0);
 
             LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);

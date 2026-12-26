@@ -141,6 +141,14 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    private static unsafe long WriteTo(SystemDescriptor open, ReadOnlySpan<byte> bytes)
+    {
+        fixed (byte* first = bytes)
+        {
+            return Transfer(open, [new HostKernel.Buffer(first, (nuint)bytes.Length)], write: true);
+        }
+    }
+
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>
     private const int MaximumBuffers = 1024;
 

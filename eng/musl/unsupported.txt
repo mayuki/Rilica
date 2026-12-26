@@ -40,7 +40,6 @@ warning: it always fails, since the host does not change the owner of files
 warning: it always fails, since the host does not have the system call
     unistd.h fchdir copy_file_range
     fcntl.h posix_fallocate fallocate
-    sys/sendfile.h sendfile
     sys/statfs.h statfs fstatfs
     sys/statvfs.h statvfs fstatvfs
     sys/uio.h preadv pwritev

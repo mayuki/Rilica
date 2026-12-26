@@ -19,6 +19,8 @@ public sealed partial class LinuxSyscallHost
                 return LockRange(a, b, c);
             case 32: // flock
                 return LockWhole(a, b);
+            case 71: // sendfile
+                return SendFile(a, b, c, d);
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
