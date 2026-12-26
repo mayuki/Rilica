@@ -792,7 +792,7 @@ What is left:
 (`DOTNET_TieredPGO=0`). It sorts a block in one function of several loops, which the JIT compiles while it runs, by the counts
 of the first loop alone. The values of the first had the registers, and those of the loops that take the time were on the
 stack. Values that a loop has no use for are kept in memory while it runs now
-([design.md](design.md#where-values-are-held)), and it takes about 0.9 of the time (0.85 to 0.94 in four series of 11 to 25 runs).
+([design.md](design.md#where-values-are-held)), and it takes about 0.9 of the time (0.85 to 0.94 in three series of 11 to 25 runs).
 The other programs take as long as before by the JIT: LZ4 1.01, SQLite 1.00, Zstandard 0.99, zlib 1.01.
 
 ## What is not measured
