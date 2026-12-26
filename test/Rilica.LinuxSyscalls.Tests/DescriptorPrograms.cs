@@ -13,6 +13,7 @@ internal static class DescriptorPrograms
         """
         #define _GNU_SOURCE
         #include <arpa/inet.h>
+        #include <dirent.h>
         #include <errno.h>
         #include <fcntl.h>
         #include <net/if.h>
@@ -52,6 +53,21 @@ internal static class DescriptorPrograms
             struct pollfd p = { fd, events, 0 };
             int n = poll(&p, 1, wait);
             return n < 0 ? -1 : p.revents;
+        }
+
+        /* Writes as much as goes in, and says how much that is. (macOS makes room for some more a moment after it has said
+           that there is none, though nobody reads.) */
+        static long fill(int fd)
+        {
+            static char block[65536];
+            long sent = 0, n;
+            do
+            {
+                while ((n = write(fd, block, sizeof block)) > 0) sent += n;
+                if (n != -1 || errno != EAGAIN) return -1;
+            }
+            while (polled(fd, POLLOUT, 100) == POLLOUT);
+            return sent;
         }
 
         /* A socket that listens at a port of the system's choice on the loopback */
@@ -177,15 +193,14 @@ internal static class DescriptorPrograms
                 CHECK(polled(c, POLLOUT, 5000) == POLLOUT && getsockopt(c, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 && length == 4);
                 CHECK(connect(c, (struct sockaddr *)&at, sizeof at) == 0 || errno == EISCONN);
                 FAILS(connect(c, (struct sockaddr *)&at, sizeof at), EISCONN);
+                FAILS(connect(c, (struct sockaddr *)&at, 8), EISCONN);
                 CHECK(polled(s, POLLIN, 5000) == POLLIN);
                 int a = accept4(s, NULL, NULL, SOCK_NONBLOCK);
                 CHECK(a >= 0 && fcntl(a, F_GETFL) == (O_RDWR | O_NONBLOCK) && fcntl(a, F_GETFD) == 0);
 
                 /* As much as goes in, until the other end takes some of it */
-                long sent = 0, n;
-                while ((n = send(c, block, sizeof block, 0)) > 0) sent += n;
+                long sent = fill(c), n;
                 CHECK(sent >= 65536);
-                FAILS(send(c, block, 1, 0), EAGAIN);
                 CHECK(polled(c, POLLOUT, 0) == 0 && polled(a, POLLIN | POLLOUT, 0) == (POLLIN | POLLOUT));
                 for (long got = 0; got < sent; got += n)
                 {
@@ -231,7 +246,9 @@ internal static class DescriptorPrograms
                 length = sizeof is;
                 CHECK(setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof linger) == 0 && getsockopt(s, SOL_SOCKET, SO_LINGER, &is, &length) == 0);
                 CHECK(length == sizeof is && is.l_onoff == 1 && is.l_linger == 5);
-                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 0 && listen(s, 1) == 0 && GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 1);
+                struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 0 && bind(s, (struct sockaddr *)&at, sizeof at) == 0 && listen(s, 1) == 0);
+                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 1);
                 FAILS(SET(s, SOL_SOCKET, 9999, 1), ENOPROTOOPT);
                 FAILS(getsockopt(s, SOL_SOCKET, 9999, &value, &length), ENOPROTOOPT);
                 FAILS(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, -1), EINVAL);
@@ -259,12 +276,26 @@ internal static class DescriptorPrograms
                 FAILS(recv(b, buffer, 64, 0), EAGAIN);
                 FAILS(send(a, "x", 1, 0), EDESTADDRREQ);
 
+                /* An address is given with its length: with room for any other is as good, and with less than its own is not */
+                struct sockaddr_storage any = { 0 };
+                memcpy(&any, &two, sizeof two);
+                CHECK(sendto(a, "any", 3, 0, (struct sockaddr *)&any, sizeof any) == 3 && polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 3);
+                FAILS(sendto(a, "x", 1, 0, (struct sockaddr *)&two, 8), EINVAL);
+                FAILS(connect(a, (struct sockaddr *)&two, 8), EINVAL);
+                int other_one = socket(AF_INET, SOCK_DGRAM, 0);
+                FAILS(bind(other_one, (struct sockaddr *)&one, 8), EINVAL);
+                any.ss_family = AF_INET6;
+                FAILS(bind(other_one, (struct sockaddr *)&any, sizeof(struct sockaddr_in6)), EAFNOSUPPORT);
+                FAILS(connect(other_one, (struct sockaddr *)&any, sizeof(struct sockaddr_in6)), EAFNOSUPPORT);
+                close(other_one);
+
                 /* Each message is one, and what there is no room for is gone */
                 CHECK(sendto(a, "first", 5, 0, (struct sockaddr *)&two, sizeof two) == 5 && sendto(a, "", 0, 0, (struct sockaddr *)&two, sizeof two) == 0);
                 CHECK(sendto(a, "third", 5, 0, (struct sockaddr *)&two, sizeof two) == 5);
                 CHECK(polled(b, POLLIN, 5000) == POLLIN && recvfrom(b, buffer, 3, 0, (struct sockaddr *)&from, &length) == 3 && !memcmp(buffer, "fir", 3));
                 CHECK(length == sizeof from && from.sin_family == AF_INET && from.sin_port == one.sin_port && from.sin_addr.s_addr == one.sin_addr.s_addr);
-                CHECK(recv(b, buffer, 64, 0) == 0 && recv(b, buffer, 64, 0) == 5 && !memcmp(buffer, "third", 5));
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 0);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 5 && !memcmp(buffer, "third", 5));
 
                 /* In parts, with an address and with flags */
                 struct iovec out[2] = { { "in ", 3 }, { "parts", 5 } }, in[2] = { { buffer, 2 }, { other, 4 } };
@@ -275,13 +306,18 @@ internal static class DescriptorPrograms
                 CHECK(polled(b, POLLIN, 5000) == POLLIN && recvmsg(b, &message, 0) == 6 && !memcmp(buffer, "in", 2) && !memcmp(other, " par", 4));
                 CHECK(message.msg_flags == MSG_TRUNC && message.msg_namelen == sizeof from && from.sin_port == one.sin_port);
 
-                /* Several at once */
+                /* Several at once (which are there a moment after they were sent) */
                 CHECK(connect(a, (struct sockaddr *)&two, sizeof two) == 0 && send(a, "1", 1, 0) == 1 && send(a, "22", 2, 0) == 2);
-                CHECK(polled(b, POLLIN, 5000) == POLLIN);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && usleep(20000) == 0);
                 struct mmsghdr several[3] = { { { .msg_iov = &in[0], .msg_iovlen = 1 } }, { { .msg_iov = &in[1], .msg_iovlen = 1 } }, { { .msg_iov = &in[1], .msg_iovlen = 1 } } };
                 CHECK(recvmmsg(b, several, 3, 0, NULL) == 2 && several[0].msg_len == 1 && several[1].msg_len == 2 && buffer[0] == '1' && !memcmp(other, "22", 2));
                 CHECK(sendmmsg(a, (struct mmsghdr[2]){ { { .msg_iov = &out[0], .msg_iovlen = 1 } }, { { .msg_iov = &out[1], .msg_iovlen = 1 } } }, 2, 0) == 2);
-                CHECK(recv(b, buffer, 64, 0) == 3 && recv(b, buffer, 64, 0) == 5);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 3);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 5);
+
+                /* That nobody is there is told to who sends to one alone, where the network tells it */
+                CHECK(close(b) == 0 && send(a, "lost", 4, 0) == 4);
+                if (polled(a, POLLIN, 300)) FAILS(recv(a, buffer, 64, MSG_DONTWAIT), ECONNREFUSED);
                 return 0;
             }
             """,
@@ -289,7 +325,9 @@ internal static class DescriptorPrograms
             """
             int main(void)
             {
+                /* (for the loopback alone, so that no firewall asks) */
                 struct sockaddr_in6 at = { .sin6_family = AF_INET6 }, from;
+                CHECK(inet_pton(AF_INET6, "::ffff:127.0.0.1", &at.sin6_addr) == 1);
                 socklen_t length = sizeof at;
                 int off = 0, s = socket(AF_INET6, SOCK_STREAM, 0);
                 if (s < 0 && errno == EAFNOSUPPORT) return 0;
@@ -310,7 +348,6 @@ internal static class DescriptorPrograms
             int main(void)
             {
                 struct sockaddr_un at = { AF_UNIX, "directory/socket" }, name;
-                struct sockaddr_un gone = { AF_UNIX, "none" };
                 socklen_t length = sizeof name;
                 struct stat status;
                 char buffer[64];
@@ -338,26 +375,13 @@ internal static class DescriptorPrograms
                 int again = socket(AF_UNIX, SOCK_STREAM, 0);
                 FAILS(bind(again, (struct sockaddr *)&at, sizeof at), EADDRINUSE);
                 CHECK(unlink("socket") == 0 && umask(077) >= 0 && bind(again, (struct sockaddr *)&at, sizeof at) == 0);
-                CHECK(stat("socket", &status) == 0 && (status.st_mode & 0777) == 0700);
+                CHECK(stat("socket", &status) == 0 && S_ISSOCK(status.st_mode));
+                #ifndef WINDOWS
+                CHECK((status.st_mode & 0777) == 0700);
+                #endif
                 FAILS(open("socket", O_RDWR), ENXIO);
-
-                /* Messages, whose sender has a name */
-                int one = socket(AF_UNIX, SOCK_DGRAM, 0), two = socket(AF_UNIX, SOCK_DGRAM, 0);
-                strcpy(at.sun_path, "/tmp-one"), strcpy(gone.sun_path, "/tmp-two");
-                CHECK(chdir("..") == 0);
-                strcpy(at.sun_path, "one"), strcpy(gone.sun_path, "two");
-                CHECK(bind(one, (struct sockaddr *)&at, sizeof at) == 0 && bind(two, (struct sockaddr *)&gone, sizeof gone) == 0);
-                CHECK(sendto(one, "message", 7, 0, (struct sockaddr *)&gone, sizeof gone) == 7);
-                length = sizeof name;
-                CHECK(recvfrom(two, buffer, 64, 0, (struct sockaddr *)&name, &length) == 7 && !memcmp(buffer, "message", 7));
-                char *last = strrchr(name.sun_path, '/');
-                CHECK(name.sun_family == AF_UNIX && !strcmp(last ? last + 1 : name.sun_path, "one"));
-
-                /* A name of Linux's choice, which no file has */
-                int chosen = socket(AF_UNIX, SOCK_DGRAM, 0);
-                length = sizeof name;
-                CHECK(bind(chosen, (struct sockaddr *)&at, sizeof(sa_family_t)) == 0 && getsockname(chosen, (struct sockaddr *)&name, &length) == 0);
-                CHECK(length == 2 + 6 && name.sun_path[0] == 0 && sendto(one, "to it", 5, 0, (struct sockaddr *)&name, length) == 5 && recv(chosen, buffer, 64, 0) == 5);
+                DIR *entries = opendir(".");
+                for (struct dirent *entry; (entry = readdir(entries));) CHECK(entry->d_type == (entry->d_name[0] == '.' ? DT_DIR : DT_SOCK));
 
                 /* Ends without a name */
                 int pair[2];
@@ -367,6 +391,43 @@ internal static class DescriptorPrograms
                 CHECK(getpeername(pair[0], (struct sockaddr *)&name, &length) == 0 && length == 2 && close(pair[0]) == 0);
                 SOON(polled(pair[1], POLLIN, 0) == (POLLIN | POLLHUP));
                 CHECK(read(pair[1], buffer, 64) == 0);
+                return 0;
+            }
+            """,
+        ["unix-messages"] =
+            """
+            int main(void)
+            {
+                struct sockaddr_un at = { AF_UNIX, "one" }, to = { AF_UNIX, "two" }, name, hidden = { AF_UNIX, "\0rilica-nobody" };
+                socklen_t length = sizeof name;
+                static char large[100000], buffer[100000];
+                int one = socket(AF_UNIX, SOCK_DGRAM, 0), two = socket(AF_UNIX, SOCK_DGRAM, 0);
+                #ifdef WINDOWS
+                CHECK(one == -1 && two == -1);
+                FAILS(socket(AF_UNIX, SOCK_DGRAM, 0), ESOCKTNOSUPPORT);
+                #else
+                /* Messages, whose sender has a name */
+                CHECK(bind(one, (struct sockaddr *)&at, sizeof at) == 0);
+                FAILS(sendto(one, "message", 7, 0, (struct sockaddr *)&to, sizeof to), ENOENT);
+                CHECK(bind(two, (struct sockaddr *)&to, sizeof to) == 0 && sendto(one, "message", 7, 0, (struct sockaddr *)&to, sizeof to) == 7);
+                CHECK(recvfrom(two, buffer, 64, 0, (struct sockaddr *)&name, &length) == 7 && !memcmp(buffer, "message", 7));
+                char *last = strrchr(name.sun_path, '/');
+                CHECK(name.sun_family == AF_UNIX && !strcmp(last ? last + 1 : name.sun_path, "one"));
+                CHECK(sendto(one, large, sizeof large, 0, (struct sockaddr *)&to, sizeof to) == sizeof large && recv(two, buffer, sizeof buffer, 0) == sizeof buffer);
+                #endif
+
+                /* A name that no file has, which Linux may choose, and other systems have not */
+                int chosen = socket(AF_UNIX, SOCK_STREAM, 0);
+                FAILS(connect(chosen, (struct sockaddr *)&hidden, sizeof hidden), ECONNREFUSED);
+                #ifdef NOT_LINUX
+                FAILS(bind(chosen, (struct sockaddr *)&hidden, sizeof hidden), EADDRNOTAVAIL);
+                FAILS(bind(chosen, (struct sockaddr *)&hidden, sizeof(sa_family_t)), EADDRNOTAVAIL);
+                #else
+                chosen = socket(AF_UNIX, SOCK_DGRAM, 0);
+                length = sizeof name;
+                CHECK(bind(chosen, (struct sockaddr *)&at, sizeof(sa_family_t)) == 0 && getsockname(chosen, (struct sockaddr *)&name, &length) == 0);
+                CHECK(length == 2 + 6 && name.sun_path[0] == 0 && sendto(one, "to it", 5, 0, (struct sockaddr *)&name, length) == 5 && recv(chosen, buffer, 64, 0) == 5);
+                #endif
                 return 0;
             }
             """,
@@ -590,8 +651,7 @@ internal static class DescriptorPrograms
                 CHECK(epoll_wait(e, got, 4, 20) == 0 && write(ends[1], "c", 1) == 1 && epoll_wait(e, got, 4, 1000) == 1 && (got[0].events & EPOLLIN) && read(ends[0], c, 8) == 1);
 
                 /* There is room again when what was full is read by the other end */
-                long sent = 0, got_there = 0, one;
-                while ((one = write(ends[0], c, sizeof c)) > 0) sent += one;
+                long sent = fill(ends[0]), got_there = 0;
                 CHECK(sent > 0 && epoll_wait(e, got, 4, 0) == 0);
                 while (got_there < sent) got_there += read(ends[1], c, sizeof c);
                 CHECK(epoll_wait(e, got, 4, 5000) == 1 && (got[0].events & EPOLLOUT));
@@ -658,7 +718,11 @@ internal static class DescriptorPrograms
                 FAILS(ioctl(d, TIOCGWINSZ, c), ENOTTY);
                 CHECK(!isatty(d) && errno == ENOTTY);
                 struct ifreq interface = { .ifr_name = "lo" };
+                #ifndef EMULATED
                 CHECK(ioctl(d, SIOCGIFINDEX, &interface) == 0 && interface.ifr_ifindex > 0 && ioctl(d, SIOCGIFFLAGS, &interface) == 0 && (interface.ifr_flags & IFF_LOOPBACK));
+                #else
+                FAILS(ioctl(d, SIOCGIFINDEX, &interface), ENODEV);
+                #endif
 
                 /* In place of another one, which is closed for it */
                 CHECK(dup2(ends[1], d) == d && read(ends[1], c, 8) == 0);
@@ -770,7 +834,13 @@ internal static class DescriptorPrograms
             """,
     };
 
-    public static string SourceOf(string name) => Heading + Sources[name];
+    /// <param name="emulated">
+    /// Whether the descriptors are made by the host, and not by Linux: what is not so then is between <c>#ifdef EMULATED</c>.
+    /// What the sockets of another system do not have is between <c>#ifdef NOT_LINUX</c> and <c>#ifdef WINDOWS</c>.
+    /// </param>
+    public static string SourceOf(string name, bool emulated = false) =>
+        (emulated ? "#define EMULATED\n" : "") + (OperatingSystem.IsLinux() ? "" : "#define NOT_LINUX\n") + (OperatingSystem.IsWindows() ? "#define WINDOWS\n" : "")
+        + Heading + Sources[name];
 
     /// <summary>Compiles a program for the system that the tests run on, runs it in a directory, and returns what it says and how it ends.</summary>
     public static (int Code, string Output) RunNatively(string name, string directory)

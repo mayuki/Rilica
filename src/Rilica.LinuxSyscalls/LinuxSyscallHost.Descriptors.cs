@@ -1,41 +1,35 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
-// What the operating system has for a program as it is, a socket, a pipe, a counter (eventfd) or an epoll, and the calls
+// What a program has that is no file, a socket, a pipe, a counter (eventfd) or an epoll, and the calls
 // that wait for descriptors (poll, select, epoll_wait). The calls of sockets alone are in LinuxSyscallHost.Sockets.cs.
 public sealed partial class LinuxSyscallHost
 {
-    private const int ModeSocket = 0xc000;
     private const long OpenNonBlocking = 0x800;
 
-    private enum SystemKind
-    {
-        Socket,
-        Pipe,
-        Counter,
-        Epoll,
-    }
+    /// <summary>
+    /// Makes those of a program, and waits for them: they are the operating system's own where it is Linux, and are made
+    /// here elsewhere.
+    /// </summary>
+    internal HostDescriptors SystemDescriptors { get; set; } =
+        HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
 
     /// <summary>
-    /// A descriptor of the system's own. The program has one for each of its numbers, also where several are of one
-    /// thing (<c>dup</c>): what the system knows by descriptors, as an epoll does what it watches, is so the program's.
+    /// A descriptor of what is no file. Each of the program's numbers has one of its own, also where several are of one
+    /// thing (<c>dup</c>).
     /// </summary>
-    /// <remarks>
-    /// The host's lock is not held while the system works on one: such a call may wait for what another thread does. One
-    /// that is closed meanwhile is closed for the system when the call is done.
-    /// </remarks>
+    /// <remarks>The host's lock is not held while one is used: such a call may wait for what another thread does.</remarks>
     /// <param name="name">What the program called a socket, which is one for all descriptors of it.</param>
-    private sealed class SystemDescriptor(SafeFileHandle handle, SystemKind kind, SocketName? name = null) : Descriptor
+    private sealed class SystemDescriptor(HostDescriptor underlying, SocketName? name = null) : Descriptor
     {
-        public SafeFileHandle Handle { get; } = handle;
-        public SystemKind Kind { get; } = kind;
+        public HostDescriptor Underlying { get; } = underlying;
+        public SystemKind Kind => Underlying.Kind;
         public SocketName Name { get; } = name ?? new();
 
-        public override void Dispose() => Handle.Dispose();
+        public override void Dispose() => Underlying.Close();
     }
 
     private SystemDescriptor? GetSystemDescriptor(long descriptor)
@@ -46,25 +40,25 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    /// <summary>Gives the program a number for what the system has made.</summary>
+    /// <summary>Gives the program a number for what has been made for it.</summary>
     /// <param name="flags">Those that all calls have which make a descriptor (<c>O_CLOEXEC</c>).</param>
-    private long Allocate(SafeFileHandle handle, SystemKind kind, long flags, SocketName? name = null)
+    private long Allocate(HostDescriptor made, long flags, SocketName? name = null)
     {
         lock (_lock)
         {
-            return Allocate(new SystemDescriptor(handle, kind, name), (flags & OpenCloseOnExecute) != 0);
+            return Allocate(new SystemDescriptor(made, name), (flags & OpenCloseOnExecute) != 0);
         }
     }
 
     /// <summary>Gives the program two numbers, and writes them where it says.</summary>
-    private long AllocatePair(SafeFileHandle first, SafeFileHandle second, SystemKind kind, long flags, long numbers)
+    private long AllocatePair(HostDescriptor first, HostDescriptor second, long flags, long numbers)
     {
         // (the program's pointer comes first, so that nothing is left where it is a wrong one)
         var written = _memory.GetSpan(numbers, 2 * sizeof(int));
         lock (_lock)
         {
             bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
-            long one = Allocate(new SystemDescriptor(first, kind), closeOnExecute), other = Allocate(new SystemDescriptor(second, kind), closeOnExecute);
+            long one = Allocate(new SystemDescriptor(first), closeOnExecute), other = Allocate(new SystemDescriptor(second), closeOnExecute);
             if (other < 0)
             {
                 if (one >= 0)
@@ -90,8 +84,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        long result = HostKernel.CreateCounter((uint)value, (int)(flags & ~OpenCloseOnExecute), out var counter);
-        return result < 0 ? result : Allocate(counter, SystemKind.Counter, flags);
+        long result = SystemDescriptors.CreateCounter((uint)value, (int)(flags & ~OpenCloseOnExecute), out var counter);
+        return result < 0 ? result : Allocate(counter!, flags);
     }
 
     private long MakePipe(long ends, long flags)
@@ -102,8 +96,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         _ = _memory.GetSpan(ends, 2 * sizeof(int));
-        long result = HostKernel.CreatePipe((flags & OpenNonBlocking) != 0, out var read, out var write);
-        return result < 0 ? result : AllocatePair(read, write, SystemKind.Pipe, flags, ends);
+        long result = SystemDescriptors.CreatePipe((flags & OpenNonBlocking) != 0, out var read, out var write);
+        return result < 0 ? result : AllocatePair(read!, write!, flags, ends);
     }
 
     // ---- Reading and writing ----
@@ -117,7 +111,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         int size = (int)Math.Min(length, MaximumTransfer);
-        return Transfer(open, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)], write);
+        return Transfer(open.Underlying, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)], write);
     }
 
     private unsafe long TransferVector(SystemDescriptor open, long vectors, long count, bool write)
@@ -130,33 +124,17 @@ public sealed partial class LinuxSyscallHost
         Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
         buffers = buffers[..(int)count];
         ReadBuffers(vectors, buffers);
-        return Transfer(open, buffers, write);
+        return Transfer(open.Underlying, buffers, write);
     }
 
-    private static unsafe long Transfer(SystemDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
-    {
-        if (!write)
-        {
-            return HostKernel.Read(open.Handle, buffers);
-        }
+    private static long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write) =>
+        write ? open.Write(buffers) : open.Read(buffers);
 
-        if (open.Kind != SystemKind.Socket)
-        {
-            return HostKernel.Write(open.Handle, buffers);
-        }
-
-        fixed (HostKernel.Buffer* first = buffers)
-        {
-            var message = new HostKernel.Message { Buffers = first, BufferCount = (nuint)buffers.Length };
-            return HostKernel.Send(open.Handle, ref message, 0);
-        }
-    }
-
-    private static unsafe long WriteTo(SystemDescriptor open, ReadOnlySpan<byte> bytes)
+    private static unsafe long WriteTo(HostDescriptor open, ReadOnlySpan<byte> bytes)
     {
         fixed (byte* first = bytes)
         {
-            return Transfer(open, [new HostKernel.Buffer(first, (nuint)bytes.Length)], write: true);
+            return open.Write([new HostKernel.Buffer(first, (nuint)bytes.Length)]);
         }
     }
 
@@ -186,12 +164,12 @@ public sealed partial class LinuxSyscallHost
         {
             // FIONBIO, FIONREAD, TIOCOUTQ and SIOCATMARK
             case 0x5421 or 0x541b or 0x5411 or 0x8905:
-                return HostKernel.Control(open.Handle, (uint)request, _memory.PointerTo(argument, sizeof(int)));
+                return open.Underlying.Control((uint)request, _memory.PointerTo(argument, sizeof(int)));
 
             // Those of an interface of the network (struct ifreq), which any socket can be asked for: its name, flags,
             // addresses, MTU and number
             case 0x8910 or 0x8913 or 0x8915 or 0x8919 or 0x891b or 0x8921 or 0x8927 or 0x8933:
-                return HasNetwork ? HostKernel.Control(open.Handle, (uint)request, _memory.PointerTo(argument, 40)) : RefuseNetwork();
+                return HasNetwork ? open.Underlying.Control((uint)request, _memory.PointerTo(argument, 40)) : RefuseNetwork();
 
             default:
                 return Error(LinuxErrno.NotTerminal);
@@ -200,28 +178,13 @@ public sealed partial class LinuxSyscallHost
 
     private long StatSystemDescriptor(SystemDescriptor open, long buffer)
     {
-        HostKernel.FileStatus status;
-        if (HostKernel.HasStatus)
+        long result = open.Underlying.GetStatus(out var status);
+        if (result == 0)
         {
-            long result = HostKernel.GetStatus(open.Handle, out status);
-            if (result < 0)
-            {
-                return result;
-            }
-        }
-        else
-        {
-            int mode = open.Kind switch
-            {
-                SystemKind.Socket => ModeSocket | 0x1ff,
-                SystemKind.Pipe => ModeFifo | 0x180,
-                _ => 0x180,
-            };
-            status = StatusOf(open.Handle.DangerousGetHandle(), mode, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
+            WriteStat(buffer, in status);
         }
 
-        WriteStat(buffer, in status);
-        return 0;
+        return result;
     }
 
     // ---- Waiting ----
@@ -333,8 +296,8 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// Waits until one of the program's descriptors has what it is asked for, and says how many have it. The system
-    /// waits for those that are its own; any other never has to wait.
+    /// Waits until one of the program's descriptors has what it is asked for, and says how many have it. A file or a
+    /// directory never has to wait.
     /// </summary>
     /// <param name="time">How many nanoseconds, or null for a wait without an end.</param>
     private long WaitForDescriptors(Span<HostKernel.PollEntry> entries, Int128? time)
@@ -351,88 +314,59 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        // Whose descriptor each entry is that the system is given, and where it is among the program's
+        // Those that there is something to wait for of, and where each is among the program's
         var asked = new HostKernel.PollEntry[entries.Length];
         var places = new int[entries.Length];
-        var used = new SafeFileHandle?[entries.Length];
+        var used = new HostDescriptor?[entries.Length];
         int count = 0;
         long ready = 0;
-        try
+        lock (_lock)
         {
-            lock (_lock)
+            for (int i = 0; i < entries.Length; i++)
             {
-                for (int i = 0; i < entries.Length; i++)
+                ref var entry = ref entries[i];
+                entry.Found = 0;
+                if (entry.Descriptor < 0)
                 {
-                    ref var entry = ref entries[i];
-                    entry.Found = 0;
-                    if (entry.Descriptor < 0)
-                    {
-                        continue;
-                    }
-
-                    var open = Get(entry.Descriptor);
-                    int number = -1;
-                    switch (open)
-                    {
-                        case null:
-                            entry.Found = HostKernel.PollInvalid;
-                            break;
-                        case SystemDescriptor { Handle: var handle }:
-                            bool added = false;
-                            handle.DangerousAddRef(ref added);
-                            used[count] = handle;
-                            number = (int)handle.DangerousGetHandle();
-                            break;
-                        case StreamDescriptor { IsOfTheSystem: true } standard:
-                            number = standard.Number;
-                            break;
-                        default:
-                            entry.Found = (short)(entry.Asked & AlwaysReady);
-                            break;
-                    }
-
-                    if (number >= 0)
-                    {
-                        asked[count] = new() { Descriptor = number, Asked = entry.Asked };
-                        places[count++] = i;
-                    }
-                    else if (entry.Found != 0)
-                    {
-                        ready++;
-                    }
+                    continue;
                 }
-            }
 
-            if (count == 0 && ready > 0)
-            {
-                return ready;
-            }
+                var open = Get(entry.Descriptor);
+                if (open is SystemDescriptor or StreamDescriptor { IsOfTheSystem: true })
+                {
+                    asked[count] = new() { Descriptor = (open as StreamDescriptor)?.Number ?? -1, Asked = entry.Asked };
+                    used[count] = (open as SystemDescriptor)?.Underlying;
+                    places[count++] = i;
+                    continue;
+                }
 
-            long result = HostKernel.Poll(asked.AsSpan(0, count), ready > 0 ? TimeSpan.Zero : TimeOf(time));
-            for (int i = 0; result >= 0 && i < count; i++)
-            {
-                entries[places[i]].Found = asked[i].Found;
+                entry.Found = open is null ? HostKernel.PollInvalid : (short)(entry.Asked & AlwaysReady);
+                ready += entry.Found != 0 ? 1 : 0;
             }
-
-            return result < 0 ? result : result + ready;
         }
-        finally
+
+        if (count == 0 && ready > 0)
         {
-            foreach (var handle in used.AsSpan(0, count))
-            {
-                handle?.DangerousRelease();
-            }
+            return ready;
         }
+
+        long result = SystemDescriptors.Poll(asked.AsSpan(0, count), used.AsSpan(0, count), ready > 0 ? TimeSpan.Zero : TimeOf(time));
+        for (int i = 0; result >= 0 && i < count; i++)
+        {
+            entries[places[i]].Found = asked[i].Found;
+        }
+
+        return result < 0 ? result : result + ready;
 
         static TimeSpan? TimeOf(Int128? nanoseconds) =>
             nanoseconds is { } wait && wait < s_longestWait ? TimeSpan.FromTicks((long)((wait + 99) / 100)) : null;
     }
 
     /// <summary>Whether something can be read of a standard stream of the process's.</summary>
-    private static bool IsReadable(int number)
+    private bool IsReadable(int number)
     {
         var entry = new HostKernel.PollEntry { Descriptor = number, Asked = HostKernel.PollInput };
-        return HostKernel.Poll(new Span<HostKernel.PollEntry>(ref entry), TimeSpan.Zero) != 0;
+        return SystemDescriptors.Poll(new Span<HostKernel.PollEntry>(ref entry), [null], TimeSpan.Zero) != 0;
     }
 
     // ---- epoll ----
@@ -444,8 +378,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        long result = HostKernel.CreateEpoll(out var epoll);
-        return result < 0 ? result : Allocate(epoll, SystemKind.Epoll, flags);
+        long result = SystemDescriptors.CreateEpoll(out var epoll);
+        return result < 0 ? result : Allocate(epoll!, flags);
     }
 
     private long ChangeEpoll(long epoll, long operation, long descriptor, long change)
@@ -467,17 +401,11 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.BadDescriptor);
             }
 
-            int number = watched switch
-            {
-                SystemDescriptor { Handle: var handle } => (int)handle.DangerousGetHandle(),
-                StreamDescriptor { IsOfTheSystem: true } standard => standard.Number,
-
-                // What a file answers, which has nothing to wait for
-                _ => -1,
-            };
-            return number < 0 ? Error(LinuxErrno.NotPermitted)
+            // (a file has nothing to wait for)
+            return watched is not (SystemDescriptor or StreamDescriptor { IsOfTheSystem: true }) ? Error(LinuxErrno.NotPermitted)
                 : open is not SystemDescriptor { Kind: SystemKind.Epoll } system ? Error(LinuxErrno.Invalid)
-                : HostKernel.ChangeEpoll(system.Handle, (int)operation, number, events, data);
+                : system.Underlying.ChangeWatched(
+                    (int)operation, watched, (watched as SystemDescriptor)?.Underlying, (watched as StreamDescriptor)?.Number ?? -1, events, data);
         }
     }
 
@@ -494,6 +422,6 @@ public sealed partial class LinuxSyscallHost
 
         return maximum is <= 0 or > int.MaxValue / EventSize
             ? Error(LinuxErrno.Invalid)
-            : HostKernel.WaitForEpoll(open.Handle, (byte*)_memory.PointerTo(events, (int)maximum * EventSize), (int)maximum, (int)milliseconds);
+            : open.Underlying.WaitForEvents((byte*)_memory.PointerTo(events, (int)maximum * EventSize), (int)maximum, (int)milliseconds);
     }
 }

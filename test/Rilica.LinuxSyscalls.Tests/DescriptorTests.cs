@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
 
@@ -11,6 +12,11 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// </summary>
 public abstract class DescriptorTests(AddressModel model) : IDisposable
 {
+    /// <summary>What makes the descriptors, where it is not what the host has for the system.</summary>
+    private protected virtual HostDescriptors? Descriptors => null;
+
+    private bool IsEmulated => Descriptors is not null || !OperatingSystem.IsLinux();
+
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-descriptors-").FullName;
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
@@ -19,20 +25,21 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
 
     private LinuxProgram Build(string source)
     {
-        Assert.SkipUnless(HasDescriptors, "The host has sockets and what waits for them on Linux.");
+        Assert.SkipUnless(HasDescriptors, "The host knows no sockets here.");
         var program = LinuxProgram.BuildWithLibc(source, model);
         program.Host.RootDirectory = _directory;
         program.Host.HasNetwork = true;
+        program.Host.SystemDescriptors = Descriptors ?? program.Host.SystemDescriptors;
         return program;
     }
 
-    private static bool HasDescriptors => OperatingSystem.IsLinux();
+    private protected bool HasDescriptors => OperatingSystem.IsLinux() || (Descriptors is null && SystemSockets.OfThisSystem is not null);
 
     [Theory]
     [MemberData(nameof(Names))]
     public void AreAsLinuxHasThem(string name)
     {
-        using var program = Build(DescriptorPrograms.SourceOf(name));
+        using var program = Build(DescriptorPrograms.SourceOf(name, IsEmulated));
         Directory.CreateDirectory(Path.Combine(_directory, "etc"));
         File.WriteAllText(Path.Combine(_directory, "etc", "hosts"), "127.0.0.1 localhost\n");
         int code = program.Run();
@@ -159,7 +166,7 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
                 if (bind(socket(AF_UNIX, SOCK_STREAM, 0), (struct sockaddr *)&hidden, sizeof hidden) != -1 || errno != EACCES) return 3;
 
                 /* Nor a name that Linux chooses: for one that is bound to none, and for one that is to say who sends */
-                int s = socket(AF_UNIX, SOCK_DGRAM, 0), on = 1;
+                int s = socket(AF_UNIX, SOCK_STREAM, 0), on = 1;
                 if (bind(s, (struct sockaddr *)&at, sizeof(sa_family_t)) != -1 || errno != EACCES) return 4;
                 if (setsockopt(s, SOL_SOCKET, SO_PASSCRED, &on, sizeof on) != -1 || errno != EACCES) return 5;
 
@@ -211,8 +218,31 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void RefuseAPathThatNoAddressHasRoomFor()
+    {
+        using var program = Build(
+            """
+            #include <errno.h>
+            #include <string.h>
+            #include <sys/socket.h>
+            #include <sys/un.h>
+            int main(void)
+            {
+                /* (that of the root comes before it) */
+                struct sockaddr_un at = { AF_UNIX, "/" };
+                memset(at.sun_path + 1, 'n', 105);
+                int s = socket(AF_UNIX, SOCK_STREAM, 0);
+                return bind(s, (struct sockaddr *)&at, sizeof at) != -1 || errno != ENAMETOOLONG;
+            }
+            """);
+        Assert.Equal(0, program.Run());
+    }
+
+    [Fact]
     public async Task HaveTheirPathsUnderTheProgramsRoot()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no messages at a path, and no other name for a path that is too long.");
+
         // (longer than an address has room for, as the path of the root is then with it)
         string root = Directory.CreateDirectory(Path.Combine(_directory, new string('d', 90), "root")).FullName;
         string outside = Path.Combine(_directory, "outside");
@@ -344,7 +374,7 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
             """, model);
         using var host = LinuxProgram.MakeHost(program.Program);
 
-        Assert.Equal(OperatingSystem.IsLinux() ? 1 : 0, host.Run(block => program.Program.Call("_start_c", program.Pointer(block))));
+        Assert.Equal(HostKernel.WaitsForStandardInput ? 1 : 0, host.Run(block => program.Program.Call("_start_c", program.Pointer(block))));
     }
 }
 
@@ -367,13 +397,13 @@ public sealed class IsolatedDescriptorTests() : DescriptorTests(AddressModel.Iso
     }
 }
 
-public sealed class HostAddressDescriptorTests() : DescriptorTests(AddressModel.Host)
+public class HostAddressDescriptorTests() : DescriptorTests(AddressModel.Host)
 {
     /// <summary>A library that several threads call: one that waits has none of the others wait.</summary>
     [Fact]
     public async Task KeepNoOtherThreadWaiting()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The host has sockets and what waits for them on Linux.");
+        Assert.SkipUnless(HasDescriptors, "The host knows no sockets here.");
         using var library = LinuxProgram.BuildLibrary(
             """
             #include <poll.h>
@@ -394,6 +424,7 @@ public sealed class HostAddressDescriptorTests() : DescriptorTests(AddressModel.
             int wake(void) { return eventfd_write(n, 1); }
             int send_byte(int c) { char b = c; return write(pair[1], &b, 1) != 1; }
             """, AddressModel.Host, "start", "wait_for_event", "wait_by_poll", "wait_for_byte", "wake", "send_byte");
+        library.Host.SystemDescriptors = Descriptors ?? library.Host.SystemDescriptors;
         library.Initialize();
         Assert.Equal(0, library.Call<int>("start"));
         string[] waits = ["wait_for_event", "wait_by_poll", "wait_for_byte"];
@@ -408,4 +439,54 @@ public sealed class HostAddressDescriptorTests() : DescriptorTests(AddressModel.
         Assert.Equal(1, await waiting[0]);
         Assert.Equal(1, await waiting[1]);
     }
+}
+
+/// <summary>The descriptors that the host makes itself where the system is not Linux, with Linux's sockets.</summary>
+public sealed class EmulatedDescriptorTests() : DescriptorTests(AddressModel.Isolated)
+{
+    private protected override HostDescriptors Descriptors => new EmulatedDescriptors(new LinuxSockets());
+
+    [Fact]
+    public void LeaveNothingOpenThatAWaitNeeded()
+    {
+        Assert.SkipUnless(HasDescriptors, "The sockets are those of Linux.");
+        var sockets = new ObservedSockets();
+        using (var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <poll.h>
+            #include <sys/socket.h>
+            int main(void) { struct pollfd p = { socket(AF_UNIX, SOCK_DGRAM, 0), POLLIN, 0 }; return poll(&p, 1, 1); }
+            """, AddressModel.Isolated))
+        {
+            program.Host.SystemDescriptors = new EmulatedDescriptors(sockets);
+            Assert.Equal(0, program.Run());
+            Assert.Equal(2, sockets.WakeUps.Count);
+        }
+
+        Assert.All(sockets.WakeUps, static socket => Assert.True(socket.IsClosed));
+    }
+
+    private sealed class ObservedSockets : LinuxSockets
+    {
+        public List<SafeHandle> WakeUps { get; } = [];
+
+        public override long OpenWakeUp(out SafeHandle waits, out SafeHandle wakes)
+        {
+            long result = base.OpenWakeUp(out waits, out wakes);
+            WakeUps.AddRange(waits, wakes);
+            return result;
+        }
+    }
+}
+
+/// <summary>The same with sockets that are waited for as macOS does it.</summary>
+public sealed class MacOSLikeDescriptorTests : HostAddressDescriptorTests
+{
+    private protected override HostDescriptors Descriptors => new EmulatedDescriptors(new MacOSLikeSockets());
+}
+
+/// <summary>The same with sockets that are waited for as Windows does it.</summary>
+public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.Isolated)
+{
+    private protected override HostDescriptors Descriptors => new EmulatedDescriptors(new WindowsLikeSockets());
 }

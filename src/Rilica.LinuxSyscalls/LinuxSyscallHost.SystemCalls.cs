@@ -33,7 +33,7 @@ public sealed partial class LinuxSyscallHost
                 return 0;
         }
 
-        if (HostKernel.HasDescriptors && AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
+        if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
         {
             return answer;
         }

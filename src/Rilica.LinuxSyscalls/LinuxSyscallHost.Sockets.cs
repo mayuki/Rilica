@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
-// Sockets, which are the operating system's.
+// Sockets.
 public sealed partial class LinuxSyscallHost
 {
     private const int FamilyUnix = 1, SocketLevel = 1;
@@ -12,8 +12,8 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The largest address of any family (<c>struct sockaddr_storage</c>).</summary>
     private const int MaximumAddress = 128;
 
-    /// <summary>Where the path begins in an address of a socket that has one, and how long it can be (<c>struct sockaddr_un</c>).</summary>
-    private const int PathAt = 2, MaximumPath = 108;
+    /// <summary>Where the path begins in an address of a socket that has one (<c>struct sockaddr_un</c>).</summary>
+    private const int PathAt = 2;
 
     /// <summary>What the program has bound a socket to, where that is a path: its own words, and not the host's path.</summary>
     private sealed class SocketName
@@ -65,15 +65,15 @@ public sealed partial class LinuxSyscallHost
             return RefuseNetwork();
         }
 
-        long result = HostKernel.OpenSocket((int)family, (int)type, (int)protocol, out var socket);
-        return result < 0 ? result : Allocate(socket, SystemKind.Socket, type);
+        long result = SystemDescriptors.OpenSocket((int)family, (int)type, (int)protocol, out var socket);
+        return result < 0 ? result : Allocate(socket!, type);
     }
 
     private long MakeSocketPair(long family, long type, long protocol, long ends)
     {
         _ = _memory.GetSpan(ends, 2 * sizeof(int));
-        long result = HostKernel.OpenSocketPair((int)family, (int)type, (int)protocol, out var first, out var second);
-        return result < 0 ? result : AllocatePair(first, second, SystemKind.Socket, type, ends);
+        long result = SystemDescriptors.OpenSocketPair((int)family, (int)type, (int)protocol, out var first, out var second);
+        return result < 0 ? result : AllocatePair(first!, second!, type, ends);
     }
 
     // ---- Addresses ----
@@ -83,13 +83,14 @@ public sealed partial class LinuxSyscallHost
     /// the host's then.
     /// </summary>
     /// <param name="result">Room for one address.</param>
+    /// <param name="hostPath">The whole path of the host's, or null for an address that has none.</param>
     /// <param name="directory">
-    /// What is to be open until the system has been given the address, or null: a path of the host's may be too long for
+    /// What is to be disposed when the system has been given the address, or null: a path of the host's may be too long for
     /// an address, and begins at its directory then.
     /// </param>
-    private LinuxErrno ReadAddress(long address, long length, Span<byte> result, out int size, out SafeFileHandle? directory)
+    private LinuxErrno ReadAddress(long address, long length, Span<byte> result, out int size, out string? hostPath, out IDisposable? directory)
     {
-        directory = null;
+        (hostPath, directory) = (null, null);
         size = 0;
         if (length is < 0 or > MaximumAddress)
         {
@@ -110,7 +111,6 @@ public sealed partial class LinuxSyscallHost
             return HasNetwork ? LinuxErrno.None : (LinuxErrno)(-RefuseNetwork());
         }
 
-        string hostPath;
         lock (_lock)
         {
             var errno = Follow(_currentDirectory, Encoding.UTF8.GetString(name), out string[] parts);
@@ -122,23 +122,24 @@ public sealed partial class LinuxSyscallHost
             hostPath = HostPathOf(parts);
         }
 
-        if (Encoding.UTF8.GetByteCount(hostPath) >= MaximumPath)
+        string shortPath = hostPath;
+        if (Encoding.UTF8.GetByteCount(hostPath) >= HostKernel.MaximumSocketPath)
         {
-            long opened = HostKernel.OpenDirectory(Path.GetDirectoryName(hostPath)!, out directory);
-            if (opened < 0)
+            long entered = HostKernel.EnterDirectory(Path.GetDirectoryName(hostPath)!, out string prefix, out directory);
+            if (entered < 0)
             {
-                return (LinuxErrno)(-opened);
+                return (LinuxErrno)(-entered);
             }
 
-            hostPath = $"{HostKernel.DescriptorPaths}{directory.DangerousGetHandle()}/{Path.GetFileName(hostPath)}";
-            if (Encoding.UTF8.GetByteCount(hostPath) >= MaximumPath)
+            shortPath = prefix + Path.GetFileName(hostPath);
+            if (Encoding.UTF8.GetByteCount(shortPath) >= HostKernel.MaximumSocketPath)
             {
-                directory.Dispose();
+                directory!.Dispose();
                 return LinuxErrno.NameTooLong;
             }
         }
 
-        size = WritePath(hostPath, result);
+        size = WritePath(shortPath, result);
         return LinuxErrno.None;
     }
 
@@ -174,7 +175,8 @@ public sealed partial class LinuxSyscallHost
             && PathOf(address[..size]) is { IsEmpty: false } path && _root != FileSystemRoot)
         {
             string hostPath = Encoding.UTF8.GetString(path), root = _root + Path.DirectorySeparatorChar;
-            size = _root is not null && hostPath.StartsWith(root, StringComparison.Ordinal) ? WritePath(hostPath[(root.Length - 1)..], address) : PathAt;
+            size = _root is not null && hostPath.StartsWith(root, StringComparison.Ordinal)
+                ? WritePath(hostPath[(root.Length - 1)..].Replace(Path.DirectorySeparatorChar, '/'), address) : PathAt;
         }
 
         var length = _memory.GetSpan(lengthAt, sizeof(int));
@@ -200,7 +202,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        errno = ReadAddress(address, length, bytes, out int size, out var directory);
+        errno = ReadAddress(address, length, bytes, out int size, out string? hostPath, out var directory);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -208,16 +210,16 @@ public sealed partial class LinuxSyscallHost
 
         using (directory)
         {
-            long result = HostKernel.Bind(socket.Handle, bytes[..size]);
-            if (result < 0 || size <= PathAt || BinaryPrimitives.ReadUInt16LittleEndian(bytes) != FamilyUnix || PathOf(bytes[..size]).IsEmpty)
+            long result = socket.Underlying.Bind(bytes[..size]);
+            if (result < 0 || hostPath is null)
             {
                 return result;
             }
+        }
 
-            if (_creationMask is not null)
-            {
-                HostKernel.SetMode(Encoding.UTF8.GetString(PathOf(bytes[..size])), ModeOfNew(0x1ff));
-            }
+        if (_creationMask is not null && !OperatingSystem.IsWindows())
+        {
+            HostKernel.SetMode(hostPath, ModeOfNew(0x1ff));
         }
 
         // (with one zero at its end, however the program has given it)
@@ -236,7 +238,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        errno = ReadAddress(address, length, bytes, out int size, out var directory);
+        errno = ReadAddress(address, length, bytes, out int size, out _, out var directory);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -244,14 +246,14 @@ public sealed partial class LinuxSyscallHost
 
         using (directory)
         {
-            return HostKernel.Connect(socket.Handle, bytes[..size]);
+            return socket.Underlying.Connect(bytes[..size]);
         }
     }
 
     private long ListenOnSocket(long descriptor, long backlog)
     {
         var errno = FindSocket(descriptor, out var socket);
-        return errno != LinuxErrno.None ? Error(errno) : HostKernel.Listen(socket.Handle, (int)backlog);
+        return errno != LinuxErrno.None ? Error(errno) : socket.Underlying.Listen((int)backlog);
     }
 
     private long AcceptConnection(long descriptor, long address, long lengthAt, long flags)
@@ -277,7 +279,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        long result = HostKernel.Accept(socket.Handle, bytes, out int size, (flags & OpenNonBlocking) != 0, out var accepted);
+        long result = socket.Underlying.Accept(bytes, out int size, (flags & OpenNonBlocking) != 0, out var accepted);
         if (result < 0)
         {
             return result;
@@ -289,12 +291,12 @@ public sealed partial class LinuxSyscallHost
         }
         catch
         {
-            accepted.Dispose();
+            accepted!.Close();
             throw;
         }
 
         // (it has the name of the one that it was accepted on)
-        return Allocate(accepted, SystemKind.Socket, flags, new SocketName { Bound = socket.Name.Bound });
+        return Allocate(accepted!, flags, new SocketName { Bound = socket.Name.Bound });
     }
 
     private long GetSocketName(long descriptor, long address, long lengthAt, bool ofPeer)
@@ -306,7 +308,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        long result = HostKernel.GetName(socket.Handle, ofPeer, bytes, out int size);
+        long result = socket.Underlying.GetName(ofPeer, bytes, out int size);
         if (result < 0)
         {
             return result;
@@ -329,7 +331,7 @@ public sealed partial class LinuxSyscallHost
     private long ShutSocketDown(long descriptor, long how)
     {
         var errno = FindSocket(descriptor, out var socket);
-        return errno != LinuxErrno.None ? Error(errno) : HostKernel.Shutdown(socket.Handle, (int)how);
+        return errno != LinuxErrno.None ? Error(errno) : socket.Underlying.Shutdown((int)how);
     }
 
     // ---- Options ----
@@ -372,7 +374,7 @@ public sealed partial class LinuxSyscallHost
             : (int)length < 0 ? Error(LinuxErrno.Invalid)
             : !IsKnownOption((int)level, (int)name) ? Error(LinuxErrno.NoSuchOption)
             : NamesTheSocket((int)level, (int)name) && !HasNetwork ? RefuseNetwork()
-            : HostKernel.SetOption(socket.Handle, (int)level, (int)name, _memory.PointerTo(value, (int)length), (int)length);
+            : socket.Underlying.SetOption((int)level, (int)name, _memory.PointerTo(value, (int)length), (int)length);
     }
 
     /// <summary>The most bytes that the value of an option is known to have.</summary>
@@ -404,7 +406,7 @@ public sealed partial class LinuxSyscallHost
         long result;
         fixed (byte* start = room)
         {
-            result = HostKernel.GetOption(socket.Handle, (int)level, (int)name, start, ref length);
+            result = socket.Underlying.GetOption((int)level, (int)name, start, ref length);
         }
 
         if (result >= 0)
@@ -437,11 +439,11 @@ public sealed partial class LinuxSyscallHost
     {
         if (address == 0)
         {
-            return HostKernel.Send(socket.Handle, ref message, (int)flags);
+            return socket.Underlying.Send(ref message, (int)flags);
         }
 
         Span<byte> bytes = stackalloc byte[MaximumAddress];
-        var errno = ReadAddress(address, addressLength, bytes, out int size, out var directory);
+        var errno = ReadAddress(address, addressLength, bytes, out int size, out _, out var directory);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -452,7 +454,7 @@ public sealed partial class LinuxSyscallHost
         {
             message.Name = name;
             message.NameLength = size;
-            return HostKernel.Send(socket.Handle, ref message, (int)flags);
+            return socket.Underlying.Send(ref message, (int)flags);
         }
     }
 
@@ -474,7 +476,7 @@ public sealed partial class LinuxSyscallHost
             Buffers = &part,
             BufferCount = 1,
         };
-        long result = HostKernel.Receive(socket.Handle, ref message, (int)flags);
+        long result = socket.Underlying.Receive(ref message, (int)flags);
         if (result >= 0)
         {
             WriteAddress(new Span<byte>(name, MaximumAddress), message.NameLength, address, lengthAt);
@@ -587,7 +589,7 @@ public sealed partial class LinuxSyscallHost
             byte* address = stackalloc byte[MaximumAddress];
             message.Name = name == 0 ? null : address;
             message.NameLength = name == 0 ? 0 : MaximumAddress;
-            long result = HostKernel.Receive(socket.Handle, ref message, (int)flags);
+            long result = socket.Underlying.Receive(ref message, (int)flags);
             if (result < 0)
             {
                 return result;
