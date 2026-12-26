@@ -714,8 +714,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
 loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
-length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
-elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
+length is the processor's (`<vscale x 4 x i32>`, of SVE), and of more bits than the widest what the intrinsics do that are
+not by elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`). Of a vector whose length is the processor's LLVM can say
+no size, and ends the process that asks for one: the reader finds such types by their kind, before it asks
+(`UnsupportedType.IsScalable`).
 
 What is known and not done:
 
