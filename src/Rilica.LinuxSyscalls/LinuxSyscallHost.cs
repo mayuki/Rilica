@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
 using Rilica.Runtime;
@@ -160,6 +161,28 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     /// <summary>What is told of the system calls that are not here, once for each: a line of the process's standard error, until it is set.</summary>
     public Action<string> Log { get; set; } = Console.Error.WriteLine;
+
+    /// <summary>
+    /// Gives the program what is around the process that it is in: the environment variables, the files, by the process's
+    /// own paths, and the current directory as it is now.
+    /// </summary>
+    internal void TakeSurroundings()
+    {
+        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
+        {
+            EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
+        }
+
+        RootDirectory = FileSystemRoot;
+        try
+        {
+            CurrentDirectory = Environment.CurrentDirectory;
+        }
+        catch (IOException)
+        {
+            // The process's directory was removed: the program is at the root
+        }
+    }
 
     private Stream StandardStream(int descriptor) =>
         (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The program closed the stream.");

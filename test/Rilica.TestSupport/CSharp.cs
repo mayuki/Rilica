@@ -8,7 +8,7 @@ public static class CSharp
 {
     private static readonly Lazy<MetadataReference[]> s_framework = new(() =>
         [.. ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Where(static path => Path.GetFileName(path) is "System.Runtime.dll" or "System.Private.CoreLib.dll" or "System.Memory.dll")
+            .Where(static path => Path.GetFileName(path) is "System.Runtime.dll" or "System.Private.CoreLib.dll" or "System.Memory.dll" or "System.Collections.dll")
             .Select(static path => MetadataReference.CreateFromFile(path))]);
 
     /// <summary>The stand-in of the tests for the assembly that such a library is written against.</summary>

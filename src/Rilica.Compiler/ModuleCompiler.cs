@@ -108,6 +108,7 @@ internal sealed partial class ModuleCompiler
             }
         }
 
+        CheckMain();
         CheckStart();
         CheckCallbackSlots();
         CheckStaticLink();
@@ -776,8 +777,9 @@ internal sealed partial class ModuleCompiler
         var imageField = AddData(data, "Image", imageType, image);
         var relocationsField = relocationsType is null ? null : AddData(data, "Relocations", relocationsType, relocations);
         var once = InitializesItself ? DefineOnce() : default;
+        DefineMain();
 
-        var module = Writer.DefineType(_namespace, "Module", InitializesItself ? InnerClass : StaticClass, ObjectType);
+        var module = Writer.DefineType(_namespace, "Module", InitializesItself || _main is not null ? InnerClass : StaticClass, ObjectType);
         module.Fields.Add(Literal(UsesHostAddresses ? "ImageSize" : "MemoryMinimum", SigType.Int64, Program.MemoryEnd));
         module.Fields.Add(Literal("TableSize", SigType.Int32, TableSize));
         // With the state as an object, Initialize returns the instance it made, and Attach makes a further one on a
@@ -835,6 +837,7 @@ internal sealed partial class ModuleCompiler
             EmitInitialize(attach, fills, importsFill, imageField, image.Length, relocationsField, stateConstructor, loadImage: false);
         }
 
+        EmitMain(initialize);
         WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
@@ -1079,7 +1082,7 @@ internal sealed partial class ModuleCompiler
             var method = new MethodDef
             {
                 Name = export.Name,
-                Attributes = (IsStart(export) ? MethodAttributes.Assembly : MethodAttributes.Public) | MethodAttributes.Static | MethodAttributes.HideBySig,
+                Attributes = (IsStart(export) || IsMain(export) ? MethodAttributes.Assembly : MethodAttributes.Public) | MethodAttributes.Static | MethodAttributes.HideBySig,
                 Signature = UsesHostAddresses ? PointerSignature(export.Target.Type) : MethodSignature(Lower(export.Target.Type)),
             };
             exports.Methods.Add(method);
