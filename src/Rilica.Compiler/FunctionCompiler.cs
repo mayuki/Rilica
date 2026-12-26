@@ -201,6 +201,7 @@ internal sealed partial class FunctionCompiler
                         atBlockStart = false;
                     }
 
+                    _emitted = instruction;
                     EmitInstruction(instruction);
                 }
                 catch (Exception e) when (e is CompileException or LinkException)
@@ -323,6 +324,15 @@ internal sealed partial class FunctionCompiler
                 }
 
                 CheckType(instruction.Type, instruction);
+                if (instruction is AllocaInst { AllocatedType: UnsupportedType { IsScalable: true } allocated })
+                {
+                    CheckType(allocated, instruction);
+                }
+                else if (instruction is GetElementPtrInst { SourceElementType: UnsupportedType { IsScalable: true } stepped })
+                {
+                    CheckType(stepped, instruction);
+                }
+
                 foreach (var operand in instruction.Operands)
                 {
                     if (operand is not (BasicBlock or MetadataValue or Function))
@@ -1201,7 +1211,11 @@ internal sealed partial class FunctionCompiler
     {
         if (_module.UsesHostAddresses)
         {
-            EmitHostAddress(pointer, displacement);
+            if (displacement != 0 || access is not LoadInst load || !TryEmitElementAddress(pointer, load))
+            {
+                EmitHostAddress(pointer, displacement);
+            }
+
             return;
         }
 

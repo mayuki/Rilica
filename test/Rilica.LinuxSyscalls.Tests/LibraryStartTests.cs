@@ -146,7 +146,7 @@ public sealed class LibraryStartTests : IDisposable
             Assert.Null(LinuxSyscallHost.Default);
             Assert.Equal((8L + 1, "ein Wört"), WithBuffer<long>(library, "copy_variable", "RILICA_START_TEST"));
             Assert.Equal(1, library.Call<int>("constructed"));
-            Assert.NotNull(LinuxSyscallHost.Default);
+            Assert.True(LinuxSyscallHost.Default?.HasNetwork);
 
             // The files are the process's, by the paths the process has for them
             string directory = OperatingSystem.IsWindows() ? "/" + Environment.CurrentDirectory.Replace('\\', '/') : Environment.CurrentDirectory;

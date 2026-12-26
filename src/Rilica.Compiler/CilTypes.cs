@@ -95,6 +95,7 @@ internal static class CilTypes
         FloatType { Bits: 128 } => CilType.I128,
         VectorType vector when LaneOf(vector.Element) is { } lane && WidthFor(vector.Count * BitsOf(lane)) is > 0 and var width =>
             Vector(width, lane),
+        UnsupportedType { IsScalable: true } => throw new CompileException($"a value of type {type} is not supported: how long it is, the processor says (SVE)"),
         _ => throw new CompileException($"a value of type {type} is not supported"),
     };
 

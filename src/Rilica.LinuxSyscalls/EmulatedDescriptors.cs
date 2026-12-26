@@ -1,0 +1,250 @@
+namespace Rilica.LinuxSyscalls;
+
+/// <summary>
+/// The sockets, the pipes, the counters and the epolls of a program where the system is not Linux. Pipes, counters and
+/// the two ends of a <c>socketpair</c> are objects of .NET alone; any other socket is one of the system's
+/// (<see cref="SystemSockets"/>); an epoll, and <c>poll</c>, asks the system for its sockets and looks at the rest.
+/// </summary>
+/// <remarks>
+/// One lock is for all that is here, and nobody waits with it. All who wait do so in <see cref="Wait"/>, a program that
+/// reads from an empty pipe as well as one in <c>epoll_wait</c>: for the system, or for an event of their own. What one
+/// thread changes that another waits for ends its wait (<see cref="OpenFile.Changed"/>).
+/// </remarks>
+/// <param name="sockets">The system's sockets, or null where it has none that are known: a program has no other then.</param>
+internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets) : HostDescriptors
+{
+    private const int NonBlocking = 0x800;
+
+    private readonly Lock _lock = new();
+
+    /// <summary>What descriptors are of: all that are of the same (<c>dup</c>) are one object.</summary>
+    private abstract class OpenFile(EmulatedDescriptors owner, SystemKind kind) : HostDescriptor(kind)
+    {
+        private const int ReadWrite = 2;
+
+        private static long s_lastNumber;
+
+        private readonly long _number = Interlocked.Increment(ref s_lastNumber);
+        private int _descriptors = 1;
+
+        protected EmulatedDescriptors Owner { get; } = owner;
+        protected Lock Lock => Owner._lock;
+
+        /// <summary>The epolls that watch it, one of which is that of each who waits for it alone.</summary>
+        public List<Watch> Watches { get; } = [];
+
+        /// <summary>Whether no descriptor of it is left.</summary>
+        public bool IsClosed => _descriptors == 0;
+
+        public bool IsNonBlocking { get; set; }
+
+        protected virtual int AccessMode => ReadWrite;
+
+        // ---- What there is to wait for, all with the lock ----
+
+        /// <summary>
+        /// What the system knows it by, where the system is to be asked what it has (<see cref="Find"/>), or less than 0
+        /// where that is known here (<see cref="Look"/>).
+        /// </summary>
+        public virtual int SystemNumber => -1;
+
+        /// <summary>
+        /// What it has now, by <see cref="HostKernel.PollInput"/>, <see cref="HostKernel.PollPriority"/>,
+        /// <see cref="HostKernel.PollOutput"/>, <see cref="HostKernel.PollError"/>, <see cref="HostKernel.PollHangUp"/>
+        /// and <see cref="SystemSockets.PollEnd"/>.
+        /// </summary>
+        public abstract short Look();
+
+        /// <summary>The same, of what the system has found.</summary>
+        public virtual short Find(short found) => found;
+
+        /// <summary>
+        /// Whether all that is read from it and written to it is so here, so that what an epoll has told of it is so until
+        /// then, and is not to be asked for again (<c>EPOLLET</c>).
+        /// </summary>
+        public virtual bool IsUsedHereAlone => true;
+
+        /// <summary>The names that Linux has for the same besides (<c>POLLRDNORM</c> and so on).</summary>
+        public virtual short Expand(short found) => (short)((ushort)found
+            | ((found & HostKernel.PollInput) != 0 ? HostKernel.PollNormalInput : 0)
+            | ((found & HostKernel.PollOutput) != 0 ? HostKernel.PollNormalOutput : 0));
+
+        /// <summary>
+        /// Has all who wait for it look at it, and an epoll tell of it that has done so (<c>EPOLLET</c>): something came to
+        /// it, or it was made to be otherwise.
+        /// </summary>
+        /// <param name="what">What there may be now.</param>
+        public void Changed(short what)
+        {
+            what = Expand(what);
+            foreach (var watch in Watches)
+            {
+                if ((watch.Asked & what) != 0)
+                {
+                    watch.Told = 0;
+                    watch.Epoll.Wake();
+                }
+            }
+        }
+
+        /// <summary>
+        /// Has an epoll tell once more of what it has told of (<c>EPOLLET</c>), if the system finds that it is so again:
+        /// the program has used what there was.
+        /// </summary>
+        protected void HasUsed(short what)
+        {
+            what = Expand(what);
+            foreach (var watch in Watches)
+            {
+                if ((watch.Told & what) != 0)
+                {
+                    // (another thread may be in a wait that does not ask for it)
+                    watch.Told &= (short)~what;
+                    watch.Epoll.Wake();
+                }
+            }
+        }
+
+        /// <summary>What is to be done when no descriptor is left, with the lock.</summary>
+        protected virtual void End()
+        {
+        }
+
+        // ---- What all have in common ----
+
+        public override void Close()
+        {
+            lock (Lock)
+            {
+                if (--_descriptors > 0)
+                {
+                    return;
+                }
+
+                foreach (var watch in Watches)
+                {
+                    watch.IsOver = true;
+                    watch.Epoll.Forget(watch);
+                }
+
+                Watches.Clear();
+                End();
+            }
+        }
+
+        public override long Duplicate(out HostDescriptor another)
+        {
+            another = this;
+            lock (Lock)
+            {
+                if (IsClosed)
+                {
+                    return -(long)LinuxErrno.BadDescriptor;
+                }
+
+                _descriptors++;
+                return 0;
+            }
+        }
+
+        public override long GetFlags() => (uint)AccessMode | (IsNonBlocking ? (uint)NonBlocking : 0);
+
+        public override long SetNonBlocking(bool nonBlocking)
+        {
+            IsNonBlocking = nonBlocking;
+            return 0;
+        }
+
+        public override long Control(uint request, void* argument)
+        {
+            const uint FileNonBlocking = 0x5421;
+            return request == FileNonBlocking ? SetNonBlocking(*(int*)argument != 0) : -(long)LinuxErrno.NotTerminal;
+        }
+
+        public override long GetStatus(out HostKernel.FileStatus status)
+        {
+            status = StatusOf(Kind, _number);
+            return 0;
+        }
+    }
+
+    /// <summary>A standard stream of the process's, which is waited for here and read by others.</summary>
+    private sealed class StandardStream(EmulatedDescriptors owner, int number) : OpenFile(owner, SystemKind.Pipe)
+    {
+        public override int SystemNumber => Owner.Sockets is { WaitsForStandardStreams: true } ? number : -1;
+        public override bool IsUsedHereAlone => false;
+
+        // (as a file is, of which nobody knows whether it has something)
+        public override short Look() => HostKernel.PollInput | HostKernel.PollOutput;
+
+        // (macOS has devices that it does not wait for, /dev/null for one)
+        public override short Find(short found) => (found & HostKernel.PollInvalid) != 0 ? Look() : found;
+
+        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => -(long)LinuxErrno.BadDescriptor;
+
+        public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => -(long)LinuxErrno.BadDescriptor;
+    }
+
+    private readonly StandardStream?[] _standardStreams = new StandardStream?[3];
+
+    private SystemSockets? Sockets => sockets;
+
+    /// <summary>The object of a descriptor, or of a standard stream of the process's.</summary>
+    private OpenFile FileOf(HostDescriptor? descriptor, int standard) =>
+        descriptor as OpenFile ?? (_standardStreams[standard] ??= new StandardStream(this, standard));
+
+    // ---- What a program makes ----
+
+    public override long CreateCounter(uint value, int flags, out HostDescriptor? counter)
+    {
+        const int Semaphore = 1;
+        counter = new Counter(this, value, (flags & Semaphore) != 0) { IsNonBlocking = (flags & NonBlocking) != 0 };
+        return 0;
+    }
+
+    public override long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write)
+    {
+        var pipe = new Pipe();
+        read = pipe.Reader = new PipeEnd(this, pipe, writes: false) { IsNonBlocking = nonBlocking };
+        write = pipe.Writer = new PipeEnd(this, pipe, writes: true) { IsNonBlocking = nonBlocking };
+        return 0;
+    }
+
+    public override long CreateEpoll(out HostDescriptor? epoll)
+    {
+        epoll = new Epoll(this);
+        return 0;
+    }
+
+    // ---- The buffers of a call ----
+
+    private static long SizeOf(ReadOnlySpan<HostKernel.Buffer> buffers)
+    {
+        long size = 0;
+        foreach (ref readonly var buffer in buffers)
+        {
+            size += (long)buffer.Length;
+        }
+
+        return size;
+    }
+
+    /// <summary>What is left of some buffers when a part of them has been used.</summary>
+    private static Span<HostKernel.Buffer> Skip(Span<HostKernel.Buffer> buffers, long count)
+    {
+        while (!buffers.IsEmpty && count >= (long)buffers[0].Length)
+        {
+            count -= (long)buffers[0].Length;
+            buffers = buffers[1..];
+        }
+
+        if (count > 0)
+        {
+            buffers[0] = new((byte*)buffers[0].Start + count, buffers[0].Length - (nuint)count);
+        }
+
+        return buffers;
+    }
+
+    private static ReadOnlySpan<HostKernel.Buffer> BuffersOf(in HostKernel.Message message) => new(message.Buffers, (int)message.BufferCount);
+}

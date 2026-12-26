@@ -5,9 +5,10 @@ public sealed partial class LinuxSyscallHost
 {
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
-    /// and when a thread is new to it (<c>RILICA_THREAD_AREA</c>).
+    /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), and where the thread's stack is
+    /// (<c>RILICA_STACK_BOUNDS</c>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
@@ -19,6 +20,8 @@ public sealed partial class LinuxSyscallHost
                 return LockRange(a, b, c);
             case 32: // flock
                 return LockWhole(a, b);
+            case 71: // sendfile
+                return SendFile(a, b, c, d);
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
@@ -30,9 +33,85 @@ public sealed partial class LinuxSyscallHost
                 return 0;
         }
 
+        if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
+        {
+            return answer;
+        }
+
         lock (_lock)
         {
             return Answer(number, a, b, c, d, e, f);
+        }
+    }
+
+    /// <summary>
+    /// The calls that are for a descriptor of the system's own, or make one, or wait for some: null for any other. They
+    /// too may wait, for another thread or for the other end of a socket.
+    /// </summary>
+    private long? AnswerOfTheSystem(long number, long a, long b, long c, long d, long e, long f)
+    {
+        switch (number)
+        {
+            case 63 when GetSystemDescriptor(a) is { } open: // read
+                return Transfer(open, b, c, write: false);
+            case 64 when GetSystemDescriptor(a) is { } open: // write
+                return Transfer(open, b, c, write: true);
+            case 65 when GetSystemDescriptor(a) is { } open: // readv
+                return TransferVector(open, b, c, write: false);
+            case 66 when GetSystemDescriptor(a) is { } open: // writev
+                return TransferVector(open, b, c, write: true);
+
+            case 19: // eventfd2
+                return MakeCounter(a, b);
+            case 20: // epoll_create1
+                return MakeEpoll(a);
+            case 21: // epoll_ctl
+                return ChangeEpoll(a, b, c, d);
+            case 22: // epoll_pwait
+                return WaitForEpoll(a, b, c, d);
+            case 59: // pipe2
+                return MakePipe(a, b);
+            case 72: // pselect6
+                return Select((int)a, b, c, d, e);
+            case 73: // ppoll
+                return Poll(a, b, c);
+
+            case 198: // socket
+                return MakeSocket(a, b, c);
+            case 199: // socketpair
+                return MakeSocketPair(a, b, c, d);
+            case 200: // bind
+                return BindSocket(a, b, (int)c);
+            case 201: // listen
+                return ListenOnSocket(a, b);
+            case 202: // accept
+                return AcceptConnection(a, b, c, 0);
+            case 203: // connect
+                return ConnectSocket(a, b, (int)c);
+            case 204: // getsockname
+                return GetSocketName(a, b, c, ofPeer: false);
+            case 205: // getpeername
+                return GetSocketName(a, b, c, ofPeer: true);
+            case 206: // sendto
+                return SendTo(a, b, c, d, e, f);
+            case 207: // recvfrom
+                return ReceiveFrom(a, b, c, d, e, f);
+            case 208: // setsockopt
+                return SetSocketOption(a, b, c, d, e);
+            case 209: // getsockopt
+                return GetSocketOption(a, b, c, d, e);
+            case 210: // shutdown
+                return ShutSocketDown(a, b);
+            case 211: // sendmsg
+                return SendMessage(a, b, c);
+            case 212: // recvmsg
+                return ReceiveMessage(a, b, c);
+            case 242: // accept4
+                return AcceptConnection(a, b, c, d);
+            case 243: // recvmmsg
+                return ReceiveMessages(a, b, c, d, e);
+            default:
+                return null;
         }
     }
 
@@ -97,6 +176,10 @@ public sealed partial class LinuxSyscallHost
                 return Transfer(a, [(b, c)], d, write: false);
             case 68: // pwrite64
                 return Transfer(a, [(b, c)], d, write: true);
+            case 69: // preadv
+                return TransferVector(a, b, c, write: false, at: d);
+            case 70: // pwritev
+                return TransferVector(a, b, c, write: true, at: d);
             case 78: // readlinkat
                 return ReadLink(a, b, c, d);
             case 79: // newfstatat
@@ -173,6 +256,8 @@ public sealed partial class LinuxSyscallHost
 
             case ThreadArea:
                 return AllocateThreadArea(a);
+            case StackBounds:
+                return GetStackBounds(a);
             case NotStarted when a != 0:
                 throw new InvalidOperationException(
                     "A program with main, or a library that was started for one thread, was called on another thread: only a library that is linked with crt1-reactor.o and whose pointers are addresses of the host (--address-model host) is one for several.");

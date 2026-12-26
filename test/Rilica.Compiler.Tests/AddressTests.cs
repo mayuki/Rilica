@@ -76,6 +76,18 @@ public class AddressTests
     }
 
     [Fact]
+    public void TheStackIsNoUnusedMemory()
+    {
+        // The default layout begins with the stack. An offset past its lowest address may be that of something on it, seen
+        // from a pointer below the memory's start, and is added before the mask
+        using var program = CompiledProgram.Build(
+            "struct far { char before[0x3000]; long value; }; long value(struct far *p) { return p->value; }",
+            new CompiledProgram.Options { ClangOptions = ["-O1"], Link = static options => options.DefaultBase = 0x2000 });
+        program.Memory.WriteInt64(0x2800, 4242);
+        Assert.Equal(4242L, program.Call<long>("value", 0x2800L - 0x3000));
+    }
+
+    [Fact]
     public void APointerOf32BitsIsNotMasked()
     {
         // Taken as unsigned, it is below 4 GiB, which a guarded memory reserves whatever its size: the pointer is
