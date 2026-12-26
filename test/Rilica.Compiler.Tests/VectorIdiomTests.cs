@@ -258,7 +258,7 @@ public abstract unsafe class VectorIdiomTests(int widest)
             Run<ushort, ushort>(count, Code("zext", "lshr"), (a, b) => (ushort)((uint)a * b >> places)),
         ])
         {
-            Assert.Equal(places >= 16, calls.Contains("VectorMultiplyHigh"));
+            Assert.Equal(places >= 16, calls.Any(static name => name is "VectorMultiplyHigh" or "VectorMultiplyHighOfFour"));
         }
     }
 

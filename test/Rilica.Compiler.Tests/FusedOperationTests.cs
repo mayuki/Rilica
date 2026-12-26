@@ -376,6 +376,113 @@ public abstract unsafe class FusedOperationTests(int widest)
         Run(16, 8, 16, 8, 8, $"%r = {Declared}<{string.Join(", ", places.Select(static i => $"i8 {2 * i}"))}>)", (i, a, b, _) => 2 * places[i] is var place && place < 16 ? a(place) : place < 32 ? b(place - 16) : 0, false);
     }
 
+    /// <summary>
+    /// The higher half of twice a product with a constant, which is that of the product with twice the constant where there
+    /// is such a number, and half of it.
+    /// </summary>
+    [Theory]
+    [InlineData(20091, "VectorMultiplyHighByTwiceAndAdd")]
+    [InlineData(-30068, "VectorMultiplyHighByTwiceAndSubtract")]
+    [InlineData(13933, "VectorMultiplyHighByTwice")]
+    [InlineData(-9102, "VectorMultiplyHighByTwice")]
+    [InlineData(16385, "VectorMultiplyHighByTwiceAndAdd")]
+    [InlineData(-16383, "VectorMultiplyHighByTwice")]
+    [InlineData(-16385, "VectorMultiplyHighByTwiceAndSubtract")]
+    [InlineData(32767, "VectorMultiplyHighByTwiceAndAdd")]
+    public void HighHalvesOfTwiceProductsWithConstants(int number, string method)
+    {
+        foreach (int count in (int[])[4, 8])
+        {
+            string type = $"<{count} x i16>", constant = $"<{string.Join(", ", Enumerable.Repeat($"i16 {number}", count))}>";
+            string product = $"%p = call {type} @llvm.aarch64.neon.sqdmulh.v{count}i16({type} %a, {type} {constant})\n";
+            var calls = Run(count, 16, count, 16, 16, $"{product}%r = add {type} %p, %b", (i, a, b, _) => ((2 * a(i) * number) >> 16) + b(i), isSigned: true);
+            Assert.Contains(method, calls);
+
+            // Half of it, added to something and by itself
+            string half = $"{product}%h = ashr {type} %p, <{string.Join(", ", Enumerable.Repeat("i16 1", count))}>\n";
+            calls = Run(count, 16, count, 16, 16, $"{half}%r = add {type} %h, %b", (i, a, b, _) => ((a(i) * number) >> 16) + b(i), isSigned: true);
+            Assert.Contains(int.IsEvenInteger(number) ? "VectorMultiplyHighByTwice" : "VectorMultiplyHighOfOthersAndAdd", calls);
+            calls = Run(count, 16, count, 16, 16, $"{half}%r = xor {type} %h, %b", (i, a, b, _) => ((a(i) * number) >> 16) ^ b(i), isSigned: true);
+            Assert.Contains(int.IsEvenInteger(number) ? "VectorMultiplyHighByTwice" : "VectorMultiplyHighOfOthers", calls);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SumsOfTwoProductsAreAdded(bool isUpper)
+    {
+        const string Half = "<4 x i16>", Whole = "<8 x i16>", Type = "<4 x i32>";
+        string places = isUpper ? "i32 4, i32 5, i32 6, i32 7" : "i32 0, i32 1, i32 2, i32 3";
+        int start = isUpper ? 4 : 0;
+        string Part(string name, string of) => $"%{name}.h = shufflevector {Whole} %{of}, {Whole} poison, <4 x i32> <{places}>\n%{name} = sext {Half} %{name}.h to {Type}\n";
+        string reversed = $"%d = shufflevector {Whole} %a, {Whole} poison, <8 x i32> <{string.Join(", ", Enumerable.Range(0, 8).Select(static i => $"i32 {7 - i}"))}>\n";
+        string factors = $"{reversed}{Part("x", "a")}{Part("y", "b")}{Part("z", "d")}";
+        string method = isUpper ? "VectorSumOfProductsUpperAndAdd" : "VectorSumOfProductsAndAdd";
+        var calls = Run(
+            8, 16, 4, 32, 32, $"{factors}%p = mul {Type} %x, %y\n%q = mul {Type} %z, %y\n%s = add {Type} %p, %q\n%r = add {Type} %s, %c",
+            (i, a, b, c) => ((a(start + i) + a(7 - start - i)) * b(start + i)) + c(i), isSigned: true);
+        Assert.Contains(method, calls);
+
+        // (with constants)
+        int[] numbers = [7, -9, 11, 1234], others = [-7, 3, 5, -4321];
+        calls = Run(
+            8, 16, 4, 32, 32,
+            $"{factors}%p = mul {Type} %x, <i32 7, i32 -9, i32 11, i32 1234>\n%q = mul {Type} %z, <i32 -7, i32 3, i32 5, i32 -4321>\n%s = add {Type} %p, %q\n%r = add {Type} %c, %s",
+            (i, a, _, c) => (a(start + i) * numbers[i]) + (a(7 - start - i) * others[i]) + c(i), isSigned: true);
+        Assert.Contains(method, calls);
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void ElementsOfOneVectorAreLimitedAndCut(int bits)
+    {
+        int count = 128 / bits, half = bits / 2;
+        string type = $"<{count} x i{bits}>", narrow = $"<{count} x i{half}>";
+        var most = (BigInteger.One << half) - 1;
+        Run(count, bits, count, half, 8, $"%r = call {narrow} @llvm.aarch64.neon.sqxtn.v{count}i{half}({type} %a)", (i, a, _, _) => BigInteger.Clamp(a(i), -(most / 2) - 1, most / 2), isSigned: true);
+        Run(count, bits, count, half, 8, $"%r = call {narrow} @llvm.aarch64.neon.sqxtun.v{count}i{half}({type} %a)", (i, a, _, _) => BigInteger.Clamp(a(i), 0, most), isSigned: true);
+        Run(count, bits, count, half, 8, $"%r = call {narrow} @llvm.aarch64.neon.uqxtn.v{count}i{half}({type} %a)", (i, a, _, _) => BigInteger.Min(a(i), most), isSigned: false);
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void ElementsAreTestedForBits(int bits)
+    {
+        foreach (int count in (int[])[128 / bits, Math.Max(64 / bits, 2)])
+        {
+            string type = $"<{count} x i{bits}>";
+            var calls = Run(count, bits, count, bits, bits, $"%t = icmp ne {type} %a, zeroinitializer\n%r = sext <{count} x i1> %t to {type}", static (i, a, _, _) => a(i).IsZero ? 0 : -1, isSigned: false);
+            Assert.Contains("VectorIsNotZero", calls);
+            calls = Run(count, bits, count, bits, bits, $"%n = and {type} %a, %b\n%t = icmp ne {type} %n, zeroinitializer\n%r = select <{count} x i1> %t, {type} %a, {type} %c", static (i, a, b, c) => (a(i) & b(i)).IsZero ? c(i) : a(i), isSigned: false);
+            Assert.Contains("VectorHasCommonBits", calls);
+        }
+    }
+
+    /// <summary>The greatest and the least of all elements.</summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void ElementsAreComparedAcross(int bits)
+    {
+        foreach (int count in (int[])[64 / bits, 128 / bits, 256 / bits, 512 / bits])
+        {
+            foreach (string operation in (string[])["smax", "smin", "umax", "umin"])
+            {
+                string type = $"<{count} x i{bits}>";
+                var calls = Run(
+                    count, bits, 1, bits, bits, $"%n = call i{bits} @llvm.vector.reduce.{operation}.v{count}i{bits}({type} %a)\n%r = insertelement <1 x i{bits}> poison, i{bits} %n, i32 0",
+                    (_, a, _, _) => Enumerable.Range(0, count).Select(a).Aggregate(operation[1..] == "max" ? BigInteger.Max : BigInteger.Min), isSigned: operation[0] == 's');
+                Assert.Equal(count * bits >= 128, calls.Contains(operation[1..] == "max" ? "VectorMaxAcross" : "VectorMinAcross"));
+            }
+        }
+    }
+
     /// <summary>Bytes that become 32 bits for a sum, in two steps of which the second is the sum's.</summary>
     [Theory]
     [InlineData(4)]

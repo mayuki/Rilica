@@ -117,4 +117,92 @@ public sealed unsafe class VectorElementTests
         Assert.DoesNotContain("VectorLoadElement", calls);
         Assert.DoesNotContain("VectorStoreElement", calls);
     }
+
+    /// <summary>A store after an element's load leaves the two together, before it, where the vector is needed only later.</summary>
+    [Fact]
+    public void AnElementIsLoadedBeforeAStore()
+    {
+        using var program = Build("""
+            define void @run(ptr %from, ptr %to) {
+              %v = load <4 x i32>, ptr %from, align 4
+              %e = load i32, ptr %to, align 4
+              %w = insertelement <4 x i32> %v, i32 %e, i32 2
+              store i32 7, ptr %to, align 4
+              %x = add <4 x i32> %w, <i32 1, i32 1, i32 1, i32 1>
+              store <4 x i32> %x, ptr %from, align 4
+              ret void
+            }
+            """);
+        int[] from = [1, 2, 3, 4], to = [50];
+        fixed (int* source = from, result = to)
+        {
+            program.Call("run", (nint)source, (nint)result);
+        }
+
+        Assert.Equal([2, 3, 51, 5], from);
+        Assert.Equal([7], to);
+        Assert.Contains("VectorLoadElement", MethodCode.CallsOf(program, "run"));
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void ElementsAreWidenedAsTheyAreTaken(int bits)
+    {
+        using var program = Build($$"""
+            define i64 @run(<{{128 / bits}} x i{{bits}}> %v) {
+              %s = extractelement <{{128 / bits}} x i{{bits}}> %v, i32 1
+              %u = extractelement <{{128 / bits}} x i{{bits}}> %v, i32 3
+              %x = sext i{{bits}} %s to i64
+              %y = zext i{{bits}} %u to i64
+              %z = shl i64 %x, 34
+              %r = add i64 %z, %y
+              ret i64 %r
+            }
+
+            define i64 @all(ptr %from) {
+              %v = load <{{128 / bits}} x i{{bits}}>, ptr %from, align 1
+              %r = call i64 @run(<{{128 / bits}} x i{{bits}}> %v)
+              ret i64 %r
+            }
+            """);
+        byte[] from = new byte[16];
+        BitConverter.GetBytes(-3).AsSpan(0, bits / 8).CopyTo(from.AsSpan(bits / 8));
+        BitConverter.GetBytes(-2).AsSpan(0, bits / 8).CopyTo(from.AsSpan(3 * bits / 8));
+        fixed (byte* source = from)
+        {
+            Assert.Equal((-3L << 34) + (uint)((1UL << bits) - 2), program.Call("all", (nint)source));
+        }
+    }
+
+    /// <summary>A number in every element is made a vector once, and not taken out of one that has it as an element.</summary>
+    [Theory]
+    [MemberData(nameof(Elements))]
+    public void ANumberIsPutInEveryElement(string element, int size)
+    {
+        foreach (int count in (int[])[16 / size, 32 / size])
+        {
+            string vector = $"<{count} x {element}>";
+            using var program = Build($$"""
+                define void @run(ptr %from, ptr %to) {
+                  %e = load {{element}}, ptr %from, align 1
+                  %v = insertelement {{vector}} poison, {{element}} %e, i64 0
+                  %s = shufflevector {{vector}} %v, {{vector}} poison, <{{count}} x i32> zeroinitializer
+                  store {{vector}} %s, ptr %to, align 1
+                  ret void
+                }
+                """);
+            byte[] from = Numbers(), to = new byte[count * size];
+            fixed (byte* source = from, result = to)
+            {
+                program.Call("run", (nint)source, (nint)result);
+            }
+
+            Assert.Equal(Enumerable.Range(0, to.Length).Select(i => from[i % size]), to);
+            string[] calls = MethodCode.CallsOf(program, "run");
+            Assert.Contains("Create", calls);
+            Assert.DoesNotContain("GetElement", calls);
+        }
+    }
 }

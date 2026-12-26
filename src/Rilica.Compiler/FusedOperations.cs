@@ -27,6 +27,12 @@ internal sealed class FusedOperations : FunctionRewriting
     /// <summary>The ends of the names: of the first halves of 128 bits, of the last ones, and of all to 256 bits.</summary>
     private const string OfUpper = "2", OfAll = ".all";
 
+    /// <summary>What the names of higher halves of products begin with where there are no more than four.</summary>
+    private const string HighOfFour = VectorIdioms.Prefix + "fused.four.";
+
+    /// <summary>Higher halves of products with constants that Arm64 can take from twice the products.</summary>
+    private const string HighByTwice = VectorIdioms.Prefix + "fused.sqdmulh", HighOfOthers = VectorIdioms.Prefix + "fused.sqdmulh.half";
+
     private readonly Dictionary<Value, int> _uses = new(ReferenceEqualityComparer.Instance);
 
     static FusedOperations()
@@ -60,6 +66,13 @@ internal sealed class FusedOperations : FunctionRewriting
         s_methods[Neon + "rshrn"] = new("VectorShiftRightRoundedNarrowed");
         s_methods[Neon + "addp"] = new("VectorAddPairs");
         s_methods[Neon + "tbl2"] = new("VectorLookUp");
+        s_methods[HighOfFour + VectorIdioms.SignedHigh] = new("VectorMultiplyHighOfFour", true, true);
+        s_methods[HighOfFour + VectorIdioms.UnsignedHigh] = new("VectorMultiplyHighOfFour");
+        s_methods[HighByTwice] = new("VectorMultiplyHighByTwice", true, true);
+        s_methods[HighByTwice + ".add"] = new("VectorMultiplyHighByTwiceAndAdd", true, true);
+        s_methods[HighByTwice + ".sub"] = new("VectorMultiplyHighByTwiceAndSubtract", true, true);
+        s_methods[HighOfOthers] = new("VectorMultiplyHighOfOthers", true, true);
+        s_methods[HighOfOthers + ".add"] = new("VectorMultiplyHighOfOthersAndAdd", true, true);
 
         // (where a method takes a vector of 256 bits as well, that one is another of the same name)
         static void Add(string name, string method, bool sameName = false)
@@ -116,12 +129,16 @@ internal sealed class FusedOperations : FunctionRewriting
                 WithProduct(code, type, left, right, "mla") ?? WithProduct(code, type, right, left, "mla") ??
                 BothWidened(code, type, instruction, "addl") ??
                 WithWidened(code, type, instruction, left, right) ?? WithWidened(code, type, instruction, right, left) ??
+                HighWithValue(code, type, left, right, isAdded: true) ?? HighWithValue(code, type, right, left, isAdded: true) ??
+                WithHigh(code, type, left, right) ?? WithHigh(code, type, right, left) ??
+                WithSumOfProducts(code, type, left, right) ?? WithSumOfProducts(code, type, right, left) ??
                 WithPairs(code, type, left, right) ?? WithPairs(code, type, right, left) ??
                 WithShifted(code, type, left, right) ?? WithShifted(code, type, right, left),
             { Op: Opcode.Sub, Operands: [var left, var right] } =>
+                HighWithValue(code, type, left, right, isAdded: false) ??
                 WithProduct(code, type, left, right, "mls") ?? BothWidened(code, type, instruction, "subl"),
             { Op: Opcode.Mul } => ProductOf(code, instruction) is (var name, var factors) ? Call(code, name, type, factors) : null,
-            CallInst or ShuffleVectorInst => ShiftedAndCut(code, type, instruction),
+            CallInst or ShuffleVectorInst => HighByConstant(code, type, instruction) ?? HighOfNoMoreThanFour(code, type, instruction) ?? ShiftedAndCut(code, type, instruction),
             _ => null,
         };
     }
@@ -256,6 +273,67 @@ internal sealed class FusedOperations : FunctionRewriting
 
         bool IsLess(Widened widened) => bits == 8 || !widened.IsSigned;
     }
+
+    /// <summary>A sum of two products that is added to a number (a constant is one instruction to copy, and nothing is gained).</summary>
+    private CallInst? WithSumOfProducts(List<Instruction> code, VectorType type, Value other, Value value) =>
+        other is not Constant && _uses[value] == 1 && value is CallInst { IntrinsicName: { } intrinsic, Operands: { Length: 4 } factors } &&
+        FunctionCompiler.BaseName(intrinsic) is VectorIdioms.SumOfProducts or VectorIdioms.UpperSumOfProducts
+            ? Call(code, FunctionCompiler.BaseName(intrinsic), type, [other, .. factors])
+            : null;
+
+    // ---- Higher halves of products with a constant ----
+
+    /// <summary>
+    /// The value and the constants of a higher half of products with a sign that <see cref="VectorIdioms"/> has made, if none of
+    /// the constants is the least number: only that one times itself is too far for twice the product.
+    /// </summary>
+    private static (Value Value, Value Constant, ulong[] Numbers)? HighOf(Value value) =>
+        value is CallInst { IntrinsicName: { } intrinsic, Operands: [var left, var right], Type: VectorType { Element: IntType { Bits: 16 } } type } && SizeOf(type) <= 16 &&
+        FunctionCompiler.BaseName(intrinsic) == VectorIdioms.SignedHigh && (left is Constant ? (right, left) : (left, right)) is var (factor, constant) &&
+        VectorIdioms.NumbersOf(constant) is { } numbers && Array.TrueForAll(numbers, static number => (ushort)number != 0x8000)
+            ? (factor, constant, numbers)
+            : null;
+
+    private CallInst? HighByConstant(List<Instruction> code, VectorType type, Instruction call)
+    {
+        if (HighOf(call) is not (var value, var constant, var numbers))
+        {
+            return null;
+        }
+
+        return Array.TrueForAll(numbers, static number => (number & 1) == 0)
+            ? Call(code, HighByTwice, type, value, HalfOf(numbers, type, 0), constant)
+            : Call(code, HighOfOthers, type, value, constant);
+    }
+
+    private CallInst? HighOfNoMoreThanFour(List<Instruction> code, VectorType type, Instruction instruction) =>
+        type is { Count: <= 4, Element: IntType { Bits: 16 } } && instruction is CallInst { IntrinsicName: { } intrinsic } call &&
+        FunctionCompiler.BaseName(intrinsic) is (VectorIdioms.SignedHigh or VectorIdioms.UnsignedHigh) and var name
+            ? Call(code, HighOfFour + name, type, call.Operands)
+            : null;
+
+    /// <summary>One that the value itself is added to or taken from: of a constant that is 65536 more or less than what is even.</summary>
+    private CallInst? HighWithValue(List<Instruction> code, VectorType type, Value left, Value right, bool isAdded)
+    {
+        // (the products come first in a difference)
+        var (high, other) = isAdded ? (right, left) : (left, right);
+        return _uses[high] == 1 && HighOf(high) is (var value, var constant, var numbers) && ReferenceEquals(value, other) &&
+            Array.TrueForAll(numbers, number => (number & 1) == 0 && (isAdded ? (short)number < 0 : (short)number > 0))
+            ? Call(code, HighByTwice + (isAdded ? ".add" : ".sub"), type, value, HalfOf(numbers, type, isAdded ? 0x10000 : -0x10000), constant)
+            : null;
+    }
+
+    private static ConstantAggregate HalfOf(ulong[] numbers, VectorType type, int more) => new()
+    {
+        Type = type,
+        Elements = [.. numbers.Select(number => new ConstantInt { Type = type.Element, Value = (ushort)(((short)number + more) / 2) })],
+    };
+
+    /// <summary>One of numbers that are not even, which is half of the higher half of twice the product, added to others.</summary>
+    private CallInst? WithHigh(List<Instruction> code, VectorType type, Value other, Value value) =>
+        other is not Constant && _uses[value] == 1 && HighOf(value) is (var factor, var constant, var numbers) && Array.Exists(numbers, static number => (number & 1) != 0)
+            ? Call(code, HighOfOthers + ".add", type, other, factor, constant)
+            : null;
 
     // ---- Pairs and shifts ----
 
