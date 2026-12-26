@@ -86,6 +86,7 @@ internal sealed partial class FunctionCompiler
         _addressBase = new Value?[count];
         _displacement = new long[count];
         _omittedConstant = new long[count];
+        FindJumps();
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -163,6 +164,7 @@ internal sealed partial class FunctionCompiler
 
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
+        BeginJumps();
         var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
@@ -221,6 +223,7 @@ internal sealed partial class FunctionCompiler
         }
 
         CheckKeptOffsets();
+        EndJumps();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
@@ -607,6 +610,7 @@ internal sealed partial class FunctionCompiler
             prologue.StoreLocal(_maskLocal);
         }
 
+        EmitNoJump(prologue);
         if (_module.UsesHostAddresses)
         {
             EmitFrameOnThreadStack(prologue);
@@ -1426,6 +1430,12 @@ internal sealed partial class FunctionCompiler
         if (_part != 0)
         {
             EmitReturnFromPart(instruction);
+            return;
+        }
+
+        if (HasJumps)
+        {
+            EmitReturnAfterJumps(instruction);
             return;
         }
 

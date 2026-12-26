@@ -201,12 +201,15 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>Goes back to a place that was noted: to it, or to the region's end where it is in one before it.</summary>
-    private void EmitRestoreRegion(Value saved)
+    private void EmitRestoreRegion(Value saved) => EmitRestoreRegion(() => EmitValue(saved));
+
+    /// <summary>The same for a place that code pushes.</summary>
+    private void EmitRestoreRegion(Action emitSaved)
     {
         UseRegion();
         int place = RentScratch(CilType.I8);
         var isHere = _il.DefineLabel();
-        EmitValue(saved);
+        emitSaved();
         _il.StoreLocal(place);
         _il.LoadLocal(place);
         _il.LoadLocal(_regionLowLocal);

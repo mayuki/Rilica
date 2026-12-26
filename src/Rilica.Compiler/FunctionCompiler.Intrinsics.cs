@@ -157,6 +157,32 @@ internal sealed partial class FunctionCompiler
                 EmitRestoreRegion(arguments[0]);
                 return;
 
+            case JumpTargets.Label:
+                _il.LoadLocal(_jumpLabelLocal);
+                break;
+
+            case JumpTargets.Value:
+                _il.LoadLocal(_jumpValueLocal);
+                break;
+
+            case JumpTargets.Save:
+                EmitSaveJump(call);
+                return;
+
+            case JumpTargets.Restore:
+                EmitRestoreAfterJump();
+                return;
+
+            case JumpTargets.Jump:
+                EmitAddress(arguments[0]);
+                EmitValue(arguments[1]);
+                EmitThrow("LongJump", SigType.NativeInt, SigType.Int32);
+                return;
+
+            case JumpTargets.SetThroughPointer:
+                EmitThrow("SetJumpThroughPointer");
+                return;
+
             case "stackrestore":
                 EmitValue(arguments[0]);
                 EmitStoreState(_module.StackPointer.Field, _module.PointerType);
