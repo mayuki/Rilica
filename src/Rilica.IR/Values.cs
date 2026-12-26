@@ -306,6 +306,19 @@ public sealed class Function : GlobalValue
         Blocks.Add(block);
         return block;
     }
+
+    /// <summary>Puts a block at a place among the function's, before the one that is there: that one and those after it are one further.</summary>
+    public BasicBlock InsertBlock(int index, BasicBlock block)
+    {
+        block.Parent = this;
+        Blocks.Insert(index, block);
+        for (int i = index; i < Blocks.Count; i++)
+        {
+            Blocks[i].Index = i;
+        }
+
+        return block;
+    }
 }
 
 /// <summary>A translation unit as read from one LLVM module.</summary>

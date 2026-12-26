@@ -657,6 +657,7 @@ internal sealed partial class ModuleCompiler
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     VectorNarrowing.Run(target.Function);
+                    VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
@@ -665,6 +666,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
+                    JumpTargets.Run(this, target.Function);
 
                     // Again where the method is past what the JIT optimizes: as several methods then
                     for (MethodPlan? plan = null; ;)

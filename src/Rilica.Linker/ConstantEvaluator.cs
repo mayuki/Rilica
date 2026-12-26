@@ -17,8 +17,8 @@ internal sealed class RelocationException(string message) : LinkException(messag
 /// constant is computed as a number and a multiple of the base (<see cref="Sum"/>), both modulo the constant's width.
 /// Sums, differences and products with a number keep that form, and a distance between two addresses has no base in it
 /// any more, also where both were cut to 32 bits before. Every other operation takes numbers only, and what a constant
-/// comes to is a number or an address and a number. A thread-local variable has a base of its own kind: that of the
-/// variables of the thread that asks.
+/// comes to is a number, an address and a number, or in code a number less an address. A thread-local variable has a
+/// base of its own kind: that of the variables of the thread that asks.
 /// </remarks>
 internal sealed class ConstantEvaluator(LinkedProgram program)
 {
@@ -53,9 +53,20 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             return new LinkedValue(sum.Number, IsAddress: false);
         }
 
-        if ((sum.Bases == UInt128.Zero || sum.ThreadBases == UInt128.Zero) && sum.Bases + sum.ThreadBases == UInt128.One && Bits(constant.Type) is 32 or 64)
+        int bits = Bits(constant.Type);
+        if ((sum.Bases == UInt128.Zero || sum.ThreadBases == UInt128.Zero) && bits is 32 or 64)
         {
-            return new LinkedValue(sum.Number, IsAddress: true) { IsThreadLocal = sum.ThreadBases == UInt128.One };
+            var bases = sum.Bases + sum.ThreadBases;
+            bool isThreadLocal = sum.ThreadBases != UInt128.Zero;
+            if (bases == UInt128.One)
+            {
+                return new LinkedValue(sum.Number, IsAddress: true) { IsThreadLocal = isThreadLocal };
+            }
+
+            if (bases == Truncate(UInt128.MaxValue, bits))
+            {
+                return new LinkedValue(sum.Number, IsAddress: false) { IsLessAddress = true, IsThreadLocal = isThreadLocal };
+            }
         }
 
         throw NoRelocation(constant);
@@ -206,6 +217,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return Number(operands[0], op) & Number(operands[1], op);
             case Opcode.Or:
                 return Number(operands[0], op) | Number(operands[1], op);
+
+            // (all bits turned are the number taken from -1, and an address can be taken from a number)
+            case Opcode.Xor when IsAllOnes(Compute(operands[1]), expression.Type):
+                return Compute(operands[1]) - Compute(operands[0]);
+            case Opcode.Xor when IsAllOnes(Compute(operands[0]), expression.Type):
+                return Compute(operands[0]) - Compute(operands[1]);
             case Opcode.Xor:
                 return Number(operands[0], op) ^ Number(operands[1], op);
             case Opcode.Shl:
@@ -295,6 +312,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
 
     private static int Bits(IRType type) => type.IntegerBits is > 0 and var bits ? bits : 64;
 
+    private static bool IsAllOnes(Sum value, IRType type) => value == Truncate(UInt128.MaxValue, Bits(type));
+
     private static UInt128 Truncate(UInt128 value, int bits) => bits >= 128 ? value : value & ((UInt128.One << bits) - 1);
 
     private static UInt128 SignExtend(UInt128 value, int bits)
@@ -340,6 +359,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 // An integer or an address: the bytes of its store size, least significant first
                 var value = Evaluate(constant);
                 int size = (int)constant.Type.StoreSize;
+                if (value.IsLessAddress)
+                {
+                    // (what is written is added to, not taken from)
+                    throw NoRelocation(constant);
+                }
+
                 if (value.IsAddress)
                 {
                     // (a word that is relocated is a whole one)
