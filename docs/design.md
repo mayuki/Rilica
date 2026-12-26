@@ -555,6 +555,9 @@ rilica: error: 1 function has what is not supported (1 kind):
   it, and are not told. A program that has a function of a marked name itself, and includes the header, is warned as
   well, as it would be by clang.
 - An address that is taken is no call: what a program calls through a pointer or a table is not told.
+- A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
+  that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
+  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`).
 - A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
   told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
@@ -1047,8 +1050,12 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
   the data like any other: one thread runs an instance at a time.
 
-**A program with `main`** is one thread's, the one that runs it (`Run`): musl takes no locks in it, as natively while no
-second thread is there. Another thread that calls a function of it that needs musl gets an exception that says so.
+**A program with `main`** begins with one thread, the one that runs it (`Run`): musl takes no locks in it, as natively,
+until it starts a second one. Another thread of the caller's that calls a function of it that needs musl gets an
+exception that says so.
+
+**What the program starts threads with** (`pthread_create`, `thrd_create`) works, in a program and in a library:
+[Threads that the program starts](#threads-that-the-program-starts).
 
 **One thread at a time runs what keeps a thread's state in one place for all**: a program with a register global, which
 is a static field (code that LLVM compiled to WebAssembly has one, its stack pointer, and so a stack in the program's
@@ -1076,6 +1083,79 @@ structure of two pointers is two `long`), and such a pointer is a number to the 
 methods, and the imports that a host binds, have numbers in both models. A pointer to a function is a `void*` as well,
 though it is a number and no address: what is to be passed for one is made by `Callbacks`, or is one of
 `FunctionPointers` (both below).
+
+### Threads that the program starts
+
+A thread that C code starts is one of .NET's (`System.Threading.Thread`), and runs the program's methods as any thread
+of the caller's does. There is nothing between: a mutex of musl's is a word in memory and a futex of the host's,
+whichever threads contend for it. This is for programs whose pointers are addresses of the host. One with a memory of
+its own has its stack pointer and its thread-local variables in one place, so its `pthread_create` answers `EAGAIN`,
+and the compiler [warns of the call](#calls-that-cannot-work).
+
+**How one starts.** `pthread_create` is musl's, but for what it asks of a kernel
+(`eng/musl/src/thread/pthread_create.c`): it allocates what the library has for a thread, puts the thread on its list,
+and asks the host for a new thread with another number that is no system call's (`RILICA_START_THREAD`). Two names in
+that file are the compiler's:
+
+- `rilica.method.address` takes a function by its name and gives the address of its method (`ldftn`), which the host
+  can call. A pointer to a function is a number in the program's table, which means nothing to the host. Where one
+  thread at a time runs the program it gives 0, by which `pthread_create` knows that it cannot work.
+- `rilica.call.by.registers` calls what a pointer points to with the arguments after it, whatever the function's type
+  is. Programs start threads with functions that return nothing or take nothing, with a cast or without a prototype
+  (libuv does with all of its), and a call through a pointer of another type [is a trap](#calls). A machine has the
+  arguments in registers, and the callee takes what it has parameters for: this does the same, integers and numbers of
+  floating point each counted for themselves, zero where the caller has no more, a result only where the caller looks
+  for it. It is a method for each type of such a call with a case for each type of the functions in the table
+  (`ModuleCompiler.ByRegisters.cs`); a function with more than eight parameters of a kind or one of 128 bits is the
+  trap that it was. An ordinary call is not made so. Tried for all calls, it cost each of them time (`qsort` 10 to 20%
+  more), since the way for another type is then one that the JIT has to keep registers for, and not a throw.
+
+**The stack** has at least 8 MiB, or what the program asks for if that is more. musl gives a thread 128 KiB, and
+programs ask for as little as 16, by what machine code needs; the frames of methods are larger, above all before the
+JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
+program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
+
+**How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
+handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
+leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
+between them that is C# has its `finally` blocks run. Where a thread of the caller's calls `pthread_exit` in a
+library, that exception is what the caller gets, and its thread goes on.
+
+**How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
+`main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
+thread of .NET's cannot be stopped from outside: one that waits for another thread, or for a time to pass, is woken
+and ends at once, and any other at its next system call. One that waits in a read or for a connection ends when that
+is over, and a loop that calls nothing never does; what the program had is there for them until the last is gone
+(`LinuxSyscallHost._users`), also when the host is disposed. In a program that is the process (`--executable`) none of
+that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
+`Run`, and there ends the process, with the stack trace of that thread.
+
+**In a library** the threads that it starts belong to no call. They go on after the export that started them has
+returned, as natively, until they end themselves or the host is disposed. They are background threads, which keep no
+process from ending. `exit` in one of them, and what goes wrong in it, is an exception that nobody catches, and ends
+the process.
+
+**Cancelling a thread** (`pthread_cancel`) works at the calls where POSIX has a thread look for it, and where the
+thread already waits for another one or for time to pass, in which the host ends its wait (`WaitInterruption`). A read
+or a wait for a connection that has begun is not ended by it: the thread is cancelled when it is over. Cancelling at
+any place (`PTHREAD_CANCEL_ASYNCHRONOUS`) is done at the next such call too, since no signal can interrupt a method.
+
+**What a thread is to the program.** Its number (`gettid`) is made of .NET's own (`ManagedThreadId`); the first thread
+of a program that is the process has the number of the process, by which programs tell it. A name (`prctl`,
+`pthread_setname_np` of the calling thread) is the .NET thread's as well, for a debugger to show; the name of another
+thread is one in `/proc`, which is not there. The processors that there are for the program (`sched_getaffinity`, and
+`sysconf` and `nproc` with it) are as many as .NET says. Which one a thread runs on cannot be asked or set, and no
+other way of scheduling than the ordinary one can be asked for (`EPERM`). Signals are not there, so `pthread_kill`
+ends the program or does nothing, as `kill` does.
+
+**What it costs**, on a Xeon of 2.1 GHz with four processors, against the same C with glibc natively: to start a
+thread and join it 200 µs (45), to lock a mutex and unlock it 19 to 24 ns (16), and 235 with four threads that all
+want it (58), to wake another thread by a condition and be woken 15 µs (11), to ask for the time 52 ns, and 62 with
+four threads (27 and 30).
+
+CPython's tests of `threading`, `queue` and thread-local data give what they give natively, but for those that call
+`fork` or `setrlimit`. So do FFmpeg's command with its threads, llama.cpp, Valkey with four threads for its
+connections, and libuv's thread pool.
 
 ### Callbacks
 
@@ -2017,18 +2097,22 @@ the place of musl's files of the same name:
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
   that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
   what a constructor would have set is not missed there.
+- **The threads that a program starts** (`pthread_create.c`) are described in a section of their own
+  ([Threads that the program starts](#threads-that-the-program-starts)).
 - **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
   pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
   another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
   linker's layout (`__stack_low`, `__stack_high`). One whose pointers are addresses of the host runs on the stack of
   the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
-  tells them of the thread that asks; of another one the answer is `ENOTSUP`.
+  tells them of the thread that asks. A thread that the program has started asks when it begins, and what it learns is
+  kept for the others; of any other thread than the one that asks the answer is `ENOTSUP`.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
-what the host does not serve, as warnings: processes, starting a thread, pipes that have a name, timers, a file's owner
+what the host does not serve, as warnings: processes, pipes that have a name, timers, a file's owner, and starting a
+thread where one runs the program
 (an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts the attribute in
 front of the declaration where it stands in the header it installs, so a function is marked under the conditions
 (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
@@ -2196,10 +2280,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
-  each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
-  answered beside the others: a sleep, `sched_yield`, a futex, a lock on a file, and all that is done with a socket or a
-  pipe ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
+  thread, and since a program starts some. The host answers one at a time, files among them: two threads that read two
+  files take turns for as long as each read lasts. What is there to wait is answered beside the others: a sleep,
+  `sched_yield`, a futex, a lock on a file, a read of the standard input, and all that is done with a socket or a pipe
+  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
@@ -2350,7 +2434,8 @@ What is not simply passed on:
   does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
   read would wait.
 - **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
-  signal comes, and there are none: it answers `ENOSYS`, and does not wait for ever.
+  signal comes, and there are none. A thread that is the only one is answered `ENOSYS`, and does not wait for ever; one
+  of several waits until another ends the program or cancels it.
 - **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written to
   a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one that
   ignores the signal.
@@ -2365,9 +2450,9 @@ What is not simply passed on:
 A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
 
 nginx (HTTP, HTTP/2, a proxy, `sendfile`), Valkey, curl, busybox's `sh`, `wget` and `nc`, and the tests of libuv were run
-on it. What fails of libuv's tests that passes on Linux starts a thread or a process, waits for a signal, watches a
-directory (`inotify`) or sends a descriptor. A server that needs a thread or `fork` to run is to be set not to (nginx:
-`master_process off`).
+on it. What fails of libuv's tests that passes on Linux starts a process, waits for a signal, watches a directory
+(`inotify`), sends a descriptor, or asks for what the system tells of itself and of priorities. A server that needs `fork` to
+run is to be set not to (nginx: `master_process off`).
 
 ### Where the system is not Linux
 
@@ -2416,8 +2501,8 @@ What is not as on Linux there:
 
 ## What is not there yet
 
-- **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
+- **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
+  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
   of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not there
   ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
   which the linker warns of; those of `atexit` are.

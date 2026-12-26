@@ -20,13 +20,14 @@ static void init_file_lock(FILE *f)
 
 /* Makes the library's locks real: what pthread_create does before the first thread it starts. (No other file is open
  * yet, and one that is opened from here on has a lock.) The count of threads is not one of those there are: it is what
- * keeps the locks when pthread_create fails. */
+ * keeps the locks when pthread_create fails, and when the last thread has ended that it started. */
 static void expect_threads(void)
 {
 	init_file_lock(__stdin_used);
 	init_file_lock(__stdout_used);
 	init_file_lock(__stderr_used);
-	__pthread_self()->tsd = (void **)__pthread_tsd_main;
+	__rilica_library_thread = __pthread_self();
+	__rilica_library_thread->tsd = (void **)__pthread_tsd_main;
 	libc.threaded = 1;
 	libc.threads_minus_1 = 1;
 	libc.need_locks = 1;

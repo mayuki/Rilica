@@ -42,15 +42,16 @@ from.
   computed in software) and what is registered with `atexit` work. So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
   functions, static objects and their destructors. What a program has that is not compiled yet is listed,
   function by function, instead of compiled wrongly.
-- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is compiled
+- **C programs built for Linux on AArch64 run**: a program that knows nothing of WebAssembly is compiled
   for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of `<math.h>`
   and `<complex.h>` and `atexit` work, and sockets, pipes, `poll`, `epoll` and `eventfd`, on Windows and macOS too:
   nginx serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function
   that called `setjmp` catches, which takes microseconds
-  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads, signals
-  and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without exceptions
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
+  (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals and processes do
+  not work yet, and a program that starts one is told so when it is compiled. C++ without exceptions
   works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
@@ -213,8 +214,8 @@ assembly, a function that it does not have is an error of the compilation; witho
 runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
 `wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
 
-A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning;
-`--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
+A call of something that cannot work with musl here (`fork`, and `pthread_create` with `--address-model isolated`) is a
+warning; `--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:

@@ -189,7 +189,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/inotify.h>
         #include <sys/mman.h>
         #include <sys/msg.h>
-        #include <sys/prctl.h>
         #include <sys/resource.h>
         #include <sys/sem.h>
         #include <sys/shm.h>
@@ -275,7 +274,8 @@ public sealed class UnsupportedCallTests : IDisposable
 
             FAILS(getrusage, RUSAGE_SELF, &usage); LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
             say("times", times(&used) == -ENOSYS); FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
-            FAILS(prctl, PR_SET_NAME, "name"); FAILS(sched_getaffinity, 0, sizeof cpus, &cpus); FAILS(sched_setaffinity, 0, sizeof cpus, &cpus); FAILS(sched_getcpu);
+            CPU_ZERO(&cpus);
+            FAILS(sched_setaffinity, 0, sizeof cpus, &cpus); FAILS(sched_getcpu);
 
             FAILS(setuid, getuid()); FAILS(setgid, getgid()); FAILS(seteuid, getuid()); FAILS(setegid, getgid());
             FAILS(setreuid, getuid(), getuid()); FAILS(setregid, getgid(), getgid()); FAILS(getgroups, 4, groups);

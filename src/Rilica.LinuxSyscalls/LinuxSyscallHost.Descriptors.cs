@@ -40,6 +40,15 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>The standard stream that a descriptor is, or null for anything else.</summary>
+    private StreamDescriptor? GetStandardStream(long descriptor)
+    {
+        lock (_lock)
+        {
+            return Get(descriptor) as StreamDescriptor;
+        }
+    }
+
     /// <summary>Gives the program a number for what has been made for it.</summary>
     /// <param name="flags">Those that all calls have which make a descriptor (<c>O_CLOEXEC</c>).</param>
     private long Allocate(HostDescriptor made, long flags, SocketName? name = null)
@@ -125,6 +134,62 @@ public sealed partial class LinuxSyscallHost
         buffers = buffers[..(int)count];
         ReadBuffers(vectors, buffers);
         return Transfer(open.Underlying, buffers, write);
+    }
+
+    private unsafe long Read(StreamDescriptor standard, long address, long length)
+    {
+        if (length < 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        int size = (int)Math.Min(length, MaximumTransfer);
+        return Read(standard, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)]);
+    }
+
+    private long ReadVector(StreamDescriptor standard, long vectors, long count)
+    {
+        if (count is < 0 or > MaximumBuffers)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var buffers = new HostKernel.Buffer[count];
+        ReadBuffers(vectors, buffers);
+        return Read(standard, buffers);
+    }
+
+    /// <summary>
+    /// Reads from a standard stream, which may wait for whoever types it: only other threads that read the same stream do
+    /// so meanwhile.
+    /// </summary>
+    private unsafe long Read(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
+    {
+        if (!standard.Stream.CanRead)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        lock (standard)
+        {
+            if (standard is { IsNonBlocking: true, IsOfTheSystem: true } && !IsReadable(standard.Number))
+            {
+                return Error(LinuxErrno.Again);
+            }
+
+            long total = 0;
+            foreach (var buffer in buffers)
+            {
+                int done = buffer.Length == 0 ? 0 : standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+                total += done;
+                if (done < (int)buffer.Length)
+                {
+                    break;
+                }
+            }
+
+            return total;
+        }
     }
 
     private static long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write) =>
@@ -306,12 +371,14 @@ public sealed partial class LinuxSyscallHost
         {
             if (time is not { } pause)
             {
-                // What a C library's pause is: only a signal ends it, and there are none
-                return Error(LinuxErrno.NotImplemented);
+                // What a C library's pause is: only a signal ends it, and there are none. So the last thread is told that
+                // it does not work, and any other waits for the end of the program, or for one that cancels it
+                return CurrentThread is { HasOthers: true } thread && !thread.Waits.Sleep(TimeSpan.MaxValue)
+                    ? Error(LinuxErrno.Interrupted)
+                    : Error(LinuxErrno.NotImplemented);
             }
 
-            WaitFor(pause);
-            return 0;
+            return WaitFor(pause) ? 0 : Error(LinuxErrno.Interrupted);
         }
 
         // Those that there is something to wait for of, and where each is among the program's

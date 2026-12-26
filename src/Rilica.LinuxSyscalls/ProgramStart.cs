@@ -55,6 +55,7 @@ public static unsafe class ProgramStart
         host.Arguments.Add(HostProcess.ProgramName());
         host.Arguments.AddRange(arguments);
         host.TakeSurroundings();
+        host.IsTheProcess = true;
         configure(host);
         return host.Run(start);
     }

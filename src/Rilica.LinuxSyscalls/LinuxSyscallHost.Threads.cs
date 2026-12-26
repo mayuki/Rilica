@@ -9,7 +9,13 @@ public sealed partial class LinuxSyscallHost
     /// The number of the thread that makes the call. A program with a memory of its own has one thread, whichever
     /// thread of the host's that is at the time, and it has the number of the process, as the first one of Linux's.
     /// </summary>
-    private long ThreadId => TakesHostAddresses ? Environment.CurrentManagedThreadId : ProcessId;
+    private long ThreadId => TakesHostAddresses ? CurrentThread?.Number ?? NumberOf(Environment.CurrentManagedThreadId) : ProcessId;
+
+    /// <summary>
+    /// The number that a thread of .NET's has here. No other thread of the process has it, whichever program runs on
+    /// which, since a library that several of them call knows by it whose a lock is.
+    /// </summary>
+    private static long NumberOf(int managedThreadId) => ProcessId + (long)managedThreadId;
 
     /// <summary>
     /// A wait on a word of memory, and the wake of those that wait. Where threads run the program as they like it is
@@ -50,10 +56,11 @@ public sealed partial class LinuxSyscallHost
         // (the address is checked, and then read under the lock of those that wait there)
         _ = _memory.GetSpan(address, sizeof(int));
         long nanoseconds = time is { } limit ? (long)Int128.Min(limit, long.MaxValue) : -1;
-        return AtomicWaiters.Wait32((int*)address, value, nanoseconds) switch
+        return AtomicWaiters.Wait32((int*)address, value, nanoseconds, CurrentThread?.Waits) switch
         {
             AtomicWaiters.Woken => 0,
             AtomicWaiters.NotEqual => Error(LinuxErrno.Again),
+            AtomicWaiters.Interrupted => Error(LinuxErrno.Interrupted),
             _ => Error(LinuxErrno.TimedOut),
         };
     }
