@@ -65,12 +65,17 @@
 # machine in a cloud a path took 10 or 15 ms for seconds at a time, compiled for the host as well): read the least
 # and the median together, and take more runs for a difference of a few percent.
 set -euo pipefail
+# (to a bash before 4.4, and macOS has 3.2, an array with nothing in it is a variable that is not set)
+((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) || set +u
 export LC_ALL=C
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
+processors="$(getconf _NPROCESSORS_ONLN)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
 programs=(zlib zstd lz4 bzip2 sqlite vector)
 subjects=()
+# (not realpath -m, which macOS's has not: the file or the directory need not be there yet)
+absolute() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --runs) runs="$2"; shift 2 ;;
@@ -78,8 +83,8 @@ while [[ $# -gt 0 ]]; do
     --time) time="$2"; shift 2 ;;
     --passes) passes="$2"; shift 2 ;;
     --programs) IFS=, read -r -a programs <<< "$2"; shift 2 ;;
-    --values) values="$(realpath -m "$2")"; shift 2 ;;
-    --work) work="$(realpath -m "$2")"; shift 2 ;;
+    --values) values="$(absolute "$2")"; shift 2 ;;
+    --work) work="$(absolute "$2")"; shift 2 ;;
     --clang) clang="$2"; shift 2 ;;
     --clean) clean=1; shift ;;
     -h|--help) sed -n '1d; /^#/!q; p' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -144,7 +149,7 @@ fetch() {
   mkdir -p "$directory"
   echo "Fetching $url" >&2
   curl --fail --location --silent --show-error --retry 3 --output "$directory/archive" "$url"
-  echo "$sum  $directory/archive" | sha256sum --check --quiet
+  echo "$sum  $directory/archive" | sha256sum -c - > /dev/null
   tar -xf "$directory/archive" -C "$directory"
   touch "$directory/.fetched-$sum"
 }
@@ -203,7 +208,7 @@ compile() {
   echo "$stamp" > "$directory/.options"
 
   # shellcheck disable=SC2016 # (the words are the inner shell's)
-  [[ ${#sources[@]} -eq 0 ]] || printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$(nproc)" sh -c '
+  [[ ${#sources[@]} -eq 0 ]] || printf '%s\0' "${sources[@]}" | xargs -0 -n 1 -P "$processors" sh -c '
     for source; do :; done
     object="$1/$(basename "$source" .c)$2"
     shift 2
@@ -219,6 +224,9 @@ lto="$(printf '%s\n' "$sysroot"/lib/wasm32-wasip1/llvm-lto/*/ | sort | tail -n 1
 lto="${lto%/}"
 [[ -f "$lto/libc.a" ]] || { echo "$sysroot has no lib/wasm32-wasip1/llvm-lto: a sysroot of wasi-sdk is expected" >&2; exit 1; }
 target=(--target=wasm32-wasip1 --sysroot="$sysroot")
+# (macOS has its headers in an SDK, whose place only Apple's own clang knows by itself)
+host=()
+[[ "$(uname -s)" != Darwin ]] || host=(-isysroot "$(xcrun --show-sdk-path)")
 musl="${RILICA_MUSL_SYSROOT:-$root/artifacts/musl-sysroot/aarch64}"
 ! needs musl || [[ -f "$musl/lib/libc.a" ]] || { echo "$musl has no lib/libc.a: run eng/musl/build.sh" >&2; exit 1; }
 
@@ -238,13 +246,12 @@ fi
 
 # The tools of each checkout of Rilica: the compiler, and the host that runs what it made. A checkout is built
 # again in every run of this script, since it is what changes
-tools=()
-declare -A built=()
+tools=() built=$'\n'
 for ((s = 0; s < ${#labels[@]}; s++)); do
   tools+=('')
   [[ "${kinds[s]}" == rilica || "${kinds[s]}" == musl ]] || continue
   tools[s]="$work/tools/$(printf '%s' "${checkouts[s]}" | sha256sum | cut -c 1-12)"
-  [[ -z "${built[${checkouts[s]}]:-}" ]] || continue
+  [[ "$built" != *$'\n'"${checkouts[s]}"$'\n'* ]] || continue
   echo "Building ${checkouts[s]}" >&2
   for project in src/Rilica.Cli:cli samples/WasiRun:run samples/MuslRun:musl; do
     # (an older checkout has no host for musl, and is no subject that needs one)
@@ -252,33 +259,36 @@ for ((s = 0; s < ${#labels[@]}; s++)); do
     dotnet build "${checkouts[s]}/${project%:*}" -c Release -o "${tools[s]}/${project#*:}" --nologo -v quiet > "$work/build.log" 2>&1 ||
       { cat "$work/build.log" >&2; exit 1; }
   done
-  built[${checkouts[s]}]=1
+  built+="${checkouts[s]}"$'\n'
 done
+
+# The directories that a program has been compiled to in this run, one to a line
+is_compiled() { [[ "$compiled" == *$'\n'"$1"$'\n'* ]]; }
 
 for name in "${programs[@]}"; do
   program "$name"
   echo "Compiling $name" >&2
-  declare -A compiled=()
+  compiled=$'\n'
   for ((s = 0; s < ${#labels[@]}; s++)); do
     read -r -a machine <<< "${clangs[s]}"
     case "${kinds[s]}" in
       native)
         directory="$work/build/native${flavors[s]}/$name"
-        [[ -z "${compiled[$directory]:-}" ]] || continue
-        compile "$name" "$directory" .o -O2 "${machine[@]}"
-        "$clang" "$directory"/*.o -lm -o "$directory/$name" ;;
+        ! is_compiled "$directory" || continue
+        compile "$name" "$directory" .o "${host[@]}" -O2 "${machine[@]}"
+        "$clang" "${host[@]}" "$directory"/*.o -lm -o "$directory/$name" ;;
 
       # A module of WebAssembly as wasm-ld links it, with the stack that Rilica gives a program (1 MiB) and with
       # copies and fills as instructions, which is what Rilica makes of them as well
       wasmtime|node)
         directory="$work/build/wasm${flavors[s]}/$name"
-        [[ -z "${compiled[$directory]:-}" ]] || continue
+        ! is_compiled "$directory" || continue
         compile "$name" "$directory" .o "${target[@]}" -O2 -mbulk-memory "${machine[@]}"
         "$clang" "${target[@]}" -nodefaultlibs "$directory"/*.o -lc "$builtins" -Wl,-z,stack-size=1048576 -o "$directory/$name.wasm" ;;
 
       rilica)
         directory="$work/build/bitcode${flavors[s]}/$name"
-        [[ -n "${compiled[$directory]:-}" ]] || compile "$name" "$directory" .bc "${target[@]}" -O2 -emit-llvm "${machine[@]}"
+        is_compiled "$directory" || compile "$name" "$directory" .bc "${target[@]}" -O2 -emit-llvm "${machine[@]}"
         mkdir -p "$work/build/rilica/${labels[s]}"
         read -r -a words <<< "${compiles[s]}"
         # (the host of an executable compiled ahead names the program's types, so they are of one namespace)
@@ -297,7 +307,7 @@ for name in "${programs[@]}"; do
       # For Linux on AArch64 with musl (eng/musl/build.sh)
       musl)
         directory="$work/build/bitcode-musl${flavors[s]}/$name"
-        [[ -n "${compiled[$directory]:-}" ]] || compile "$name" "$directory" .bc --target=aarch64-unknown-linux-musl \
+        is_compiled "$directory" || compile "$name" "$directory" .bc --target=aarch64-unknown-linux-musl \
           --sysroot="$musl" -fno-pic -O2 -emit-llvm "${machine[@]}"
         mkdir -p "$work/build/rilica/${labels[s]}"
         read -r -a words <<< "${compiles[s]}"
@@ -308,9 +318,8 @@ for name in "${programs[@]}"; do
           --reference "${tools[s]}/musl/Rilica.LinuxSyscalls.dll" "${words[@]}" \
           -o "$work/build/rilica/${labels[s]}/$name.dll" ;;
     esac
-    compiled[$directory]=1
+    compiled+="$directory"$'\n'
   done
-  unset compiled
 done
 
 # The command that runs a program's driver as a subject (command), and the driver's input as it sees it (input)
@@ -341,6 +350,8 @@ command_of() {
 
 : > "$work/values"
 failed=''
+# (a bash before 5 does not know the time: then what it takes to start date is in the start of a program as well)
+nanoseconds() { if [[ -n "${EPOCHREALTIME:-}" ]]; then echo "${EPOCHREALTIME/./}000"; else date +%s%N; fi; }
 for ((run = 0; run < runs; run++)); do
   for name in "${programs[@]}"; do
     # Each round begins with another subject: whatever the machine does to the first or the last, it does to each
@@ -350,9 +361,9 @@ for ((run = 0; run < runs; run++)); do
       echo "Run $((run + 1)) of $runs: $name, ${labels[s]}" >&2
 
       # The start: the driver with a path that it has not, so that it reads its input and ends
-      start="${EPOCHREALTIME/./}"
+      start="$(nanoseconds)"
       if ! "${command[@]}" "$input" - > /dev/null; then echo "$name failed to start as ${labels[s]}" >&2; failed=1; continue; fi
-      echo "${labels[s]} $name.(start) $(((${EPOCHREALTIME/./} - start) * 1000))" >> "$work/values"
+      echo "${labels[s]} $name.(start) $(($(nanoseconds) - start))" >> "$work/values"
 
       if ! "${command[@]}" -w "$warm" -t "$time" -p "$passes" "$input" > "$work/output"; then
         echo "$name failed as ${labels[s]}" >&2
@@ -369,7 +380,8 @@ echo "clang     $("$clang" --version | head -n 1)"
 ! { needs rilica || needs musl; } || echo ".NET      $(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" { version = $2 } END { print version }')"
 ! needs wasmtime || echo "wasmtime  $("$wasmtime" --version)"
 ! needs node || echo "node      $("$node" --version)"
-echo "processor $(awk -F ': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null), $(nproc) of them"
+processor="$(sysctl -n machdep.cpu.brand_string 2> /dev/null || awk -F ': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null)" || true
+echo "processor $processor, $processors of them"
 
 awk -v labels="${labels[*]}" -v kinds="${kinds[*]}" -v runs="$runs" '
   # The values of a column for a subject and a path, least first, into sorted
