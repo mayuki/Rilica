@@ -8,8 +8,9 @@
 // It compresses the file (or a text of its own), and has both the C library and .NET restore it. The exit code is 1
 // if one of them restores something else.
 //
-// Nothing here is Rilica's but in ZLib.dll itself: the library's functions are called (Zlib.cs), and the first call
-// starts the library and its C library. A pointer they take is one of this process, so nothing is copied for them.
+// Nothing here is Rilica's but in ZLib.dll itself, which is all that the project refers to: the library's functions are
+// called (Zlib.cs), and the first call starts the library and its C library. A pointer they take is one of this
+// process, so nothing is copied for them.
 //
 // The project is not in Rilica.slnx: it does not build before build.sh has made ZLib.dll, and the solution is to
 // build from a fresh clone.

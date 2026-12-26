@@ -70,12 +70,13 @@ done
 # crt1-reactor.o is the start of a library, which has no main. With pointers that are addresses of the process the
 # caller passes its own, and --start has the assembly start the library when its first function is called. The malloc of
 # such a library is the process's (.NET's NativeMemory). With "$sysroot/lib/malloc-musl.o" beside crt1-reactor.o it is
-# musl's, in memory that is the library's alone.
+# musl's, in memory that is the library's alone. --static-link puts what the assembly uses of Rilica.Runtime and
+# Rilica.LinuxSyscalls into it: ZLib.dll is all that a program needs, and shows zlib's functions only.
 dotnet "$output/tools/Rilica.Cli/rilica.dll" compile "$bitcode"/*.bc "$sysroot/lib/crt1-reactor.o" "$sysroot/lib/libc.a" \
     --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls \
     --export compress2 --export uncompress --export compressBound --export crc32 --export zlibVersion \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
-    --reference "$output/tools/Rilica.LinuxSyscalls/Rilica.LinuxSyscalls.dll" -o "$output/ZLib.dll"
+    --reference "$output/tools/Rilica.LinuxSyscalls/Rilica.LinuxSyscalls.dll" --static-link -o "$output/ZLib.dll"
 
 echo "The assembly is $output/ZLib.dll. Run the program that uses it:"
 echo "  dotnet run --project $here"

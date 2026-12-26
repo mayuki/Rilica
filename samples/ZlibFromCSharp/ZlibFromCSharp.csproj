@@ -7,10 +7,8 @@
     <ZLibAssembly>$(MSBuildThisFileDirectory)..\..\artifacts\samples\zlib\ZLib.dll</ZLibAssembly>
   </PropertyGroup>
 
-  <!-- (ZLib.dll refers to the two projects: the runtime of the code, and the host that answers its C library) -->
+  <!-- (nothing else: ZLib.dll has in itself what it uses of Rilica's runtime and of the host that answers its C library) -->
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
-    <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
     <Reference Include="ZLib" HintPath="$(ZLibAssembly)" />
   </ItemGroup>
 
