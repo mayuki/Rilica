@@ -538,6 +538,12 @@ internal sealed partial class FunctionLowering
     private void Keep(Instruction instruction)
     {
         instruction.Operands = MapAll(instruction.Operands);
+        if (instruction is CallInst { Callee: not InlineAsm } call)
+        {
+            // (a call through a pointer, which may be a parameter of the function or a part of one)
+            call.Callee = Map(call.Callee);
+        }
+
         if (Array.Find(instruction.Operands, operand => operand.Type is VectorType or IntType && _aggregates.IsSplit(operand.Type)) is { } wide)
         {
             _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
