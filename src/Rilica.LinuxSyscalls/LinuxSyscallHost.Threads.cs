@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -70,28 +69,6 @@ public sealed partial class LinuxSyscallHost
         return Error(LinuxErrno.TimedOut);
     }
 
-    /// <summary>
-    /// What libraries have for each thread that called them (<c>struct pthread</c> in musl): memory that is given back
-    /// after the thread ended. Nothing tells of that but the garbage collector, which finds that nobody has the
-    /// thread's static variables any more.
-    /// </summary>
-    private static class Threads
-    {
-        [ThreadStatic]
-        private static List<Area>? t_areas;
-
-        public static unsafe long Allocate(long size)
-        {
-            var area = new Area((nuint)size);
-            (t_areas ??= []).Add(area);
-            return (long)area.Address;
-        }
-
-        private sealed unsafe class Area(nuint size)
-        {
-            public void* Address { get; } = NativeMemory.AllocZeroed(size);
-
-            ~Area() => NativeMemory.Free(Address);
-        }
-    }
+    /// <summary>What a library has for a thread that called it (<c>struct pthread</c> in musl), until the thread has ended.</summary>
+    private static unsafe long AllocateThreadArea(long size) => (long)ThreadMemory.AllocateZeroed((nuint)size, 16);
 }

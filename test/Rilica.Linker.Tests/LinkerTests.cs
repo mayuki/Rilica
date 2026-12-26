@@ -734,6 +734,72 @@ public class LinkerTests
     }
 
     [Fact]
+    public void PlacesTheThreadLocalVariablesTogether()
+    {
+        // The initialized ones first, whichever module has them; what one of them names a section for is with them as well
+        var program = Link(
+            WithHostAddresses,
+            "int before = 1; _Thread_local long zeros[4]; _Thread_local int one = 1; static int target = 3; int after;",
+            "_Thread_local _Alignas(128) char wide[3] = \"ab\"; _Thread_local char last; int other = 2;");
+        var template = program.ThreadLocals!;
+        Assert.Equal(128, template.Align);
+        Assert.Equal(0, template.Address % 128);
+
+        long[] initialized = [Address(program, "one"), Address(program, "wide")], zero = [Address(program, "zeros"), Address(program, "last")];
+        Assert.All(initialized, at => Assert.InRange(at, template.Address, template.Address + template.InitializedSize - 1));
+        Assert.All(zero, at => Assert.InRange(at, template.Address + template.InitializedSize, template.Address + template.Size - 1));
+        Assert.Equal(0, Address(program, "wide") % 128);
+        Assert.All(["before", "other", "after"], name =>
+        {
+            Assert.True(program.TryGetSymbolAddress(name, out long address, out bool isThreadLocal));
+            Assert.False(isThreadLocal);
+            Assert.False(address >= template.Address && address < template.Address + template.Size);
+        });
+        Assert.True(program.TryGetSymbolAddress("one", out _, out bool isOneThreadLocal));
+        Assert.True(isOneThreadLocal);
+
+        Assert.Null(Link(WithHostAddresses, "int before = 1;").ThreadLocals);
+
+        // Only zeros, and only one that names a section
+        Assert.Equal((0, 4), Sizes("_Thread_local int zero;"));
+        Assert.Equal((8, 12), Sizes("_Thread_local int first = 1, zero; __attribute__((section(\"mine\"))) _Thread_local int one = 1; int others[100];"));
+
+        static (long, long) Sizes(string source)
+        {
+            var template = Link(WithHostAddresses, source).ThreadLocals!;
+            return (template.InitializedSize, template.Size);
+        }
+    }
+
+    [Fact]
+    public void AddressesOfThreadLocalVariablesAreOfAKindOfTheirOwn()
+    {
+        const string Variables =
+            """
+            @own = thread_local global [4 x i32] zeroinitializer
+            @other = thread_local global i32 1
+            @shared = global i32 2
+            """;
+        LinkedValue Value(string constant, LinkOptions? options = null)
+        {
+            var linker = new Linker(options ?? WithHostAddresses);
+            linker.Add(ModuleLoader.Load(System.Text.Encoding.UTF8.GetBytes($"{Variables}\ndefine i64 @f() {{\n  ret i64 {constant}\n}}"), "code.ll"));
+            var program = linker.Link();
+            var function = program.Modules[0].Functions.Single(static f => f.Name == "f");
+            return program.Evaluate((Constant)function.Blocks[0].Instructions[0].Operands[0]);
+        }
+
+        const string Own = "ptrtoint (ptr getelementptr (i8, ptr @own, i64 8) to i64)";
+        Assert.True(Value(Own) is { IsAddress: true, IsThreadLocal: true });
+        Assert.True(Value("ptrtoint (ptr @shared to i64)") is { IsAddress: true, IsThreadLocal: false });
+        Assert.Equal(new LinkedValue(8, IsAddress: false), Value($"sub (i64 {Own}, i64 ptrtoint (ptr @own to i64))"));
+        Assert.ThrowsAny<LinkException>(() => Value($"sub (i64 {Own}, i64 ptrtoint (ptr @shared to i64))"));
+
+        // In a memory of the program's own every address is a number, and there is one of each variable
+        Assert.True(Value(Own, new LinkOptions()) is { IsAddress: false, IsThreadLocal: false });
+    }
+
+    [Fact]
     public void ReservesAStackForAProgramOfHostAddressesOnlyWhereItsCodeHasOne()
     {
         const string Plain = "int value = 1; int *f(void) { return &value; }";

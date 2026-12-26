@@ -52,10 +52,11 @@ from.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may
-  call it at once, as they may a native library, and the locks of the C library work, and a static method of C# can be
-  what it calls back. Its `malloc` is .NET's `NativeMemory`: C and .NET may free each other's blocks, but for aligned
-  ones, and an error of the C code's with a block damages the process's own heap, as a native library's does
-  ([docs/design.md](docs/design.md#a-malloc-that-is-nets)). This is new, and may change.
+  call it at once, as they may a native library: the locks of the C library work, and each thread has its own
+  `_Thread_local` variables. A static method of C# can be what it calls back. Its `malloc` is .NET's `NativeMemory`: C
+  and .NET may free each other's blocks, but for aligned ones, and an error of the C code's with a block damages the
+  process's own heap, as a native library's does ([docs/design.md](docs/design.md#a-malloc-that-is-nets)). This is new,
+  and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -112,10 +113,11 @@ fixed (int* p = values)
 ```
 
 There is nothing to initialize before: the first call does that. Several threads may call at once, as far as the C code
-is written for it, and its variables are on the stack of the thread that calls. It is for programs of 64-bit pointers
-(`wasm64`, AArch64). What is lost is the isolation: a wrong pointer damages the process, as in a native library.
-`--script`, `--max-memory`, `--stack-size`, `--unused-low-memory`, `--host rulidot` and a shared memory do not go with
-it. [docs/design.md](docs/design.md#addresses-of-the-host) has the details.
+is written for it: its variables are on the stack of the thread that calls, and those that are `_Thread_local` are that
+thread's own. It is for programs of 64-bit pointers (`wasm64`, AArch64). What is lost is the isolation: a wrong pointer
+damages the process, as in a native library. `--script`, `--max-memory`, `--stack-size`, `--unused-low-memory`,
+`--host rulidot` and a shared memory do not go with it. [docs/design.md](docs/design.md#addresses-of-the-host) has the
+details.
 
 Where the library takes a pointer to a function, a static method is made one by the class `Callbacks`, which has a
 `Create` for each type of function that the library calls so:

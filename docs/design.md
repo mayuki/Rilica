@@ -682,20 +682,48 @@ What the threads of the caller do not have is an end that the library is told of
 given back some time after the thread ended (below, `Rilica.LinuxSyscalls`), but destructors of `pthread_key_create` are
 not called, and a mutex that a thread kept stays locked.
 
+**Each thread has its own of the program's thread-local variables** (`_Thread_local`, `__thread`), which begin with
+their initial values when the thread first comes to one, as natively. No C library is needed for that, and musl's own
+way (`__tls_get_addr`, the thread's block behind the thread pointer) has no part in it. The layout puts the variables
+one after another, those that are zero at first after the others (`LinkedProgram.ThreadLocals`): that part of the data
+is nobody's variables, but what each thread's are a copy of, relocated with the rest of the data before any code runs.
+The state has one more field that each thread has for itself (`[ThreadStatic]`), the place of its copy, and an address
+is that and the variable's offset. `State.GetThreadLocals`, which the JIT inlines, reads the field; where it is null, a
+method that is not inlined has the runtime allocate the copy (`Ops.CreateThreadLocals`), at a multiple of the greatest
+alignment of a variable.
+
+A function asks for the place once in a run, which one thread does from its start to its end: before the first of its
+uses, and not in a loop. That is the last block that every way to a use leads through and that no way leads back to. So
+a loop does not ask again at each turn, which the JIT would not move out of it, and a function that only notes an error
+in such a variable costs nothing while there is none. To ask is a call of the runtime's on Linux, as it is in a native
+shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native library through P/Invoke.
+
+- The address of a variable is one of the thread that takes it. Another thread may use it for as long as that thread is
+  there. An exported variable has a method that gives the address of the calling thread's.
+- An initial value cannot have such an address, as in C, and is an error of the link.
+- **After an `await` it may be another thread that goes on**, and what the library noted for the one before (its last
+  error, a buffer) is not there: as with a native library.
+- The copy is given back some time after the thread has ended (`ThreadMemory`), when the garbage collector finds that
+  nobody has the thread's static variables any more. It is told how large the copies are, so a program that makes many
+  threads does not keep those of all. Nothing is called at a thread's end: a library that has a block for each thread
+  and frees it by a destructor of `pthread_key_create` (mimalloc its heap) keeps the block, unless the thread calls what
+  the library has for that (`mi_thread_done`).
+- Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
+  the data like any other: one thread runs an instance at a time.
+
 **A program with `main`** is one thread's, the one that runs it (`Run`): musl takes no locks in it, as natively while no
 second thread is there. Another thread that calls a function of it that needs musl gets an exception that says so.
 
-**One thread at a time runs what keeps a thread's state in one place for all**: a program with a thread-local variable
-of its own (`_Thread_local`), which is one variable for all threads here, or with a register global, which is a static
-field (code that LLVM compiled to WebAssembly has one, its stack pointer, and so a stack in the program's data). Its
-exports take a lock (`ProgramLock`) before they call the program's method and give it back however that ends, and calls
-of several threads run one after the other. The thread that has the lock may take it again: a function of the host's
-that the program calls may call an export. (Two libraries that call each other so, on two threads, can wait for each
-other, as with any two locks, and so can two threads of which one has a mutex of the program's and is outside it, and
-the other waits for that inside.) What the program had half done when an exception passes stays so, as in C after a
-`longjmp`: that is the library's to be ready for. The lock costs a call about 20 ns. Atomic operations are plain ones
-while it is there, unless `--atomics` says otherwise. A program with its state in objects has no lock and no thread
-pointer for each thread: an instance is one thread's at a time, which its host sees to.
+**One thread at a time runs what keeps a thread's state in one place for all**: a program with a register global, which
+is a static field (code that LLVM compiled to WebAssembly has one, its stack pointer, and so a stack in the program's
+data). Its exports take a lock (`ProgramLock`) before they call the program's method and give it back however that
+ends, and calls of several threads run one after the other. The thread that has the lock may take it again: a function
+of the host's that the program calls may call an export. (Two libraries that call each other so, on two threads, can
+wait for each other, as with any two locks, and so can two threads of which one has a mutex of the program's and is
+outside it, and the other waits for that inside.) What the program had half done when an exception passes stays so, as
+in C after a `longjmp`: that is the library's to be ready for. The lock costs a call about 20 ns. Atomic operations are
+plain ones while it is there, unless `--atomics` says otherwise. A program with its state in objects has no lock and no
+thread pointer for each thread: an instance is one thread's at a time, which its host sees to.
 
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
@@ -1711,10 +1739,9 @@ also `SIG_IGN`.
   of its own, C++. The compiler tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
-  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. On macOS
-  with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked for,
-  which is right while no other process has the file open) and files in memory (SQLite refuses
+- **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
+  macOS with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked
+  for, which is right while no other process has the file open) and files in memory (SQLite refuses
   `PRAGMA journal_mode=WAL` with an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
@@ -1722,7 +1749,8 @@ also `SIG_IGN`.
   source](#the-lines-of-the-source)); the variables and types of C are not read.
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **A thread-local variable for each thread.** It is compiled as one variable, which all threads have.
+- **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
+  is compiled as one variable, which all threads have.
 - **Exceptions and `setjmp`, threads, `half`**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).

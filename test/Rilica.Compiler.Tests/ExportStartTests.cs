@@ -115,13 +115,13 @@ public sealed unsafe class ExportStartTests
         Assert.Null(program.Type("Exports").TypeInitializer);
     }
 
-    private const string ThreadLocal = "static _Thread_local int last; int *of_thread(void) { return &last; }";
-
-    /// <param name="reason">What the program has that is a thread's own, and of which there is one: one thread at a time runs it for that.</param>
-    private static CompiledProgram BuildWithCallback(string reason = ThreadLocal) => Build(
-        reason +
+    /// <summary>
+    /// A program with a register global, which is a thread's own, and of which there is one: one thread at a time runs it
+    /// for that.
+    /// </summary>
+    private static CompiledProgram BuildWithCallback() => Build(
         """
-
+        long mine(void) { long value; __asm__("global.get mine\nlocal.set %0" : "=r"(value)); return value; }
         long callback(long value);
         static volatile int inside, met;
         static void fill(volatile char *p, long n, char value) { for (long i = 0; i < n; i++) p[i] = value; }
@@ -154,12 +154,10 @@ public sealed unsafe class ExportStartTests
         """,
         static options => options.ImportBindings["env"] = BindingOf(typeof(StartTestCallbacks)));
 
-    [Theory]
-    [InlineData(ThreadLocal)]
-    [InlineData("long mine(void) { long value; __asm__(\"global.get mine\\nlocal.set %0\" : \"=r\"(value)); return value; }")]
-    public void OneThreadAtATimeRunsTheProgram(string reason)
+    [Fact]
+    public void OneThreadAtATimeRunsTheProgram()
     {
-        using var program = BuildWithCallback(reason);
+        using var program = BuildWithCallback();
         var work = program.Type("Exports").GetMethod("work")!.CreateDelegate<Func<long, int, long>>();
         long[] wrong = new long[4];
         using var start = new Barrier(wrong.Length);

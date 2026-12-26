@@ -17,22 +17,28 @@ internal sealed class RelocationException(string message) : LinkException(messag
 /// constant is computed as a number and a multiple of the base (<see cref="Sum"/>), both modulo the constant's width.
 /// Sums, differences and products with a number keep that form, and a distance between two addresses has no base in it
 /// any more, also where both were cut to 32 bits before. Every other operation takes numbers only, and what a constant
-/// comes to is a number or an address and a number.
+/// comes to is a number or an address and a number. A thread-local variable has a base of its own kind: that of the
+/// variables of the thread that asks.
 /// </remarks>
 internal sealed class ConstantEvaluator(LinkedProgram program)
 {
-    /// <summary>What a constant is computed as: <c>Number + Bases * base</c>.</summary>
-    private readonly record struct Sum(UInt128 Number, UInt128 Bases)
+    /// <summary>What a constant is computed as: <c>Number + Bases * base + ThreadBases * the thread's base</c>.</summary>
+    private readonly record struct Sum(UInt128 Number, UInt128 Bases, UInt128 ThreadBases)
     {
-        public static implicit operator Sum(UInt128 number) => new(number, UInt128.Zero);
+        public bool IsNumber => Bases == UInt128.Zero && ThreadBases == UInt128.Zero;
 
-        public static Sum operator +(Sum left, Sum right) => new(left.Number + right.Number, left.Bases + right.Bases);
+        public static implicit operator Sum(UInt128 number) => new(number, UInt128.Zero, UInt128.Zero);
 
-        public static Sum operator -(Sum left, Sum right) => new(left.Number - right.Number, left.Bases - right.Bases);
+        public static Sum operator +(Sum left, Sum right) =>
+            new(left.Number + right.Number, left.Bases + right.Bases, left.ThreadBases + right.ThreadBases);
 
-        public Sum Times(UInt128 factor) => new(Number * factor, Bases * factor);
+        public static Sum operator -(Sum left, Sum right) =>
+            new(left.Number - right.Number, left.Bases - right.Bases, left.ThreadBases - right.ThreadBases);
 
-        public Sum Truncate(int bits) => new(ConstantEvaluator.Truncate(Number, bits), ConstantEvaluator.Truncate(Bases, bits));
+        public Sum Times(UInt128 factor) => new(Number * factor, Bases * factor, ThreadBases * factor);
+
+        public Sum Truncate(int bits) => new(
+            ConstantEvaluator.Truncate(Number, bits), ConstantEvaluator.Truncate(Bases, bits), ConstantEvaluator.Truncate(ThreadBases, bits));
     }
 
     /// <summary>
@@ -42,14 +48,14 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     public LinkedValue Evaluate(Constant constant)
     {
         var sum = Compute(constant);
-        if (sum.Bases == UInt128.Zero)
+        if (sum.IsNumber)
         {
             return new LinkedValue(sum.Number, IsAddress: false);
         }
 
-        if (sum.Bases == UInt128.One && Bits(constant.Type) is 32 or 64)
+        if ((sum.Bases == UInt128.Zero || sum.ThreadBases == UInt128.Zero) && sum.Bases + sum.ThreadBases == UInt128.One && Bits(constant.Type) is 32 or 64)
         {
-            return new LinkedValue(sum.Number, IsAddress: true);
+            return new LinkedValue(sum.Number, IsAddress: true) { IsThreadLocal = sum.ThreadBases == UInt128.One };
         }
 
         throw NoRelocation(constant);
@@ -62,7 +68,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     private UInt128 Number(Constant constant, Opcode of)
     {
         var sum = Compute(constant);
-        return sum.Bases == UInt128.Zero
+        return sum.IsNumber
             ? sum.Number
             : throw new RelocationException($"a constant expression of '{of}' of an address");
     }
@@ -106,7 +112,13 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     public static uint BlockNumber(BasicBlock block) => (uint)block.Index + 1;
 
     /// <summary>An address of the layout as a pointer's value: from the base on, where pointers are the host's addresses.</summary>
-    private Sum Address(long address) => new((ulong)address, program.AddressModel == AddressModel.Host ? UInt128.One : UInt128.Zero);
+    private Sum Address(long address, bool isThreadLocal = false)
+    {
+        UInt128 number = (ulong)address;
+        return program.AddressModel != AddressModel.Host ? number
+            : isThreadLocal ? new Sum(number, UInt128.Zero, UInt128.One)
+            : new Sum(number, UInt128.One, UInt128.Zero);
+    }
 
     private Sum ComputeGlobal(GlobalValue global)
     {
@@ -114,7 +126,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         {
             case GlobalVariable variable:
                 // A variable of a discarded section has no address; what refers to it reads null
-                return program.TryGetAddress(variable, out long address) ? Address(address) : UInt128.Zero;
+                return program.TryGetAddress(variable, out long address) ? Address(address, variable.IsThreadLocal) : UInt128.Zero;
 
             case Function function:
                 return TableIndex(function);
@@ -180,7 +192,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return Compute(operands[0]) + Compute(operands[1]);
             case Opcode.Sub:
                 return Compute(operands[0]) - Compute(operands[1]);
-            case Opcode.Mul when Compute(operands[0]).Bases == UInt128.Zero:
+            case Opcode.Mul when Compute(operands[0]).IsNumber:
                 return Compute(operands[1]).Times(Number(operands[0], op));
             case Opcode.Mul:
                 return Compute(operands[0]).Times(Number(operands[1], op));
@@ -213,7 +225,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         // Two addresses compare as their offsets do, since both have the base; of an address and a number nothing is
         // known, but that no address is null
         Sum one = Compute(expression.Operands[0]), other = Compute(expression.Operands[1]);
-        if (one.Bases != other.Bases)
+        if (one.Bases != other.Bases || one.ThreadBases != other.ThreadBases)
         {
             bool withNull = one == UInt128.Zero || other == UInt128.Zero;
             return withNull && expression.Predicate is IntPredicate.Eq or IntPredicate.Ne
@@ -293,7 +305,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     /// <summary>Writes a constant as its bytes in memory. The destination is zero where nothing is written.</summary>
     /// <param name="offset">Where the destination is in what is written.</param>
     /// <param name="addresses">Gets the offsets of the words that are addresses.</param>
-    public void Write(Constant constant, Span<byte> destination, int offset, ICollection<int> addresses)
+    /// <param name="ofThread">Gets those of the words that are addresses of thread-local variables; null where there can be none.</param>
+    public void Write(Constant constant, Span<byte> destination, int offset, ICollection<int> addresses, ICollection<int>? ofThread)
     {
         switch (constant)
         {
@@ -305,7 +318,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return;
 
             case ConstantAggregate aggregate:
-                WriteAggregate(aggregate, destination, offset, addresses);
+                WriteAggregate(aggregate, destination, offset, addresses, ofThread);
                 return;
 
             case ConstantFloat real when real.Type is FloatType { Bits: 32 }:
@@ -319,17 +332,20 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             default:
             {
                 // An integer or an address: the bytes of its store size, least significant first
-                var (value, isAddress) = Evaluate(constant);
+                var value = Evaluate(constant);
                 int size = (int)constant.Type.StoreSize;
-                if (isAddress)
+                if (value.IsAddress)
                 {
                     // (a word that is relocated is a whole one)
-                    addresses.Add(size == 8 ? offset : throw NoRelocation(constant));
+                    var words = !value.IsThreadLocal
+                        ? addresses
+                        : ofThread ?? throw new RelocationException("the address of a thread-local variable, of which each thread has its own");
+                    words.Add(size == 8 ? offset : throw NoRelocation(constant));
                 }
 
                 for (int i = 0; i < size; i++)
                 {
-                    destination[i] = (byte)(value >> (8 * i));
+                    destination[i] = (byte)(value.Number >> (8 * i));
                 }
 
                 return;
@@ -337,7 +353,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         }
     }
 
-    private void WriteAggregate(ConstantAggregate aggregate, Span<byte> destination, int offset, ICollection<int> addresses)
+    private void WriteAggregate(ConstantAggregate aggregate, Span<byte> destination, int offset, ICollection<int> addresses, ICollection<int>? ofThread)
     {
         for (int i = 0; i < aggregate.Elements.Length; i++)
         {
@@ -348,7 +364,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 VectorType vector => i * vector.Element.StoreSize,
                 _ => throw new LinkException($"an aggregate constant of type {aggregate.Type}"),
             };
-            Write(aggregate.Elements[i], destination[(int)at..], offset + (int)at, addresses);
+            Write(aggregate.Elements[i], destination[(int)at..], offset + (int)at, addresses, ofThread);
         }
     }
 }

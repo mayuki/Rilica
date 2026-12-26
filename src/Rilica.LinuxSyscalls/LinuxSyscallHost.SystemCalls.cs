@@ -146,7 +146,7 @@ public sealed partial class LinuxSyscallHost
                 return GetRandom(a, b);
 
             case ThreadArea:
-                return Threads.Allocate(a);
+                return AllocateThreadArea(a);
             case NotStarted when a != 0:
                 throw new InvalidOperationException(
                     "A program with main, or a library that was started for one thread, was called on another thread: only a library that is linked with crt1-reactor.o and whose pointers are addresses of the host (--address-model host) is one for several.");

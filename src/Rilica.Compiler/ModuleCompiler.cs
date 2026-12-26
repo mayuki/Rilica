@@ -698,6 +698,7 @@ internal sealed partial class ModuleCompiler
         BarrierField = AddStateField("Barrier", SigType.Int32);
         ScanRegisterGlobals();
         FindThreadPointer();
+        DefineThreadLocals();
 
         DeclareFunctions(DefinedFunctions(), new HashSet<string>(StringComparer.Ordinal) { "__fill" }, firstNumber: 0);
 
@@ -786,6 +787,7 @@ internal sealed partial class ModuleCompiler
             EmitStateConstructor(stateConstructor);
         }
 
+        EmitThreadLocals();
         if (once.Run is not null)
         {
             EmitOnce(once.Run, initialize, @base!);

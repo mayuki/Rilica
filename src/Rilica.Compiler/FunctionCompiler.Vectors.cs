@@ -277,7 +277,7 @@ internal sealed partial class FunctionCompiler
         }
 
         var bytes = new byte[CilTypes.WidthOf(wanted) / 8];
-        var addresses = new List<int>();
+        List<int> addresses = [], ofThread = [];
         if (IsMask(vector))
         {
             int size = CilTypes.BitsOf(CilTypes.LaneOf(wanted)) / 8;
@@ -303,22 +303,36 @@ internal sealed partial class FunctionCompiler
                 throw new CompileException($"a constant of type {vector} as {wanted}");
             }
 
-            _program.WriteBytes(constant, bytes, addresses);
+            // (without variables of a thread's own, the thread-local ones are in the data like all others)
+            _program.WriteBytes(constant, bytes, addresses, _module.ThreadLocals is null ? addresses : ofThread);
+            foreach (int at in ofThread)
+            {
+                var word = bytes.AsSpan(at, 8);
+                BinaryPrimitives.WriteInt64LittleEndian(word, BinaryPrimitives.ReadInt64LittleEndian(word) - _module.ThreadLocals!.Address);
+            }
         }
 
         EmitVectorBytes(wanted, bytes);
-        if (addresses.Count > 0)
+        AddToElements(addresses, () => _il.LoadLocal(MemoryLocal));
+        AddToElements(ofThread, EmitThreadLocals);
+
+        // What the elements that are addresses are counted from is added to them
+        void AddToElements(List<int> at, Action loadBase)
         {
-            // The place of the program's data is added to the elements that are addresses
-            _il.LoadLocal(MemoryLocal);
+            if (at.Count == 0)
+            {
+                return;
+            }
+
+            loadBase();
             _il.Emit(ILOpCode.Conv_u8);
             VecMethod(CilTypes.WidthOf(wanted), "Create", VSig(CilTypes.WidthOf(wanted), s_t0), [s_t0], Elem(Lane.U64));
-            if (addresses.Count < vector.Count)
+            if (at.Count < vector.Count)
             {
                 var only = new byte[bytes.Length];
-                foreach (int at in addresses)
+                foreach (int element in at)
                 {
-                    only.AsSpan(at, 8).Fill(0xFF);
+                    only.AsSpan(element, 8).Fill(0xFF);
                 }
 
                 EmitVectorBytes(wanted, only);

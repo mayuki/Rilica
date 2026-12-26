@@ -69,6 +69,29 @@ public sealed class LinkTimeOptimizationTests : IDisposable
     }
 
     [Fact]
+    public void AVariableOfAThreadIsOneInAllModules()
+    {
+        string program = Object("program.o", "extern _Thread_local long total; long add(long); long compute(void) { total = 5; add(3); return total * add(1); }");
+        string library = Object("library.o", "_Thread_local long total = 1; static _Thread_local long calls[4] = { 2 }; long add(long value) { total += value; return ++calls[0]; }");
+        foreach (string[] options in new[] { [], new[] { "--lto" } })
+        {
+            string name = $"threads{options.Length}";
+            Assert.Equal(0, Rilica(["compile", program, library, "-o", At(name + ".dll"), "--export-all", "--address-model", "host", .. options]));
+            var context = new AssemblyLoadContext(name, isCollectible: true);
+            var compute = context.LoadFromStream(new MemoryStream(File.ReadAllBytes(At(name + ".dll")))).GetType($"{name}.Exports")!
+                .GetMethod("compute")!.CreateDelegate<Func<long>>();
+            Assert.Equal((9 - 1) * 4, compute());
+            Assert.Equal((9 - 1) * 6, compute());
+            long ofAnother = 0;
+            var other = new Thread(() => ofAnother = compute());
+            other.Start();
+            other.Join();
+            Assert.Equal((9 - 1) * 4, ofAnother);
+            context.Unload();
+        }
+    }
+
+    [Fact]
     public void ALinkThatLlvmRefusesIsReportedAndNothingIsWritten()
     {
         string first = Object("first.o", Library), second = Object("second.o", "long scale(long value) { return value * 4; }");

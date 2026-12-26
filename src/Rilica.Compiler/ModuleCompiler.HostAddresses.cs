@@ -74,12 +74,16 @@ internal sealed partial class ModuleCompiler
                 il.LoadArgument(0);
                 il.EmitToken(ILOpCode.Ldfld, MemoryField.Token, 1, 1);
             }
+            else if (export.IsThreadLocal)
+            {
+                il.EmitToken(ILOpCode.Call, ThreadLocalsGetter, 0, 1);
+            }
             else
             {
                 il.EmitToken(ILOpCode.Ldsfld, MemoryField.Token, 0, 1);
             }
 
-            il.LoadConstant(export.Address);
+            il.LoadConstant(export.IsThreadLocal && ThreadLocals is not null ? export.Address - ThreadLocals.Address : export.Address);
             il.Emit(ILOpCode.Conv_u);
             il.Emit(ILOpCode.Add);
             il.Emit(ILOpCode.Ret);
@@ -256,24 +260,93 @@ internal sealed partial class ModuleCompiler
         }
     }
 
-    private bool? _keepsStateOfThread;
-
     /// <summary>
-    /// Whether the program keeps something that is one thread's in a place that all of them share: a register global,
-    /// which is a static field (a stack pointer of its own is one, in code that LLVM compiled to WebAssembly), or a
-    /// thread-local variable, of which there is one like any other. What the compiler makes itself is on the stack of
-    /// the thread, and what a C library keeps for one is behind its thread pointer.
+    /// What the thread-local variables of a program begin as, where each thread has a copy (<see cref="ThreadLocalsGetter"/>);
+    /// null where the program has none, and where there is one of each for all threads, in the data like any other.
     /// </summary>
-    private bool KeepsStateOfThread => _keepsStateOfThread ??=
-        _registerGlobals.Count > 0 ||
-        Program.Modules.Any(module => module.Globals.Any(variable => variable.IsThreadLocal && !variable.IsDeclaration));
+    public ThreadLocalTemplate? ThreadLocals { get; private set; }
+
+    /// <summary>The method that gives the calling thread the address of its copy, which it makes at the first call.</summary>
+    public int ThreadLocalsGetter => _threadLocalsGetter.Token;
+
+    private MethodDef _threadLocalsGetter = null!, _threadLocalsMaker = null!;
+    private FieldDef _threadLocalsField = null!;
 
     /// <summary>
-    /// Whether an export holds a lock while it runs, so that one thread at a time is in the program: where the threads
-    /// would have something of each other's. Other programs are run by whichever threads call them at once, as a native
+    /// Declares what has the thread-local variables of a program that any thread may call. (An instance of a program with
+    /// its state in an object has its own in its data, for the one thread that is to run it.)
+    /// </summary>
+    private void DefineThreadLocals()
+    {
+        if (!InitializesItself || Program.ThreadLocals is null)
+        {
+            return;
+        }
+
+        ThreadLocals = Program.ThreadLocals;
+        _threadLocalsField = AddStateField("ThreadLocals", SigType.NativeInt);
+        Writer.MakeThreadStatic(_systemRuntime, _threadLocalsField);
+        _threadLocalsGetter = Define("GetThreadLocals", MethodImplAttributes.AggressiveInlining);
+        _threadLocalsMaker = Define("MakeThreadLocals", MethodImplAttributes.NoInlining);
+
+        MethodDef Define(string name, MethodImplAttributes inlining)
+        {
+            var method = new MethodDef
+            {
+                Name = name,
+                Attributes = MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+                ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed | inlining,
+                Signature = Signature.Method(SigType.NativeInt, []),
+            };
+            _state.Methods.Add(method);
+            return method;
+        }
+    }
+
+    private void EmitThreadLocals()
+    {
+        if (ThreadLocals is not { } template)
+        {
+            return;
+        }
+
+        // What every use goes through: a load and a branch that is not taken
+        var il = new ILBuilder();
+        var made = il.DefineLabel();
+        il.EmitToken(ILOpCode.Ldsfld, _threadLocalsField.Token, 0, 1);
+        il.Emit(ILOpCode.Dup);
+        il.Branch(ILOpCode.Brtrue, made);
+        il.Emit(ILOpCode.Pop);
+        il.EmitToken(ILOpCode.Call, _threadLocalsMaker.Token, 0, 1);
+        il.MarkLabel(made);
+        il.Emit(ILOpCode.Ret);
+        _threadLocalsGetter.Body = il.Assemble();
+
+        // (whoever runs code of the program finds its data made, and nothing of the program writes to the template)
+        il = new ILBuilder();
+        il.EmitToken(ILOpCode.Ldsfld, MemoryField.Token, 0, 1);
+        il.LoadConstant(template.Address);
+        il.Emit(ILOpCode.Conv_i);
+        il.Emit(ILOpCode.Add);
+        il.LoadConstant(template.InitializedSize);
+        il.LoadConstant(template.Size);
+        il.LoadConstant((long)template.Align);
+        il.EmitToken(ILOpCode.Call, Ops("CreateThreadLocals", SigType.NativeInt, SigType.NativeInt, SigType.Int64, SigType.Int64, SigType.Int64), 4, 1);
+        il.Emit(ILOpCode.Dup);
+        il.EmitToken(ILOpCode.Stsfld, _threadLocalsField.Token, 1, 0);
+        il.Emit(ILOpCode.Ret);
+        _threadLocalsMaker.Body = il.Assemble();
+    }
+
+    /// <summary>
+    /// Whether an export holds a lock while it runs, so that one thread at a time is in the program: where the program
+    /// keeps something that is one thread's in a place that all of them share. That is a register global, which is a
+    /// static field (a stack pointer of its own is one, in code that LLVM compiled to WebAssembly). What the compiler
+    /// makes itself is on the stack of the thread, a thread-local variable is the thread's own, and what a C library keeps
+    /// for one is behind its thread pointer. Other programs are run by whichever threads call them at once, as a native
     /// library is.
     /// </summary>
-    private bool HoldsLock => InitializesItself && KeepsStateOfThread;
+    private bool HoldsLock => InitializesItself && _registerGlobals.Count > 0;
 
     /// <summary>
     /// Begins an export that one thread at a time runs. A program with a stack pointer of its own gets that back as it

@@ -470,6 +470,62 @@ public sealed class ThreadTests : IDisposable
     }
 
     [Fact]
+    public void EachThreadHasItsThreadLocalVariables()
+    {
+        using var library = Build(
+            """
+            static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+            static long total;
+            static const char *const names[] = { "none", "first" };
+            static _Thread_local const char *const *name = names;
+            static _Thread_local long held;
+            static _Thread_local char *kept;
+
+            // The thread whose call starts the library runs this: its variables are made before the first export runs
+            __attribute__((constructor)) static void construct(void) { name++; kept = strdup("constructed"); }
+
+            int is_first(void) { return !strcmp(*name, "first") && !strcmp(kept, "constructed") ? 1 : strcmp(*name, "none") || kept ? -1 : 0; }
+
+            // An export that ends with a mutex held, for which other threads wait inside of the library
+            void take(void) { pthread_mutex_lock(&mutex); held++; }
+            long give(long add) { long before = total; sched_yield(); total = before + add; long mine = held--; pthread_mutex_unlock(&mutex); return mine; }
+            long sum(void) { return total; }
+
+            long keep(long rounds, long mine)
+            {
+                long wrong = 0;
+                for (long i = 0; i < rounds; i++)
+                {
+                    free(kept);
+                    if (asprintf(&kept, "%ld of %ld", i, mine) < 0) return -1;
+                    sched_yield();
+                    wrong += strtol(kept, NULL, 10) != i || strtol(strrchr(kept, ' '), NULL, 10) != mine;
+                }
+                return wrong;
+            }
+            """,
+            "is_first", "take", "give", "sum", "keep");
+        Assert.Equal(1, library.Call<int>("is_first"));
+        var take = library.Type("Exports").GetMethod("take")!.CreateDelegate<Action>();
+        var give = library.Type("Exports").GetMethod("give")!.CreateDelegate<Func<long, long>>();
+        Assert.All(OnThreads(Threads, i =>
+        {
+            int first = library.Call<int>("is_first");
+            long held = 0;
+            for (int round = 0; round < 200; round++)
+            {
+                take();
+                Thread.Yield();
+                held += give(i);
+            }
+
+            return (first, held, library.Call<long>("keep", 500L, (long)i));
+        }), static result => Assert.Equal((0, 200, 0), result));
+        Assert.Equal(200 * Enumerable.Range(0, Threads).Sum(), library.Call<long>("sum"));
+        Assert.Equal(1, library.Call<int>("is_first"));
+    }
+
+    [Fact]
     public void AProgramWithMainIsOneThreads()
     {
         using var program = LinuxProgram.BuildWithLibc(
