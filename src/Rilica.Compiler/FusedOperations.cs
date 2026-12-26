@@ -4,8 +4,8 @@ namespace Rilica.Compiler;
 
 /// <summary>
 /// Finds two or three operations on vectors that Arm64 has one instruction for, before a function is compiled: elements
-/// that are widened to be added or multiplied, and products that are added to something. LLVM's back end finds these; the
-/// JIT compiles each step by itself.
+/// that are widened to be added or multiplied, products and shifted elements that are added to something, and shifted
+/// elements that are cut to half of their bits. LLVM's back end finds these; the JIT compiles each step by itself.
 /// </summary>
 /// <remarks>
 /// <para>What is found becomes a call of an intrinsic that only the function compiler knows, and that one of a method of the
@@ -15,8 +15,14 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed class FusedOperations : FunctionRewriting
 {
-    /// <summary>What there is, by the name of AArch64: the method that does it and whether its elements have a sign.</summary>
-    private static readonly Dictionary<string, (string Method, bool IsSigned)> s_methods = [];
+    /// <summary>
+    /// The instructions of NEON's that the compiler has as intrinsics of its own: this and AArch64's name.
+    /// <see cref="FunctionLowering"/> makes these of the program's own.
+    /// </summary>
+    internal const string Neon = VectorIdioms.Prefix + "neon.";
+
+    /// <summary>What there is, by the name of AArch64: the method that does it.</summary>
+    private static readonly Dictionary<string, RuntimeMethod> s_methods = [];
 
     /// <summary>The ends of the names: of the first halves of 128 bits, of the last ones, and of all to 256 bits.</summary>
     private const string OfUpper = "2", OfAll = ".all";
@@ -31,8 +37,29 @@ internal sealed class FusedOperations : FunctionRewriting
         Add("mull", "VectorMultiplyWidened");
         Add("mlal", "VectorMultiplyWidened{0}AndAdd", sameName: true);
         Add("mlsl", "VectorMultiplyWidened{0}AndSubtract", sameName: true);
-        s_methods[VectorIdioms.Prefix + "umla"] = ("VectorMultiplyAndAdd", false);
-        s_methods[VectorIdioms.Prefix + "umls"] = ("VectorMultiplyAndSubtract", false);
+        s_methods[VectorIdioms.Prefix + "umla"] = new("VectorMultiplyAndAdd");
+        s_methods[VectorIdioms.Prefix + "umls"] = new("VectorMultiplyAndSubtract");
+        foreach (bool isSigned in (ReadOnlySpan<bool>)[false, true])
+        {
+            string sign = Neon + (isSigned ? "s" : "u"), saturated = Neon + (isSigned ? "sq" : "uq");
+            s_methods[sign + "hadd"] = new("VectorAverage", isSigned, isSigned);
+            s_methods[sign + "rhadd"] = new("VectorAverageRounded", isSigned, isSigned);
+            s_methods[sign + "hsub"] = new("VectorHalfOfDifference", isSigned, isSigned);
+            s_methods[sign + "abd"] = new("VectorAbsoluteDifference", isSigned);
+            s_methods[sign + "addlp"] = new("VectorAddPairsWidened", isSigned, isSigned);
+            s_methods[sign + "adalp"] = new("VectorAddPairsWidenedAndAdd", isSigned, isSigned);
+            s_methods[sign + "rshr"] = new("VectorShiftRightRounded", isSigned, isSigned);
+            s_methods[sign + "sra"] = new("VectorShiftRightAndAdd", isSigned, isSigned);
+            s_methods[saturated + "shrn"] = new("VectorShiftRightAndNarrowSaturated", isSigned, isSigned);
+            s_methods[saturated + "rshrn"] = new("VectorShiftRightRoundedAndNarrowSaturated", isSigned, isSigned);
+        }
+
+        s_methods[Neon + "sqshrun"] = new("VectorShiftRightAndNarrowToUnsigned", IsSigned: true);
+        s_methods[Neon + "sqrshrun"] = new("VectorShiftRightRoundedAndNarrowToUnsigned", IsSigned: true);
+        s_methods[Neon + "shrn"] = new("VectorShiftRightNarrowed");
+        s_methods[Neon + "rshrn"] = new("VectorShiftRightRoundedNarrowed");
+        s_methods[Neon + "addp"] = new("VectorAddPairs");
+        s_methods[Neon + "tbl2"] = new("VectorLookUp");
 
         // (where a method takes a vector of 256 bits as well, that one is another of the same name)
         static void Add(string name, string method, bool sameName = false)
@@ -40,9 +67,9 @@ internal sealed class FusedOperations : FunctionRewriting
             foreach (bool isSigned in (ReadOnlySpan<bool>)[false, true])
             {
                 string start = VectorIdioms.Prefix + "fused." + (isSigned ? "s" : "u") + name;
-                s_methods[start] = (Named(""), isSigned);
-                s_methods[start + OfUpper] = (Named("Upper"), isSigned);
-                s_methods[start + OfAll] = (Named(sameName ? "" : "256"), isSigned);
+                s_methods[start] = new(Named(""), isSigned, isSigned);
+                s_methods[start + OfUpper] = new(Named("Upper"), isSigned, isSigned);
+                s_methods[start + OfAll] = new(Named(sameName ? "" : "256"), isSigned, isSigned);
             }
 
             string Named(string part) => method.Contains("{0}", StringComparison.Ordinal) ? string.Format(null, method, part) : method + part;
@@ -60,13 +87,16 @@ internal sealed class FusedOperations : FunctionRewriting
         }
     }
 
+    /// <summary>A method of the runtime, and whether the elements that it takes and those that it gives have a sign.</summary>
+    internal readonly record struct RuntimeMethod(string Name, bool IsSigned = false, bool IsResultSigned = false);
+
     /// <summary>The method of the runtime for one of these, or null for any other intrinsic.</summary>
-    public static (string Method, bool IsSigned)? MethodOf(string intrinsic) => s_methods.TryGetValue(intrinsic, out var method) ? method : null;
+    public static RuntimeMethod? MethodOf(string intrinsic) => s_methods.TryGetValue(intrinsic, out var method) ? method : null;
 
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Op is Opcode.Add or Opcode.Sub or Opcode.Mul && i.Type is VectorType)))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Type is VectorType && (i.Op is Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.LShr or Opcode.AShr || i is CallInst))))
         {
             var fused = new FusedOperations(function);
             fused.ReplaceEach(fused.Replace);
@@ -85,10 +115,13 @@ internal sealed class FusedOperations : FunctionRewriting
             { Op: Opcode.Add, Operands: [var left, var right] } =>
                 WithProduct(code, type, left, right, "mla") ?? WithProduct(code, type, right, left, "mla") ??
                 BothWidened(code, type, instruction, "addl") ??
-                WithWidened(code, type, instruction, left, right) ?? WithWidened(code, type, instruction, right, left),
+                WithWidened(code, type, instruction, left, right) ?? WithWidened(code, type, instruction, right, left) ??
+                WithPairs(code, type, left, right) ?? WithPairs(code, type, right, left) ??
+                WithShifted(code, type, left, right) ?? WithShifted(code, type, right, left),
             { Op: Opcode.Sub, Operands: [var left, var right] } =>
                 WithProduct(code, type, left, right, "mls") ?? BothWidened(code, type, instruction, "subl"),
             { Op: Opcode.Mul } => ProductOf(code, instruction) is (var name, var factors) ? Call(code, name, type, factors) : null,
+            CallInst or ShuffleVectorInst => ShiftedAndCut(code, type, instruction),
             _ => null,
         };
     }
@@ -223,6 +256,111 @@ internal sealed class FusedOperations : FunctionRewriting
 
         bool IsLess(Widened widened) => bits == 8 || !widened.IsSigned;
     }
+
+    // ---- Pairs and shifts ----
+
+    /// <summary>Sums of two elements that follow each other, which are added to others.</summary>
+    private CallInst? WithPairs(List<Instruction> code, VectorType type, Value other, Value value) =>
+        CallOf(value) is ({ Operands: [var pairs] }, ("saddlp" or "uaddlp") and var name) ? Call(code, Neon + (name[0] == 's' ? "sadalp" : "uadalp"), type, other, pairs) : null;
+
+    /// <summary>Elements shifted to the right by a constant, which are added to others.</summary>
+    private CallInst? WithShifted(List<Instruction> code, VectorType type, Value other, Value value) =>
+        SizeOf(type) <= 16 && FunctionCompiler.ElementBits(type.Element) >= 16 && other is not Constant && _uses[value] == 1 && ShiftOf(value) is { IsRounded: false } shift
+            ? Call(code, Neon + (shift.IsSigned ? "ssra" : "usra"), type, other, shift.Value, CountOf(shift.By))
+            : null;
+
+    /// <summary>
+    /// Elements shifted to the right by a constant, of one vector or of two, and cut to half of their bits (by a shuffle:
+    /// <see cref="ShuffleCombining"/> has made one of it) or limited to what those can be.
+    /// </summary>
+    private CallInst? ShiftedAndCut(List<Instruction> code, VectorType type, Instruction cut)
+    {
+        var (kind, values) = cut switch
+        {
+            CallInst { IntrinsicName: { } name } => (FunctionCompiler.BaseName(name) switch
+            {
+                VectorIdioms.SignedNarrow => "sq{0}n",
+                VectorIdioms.UnsignedNarrow => "uq{0}n",
+                VectorIdioms.UnsignedOfSigned => "sq{0}un",
+                _ => null,
+            }, cut.Operands),
+            ShuffleVectorInst shuffle => ("{0}n", CutBy(shuffle)),
+            _ => (null, null),
+        };
+        if (kind is null || values is null || SizeOf(type) > 16 || values[0].Type.Size > 16 || !Array.TrueForAll(values, value => _uses[value] == 1) ||
+            ShiftOf(values[0]) is not { } shift || FunctionCompiler.ElementBits(((VectorType)shift.Value.Type).Element) != 2 * FunctionCompiler.ElementBits(type.Element))
+        {
+            return null;
+        }
+
+        // (of bits that are only cut it is no matter whether the shift is one with the sign)
+        if (shift.By > FunctionCompiler.ElementBits(type.Element) || (cut is CallInst && shift.IsSigned != (kind[0] == 's')))
+        {
+            return null;
+        }
+
+        var shifted = new Value[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (ShiftOf(values[i]) is not { } other || other with { Value = shift.Value } != shift)
+            {
+                return null;
+            }
+
+            shifted[i] = other.Value;
+        }
+
+        return Call(code, Neon + string.Format(null, kind, shift.IsRounded ? "rshr" : "shr"), type, [.. shifted, CountOf(shift.By)]);
+    }
+
+    /// <summary>The one or two vectors whose elements a shuffle cuts to the lower half of their bits, or null.</summary>
+    private Value[]? CutBy(ShuffleVectorInst shuffle)
+    {
+        int count = ((VectorType)shuffle.Operands[0].Type).Count;
+        bool isOfBoth = Array.Exists(shuffle.Mask, place => place >= count);
+        if (!Array.TrueForAll([.. shuffle.Mask.Index()], each => each.Item < 0 || each.Item == 2 * each.Index) || (isOfBoth && shuffle.Mask.Length != count))
+        {
+            return null;
+        }
+
+        var values = new Value[isOfBoth ? 2 : 1];
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (shuffle.Operands[i] is not Instruction { Op: Opcode.BitCast, Operands: [{ Type: VectorType { Element: IntType } } same] } cast || _uses[cast] != 1)
+            {
+                return null;
+            }
+
+            values[i] = same;
+        }
+
+        return values;
+    }
+
+    /// <summary>One of NEON's instructions, by its name, that something was made or replaced by and that is taken once.</summary>
+    private (CallInst Call, string Name)? CallOf(Value value) =>
+        _uses.GetValueOrDefault(value) == 1 && Now(value) is CallInst { IntrinsicName: { } intrinsic } call && FunctionCompiler.BaseName(intrinsic) is var name &&
+        name.StartsWith(Neon, StringComparison.Ordinal)
+            ? (call, name[Neon.Length..])
+            : null;
+
+    /// <summary>What is shifted to the right by a constant that is not zero.</summary>
+    private readonly record struct Shift(Value Value, int By, bool IsSigned, bool IsRounded);
+
+    private Shift? ShiftOf(Value value)
+    {
+        if (value is Instruction { Op: Opcode.LShr or Opcode.AShr, Operands: [var shifted, var by] } shift && FunctionCompiler.SplatConstant(by) is > 0 and var places &&
+            places < (ulong)FunctionCompiler.ElementBits(((VectorType)value.Type).Element))
+        {
+            return new Shift(shifted, (int)places, shift.Op == Opcode.AShr, IsRounded: false);
+        }
+
+        return CallOf(value) is ({ Operands: [var rounded, ConstantInt count] }, ("srshr" or "urshr") and var name)
+            ? new Shift(rounded, (int)count.ZExtValue, name[0] == 's', IsRounded: true)
+            : null;
+    }
+
+    private static ConstantInt CountOf(int places) => new() { Type = FunctionLowering.IntegerOf(8), Value = (uint)places };
 
     private static int SizeOf(VectorType type) => type.Count * FunctionCompiler.ElementBits(type.Element) / 8;
 }

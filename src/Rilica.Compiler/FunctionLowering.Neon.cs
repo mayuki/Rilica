@@ -78,6 +78,11 @@ internal sealed partial class FunctionLowering
         var b = operands.Length > 1 ? operands[1] : a;
         bool isSigned = operation[0] == 's';
         int bits = BitsOf(a.Type);
+        if (OfOneInstruction() is { } whole)
+        {
+            return [whole];
+        }
+
         return [operation switch
         {
             "smax" or "smin" or "umax" or "umin" => on.Call(operation, a, b),
@@ -154,6 +159,17 @@ internal sealed partial class FunctionLowering
 
             _ => throw new CompileException($"the intrinsic '{name}' is not supported"),
         }];
+
+        // What the runtime has a method for that is the one instruction on Arm64, and these steps elsewhere
+        Value? OfOneInstruction() => a.Type is VectorType { Size: <= 16 } && operation switch
+        {
+            "uhadd" or "urhadd" => bits == 32,
+            "shadd" or "srhadd" or "shsub" or "uhsub" or "sabd" or "uabd" or "saddlp" or "uaddlp" => true,
+            "addp" => a.Type.Size == 16 && bits <= 32,
+            _ => false,
+        }
+            ? Append(code, call, IntrinsicOf(FusedOperations.Neon + operation, call.Type, operands))
+            : null;
 
         Value Half(Value of) => on.Do(isSigned ? Opcode.AShr : Opcode.LShr, of, on.Number(of.Type, 1));
 
@@ -366,6 +382,11 @@ internal sealed partial class FunctionLowering
     private static Value ShiftRight(Computation on, Value value, int by, bool isSigned, bool rounds)
     {
         int bits = BitsOf(value.Type);
+        if (rounds && by < bits && value.Type is VectorType { Size: <= 16 })
+        {
+            return on.Call(FusedOperations.Neon + (isSigned ? "srshr" : "urshr"), value, new ConstantInt { Type = IntegerOf(8), Value = (uint)by });
+        }
+
         var shifted = by < bits ? on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Number(value.Type, (uint)by))
             : isSigned ? on.Do(Opcode.AShr, value, on.Number(value.Type, (uint)bits - 1)) : on.Number(value.Type, 0);
         if (!rounds)
@@ -442,9 +463,15 @@ internal sealed partial class FunctionLowering
         int count = CountOf(places), all = CountOf(tables[0]);
         var wide = count == all ? places : Shuffle(on.Code, on.At, places, null, [.. Enumerable.Range(0, all).Select(i => i < count ? i : -1)]);
 
+        // Places that are known are a shuffle, unless there is none for one
+        if (tables.Length <= 2 && places is Constant && VectorIdioms.NumbersOf(places) is { } known && Array.TrueForAll(known, place => place < (ulong)(tables.Length * all)))
+        {
+            return Shuffle(on.Code, on.At, tables[0], tables.Length == 2 ? tables[1] : null, Array.ConvertAll(known, static place => (int)place));
+        }
+
         // Of each table what it has, which is zero for a place in another
-        Value? found = null;
-        foreach (var (i, table) in tables.Index())
+        Value? found = tables.Length == 2 ? on.Call(FusedOperations.Neon + "tbl2", tables[0], tables[1], wide) : null;
+        foreach (var (i, table) in found is null ? tables.Index() : [])
         {
             var within = i == 0 ? wide : on.Do(Opcode.Sub, wide, on.Number(wide.Type, (uint)(i * all)));
             var bytes = on.Call(OneTable, table, within);

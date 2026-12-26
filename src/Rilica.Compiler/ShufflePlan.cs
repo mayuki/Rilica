@@ -68,6 +68,26 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
         _ => 1,
     };
 
+    /// <summary>
+    /// The kind that gives these elements of one vector where it is both of the operands, if there is one: Arm64 has an
+    /// instruction for it then.
+    /// </summary>
+    public ShuffleKind? KindWithItself
+    {
+        get
+        {
+            for (var kind = ShuffleKind.ZipLow; kind <= ShuffleKind.TransposeOdd; kind++)
+            {
+                if (kind is not (ShuffleKind.Select or ShuffleKind.Halves) && Matches(kind, Size, Places, isOfOne: true))
+                {
+                    return kind;
+                }
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>Finds how to make 16 bytes, each given by its place among the 32 of both vectors, or -1.</summary>
     public static ShufflePlan Of(ReadOnlySpan<int> bytes)
     {
@@ -150,7 +170,8 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
         return Of(places) with { Before = Of(joined) };
     }
 
-    private static bool Matches(ShuffleKind kind, int size, int[] places)
+    /// <param name="isOfOne">Whether both vectors are the same one, whose elements the places are.</param>
+    private static bool Matches(ShuffleKind kind, int size, int[] places, bool isOfOne = false)
     {
         int count = places.Length;
         switch (kind)
@@ -158,6 +179,7 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
             case ShuffleKind.Extract:
             {
                 int start = StartOf(places);
+                start = isOfOne ? start & (count - 1) : start;
                 return start > 0 && start < count && All(i => start + i);
             }
 
@@ -193,7 +215,7 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
         {
             for (int i = 0; i < count; i++)
             {
-                if (places[i] >= 0 && places[i] != place(i))
+                if (places[i] >= 0 && places[i] != (isOfOne ? place(i) % count : place(i)))
                 {
                     return false;
                 }

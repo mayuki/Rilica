@@ -22,20 +22,34 @@ public abstract unsafe class FusedOperationTests(int widest)
     /// Runs code that makes <c>%r</c> of two vectors with elements of so many bits (<c>%a</c> and <c>%b</c>) and of one with
     /// elements of twice as many (<c>%c</c>), and compares each element. Gives the methods that the code calls.
     /// </summary>
-    private string[] Run(int count, int bits, string code, Func<BigInteger, BigInteger, BigInteger, BigInteger> expected, bool isSigned, int resultCount = 0)
+    private string[] Run(int count, int bits, string code, Func<BigInteger, BigInteger, BigInteger, BigInteger> expected, bool isSigned, int resultCount = 0) => Run(
+        count, bits, resultCount == 0 ? count : resultCount, 2 * bits, 2 * bits, code,
+        (i, a, b, c) => expected(a(i + (resultCount == 0 ? 0 : count - resultCount)), b(i + (resultCount == 0 ? 0 : count - resultCount)), c(i)), isSigned);
+
+    /// <summary>
+    /// The same with a result of <paramref name="resultCount"/> elements, <c>%c</c> of as many and any number of bits, and
+    /// what is expected by the place of an element.
+    /// </summary>
+    private string[] Run(
+        int count,
+        int bits,
+        int resultCount,
+        int resultBits,
+        int thirdBits,
+        string code,
+        Func<int, Func<int, BigInteger>, Func<int, BigInteger>, Func<int, BigInteger>, BigInteger> expected,
+        bool isSigned)
     {
-        string narrow = $"<{count} x i{bits}>";
-        resultCount = resultCount == 0 ? count : resultCount;
-        string wide = $"<{resultCount} x i{2 * bits}>";
+        string type = $"<{count} x i{bits}>", thirdType = $"<{resultCount} x i{thirdBits}>", resultType = $"<{resultCount} x i{resultBits}>";
         using var program = CompiledProgram.Build(
             [ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
             {{Header}}
             define void @run(ptr %first, ptr %second, ptr %third, ptr %to) {
-              %a = load {{narrow}}, ptr %first, align 1
-              %b = load {{narrow}}, ptr %second, align 1
-              %c = load {{wide}}, ptr %third, align 1
+              %a = load {{type}}, ptr %first, align 1
+              %b = load {{type}}, ptr %second, align 1
+              %c = load {{thirdType}}, ptr %third, align 1
               {{code}}
-              store {{wide}} %r, ptr %to, align 1
+              store {{resultType}} %r, ptr %to, align 1
               ret void
             }
             """), "fused.ll")],
@@ -45,8 +59,8 @@ public abstract unsafe class FusedOperationTests(int widest)
                 Compile = options => options.WidestVector = widest,
             });
 
-        int size = bits / 8;
-        byte[] first = new byte[count * size], second = new byte[count * size], third = new byte[resultCount * 2 * size], result = new byte[resultCount * 2 * size];
+        int size = bits / 8, thirdSize = thirdBits / 8, resultSize = resultBits / 8;
+        byte[] first = new byte[count * size], second = new byte[count * size], third = new byte[resultCount * thirdSize], result = new byte[resultCount * resultSize];
         for (int round = 0; round < 64; round++)
         {
             for (int i = 0; i < count; i++)
@@ -57,7 +71,7 @@ public abstract unsafe class FusedOperationTests(int widest)
 
             for (int i = 0; i < resultCount; i++)
             {
-                Number((round * 3) + i + 5).AsSpan(0, 2 * size).CopyTo(third.AsSpan(i * 2 * size));
+                Number((round * 3) + i + 5).AsSpan(0, thirdSize).CopyTo(third.AsSpan(i * thirdSize));
             }
 
             fixed (byte* a = first, b = second, c = third, r = result)
@@ -65,13 +79,15 @@ public abstract unsafe class FusedOperationTests(int widest)
                 program.Call("run", (nint)a, (nint)b, (nint)c, (nint)r);
             }
 
-            int start = count - resultCount;
+            var mask = (BigInteger.One << resultBits) - 1;
             for (int i = 0; i < resultCount; i++)
             {
-                BigInteger x = Element(first, start + i, size, isSigned), y = Element(second, start + i, size, isSigned), z = Element(third, i, 2 * size, true);
-                var mask = (BigInteger.One << (2 * bits)) - 1;
-                var value = expected(x, y, z) & mask;
-                Assert.True(value == Element(result, i, 2 * size, false), $"{x}, {y}, {z}: {Element(result, i, 2 * size, false)} and not {value} at {i} of {code}");
+                var value = expected(
+                    i,
+                    index => Element(first, index, size, isSigned),
+                    index => Element(second, index, size, isSigned),
+                    index => Element(third, index, thirdSize, isSigned)) & mask;
+                Assert.True(value == Element(result, i, resultSize, false), $"{Element(result, i, resultSize, false)} and not {value} at {i} of {code} in round {round}");
             }
         }
 
@@ -233,6 +249,131 @@ public abstract unsafe class FusedOperationTests(int widest)
             "VectorMultiplyWidenedUpperAndSubtract", Run(all, bits, $"{x}{y}%p = mul {type} %x, %y\n%r = sub {type} %c, %p", static (a, b, c) => c - (a * b), isSigned, count));
         string numbers = string.Join(", ", Enumerable.Repeat($"i{2 * bits} 77", count));
         Run(all, bits, $"{x}%p = mul {type} %x, <{numbers}>\n%r = add {type} %p, %c", static (a, _, c) => c + (a * 77), isSigned, count);
+    }
+
+    /// <summary>Elements that are shifted by the same number and added, which must not take a shift that others take too.</summary>
+    [Theory]
+    [InlineData(4, 16)]
+    [InlineData(8, 16)]
+    [InlineData(4, 32)]
+    [InlineData(2, 64)]
+    [InlineData(8, 32)]
+    public void ShiftedElementsAreAdded(int count, int bits)
+    {
+        string type = $"<{count} x i{bits}>";
+        foreach (int by in (int[])[1, bits / 2, bits - 1])
+        {
+            string number = $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {by}", count))}>";
+            foreach (bool isSigned in (bool[])[false, true])
+            {
+                string shift = $"%s = {(isSigned ? "ashr" : "lshr")} {type} %a, {number}\n";
+                var calls = Run(count, bits, count, bits, bits, $"{shift}%r = add {type} %b, %s", (i, a, b, _) => b(i) + (a(i) >> by), isSigned);
+                Assert.Equal(count * bits <= widest && count * bits <= 128 ? 1 : widest == 128 ? 2 : 0, calls.Count(static call => call == "VectorShiftRightAndAdd"));
+                Run(count, bits, count, bits, bits, $"{shift}%q = add {type} %s, %b\n%r = xor {type} %q, %s", (i, a, b, _) => (b(i) + (a(i) >> by)) ^ (a(i) >> by), isSigned);
+            }
+        }
+    }
+
+    /// <summary>Elements that are shifted, cut to half of their bits and put behind each other, by all shifts that there are.</summary>
+    [Theory]
+    [InlineData(16)]
+    [InlineData(32)]
+    [InlineData(64)]
+    public void ShiftedElementsAreCut(int bits)
+    {
+        int count = 128 / bits, half = bits / 2;
+        string type = $"<{count} x i{bits}>", cut = $"<{count} x i{half}>", both = $"<{2 * count} x i{half}>";
+        string All(BigInteger number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
+        string places = string.Join(", ", Enumerable.Range(0, 2 * count).Select(static i => $"i32 {i}"));
+        foreach (int by in (int[])[1, half - 1, half, half + 1])
+        {
+            // Without a limit: from a shift of either kind, and one to the nearest
+            foreach (string shift in (string[])["lshr", "ashr"])
+            {
+                var calls = Run(count, bits, count, half, half, $"%s = {shift} {type} %a, {All(by)}\n%r = trunc {type} %s to {cut}", (i, a, _, _) => a(i) >> by, shift == "ashr");
+                Assert.Contains(by < half ? "VectorShiftRightNarrowed" : by == half ? "VectorPermuteUnzipOdd" : "VectorPermuteUnzipEven", calls);
+                calls = Run(
+                    count, bits, 2 * count, half, half,
+                    $"%s = {shift} {type} %a, {All(by)}\n%x = trunc {type} %s to {cut}\n%t = {shift} {type} %b, {All(by)}\n%y = trunc {type} %t to {cut}\n%r = shufflevector {cut} %x, {cut} %y, <{2 * count} x i32> <{places}>",
+                    (i, a, b, _) => (i < count ? a(i) : b(i - count)) >> by, shift == "ashr");
+                Assert.Contains(by < half ? "VectorShiftRightNarrowed" : by == half ? "VectorUnzipOdd" : "VectorUnzipEven", calls);
+                string rounds = shift == "ashr" ? "srshl" : "urshl";
+                Run(count, bits, count, half, half, $"%s = call {type} @llvm.aarch64.neon.{rounds}.v{count}i{bits}({type} %a, {type} {All(-by)})\n%r = trunc {type} %s to {cut}", (i, a, _, _) => (a(i) + (BigInteger.One << (by - 1))) >> by, shift == "ashr");
+            }
+
+            // To the nearest number that there is: with a sign, of such to one without, and without one
+            if (bits == 64)
+            {
+                continue;
+            }
+
+            foreach (var (shift, least, most, name) in ((string, BigInteger, BigInteger, string)[])
+            [
+                ("ashr", -(BigInteger.One << (half - 1)), (BigInteger.One << (half - 1)) - 1, "NarrowSaturated"),
+                ("ashr", 0, (BigInteger.One << half) - 1, "NarrowToUnsigned"),
+                ("lshr", 0, (BigInteger.One << half) - 1, "NarrowSaturated"),
+            ])
+            {
+                string sign = shift == "ashr" ? "s" : "u";
+                string Limited(string from, string to) => $"""
+                    {(sign == "s" ? $"%l{to} = call {type} @llvm.smax.v{count}i{bits}({type} %{from}, {type} {All(least)})" : "")}
+                    %h{to} = call {type} @llvm.{sign}min.v{count}i{bits}({type} %{(sign == "s" ? "l" + to : from)}, {type} {All(most)})
+                    %{to} = trunc {type} %h{to} to {cut}
+
+                    """;
+                foreach (bool isRounded in (bool[])[false, true])
+                {
+                    string Shifted(string from, string to) => isRounded
+                        ? $"%{to} = call {type} @llvm.aarch64.neon.{sign}rshl.v{count}i{bits}({type} %{from}, {type} {All(-by)})\n"
+                        : $"%{to} = {shift} {type} %{from}, {All(by)}\n";
+                    BigInteger Expected(BigInteger value) =>
+                        BigInteger.Clamp((value + (isRounded ? BigInteger.One << (by - 1) : 0)) >> by, least, most);
+                    string method = "VectorShiftRight" + (isRounded ? "Rounded" : "") + "And" + name;
+                    var calls = Run(count, bits, count, half, half, Shifted("a", "s") + Limited("s", "r"), (i, a, _, _) => Expected(a(i)), shift == "ashr");
+                    Assert.Equal(by <= half, calls.Contains(method));
+                    calls = Run(
+                        count, bits, 2 * count, half, half,
+                        $"{Shifted("a", "s")}{Limited("s", "x")}{Shifted("b", "t")}{Limited("t", "y")}%r = shufflevector {cut} %x, {cut} %y, <{2 * count} x i32> <{places}>",
+                        (i, a, b, _) => Expected(i < count ? a(i) : b(i - count)), shift == "ashr");
+                    Assert.Equal(by <= half ? 1 : 0, calls.Count(call => call == method));
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(8, false)]
+    [InlineData(8, true)]
+    [InlineData(16, false)]
+    [InlineData(16, true)]
+    [InlineData(32, false)]
+    [InlineData(32, true)]
+    public void SumsOfPairsAreAdded(int bits, bool isSigned)
+    {
+        foreach (int count in (int[])[64 / bits, 128 / bits])
+        {
+            string type = $"<{count} x i{bits}>", wide = $"<{count / 2} x i{2 * bits}>", suffix = $"v{count / 2}i{2 * bits}.v{count}i{bits}";
+            string pairs = $"%p = call {wide} @llvm.aarch64.neon.{(isSigned ? "s" : "u")}addlp.{suffix}({type} %a)\n";
+            var calls = Run(count, bits, count / 2, 2 * bits, 2 * bits, $"{pairs}%r = add {wide} %p, %c", (i, a, _, c) => c(i) + a(2 * i) + a((2 * i) + 1), isSigned);
+            Assert.Contains("VectorAddPairsWidenedAndAdd", calls);
+            calls = Run(count, bits, count / 2, 2 * bits, 2 * bits, $"{pairs}%q = add {wide} %c, %p\n%r = xor {wide} %p, %q", (i, a, _, c) => (c(i) + a(2 * i) + a((2 * i) + 1)) ^ (a(2 * i) + a((2 * i) + 1)), isSigned);
+            Assert.Contains("VectorAddPairsWidened", calls);
+        }
+    }
+
+    /// <summary>Bytes of two vectors in any order, and by the places that a vector has, where one that there is not gives zero.</summary>
+    [Fact]
+    public void BytesOfTwoVectorsAreLookedUp()
+    {
+        int[] places = [3, 17, 30, 0, 9, 9, 31, 16, 2, 25, 11, 4, 19, 6, 22, 13];
+        const string Declared = "call <16 x i8> @llvm.aarch64.neon.tbl2.v16i8(<16 x i8> %a, <16 x i8> %b, <16 x i8> ";
+        var calls = Run(16, 8, 16, 8, 8, $"%r = {Declared}<{string.Join(", ", places.Select(static i => $"i8 {i}"))}>)", (i, a, b, _) => places[i] < 16 ? a(places[i]) : b(places[i] - 16), false);
+        Assert.Equal(["VectorLookUp"], calls.Where(static call => call is "VectorLookUp" or "Shuffle"));
+        calls = Run(16, 8, 16, 8, 8, $"%r = shufflevector <16 x i8> %a, <16 x i8> %b, <16 x i32> <{string.Join(", ", places.Select(static i => $"i32 {i}"))}>", (i, a, b, _) => places[i] < 16 ? a(places[i]) : b(places[i] - 16), false);
+        Assert.Equal(["VectorLookUp"], calls.Where(static call => call is "VectorLookUp" or "Shuffle"));
+        Run(16, 8, 16, 8, 8, $"%r = {Declared}%c)", static (i, a, b, c) => c(i) < 16 ? a((int)c(i)) : c(i) < 32 ? b((int)c(i) - 16) : 0, false);
+        Run(16, 8, 16, 8, 8, $"%p = and <16 x i8> %c, <{string.Join(", ", Enumerable.Repeat("i8 31", 16))}>\n%r = {Declared}%p)", static (i, a, b, c) => (int)(c(i) & 31) is var place && place < 16 ? a(place) : b(place - 16), false);
+        Run(16, 8, 16, 8, 8, $"%r = {Declared}<{string.Join(", ", places.Select(static i => $"i8 {2 * i}"))}>)", (i, a, b, _) => 2 * places[i] is var place && place < 16 ? a(place) : place < 32 ? b(place - 16) : 0, false);
     }
 
     /// <summary>Bytes that become 32 bits for a sum, in two steps of which the second is the sum's.</summary>

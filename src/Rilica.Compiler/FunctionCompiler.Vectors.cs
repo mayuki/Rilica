@@ -1638,6 +1638,21 @@ internal sealed partial class FunctionCompiler
                 return;
 
             // (what is not used gets what would be there if the elements followed each other)
+            case ShuffleKind.Permute when plan.KindWithItself is { } kind:
+                Operand(0);
+                Indices(0, ShufflePlan.StartOf(places) & (count - 1));
+                if (kind == ShuffleKind.Extract)
+                {
+                    _il.LoadConstant(ShufflePlan.StartOf(places) & (count - 1));
+                    Helper("VectorPermuteExtract", SigType.UInt8);
+                }
+                else
+                {
+                    Helper("VectorPermute" + kind);
+                }
+
+                break;
+
             case ShuffleKind.Permute:
                 Operand(0);
                 Permuted(0, ShufflePlan.StartOf(places) & (count - 1));
@@ -1675,13 +1690,31 @@ internal sealed partial class FunctionCompiler
                 Helper("VectorHalves", SigType.UInt8, vector, vector);
                 break;
 
+            // (the numbers of bytes among those of both vectors, and among those of each)
             case ShuffleKind.Any:
+            {
+                var bytes = VSig(128, SigType.UInt8);
                 Operand(0);
-                Permuted(0, -1);
+                EmitAs(128, taken, false, Lane.U8, false);
                 Operand(1);
-                Permuted(count, -1);
-                VecCall(CilTypes.Vector(128, taken), "BitwiseOr", 2);
+                EmitAs(128, taken, false, Lane.U8, false);
+                foreach (int from in (ReadOnlySpan<int>)[-1, 0, count])
+                {
+                    var numbers = new byte[16];
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int place = places[i / plan.Size] - Math.Max(from, 0);
+                        bool isInside = place >= 0 && (from < 0 || place < count);
+                        numbers[i] = isInside ? (byte)((place * plan.Size) + (i % plan.Size)) : (byte)0xFF;
+                    }
+
+                    EmitVectorBytes(CilTypes.Vector(128, Lane.U8), numbers);
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLookUp", bytes, [bytes, bytes, bytes, bytes, bytes]), 5, 1);
+                EmitAs(128, Lane.U8, false, taken, false);
                 break;
+            }
 
             default:
                 Operand(0);
@@ -2360,9 +2393,9 @@ internal sealed partial class FunctionCompiler
         CilType type = TypeOf(call), from = CilTypes.Of(arguments[0].Type);
         int width = CilTypes.WidthOf(type), sourceWidth = CilTypes.WidthOf(from);
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
-        if (FusedOperations.MethodOf(name) is (var fused, var hasSign))
+        if (FusedOperations.MethodOf(name) is { } oneStep)
         {
-            Fused(fused, hasSign);
+            Fused(oneStep.Name, oneStep.IsSigned, oneStep.IsResultSigned);
             return;
         }
 
@@ -2586,19 +2619,26 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        // Vectors as they are, with a sign or without one
-        void Fused(string method, bool isSigned)
+        // Vectors as they are, with a sign or without one, and a constant to shift by
+        void Fused(string method, bool isSigned, bool isResultSigned)
         {
             var parameters = new List<SigType>();
             foreach (var argument in arguments)
             {
+                if (argument is ConstantInt count)
+                {
+                    _il.LoadConstant((int)count.ZExtValue);
+                    parameters.Add(SigType.UInt8);
+                    continue;
+                }
+
                 Push(argument, isSigned);
                 parameters.Add(VectorOf(argument.Type));
             }
 
             // A constant factor as the method would widen it, which the JIT does not compute by itself (of 16 bits without its
             // sign, for the instruction of x64 that VectorMultiplyWidened has), where the method takes one
-            if (arguments[^1] is Constant factor && VectorIdioms.NumbersOf(factor) is { } numbers && CilTypes.LaneOf(CilTypes.Of(factor.Type)) is var narrow &&
+            if (method.StartsWith("VectorMultiplyWidened", StringComparison.Ordinal) && arguments[^1] is Constant factor && VectorIdioms.NumbersOf(factor) is { } numbers && CilTypes.LaneOf(CilTypes.Of(factor.Type)) is var narrow &&
                 CilTypes.BitsOf(narrow) == CilTypes.BitsOf(lane) / 2 && (narrow == Lane.U8 || (isSigned ? !method.Contains("Upper", StringComparison.Ordinal) : width == 256)))
             {
                 int size = CilTypes.BitsOf(lane) / 8;
@@ -2614,8 +2654,8 @@ internal sealed partial class FunctionCompiler
                 parameters.Add(VSig(width, Elem(lane, isSigned)));
             }
 
-            Helper(method, VSig(width, Elem(lane, isSigned)), [.. parameters]);
-            EmitAs(width, lane, isSigned, lane, false);
+            Helper(method, VSig(width, Elem(lane, isResultSigned)), [.. parameters]);
+            EmitAs(width, lane, isResultSigned, lane, false);
 
             SigType VectorOf(IRType type)
             {
