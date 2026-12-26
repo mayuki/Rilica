@@ -247,11 +247,14 @@ public sealed class LibraryStartTests : IDisposable
     /// A program compiled ahead, with a library: what the assembly has the runtime do by itself (the initializers, the
     /// references by name) is there without a JIT and with what is not used left out.
     /// </summary>
-    [Fact]
-    public void WorksCompiledAhead()
+    /// <param name="hostMalloc">Whether the library's <c>malloc</c> is .NET's, or musl's.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorksCompiledAhead(bool hostMalloc)
     {
         byte[] image;
-        using (var library = Build())
+        using (var library = LinuxProgram.BuildSelfStarting(Source, hostMalloc, [], s_exports))
         {
             image = library.Image;
         }

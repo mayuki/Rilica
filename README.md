@@ -53,7 +53,8 @@ from.
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may
   call it at once, as they may a native library, and the locks of the C library work, and a static method of C# can be
-  what it calls back. This is new, and may change.
+  what it calls back. Its `malloc` can be .NET's `NativeMemory`, which is made for several threads, in place of the C
+  library's ([docs/design.md](docs/design.md#a-malloc-that-is-nets)). This is new, and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs

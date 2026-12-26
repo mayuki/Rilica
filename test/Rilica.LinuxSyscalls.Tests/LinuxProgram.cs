@@ -108,22 +108,33 @@ internal sealed class LinuxProgram : IDisposable
     /// A library whose pointers are addresses of the host and that starts itself (<see cref="LibraryStart"/>): nothing
     /// was done with it but to load it.
     /// </summary>
-    public static CompiledProgram BuildSelfStarting(string source, params string[] exports) => CompileWithLibc(
-        source, "crt1-reactor.o", ["_initialize", .. exports], [], AddressModel.Host, new WarningLog(), initialize: false, options =>
+    public static CompiledProgram BuildSelfStarting(string source, params string[] exports) => BuildSelfStarting(source, hostMalloc: false, [], exports);
+
+    /// <inheritdoc cref="BuildSelfStarting(string, string[])"/>
+    /// <param name="hostMalloc">Whether its <c>malloc</c> is the host's (<c>malloc-host.o</c>) in place of musl's.</param>
+    public static CompiledProgram BuildSelfStarting(string source, bool hostMalloc, string[] clangOptions, params string[] exports) => CompileWithLibc(
+        source, hostMalloc ? ["crt1-reactor.o", HostMalloc] : ["crt1-reactor.o"], ["_initialize", .. exports], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, options =>
         {
             Bind(options);
             options.Start = new ImportBinding(typeof(LibraryStart).Assembly.GetName().Name!, typeof(LibraryStart).FullName!);
         });
 
+    /// <summary>A program linked with musl whose <c>malloc</c> is the host's, which <see cref="Run"/> starts.</summary>
+    public static LinuxProgram BuildWithHostMalloc(string source, AddressModel model) =>
+        new(CompileWithLibc(source, ["crt1.o", HostMalloc], ["_start_c"], [], model, new WarningLog(), initialize: true, Bind));
+
+    /// <summary>The object of the sysroot that takes the place of musl's <c>malloc</c>.</summary>
+    private const string HostMalloc = "malloc-host.o";
+
     private static LinuxProgram BuildWithLibc(
         string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)
     {
         var log = new WarningLog();
-        return new LinuxProgram(CompileWithLibc(source, start, exports, clangOptions, model, log, initialize: true, compile ?? Bind), log);
+        return new LinuxProgram(CompileWithLibc(source, [start], exports, clangOptions, model, log, initialize: true, compile ?? Bind), log);
     }
 
     private static CompiledProgram CompileWithLibc(
-        string source, string start, string[] exports, string[] clangOptions, AddressModel model, WarningLog log, bool initialize, Action<CompilerOptions> compile)
+        string source, string[] objects, string[] exports, string[] clangOptions, AddressModel model, WarningLog log, bool initialize, Action<CompilerOptions> compile)
     {
         Assert.SkipWhen(MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
         var options = new CompiledProgram.Options
@@ -139,7 +150,7 @@ internal sealed class LinuxProgram : IDisposable
             Initialize = initialize,
         };
         options.Archives.Add(MuslSysroot.ReadLibrary());
-        return CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), MuslSysroot.ReadStart(start)], options);
+        return CompiledProgram.Build([MuslSysroot.Compile(source, clangOptions), .. objects.Select(MuslSysroot.ReadObject)], options);
     }
 
     /// <summary>Runs the program from its start to its end, and returns the code it ended with.</summary>

@@ -69,8 +69,11 @@ public static class MuslSysroot
             Clang.TripleAArch64),
         fileName);
 
-    /// <summary>Reads the start of a program (<c>crt1.o</c>) or of a library, which has no <c>main</c> (<c>crt1-reactor.o</c>).</summary>
-    public static Module ReadStart(string name = "crt1.o") => ModuleLoader.Load(File.ReadAllBytes(System.IO.Path.Combine(Path!, "lib", name)), name);
+    /// <summary>
+    /// Reads an object that is beside the library: the start of a program (<c>crt1.o</c>) or of a library, which has no
+    /// <c>main</c> (<c>crt1-reactor.o</c>), or what takes the place of its <c>malloc</c> (<c>malloc-host.o</c>).
+    /// </summary>
+    public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(System.IO.Path.Combine(Path!, "lib", name)), name);
 
     /// <summary>Reads the members of the library, as the tool does: all at once.</summary>
     public static Module[] ReadLibrary()
