@@ -1,0 +1,266 @@
+using System.Reflection.Emit;
+using System.Text;
+using Rilica.Linker;
+using Rilica.Llvm;
+using Rilica.TestSupport;
+
+namespace Rilica.Compiler.Tests;
+
+/// <summary>
+/// A comparison, the lower half of a number, and an address a constant number of bytes from a pointer are computed where they
+/// are used (<c>ValuesAtUses</c>), and not kept from where the IR has them: that the code has them there, and that the
+/// functions compute what the IR says, with every place that such a value can be used in.
+/// </summary>
+public unsafe class ValuesAtUsesTests
+{
+    private const string Functions = """
+        target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+        target triple = "aarch64-unknown-linux-musl"
+
+        ; Two jumps by one comparison, far from it
+        define i64 @compared(i64 %a, i64 %b) {
+          %less = icmp slt i64 %a, %b
+          %sum = add i64 %a, %b
+          br i1 %less, label %first, label %second
+        first:
+          %twice = mul i64 %sum, 3
+          br label %second
+        second:
+          %x = phi i64 [ %sum, %0 ], [ %twice, %first ]
+          %y = xor i64 %x, 85
+          br i1 %less, label %third, label %end
+        third:
+          %z = sub i64 %y, %a
+          br label %end
+        end:
+          %r = phi i64 [ %y, %second ], [ %z, %third ]
+          ret i64 %r
+        }
+
+        ; The lower half of a number, in the block that computes it and in another
+        define i32 @halves(i64 %a, i64 %b) {
+          %product = mul i64 %a, %b
+          %low = trunc i64 %product to i32
+          %odd = and i32 %low, 1
+          %is = icmp eq i32 %odd, 0
+          br i1 %is, label %even, label %end
+        even:
+          %more = add i32 %low, 7
+          br label %end
+        end:
+          %r = phi i32 [ %low, %0 ], [ %more, %even ]
+          ret i32 %r
+        }
+
+        ; Addresses that follow each other, of which each is compared, and what the next one is made of
+        define i32 @row(ptr %p, ptr %q) {
+          %p1 = getelementptr inbounds i32, ptr %p, i64 1
+          %p3 = getelementptr inbounds i32, ptr %p1, i64 2
+          %p2 = getelementptr inbounds i32, ptr %p3, i64 -1
+          %near = icmp ult ptr %q, %p2
+          br i1 %near, label %first, label %second
+        first:
+          %is1 = icmp eq ptr %q, %p1
+          %a = load i32, ptr %p1, align 4
+          %b = load i32, ptr %p2, align 4
+          %r1 = select i1 %is1, i32 %a, i32 %b
+          ret i32 %r1
+        second:
+          %is2 = icmp eq ptr %q, %p2
+          %c = load i32, ptr %p2, align 4
+          %d = load i32, ptr %p3, align 4
+          %r2 = select i1 %is2, i32 %c, i32 %d
+          ret i32 %r2
+        }
+
+        ; The next place is the loop's, is read, and is what remains after it
+        define i64 @length(ptr %text) {
+        entry:
+          br label %loop
+        loop:
+          %at = phi ptr [ %text, %entry ], [ %next, %loop ]
+          %next = getelementptr inbounds i8, ptr %at, i64 1
+          %byte = load i8, ptr %next, align 1
+          %ends = icmp eq i8 %byte, 0
+          br i1 %ends, label %done, label %loop
+        done:
+          %end = phi ptr [ %next, %loop ]
+          %first = ptrtoint ptr %text to i64
+          %last = ptrtoint ptr %end to i64
+          %n = sub i64 %last, %first
+          ret i64 %n
+        }
+
+        ; One value for two ways into a block, and twice in one instruction
+        define i32 @ways(i64 %a, i32 %which) {
+          %low = trunc i64 %a to i32
+          switch i32 %which, label %other [ i32 0, label %end
+                                            i32 1, label %end
+                                            i32 2, label %square ]
+        square:
+          %s = mul i32 %low, %low
+          br label %end
+        other:
+          %n = sub i32 0, %low
+          br label %end
+        end:
+          %r = phi i32 [ %low, %0 ], [ %low, %0 ], [ %s, %square ], [ %n, %other ]
+          ret i32 %r
+        }
+
+        ; A value that the block before a loop has, and one that a turn of it hands to the next
+        define i32 @turns(i64 %a, i32 %n) {
+        entry:
+          %low = trunc i64 %a to i32
+          br label %loop
+        loop:
+          %i = phi i32 [ 0, %entry ], [ %next, %loop ]
+          %was = phi i1 [ false, %entry ], [ %is, %loop ]
+          %sum = phi i32 [ %low, %entry ], [ %more, %loop ]
+          %is = icmp ult i32 %sum, %low
+          %one = select i1 %was, i32 3, i32 5
+          %two = select i1 %is, i32 1000003, i32 70000
+          %three = mul i32 %one, %two
+          %more = add i32 %sum, %three
+          %next = add i32 %i, 1
+          %again = icmp ult i32 %next, %n
+          br i1 %again, label %loop, label %done
+        done:
+          %r = select i1 %is, i32 %more, i32 %sum
+          ret i32 %r
+        }
+
+        ; An address that is called stays a value of its own
+        @table = internal constant [2 x ptr] [ptr @one, ptr @two]
+        define internal i32 @one(i32 %x) noinline {
+          %r = add i32 %x, 1
+          ret i32 %r
+        }
+        define internal i32 @two(i32 %x) noinline {
+          %r = add i32 %x, 2
+          ret i32 %r
+        }
+        define i32 @called(i32 %x, i64 %which) {
+          %place = getelementptr inbounds ptr, ptr @table, i64 %which
+          %function = load ptr, ptr %place, align 8
+          %same = getelementptr i8, ptr %function, i64 0
+          %a = call i32 %same(i32 %x)
+          %b = call i32 %same(i32 %a)
+          ret i32 %b
+        }
+        """;
+
+    private static CompiledProgram Build(AddressModel model = AddressModel.Host) =>
+        CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(Functions), "values.ll")], new CompiledProgram.Options
+        {
+            Link = options => options.AddressModel = model,
+        });
+
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public void AComparisonIsMadeByEachJump(AddressModel model)
+    {
+        // With addresses of the host each jump compares. A program with a memory of its own is compiled as before: the result is
+        // a number that is kept
+        using var program = Build(model);
+        var code = MethodCode.Of(program, "compared");
+        bool isAtUses = model == AddressModel.Host;
+        Assert.Equal(isAtUses ? 2 : 0, code.CountOf(OpCodes.Ldarg_0, OpCodes.Ldarg_1, OpCodes.Blt_S));
+        Assert.Equal(isAtUses ? 0 : 1, code.CountOf(OpCodes.Clt, OpCodes.Stloc_0) + code.CountOf(OpCodes.Clt, OpCodes.Stloc_1));
+
+        foreach (long a in (long[])[0, 1, -1, 77, long.MinValue, long.MaxValue])
+        {
+            foreach (long b in (long[])[0, 1, -1, 77, long.MinValue, long.MaxValue])
+            {
+                long y = unchecked((a < b ? (a + b) * 3 : a + b) ^ 85);
+                Assert.Equal(unchecked(a < b ? y - a : y), program.Call<long>("compared", a, b));
+            }
+        }
+    }
+
+    [Fact]
+    public void TheLowerHalfIsTakenOfTheNumberAtEachUse()
+    {
+        using var program = Build();
+        Assert.Equal(3, MethodCode.Of(program, "halves").CountOf(OpCodes.Ldloc_0, OpCodes.Conv_I4));
+        foreach (var (a, b) in (ReadOnlySpan<(long, long)>)[(3, 5), (4, 5), (0x1_0000_0001, 7), (0x1_0000_0002, -3), (-1, -1)])
+        {
+            int low = unchecked((int)(a * b));
+            Assert.Equal(low % 2 == 0 ? low + 7 : low, program.Call<int>("halves", a, b));
+        }
+    }
+
+    [Fact]
+    public void AnAddressIsAPointerAndAConstantAtEachUse()
+    {
+        // Also one that is reached over several others, forth and back: none is held in a local
+        using var program = Build();
+        var code = MethodCode.Of(program, "row");
+        Assert.Equal(7, code.CountOf(OpCodes.Ldarg_0));
+        Assert.DoesNotContain(OpCodes.Stloc_0, code.TakeWhile(static op => op != OpCodes.Ldind_I4));
+        int[] numbers = [100, 20, 7, 3], expected = [7, 20, 7, 3];
+        fixed (int* p = numbers)
+        {
+            for (int i = 0; i < expected.Length; i++)
+            {
+                Assert.Equal(expected[i], program.Call<int>("row", (nint)p, (nint)(p + i)));
+            }
+        }
+    }
+
+    [Fact]
+    public void AValueIsWhatItWasForEveryWayOutOfABlock()
+    {
+        using var program = Build();
+        fixed (byte* text = "-some text\0"u8)
+        {
+            Assert.Equal(10L, program.Call<long>("length", (nint)text));
+            Assert.Equal(1L, program.Call<long>("length", (nint)(text + 9)));
+        }
+
+        int low = unchecked((int)0x9ABCDEF0);
+        foreach (var (which, expected) in (ReadOnlySpan<(int, int)>)[(0, low), (1, low), (2, unchecked(low * low)), (3, unchecked(-low))])
+        {
+            Assert.Equal(expected, program.Call<int>("ways", 0x1234_5678_9ABC_DEF0, which));
+        }
+    }
+
+    [Fact]
+    public void AComparisonOfTheTurnBeforeIsThatTurns()
+    {
+        using var program = Build();
+        foreach (long a in (long[])[0, 5, 0x1_FFFF_FFF0, 0x7FFF_FF00, -1])
+        {
+            foreach (int n in (int[])[1, 2, 3, 10, 5000])
+            {
+                Assert.Equal(Turns(a, n), program.Call<int>("turns", a, n));
+            }
+        }
+
+        static int Turns(long a, int n)
+        {
+            uint low = unchecked((uint)a), sum = low;
+            bool was = false;
+            for (int i = 1; ; i++)
+            {
+                bool wraps = sum < low;
+                uint more = unchecked(sum + ((was ? 3u : 5u) * (wraps ? 1000003u : 70000u)));
+                if (i >= n)
+                {
+                    return unchecked((int)(wraps ? more : sum));
+                }
+
+                (was, sum) = (wraps, more);
+            }
+        }
+    }
+
+    [Fact]
+    public void AnAddressThatIsCalledIsOneValue()
+    {
+        using var program = Build();
+        Assert.Equal(12, program.Call<int>("called", 10, 0L));
+        Assert.Equal(14, program.Call<int>("called", 10, 1L));
+    }
+}

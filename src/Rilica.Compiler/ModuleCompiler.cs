@@ -644,6 +644,7 @@ internal sealed partial class ModuleCompiler
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
+                    ValuesAtUses.Run(this, target.Function);
 
                     // Again where the method is past what the JIT optimizes: as several methods then
                     for (MethodPlan? plan = null; ;)
