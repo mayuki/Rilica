@@ -43,7 +43,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if ((flags & AtSymbolicLinkNoFollow) != 0 && IsLink(hostPath))
+        if ((flags & AtSymbolicLinkNoFollow) != 0 && IsLink(hostPath) && !EndsAsDirectory(path))
         {
             // (a link has no mode of its own on Linux)
             return Error(LinuxErrno.NotSupported);
@@ -163,9 +163,8 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        return IsOfTheProgramAlone(hostPath)
-            ? Error(LinuxErrno.NotPermitted)
-            : HostKernel.SetTimes(hostPath, accessed, modified, follows: (flags & AtSymbolicLinkNoFollow) == 0);
+        bool follows = (flags & AtSymbolicLinkNoFollow) == 0 || (path != 0 && EndsAsDirectory(path));
+        return IsOfTheProgramAlone(hostPath) ? Error(LinuxErrno.NotPermitted) : HostKernel.SetTimes(hostPath, accessed, modified, follows);
 
         bool TryReadTime(long address, out HostKernel.NewTime time)
         {
@@ -227,8 +226,10 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        errno = Resolve(newDirectory, newPath, out _, out string to);
+        errno = ResolveName(newDirectory, newPath, out _, out string to, out var end);
         return errno != LinuxErrno.None ? Error(errno)
+            : end != PathEnd.Name ? Error(Path.Exists(to) ? LinuxErrno.Exists : MissingEntry(to))
+            : EndsAsDirectory(path) ? Error(LinuxErrno.NotPermitted)
             : IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to) ? Error(LinuxErrno.NotPermitted)
             : HostKernel.Link(from, to, follows: (flags & AtSymbolicLinkFollow) != 0);
     }
@@ -248,7 +249,7 @@ public sealed partial class LinuxSyscallHost
             return Error(text.Length == 0 ? LinuxErrno.NoEntry : LinuxErrno.NameTooLong);
         }
 
-        var errno = Resolve(directory, path, out _, out string hostPath);
+        var errno = ResolveName(directory, path, out _, out string hostPath, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -259,7 +260,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Exists);
         }
 
-        if (!Directory.Exists(Path.GetDirectoryName(hostPath)))
+        if (end != PathEnd.Name || !Directory.Exists(Path.GetDirectoryName(hostPath)))
         {
             return Error(MissingEntry(hostPath));
         }

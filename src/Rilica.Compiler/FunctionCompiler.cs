@@ -323,6 +323,15 @@ internal sealed partial class FunctionCompiler
                 }
 
                 CheckType(instruction.Type, instruction);
+                if (instruction is AllocaInst { AllocatedType: UnsupportedType { IsScalable: true } allocated })
+                {
+                    CheckType(allocated, instruction);
+                }
+                else if (instruction is GetElementPtrInst { SourceElementType: UnsupportedType { IsScalable: true } stepped })
+                {
+                    CheckType(stepped, instruction);
+                }
+
                 foreach (var operand in instruction.Operands)
                 {
                     if (operand is not (BasicBlock or MetadataValue or Function))

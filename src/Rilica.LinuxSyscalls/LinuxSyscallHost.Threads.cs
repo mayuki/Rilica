@@ -72,4 +72,25 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>What a library has for a thread that called it (<c>struct pthread</c> in musl), until the thread has ended.</summary>
     private static unsafe long AllocateThreadArea(long size) => (long)ThreadMemory.AllocateZeroed((nuint)size, 16);
+
+    /// <summary>
+    /// Writes where the stack begins and ends that the program runs on: the thread's. A program with a memory of its own
+    /// has its stack there, where the linker laid it out, and knows that itself: nothing is written for it.
+    /// </summary>
+    private long GetStackBounds(long bounds)
+    {
+        if (!TakesHostAddresses)
+        {
+            return 0;
+        }
+
+        if (HostKernel.GetStackBounds() is not var (low, high))
+        {
+            return Error(LinuxErrno.NotSupported);
+        }
+
+        _memory.WriteInt64(bounds, low);
+        _memory.WriteInt64(bounds + 8, high);
+        return 0;
+    }
 }

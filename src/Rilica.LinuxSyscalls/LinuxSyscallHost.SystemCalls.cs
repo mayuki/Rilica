@@ -5,9 +5,10 @@ public sealed partial class LinuxSyscallHost
 {
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
-    /// and when a thread is new to it (<c>RILICA_THREAD_AREA</c>).
+    /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), and where the thread's stack is
+    /// (<c>RILICA_STACK_BOUNDS</c>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
@@ -264,6 +265,8 @@ public sealed partial class LinuxSyscallHost
 
             case ThreadArea:
                 return AllocateThreadArea(a);
+            case StackBounds:
+                return GetStackBounds(a);
             case NotStarted when a != 0:
                 throw new InvalidOperationException(
                     "A program with main, or a library that was started for one thread, was called on another thread: only a library that is linked with crt1-reactor.o and whose pointers are addresses of the host (--address-model host) is one for several.");

@@ -154,10 +154,15 @@ below.)
   kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
-  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
-  data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
-  the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
+  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: a stack,
+  constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
+  the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
+  that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
+  which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
+  recursed in the stack trace.
+  Behind the data the stack would be written over that, and the program would go on with what it finds there.
 - **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
   `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
   program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
@@ -850,8 +855,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
 loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
-length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
-elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
+length is the processor's (`<vscale x 4 x i32>`, of SVE), and of more bits than the widest what the intrinsics do that are
+not by elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`). Of a vector whose length is the processor's LLVM can say
+no size, and ends the process that asks for one: the reader finds such types by their kind, before it asks
+(`UnsupportedType.IsScalable`).
 
 What is known and not done:
 
@@ -913,7 +920,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
-| Its stack | In the memory, after the data | That of the thread that runs it |
+| Its stack | In the memory, before the data | That of the thread that runs it |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
@@ -1980,6 +1987,12 @@ the place of musl's files of the same name:
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
   that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
   what a constructor would have set is not missed there.
+- **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
+  pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
+  another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
+  linker's layout (`__stack_low`, `__stack_high`). One whose pointers are addresses of the host runs on the stack of
+  the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
+  tells them of the thread that asks; of another one the answer is `ENOTSUP`.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -2183,6 +2196,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
+- **A path that ends in a slash** (`file/`, or `file/.`) is that of a directory, and the answer for anything else is an
+  error (`ENOTDIR`), as POSIX has it. The system is given paths without that end, so the host looks for itself. A
+  symbolic link at the end is followed then, also by a call that takes the link itself otherwise (`lstat`). Only a
+  directory can be made (`mkdir`) or be renamed to what is not there by such a path.
 - **Links that the program makes** (`symlink`, `link`) are the file system's, and `unlink` and `rename` treat a
   symbolic link as what it is, whatever it leads to. The host's system follows a link by its own paths, and by names
   that change as directories are renamed. So where the root is one directory, a link that is given from the root on
@@ -2269,6 +2286,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   itself](#a-program-that-starts-by-itself). The standard input is read as the program asks for it, without .NET's
   `Console` between, which would wait for a whole line and keep what the program did not take: one that waits for the
   next character (`poll`) would not be told of it.
+  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
+  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
+  the time of that one instead, so that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
