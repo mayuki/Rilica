@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
@@ -51,6 +52,89 @@ public unsafe class Crc32Tests
         var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
             $"unsigned checksum(unsigned sum, unsigned long data) {{ {assembly} return sum; }}", Options("-O2")));
         Assert.Contains("inline assembly that is not supported: \"crc32", error.Message);
+    }
+
+    // ---- Sums in 64 bits ----
+
+    [Theory]
+    [InlineData("-O0", AddressModel.Host)]
+    [InlineData("-O1", AddressModel.Host)]
+    [InlineData("-O2", AddressModel.Host)]
+    [InlineData("-O3", AddressModel.Host)]
+    [InlineData("-O2", AddressModel.Isolated)]
+    public void ASumIn64BitsIsWhatItIsToTheProgram(string level, AddressModel addresses)
+    {
+        using var program = CompiledProgram.Build(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Programs", "AArch64", "crc32_sums.c")), Options(level, addresses));
+
+        int line = program.Call<int>("wrong");
+        Assert.True(line == 0, $"crc32_sums.c, line {line}");
+    }
+
+    /// <summary>
+    /// A sum goes from one instruction to the next as the 32 bits that it is, and is widened where it is used as more: on
+    /// AArch64 the JIT has an instruction for that, which the next checksum would wait for.
+    /// </summary>
+    [Theory]
+    [InlineData("three")]
+    [InlineData("two_a_turn")]
+    [InlineData("like_zlib")]
+    public void ASumIn64BitsIsNotWidenedOnTheWay(string function)
+    {
+        using var program = CompiledProgram.Build(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Programs", "AArch64", "crc32_sums.c")), Options("-O2"));
+        Assert.Equal(0, MethodCode.Of(program, function).CountOf(OpCodes.Call, OpCodes.Conv_U8));
+        Assert.Equal(function == "like_zlib", IsAtOnce(program, function));
+    }
+
+    /// <summary>The same of the intrinsic, of a sum that goes through two phis and is begun by another's.</summary>
+    [Theory]
+    [InlineData("4294967295", true)]
+    [InlineData("4294967296", false)]
+    public void ASumThatMayHaveMoreBitsStaysInThem(string mask, bool isNarrow)
+    {
+        using var program = BuildLoop($$"""
+            define i64 @loop(i64 %sum, ptr %words, i64 %count, i64 %twice) {
+            entry:
+              %start = and i64 %sum, {{mask}}
+              br label %outer
+            outer:
+              %round = phi i64 [ 0, %entry ], [ %round.next, %last ]
+              %t = phi i64 [ %start, %entry ], [ %s.next, %last ]
+              br label %turn
+            turn:
+              %i = phi i64 [ 0, %outer ], [ %i.next, %turn ]
+              %s = phi i64 [ %t, %outer ], [ %s.next, %turn ]
+              %word = getelementptr i64, ptr %words, i64 %i
+              %data = load i64, ptr %word, align 1
+              %half = trunc i64 %s to i32
+              %checksum = call i32 @llvm.aarch64.crc32x(i32 %half, i64 %data)
+              %s.next = zext i32 %checksum to i64
+              %i.next = add i64 %i, 1
+              %ends = icmp eq i64 %i.next, %count
+              br i1 %ends, label %last, label %turn
+            last:
+              %round.next = add i64 %round, 1
+              %all = icmp eq i64 %round.next, %twice
+              br i1 %all, label %exit, label %outer
+            exit:
+              %high = shl i64 %s.next, 13
+              %result = xor i64 %high, %t
+              ret i64 %result
+            }
+            """);
+        Assert.True(IsAtOnce(program, "loop"));
+        Assert.Equal(isNarrow ? 0 : 2, MethodCode.Of(program, "loop").CountOf(OpCodes.Call, OpCodes.Conv_U8));
+
+        long sum = 0x1_2345_6789;
+        long[] words = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        fixed (long* first = words)
+        {
+            long start = sum & long.Parse(mask, System.Globalization.CultureInfo.InvariantCulture);
+            uint once = (uint)words.Aggregate((int)start, Ops.Crc32X), again = (uint)words.Aggregate((int)once, Ops.Crc32X);
+            Assert.Equal(((long)once << 13) ^ start, program.Call<long>("loop", sum, (nint)first, 10L, 1L));
+            Assert.Equal(((long)again << 13) ^ once, program.Call<long>("loop", sum, (nint)first, 10L, 2L));
+        }
     }
 
     // ---- Loops ----
