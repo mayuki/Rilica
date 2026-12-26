@@ -55,6 +55,21 @@ internal static class DescriptorPrograms
             return n < 0 ? -1 : p.revents;
         }
 
+        /* Writes as much as goes in, and says how much that is. (macOS makes room for some more a moment after it has said
+           that there is none, though nobody reads.) */
+        static long fill(int fd)
+        {
+            static char block[65536];
+            long sent = 0, n;
+            do
+            {
+                while ((n = write(fd, block, sizeof block)) > 0) sent += n;
+                if (n != -1 || errno != EAGAIN) return -1;
+            }
+            while (polled(fd, POLLOUT, 100) == POLLOUT);
+            return sent;
+        }
+
         /* A socket that listens at a port of the system's choice on the loopback */
         static int listener(struct sockaddr_in *at, int type)
         {
@@ -183,10 +198,8 @@ internal static class DescriptorPrograms
                 CHECK(a >= 0 && fcntl(a, F_GETFL) == (O_RDWR | O_NONBLOCK) && fcntl(a, F_GETFD) == 0);
 
                 /* As much as goes in, until the other end takes some of it */
-                long sent = 0, n;
-                while ((n = send(c, block, sizeof block, 0)) > 0) sent += n;
+                long sent = fill(c), n;
                 CHECK(sent >= 65536);
-                FAILS(send(c, block, 1, 0), EAGAIN);
                 CHECK(polled(c, POLLOUT, 0) == 0 && polled(a, POLLIN | POLLOUT, 0) == (POLLIN | POLLOUT));
                 for (long got = 0; got < sent; got += n)
                 {
@@ -265,7 +278,8 @@ internal static class DescriptorPrograms
                 CHECK(sendto(a, "third", 5, 0, (struct sockaddr *)&two, sizeof two) == 5);
                 CHECK(polled(b, POLLIN, 5000) == POLLIN && recvfrom(b, buffer, 3, 0, (struct sockaddr *)&from, &length) == 3 && !memcmp(buffer, "fir", 3));
                 CHECK(length == sizeof from && from.sin_family == AF_INET && from.sin_port == one.sin_port && from.sin_addr.s_addr == one.sin_addr.s_addr);
-                CHECK(recv(b, buffer, 64, 0) == 0 && recv(b, buffer, 64, 0) == 5 && !memcmp(buffer, "third", 5));
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 0);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 5 && !memcmp(buffer, "third", 5));
 
                 /* In parts, with an address and with flags */
                 struct iovec out[2] = { { "in ", 3 }, { "parts", 5 } }, in[2] = { { buffer, 2 }, { other, 4 } };
@@ -276,13 +290,14 @@ internal static class DescriptorPrograms
                 CHECK(polled(b, POLLIN, 5000) == POLLIN && recvmsg(b, &message, 0) == 6 && !memcmp(buffer, "in", 2) && !memcmp(other, " par", 4));
                 CHECK(message.msg_flags == MSG_TRUNC && message.msg_namelen == sizeof from && from.sin_port == one.sin_port);
 
-                /* Several at once */
+                /* Several at once (which are there a moment after they were sent) */
                 CHECK(connect(a, (struct sockaddr *)&two, sizeof two) == 0 && send(a, "1", 1, 0) == 1 && send(a, "22", 2, 0) == 2);
-                CHECK(polled(b, POLLIN, 5000) == POLLIN);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && usleep(20000) == 0);
                 struct mmsghdr several[3] = { { { .msg_iov = &in[0], .msg_iovlen = 1 } }, { { .msg_iov = &in[1], .msg_iovlen = 1 } }, { { .msg_iov = &in[1], .msg_iovlen = 1 } } };
                 CHECK(recvmmsg(b, several, 3, 0, NULL) == 2 && several[0].msg_len == 1 && several[1].msg_len == 2 && buffer[0] == '1' && !memcmp(other, "22", 2));
                 CHECK(sendmmsg(a, (struct mmsghdr[2]){ { { .msg_iov = &out[0], .msg_iovlen = 1 } }, { { .msg_iov = &out[1], .msg_iovlen = 1 } } }, 2, 0) == 2);
-                CHECK(recv(b, buffer, 64, 0) == 3 && recv(b, buffer, 64, 0) == 5);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 3);
+                CHECK(polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 5);
 
                 /* That nobody is there is told to who sends to one alone, where the network tells it */
                 CHECK(close(b) == 0 && send(a, "lost", 4, 0) == 4);
@@ -618,8 +633,7 @@ internal static class DescriptorPrograms
                 CHECK(epoll_wait(e, got, 4, 20) == 0 && write(ends[1], "c", 1) == 1 && epoll_wait(e, got, 4, 1000) == 1 && (got[0].events & EPOLLIN) && read(ends[0], c, 8) == 1);
 
                 /* There is room again when what was full is read by the other end */
-                long sent = 0, got_there = 0, one;
-                while ((one = write(ends[0], c, sizeof c)) > 0) sent += one;
+                long sent = fill(ends[0]), got_there = 0;
                 CHECK(sent > 0 && epoll_wait(e, got, 4, 0) == 0);
                 while (got_there < sent) got_there += read(ends[1], c, sizeof c);
                 CHECK(epoll_wait(e, got, 4, 5000) == 1 && (got[0].events & EPOLLOUT));
