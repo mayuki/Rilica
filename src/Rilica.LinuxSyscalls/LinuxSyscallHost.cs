@@ -11,7 +11,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
 /// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
-/// and environment, memory, files under one directory of the host, the standard streams, clocks and random bytes. The
+/// and environment, memory, files under one directory of the host, sockets, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
 /// </summary>
@@ -34,7 +34,12 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
 /// that several threads call (one whose pointers are addresses of the host). The host answers one at a time, so that a
 /// read of the standard input keeps the others waiting; but a sleep, a wait for another thread (a futex, which a mutex
-/// of the C library waits on), and one for a lock on a file do not.
+/// of the C library waits on), one for a lock on a file, and what is done with sockets and pipes do not.
+/// </para>
+/// <para>
+/// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
+/// operating system's on Linux (x64 and Arm64), and are not there elsewhere (<c>ENOSYS</c>). The network is a program's
+/// where <see cref="HasNetwork"/> says so.
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link

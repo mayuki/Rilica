@@ -47,8 +47,9 @@ from.
   compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
-  `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly). Threads, signals,
-  `setjmp`, processes and sockets do not yet, and a program that calls them is told so when it is compiled. C++ without
+  `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly), and on Linux
+  sockets, pipes, `poll`, `epoll` and `eventfd`: nginx serves HTTP so. Threads, signals, `setjmp` and processes do not
+  yet, and a program that calls them is told so when it is compiled. C++ without
   exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
@@ -190,7 +191,8 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
-A call of something that cannot work there (`fork`, `socket`, `pthread_create`) is a warning, and one of what the library
+A program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
+A call of something that cannot work there (`fork`, `pthread_create`) is a warning, and one of what the library
 does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
@@ -218,7 +220,8 @@ the library uses of `Rilica.Runtime` (whose file is beside that of `--reference`
 assembly, where nobody sees it. Without the option the project refers to the three assemblies, and several libraries
 share one runtime and one host ([docs/design.md](docs/design.md#one-assembly-with-all-that-it-uses)).
 
-The library is a part of the process: it has the process's environment, standard streams, current directory and files.
+The library is a part of the process: it has the process's environment, standard streams, current directory, files and
+network (on Linux, for now).
 On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
 `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before the first call, gives it another output
 or less to see; with `--static-link` the type is seen where `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` says
@@ -256,7 +259,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
 | `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
-| `Rilica.LinuxSyscalls` | The host of Linux system calls for a program built for AArch64 with musl: memory, files, clocks, the standard streams |
+| `Rilica.LinuxSyscalls` | The host of Linux system calls for a program built for AArch64 with musl: memory, files, sockets, clocks, the standard streams |
 | `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.

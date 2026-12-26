@@ -1747,9 +1747,9 @@ the place of musl's files of the same name:
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
 `setjmp` and `longjmp`, which the library does not define, as errors, and as warnings what the host does not serve:
-processes, starting a thread, sockets, pipes, waiting for descriptors, timers, a file's owner. `build.sh` puts
-the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
-conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
+processes, starting a thread, pipes that have a name, timers, a file's owner. `build.sh` puts the attribute
+in front of the declaration where it stands in the header it installs, so a function is marked under the conditions
+(`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
 that declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`,
 `longjmp` and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`)
@@ -1916,13 +1916,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
   each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
-  answered beside the others: a sleep, `sched_yield`, a futex, and a lock on a file.
+  answered beside the others: a sleep, `sched_yield`, a futex, a lock on a file, and all that is done with a socket or a
+  pipe ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
   place of its standard output and take that back, as a shell does. The close of one of several ends the locks that the
   process has on the file, as POSIX has it. A program starts no other, so that a descriptor is to be closed then
-  (`FD_CLOEXEC`) is kept to be told, and does nothing.
+  (`FD_CLOEXEC`) is kept to be told, and does nothing. A program has as many descriptors as Linux gives a process at
+  most, and may set itself a limit (`RLIMIT_NOFILE`), which is the one limit that can be set.
+- **What is written to a descriptor from a file** (`sendfile`) goes through a buffer of the host's, to whatever kind of
+  descriptor it is. It is here for the programs that know no other way (nginx, as its own configuration has it), and saves
+  them a call, but no copy.
 - **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
   over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
@@ -2009,16 +2014,70 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
-  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line.
+  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line. The
+  standard input is read as the program asks for it, without .NET's `Console` between, which would wait for a whole line
+  and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
 
+### Sockets, and what waits for them
+
+Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there **on Linux** (x64 and Arm64), in both address
+models. Elsewhere a program that asks for one is told that there is no such call (`ENOSYS`).
+
+They are the system's own. Where the host has one object of .NET's for all numbers of an open file, each number that the
+program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also after a `dup`, and a call is
+passed on with that in its place. What a program relies on is so what the kernel does: which descriptors share
+`O_NONBLOCK`, what an epoll still watches when one of two descriptors is closed, when an edge is told again
+(`EPOLLET`), what a half-closed connection says. An implementation over .NET's `Socket` would have to make all of that
+again, and it does not show what `epoll` needs to know. AArch64 and x64 have nearly all numbers and structures of these
+calls in common. `struct epoll_event` they do not (12 bytes on x64, with the data at 4), nor the numbers of some flags of
+`open`.
+
+What is not simply passed on:
+
+- **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
+  a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, and a name of
+  `AF_UNIX` that is no path (Linux's abstract names, which every process sees), are refused (`EACCES`, told once to
+  `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and sockets under a path of its
+  files. `LibraryStart` gives a library the network, as it gives it the process's files; `samples/MuslRun` has
+  `--network`.
+- **The path of a socket** (`AF_UNIX`) is one of the program's files, and is followed as the others are: `bind` makes it
+  under the root, and one that leaves the root is refused. The host's path may be longer than the 107 bytes that an
+  address has room for, as the directories of tests and containers are; it is named by its directory then
+  (`/proc/self/fd/N/name`). `getsockname` tells the path in the words that the program used for `bind`, and an address
+  that comes from a program outside the root comes without a name.
+- **Waiting is done beside the host's other calls**, so that one thread of a library can wait for a connection while
+  others go on. A signal that .NET uses for itself ends no wait of the program's: the call is made again, with the time
+  that is left.
+- **What waits for descriptors takes all kinds of them.** The system is asked for its own and for the standard streams
+  that are the process's; a file is always ready to be read and written, which `epoll_ctl` refuses (`EPERM`) as Linux
+  does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
+  read would wait.
+- **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
+  signal comes, and there are none: it answers `ENOSYS`, and does not wait for ever.
+- **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written to
+  a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one that
+  ignores the signal.
+- **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
+  is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
+  has started. Options that have a pointer or a descriptor in them (`SO_ATTACH_FILTER`, `TCP_ZEROCOPY_RECEIVE`) are
+  refused (`ENOPROTOOPT`).
+
+`getaddrinfo` is musl's: it reads `/etc/hosts` and `/etc/resolv.conf` under the program's root and asks the servers by UDP.
+A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
+
+nginx (HTTP, HTTP/2, a proxy, `sendfile`), Valkey, curl, busybox's `sh`, `wget` and `nc`, and the tests of libuv were run
+on it. What fails of libuv's tests that passes on Linux starts a thread or a process, waits for a signal, watches a
+directory (`inotify`) or sends a descriptor. A server that needs a thread or `fork` to run is to be set not to (nginx:
+`master_process off`).
+
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `setjmp`, `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
+  `setjmp`, `fork` and `exec`, sockets and pipes elsewhere than on Linux, `timerfd`, `signalfd` and `inotify`, dynamic
+  loading, `mmap` of a file for a program with a memory of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
   there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
