@@ -53,7 +53,8 @@ from.
   without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
-  commands is one of 431 KB. This is new, and may change.
+  commands is one of 431 KB. Published by the .NET SDK it is a file that the system starts: 2.8 MB when compiled ahead
+  (Native AOT), which need no .NET and take 6 ms for an `echo`. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -172,6 +173,17 @@ rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO
 
 `--main TYPE,ASSEMBLY` has a method of one's own run the program, to give it another root directory or other streams
 ([A program that starts by itself](docs/design.md#a-program-that-starts-by-itself)).
+
+`hello.dll` is the same on every system. A file that one system starts without `dotnet` is made of it by the .NET SDK:
+
+```sh
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=hello.dll -o out -p:PublishAot=true
+out/hello world
+```
+
+That one is compiled ahead and needs no .NET. The SDK's other options make a file for an installed .NET, or one with
+the runtime in it ([Files that the system starts](docs/design.md#files-that-the-system-starts)). For other people's Macs
+such a file has to be [signed and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos) first.
 
 A .NET program that is to run such a program inside of itself, more than once or with streams of its own, compiles it
 without that option and is its host:
