@@ -75,7 +75,8 @@ sed -n -e s/__NR_/SYS_/p < "$musl/arch/aarch64/bits/syscall.h.in" >> "$work/incl
 echo "#define VERSION \"$version\"" > "$work/internal/version.h"
 
 # Every C file of the library, each once: this directory's in place of musl's. An object is named after its
-# directory and its file, since two directories may have a file of one name.
+# directory and its file, since two directories may have a file of one name. (Those of src/host are for programs with
+# addresses of the host alone, beside musl's own of the same names: rilica's linker takes the ones or the others.)
 list="$work/files"
 : > "$list"
 add()
@@ -105,13 +106,13 @@ export RILICA_MUSL_TREE
 echo "Compiling $(($(wc -l < "$list") / 3)) files of musl $version"
 jobs="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
 tr '\n' '\0' < "$list" | xargs -0 -n 3 -P "$jobs" sh "$here/build.sh" --compile
-objects="crt1 crt1-reactor malloc-host"
+objects="crt1 crt1-reactor malloc-musl"
 for object in $objects; do
     sh "$here/build.sh" --compile "$object.o" "$here/src/crt/$object.c" "$work"
 done
 
 # The sysroot: the public headers (AArch64's of bits/ over the generic ones), the starts of a program and of a library
-# without main, a malloc that is the host's, and libc.a
+# without main, musl's malloc for a program that would have the host's, and libc.a
 rm -rf "$sysroot"
 mkdir -p "$sysroot/include" "$sysroot/lib"
 cp -R "$musl/include/." "$sysroot/include/"

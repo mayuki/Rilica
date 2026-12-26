@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// The memory of a program whose <c>malloc</c> is the host's (<c>eng/musl/src/crt/malloc-host.c</c>): blocks of
+/// The memory of a program whose <c>malloc</c> is the host's (<c>eng/musl/src/host</c>): blocks of
 /// <see cref="NativeMemory"/>, for any number of threads at once, with no lock of the host's.
 /// </summary>
 /// <remarks>
@@ -128,7 +128,7 @@ internal static unsafe class HostAllocator
         return SystemAllocator.UsableSize is var usableSize and not null
             ? (long)usableSize((void*)block)
             : throw new NotSupportedException(
-                "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program without malloc-host.o, or have it not ask.");
+                "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program with malloc-musl.o (musl's own malloc), or have it not ask.");
     }
 
     /// <summary>

@@ -155,12 +155,12 @@ public abstract class LibraryTests(AddressModel model) : IDisposable
     }
 
     [Theory]
-    [InlineData("allocate", "void *allocate(void) { return malloc(100); }")]
-    [InlineData("allocate_much", "void *allocate_much(void) { return malloc(1000000); }")]
     [InlineData("set_error", "int set_error(void) { errno = 5; return errno; }")]
     [InlineData("print", "int print(void) { return puts(\"text\"); }")]
     [InlineData("open_file", "int open_file(void) { return !fopen(\"/x\", \"r\"); }")]
-    public void SaysThatItWasNotStarted(string name, string source)
+    public void SaysThatItWasNotStarted(string name, string source) => AssertIsNotStarted(name, source);
+
+    private protected void AssertIsNotStarted(string name, string source)
     {
         using var library = LinuxProgram.BuildLibrary("#include <errno.h>\n#include <stdio.h>\n#include <stdlib.h>\n" + source, model, name);
 
@@ -179,7 +179,24 @@ public abstract class LibraryTests(AddressModel model) : IDisposable
 }
 
 /// <summary>Libraries with a memory of their own.</summary>
-public sealed class IsolatedLibraryTests() : LibraryTests(AddressModel.Isolated);
+public sealed class IsolatedLibraryTests() : LibraryTests(AddressModel.Isolated)
+{
+    [Theory]
+    [InlineData("allocate", "void *allocate(void) { return malloc(100); }")]
+    [InlineData("allocate_much", "void *allocate_much(void) { return malloc(1000000); }")]
+    public void ItsMallocNeedsTheStart(string name, string source) => AssertIsNotStarted(name, source);
+}
 
 /// <summary>Libraries whose pointers are addresses of the host.</summary>
-public sealed class HostAddressLibraryTests() : LibraryTests(AddressModel.Host);
+public sealed class HostAddressLibraryTests() : LibraryTests(AddressModel.Host)
+{
+    [Fact]
+    public void ItsMallocIsTheHostsAndNeedsNoStart()
+    {
+        using var library = LinuxProgram.BuildLibrary(
+            "#include <stdlib.h>\nint allocate(void) { char *volatile p = malloc(1000000); if (!p) return 0; p[999999] = 7; int last = p[999999]; free(p); return last; }",
+            AddressModel.Host, "allocate");
+
+        Assert.Equal(7, library.Call<int>("allocate"));
+    }
+}

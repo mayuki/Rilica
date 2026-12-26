@@ -4,7 +4,7 @@ namespace Rilica.LinuxSyscalls;
 /// What a program with musl imports, as the static methods it calls for its imports of the module <c>env</c>
 /// (<c>rilica compile --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls</c>): the one function for
 /// the system calls, which the thread's <see cref="LinuxSyscallHost"/> answers, and those for a <c>malloc</c> of the
-/// host's, which a program has only where it is linked with that.
+/// host's, which a program has whose pointers are addresses of the host.
 /// </summary>
 #pragma warning disable IDE1006 // The names are the imports'
 public static class SyscallImports
@@ -25,7 +25,7 @@ public static class SyscallImports
         }
     }
 
-    // ---- malloc of the host's (malloc-host.o of the sysroot, for a program with addresses of the host) ----
+    // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----
 
     /// <summary>
     /// A block of <see cref="System.Runtime.InteropServices.NativeMemory"/> of so many bytes, or 0 where there is no
@@ -44,16 +44,6 @@ public static class SyscallImports
 
     /// <summary>Takes a block back that any of the others gave.</summary>
     public static void __rilica_free(long block) => HostAllocator.Free(block);
-
-    /// <summary>Told when a program with such a <c>malloc</c> starts: it has to be one whose pointers are addresses of the host.</summary>
-    public static void __rilica_malloc_start()
-    {
-        if (!LinuxSyscallHost.Current.TakesHostAddresses)
-        {
-            throw new InvalidOperationException(
-                "The program is linked with malloc-host.o, whose memory is the process's, and has a memory of its own, which no pointer leaves: compile it with --address-model host, or without that object.");
-        }
-    }
 
     /// <summary>How many bytes of a block the program may use: those it asked for, or more.</summary>
     public static long __rilica_malloc_usable_size(long block) => HostAllocator.UsableSizeOf(block);

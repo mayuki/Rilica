@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using Rilica.TestSupport;
 using Rilica.Wasm;
 
@@ -61,7 +62,7 @@ public class ConformanceTests
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         string source = File.ReadAllText(path);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         Assert.NotEmpty(expected);
 
         using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
@@ -87,7 +88,7 @@ public class ConformanceTests
     public void RunsTheSameWithItsStateAsAnObject(string program, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = OptionsFor(triple, "-O1"),
@@ -116,7 +117,7 @@ public class ConformanceTests
     public void RunsTheSameWithPointersCutTo32Bits(string program, string optimization)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = [optimization],
@@ -140,7 +141,7 @@ public class ConformanceTests
     public void RunsTheSameWithAddressesOfTheHost(string program, string optimization, string triple, StateMode mode)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = OptionsFor(triple, optimization),
@@ -200,7 +201,7 @@ public class ConformanceTests
     public void RunsTheSameOnRulidotsHost(string program, StateMode mode)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = RulidotProgram.Build(File.ReadAllText(path), new RulidotProgram.Options
         {
             ClangOptions = ["-O2"],
@@ -266,7 +267,7 @@ public class ConformanceTests
     private static void RunFromObject(string program, string optimization, string triple, string feature, Linker.AddressModel model)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         string[] options = [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()];
         var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path), "input.c", options, triple), program);
         using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
@@ -348,7 +349,7 @@ public class ConformanceTests
     public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = OptionsFor(triple, "-O1"),
@@ -380,7 +381,7 @@ public class ConformanceTests
     public void RunsAtomicOperationsAsInterlockedOnes(string optimization, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", "atomics.c");
-        long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
+        long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
             ClangOptions = [optimization],
@@ -398,6 +399,36 @@ public class ConformanceTests
         long[] actual = [.. ConformanceHost.Take()];
         Assert.Equal(expected, actual);
     }
+
+    /// <summary>
+    /// What the program emits when it is the host's own code. Not every host's C makes what every program is written of
+    /// (that of Windows has no __float128 and no roundeven, does not link a division of 128 bits, and lays out the fields
+    /// of bits otherwise): what such a program emits on Linux is recorded next to it, and is what counts on the others.
+    /// </summary>
+    private static long[] Native(string path) => s_native.GetOrAdd(path, static p => new Lazy<long[]>(() =>
+    {
+        string recorded = Path.ChangeExtension(p, ".expected");
+        return !OperatingSystem.IsLinux() && File.Exists(recorded) ? Parse(File.ReadAllText(recorded)) : RunNative(p);
+    })).Value;
+
+    private static long[] Parse(string output) =>
+        [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(static line => long.Parse(line, CultureInfo.InvariantCulture))];
+
+    /// <summary>
+    /// A record is what the program emits today. (Where it is not, for the program has changed, the values that are
+    /// expected here, one a line, are the new record.)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RecordedPrograms))]
+    public void WhatIsRecordedOfAProgramIsWhatItEmits(string program)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "What is recorded is what the programs emit on Linux.");
+        string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
+        Assert.Equal(Native(path), Parse(File.ReadAllText(Path.ChangeExtension(path, ".expected"))));
+    }
+
+    public static TheoryData<string> RecordedPrograms() =>
+        [.. Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Programs"), "*.expected").Select(static file => Path.GetFileName(Path.ChangeExtension(file, ".c"))).Order(StringComparer.Ordinal)];
 
     /// <summary>Builds the program for the host with a <c>main</c> that prints what it emits, and runs it.</summary>
     private static long[] RunNative(string path)
@@ -417,10 +448,13 @@ public class ConformanceTests
                 int main(void) { run(); return 0; }
                 """);
 
+            // (the mathematics of C are a library of its own but on Windows, where there is none of that name)
+            string[] libraries = OperatingSystem.IsWindows() ? [] : ["-lm"];
+
             // (macOS links pointers at any address only so: relocations.c has some that are not aligned)
             string[] unaligned = OperatingSystem.IsMacOS() ? ["-Wl,-no_fixup_chains"] : [];
-            Run(clang, [.. Clang.NativeOptions, .. unaligned, "-O1", "-w", "-o", executable, path, harness, "-lm"]);
-            return [.. Run(executable, []).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(long.Parse)];
+            Run(clang, [.. Clang.NativeOptions, .. unaligned, "-O1", "-w", "-o", executable, path, harness, .. libraries]);
+            return Parse(Run(executable, []));
         }
         finally
         {

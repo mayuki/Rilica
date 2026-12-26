@@ -130,6 +130,10 @@ below.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
+- **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
+  `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
+  for either: a member for another model is left out, and one for the program's is found before those for any. An object
+  for another model is an error that names it. [The `malloc` of musl's sysroot](#a-malloc-that-is-nets) is made so.
 - **The target.** The triple of the modules says which calling convention the program has (`ProgramTarget`):
   WebAssembly's (`wasm32-*`, `wasm64-*`) or that of Linux on AArch64 (`aarch64-*-linux-*`). A module of another
   triple, and modules of two targets, are errors that name the module; one without a triple takes the others'.
@@ -365,6 +369,7 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `fp128` (a `long double` for WebAssembly and AArch64) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
@@ -431,6 +436,18 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
+there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
+that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
+`i256` that the vector is as well (Zstandard at `-O3`). Before its function is compiled (`FunctionLowering`), such an
+integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
+`select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
+puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
+conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
+nothing was seen to make them.
+
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
 rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
@@ -467,7 +484,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More than 512 bits | Several, of 512 bits but for the last |
-| `i128`, `fp128` | Each element a value of its own |
+| `i128`, `fp128`, and wider integers of whole bytes | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -503,6 +520,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 - **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
+- **The first truth value that holds** (`llvm.experimental.cttz.elts`, which LLVM 22's vectorizer makes of a loop that
+  ends at an element it looks for, and `--lto` runs that one whichever clang compiled the program) is the number of
+  trailing zeros of the mask as an integer.
 
 - **A vector of more than 512 bits** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
   bits at a width of 16, and `<64 x i64>` where it takes 64 bytes at once) is taken apart before its function is
@@ -1404,7 +1424,8 @@ the place of musl's files of the same name:
   no size of a page, and `errno` would be a word somewhere at the end of the memory. So where a thread has no thread
   pointer and the library expects no other thread, the host is asked with another such number (`RILICA_NOT_STARTED`),
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
-  that needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
+  that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
+  what a constructor would have set is not missed there.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -1427,21 +1448,35 @@ are the functions of a `double`, as in wasi-libc.
 
 ### A `malloc` that is .NET's
 
-A library whose pointers are addresses of the host can have its memory from .NET's `NativeMemory`, which is the
-allocator of the process's own C library, in place of musl's. It is linked with one more object of the sysroot:
+A program whose pointers are addresses of the host (`--address-model host`) has its memory from .NET's `NativeMemory`,
+which is the allocator of the process's own C library, in place of musl's. Nothing is said for it but the model:
 
 ```sh
-rilica compile library.bc sysroot/lib/crt1-reactor.o sysroot/lib/malloc-host.o sysroot/lib/libc.a \
+rilica compile library.bc sysroot/lib/crt1-reactor.o sysroot/lib/libc.a \
   --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls ...
 ```
 
-Nothing else changes, and without it musl's is what there is. `malloc-host.o` (`eng/musl/src/crt/malloc-host.c`)
-defines `malloc`, `calloc`, `realloc`, `reallocarray`, `free`, `aligned_alloc`, `memalign` and `posix_memalign`. musl is
-made for a program that does so: what the library allocates for the program (`strdup`, `getline`, `fopen`) comes from
-these, and the members of `libc.a` with its own are not linked. What musl allocates for itself alone (`atexit`, a time
-zone) it takes by names of its own, `__libc_malloc` among them, and a program that needs those has musl's allocator
-beside. The functions are calls of `Rilica.LinuxSyscalls` but for the rules that are C's: a product that is too large,
-an alignment that is none, `errno`. They take no lock of the host's and no part in its system calls.
+`libc.a` has these functions twice: musl's, and in `eng/musl/src/host` those that are the host's (`malloc`, `calloc`,
+`realloc`, `free`, `aligned_alloc`, `malloc_usable_size`; musl's `reallocarray`, `memalign` and `posix_memalign` call
+them). The second ones say that they are for programs with addresses of the host ([The
+linker](#the-linker-rilicalinker)), so the linker finds them first in such a program, and knows no function's name for
+that. They also take the place of what musl defines weakly: its `malloc` is such, in a file that its other functions
+need. In a program with a memory of its own nothing of them is there, and musl's `malloc` is what it was: a block of
+the process's would have no address in that memory.
+
+musl is made for a program that brings a `malloc`: what the library allocates for the program (`strdup`, `getline`,
+`fopen`) comes from the same functions, and the members of `libc.a` with its own are not linked. What musl allocates
+for itself alone (`atexit`, a time zone) it takes by names of its own, `__libc_malloc` among them, and a program that
+needs those has musl's allocator beside. The functions are calls of `Rilica.LinuxSyscalls` but for the rules that are
+C's: a product that is too large, an alignment that is none, `errno`. They take no lock of the host's and no part in
+its system calls.
+
+**Another `malloc` than that.** A program with functions of its own of these names has those, each by itself, and the
+library allocates with them. One that has `malloc` and `free` and not the others keeps its blocks to itself, as with
+musl's: `calloc` clears a block of its `malloc`, `aligned_alloc` for more than 16 bytes finds no memory, and `realloc`
+of a block ends the program, since how large the block is only the program knows. (A program with a `malloc` and
+without a `free` of its own, which gives its blocks back all the same, gives them to the host's `free`, which natively
+is a crash as well.) With `sysroot/lib/malloc-musl.o` as one more object of the link, the functions are musl's own.
 
 | ns for a `malloc` of 100 bytes and its `free`, on each thread | 1 thread | 2 threads | 4 threads |
 |---|---|---|---|
@@ -1460,9 +1495,8 @@ glibc's, by the least of five runs:
 | .NET's, aligned to 64 | 46 | 168 | 347 |
 | The same C compiled for the host | 14 | 13 | 14 |
 
-zstd's `ZSTD_compress` for 1 KB, which allocates a
-context in each call, takes 142 µs on each of four threads with musl's and 8 with .NET's; SQLite, which allocates less,
-takes the same with both.
+On the virtual machine zstd's `ZSTD_compress` for 1 KB, which allocates a context in each call, takes 142 µs on each of
+four threads with musl's and 8 with .NET's; SQLite, which allocates less, takes the same with both.
 
 **Whose a block is.** A block that `malloc`, `calloc` or `realloc` gave, or a function that uses them (`strdup`), is one
 of `NativeMemory.Alloc`: .NET code may give it back with `NativeMemory.Free` or have it made larger with
@@ -1486,10 +1520,12 @@ process as a whole, so an allocator that is preloaded in the place of the librar
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
 `NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.)
 
-**What it cannot do.** In the model with a memory of the program's own a block of the process's has no address, so a
-program that is linked with the object there does not start: an `InvalidOperationException` says which of the two is to
-change. A block that is freed twice, or that nobody allocated, is what it is natively, the end of the process or worse;
-musl's checks more.
+**One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
+with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
+allocates from, as with a native library: the process ends at once, or goes wrong later and elsewhere. musl's own
+checks more of its blocks at each `free` and ends the program there, and in a memory of the program's own (without
+`--address-model host`) such an error stays in that memory: a library that is not trusted with the process belongs
+there.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 

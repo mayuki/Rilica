@@ -64,7 +64,9 @@ The projects are in `src` and `test` under the repository root.
   - A change of the compiler is a C program in `Programs` first: the conformance tests run each
     natively and through Rilica, for WebAssembly with pointers of 64 and of 32 bits and for Linux on
     AArch64, and compare. A program there writes `long long` for 64 bits and depends on no pointer's
-    size
+    size. What the programs emit that not every host's C can build (`NAME.expected`) is recorded: the
+    hosts other than Linux compare with the record, which a test on Linux compares with the native
+    program. A change of such a program needs a new record, for which that test shows the values
   - After a change of the linker or the compiler, build a kernel and boot it where one is at hand
     ([kernel.md](kernel.md)): it is the largest test there is
 - Code says How, tests say What, commit logs say Why, and code comments say Why not
@@ -98,3 +100,8 @@ Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl,
 bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
 fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
 before such a change, and again after a change of `eng/musl`.
+
+On Windows the tests need a clang that finds Visual Studio's C library, as LLVM's own does, and the scripts of `eng` and
+`samples` are run in Git Bash. What a test checks that only Linux has (faults of pages, the locks and the mappings of
+files) is skipped there. A checkout has LF at the ends of its lines, whatever `core.autocrlf` says (`.gitattributes`): the
+C and the IR in the tests are compared with what the compiler prints.

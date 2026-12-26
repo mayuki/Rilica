@@ -11,15 +11,21 @@ internal readonly record struct AggregateLeaf(IRType Type, long Offset);
 /// (<c>[2 x i64]</c>, <c>[4 x float]</c>, <c>{ double, double }</c>); here such a value is its leaves, each a value
 /// of its own. So is a vector of more bits than the runtime has a type for (<c>&lt;16 x i64></c>), whose leaves are
 /// vectors of 512 bits, and one of elements that no vector of the runtime has (<c>&lt;4 x fp128></c>), whose leaves
-/// are its elements.
+/// are its elements. And so is an integer of more than 128 bits (<c>i1024</c>), whose leaves are integers of 64 bits, the
+/// lowest first, and of the rest.
 /// </summary>
 internal static class Aggregates
 {
     /// <summary>The number of bits of the widest vector that is one value.</summary>
     private const int WidestVector = 512;
 
-    /// <summary>True for a type whose values are leaves: an aggregate, or a vector that is no type of the runtime.</summary>
-    public static bool IsSplit(IRType type) => type.IsAggregate || type is VectorType vector && IsSplit(vector);
+    /// <summary>
+    /// True for a type whose values are leaves: an aggregate, or a vector or an integer that is no type of the runtime.
+    /// </summary>
+    public static bool IsSplit(IRType type) => type.IsAggregate || IsWideInteger(type) || type is VectorType vector && IsSplit(vector);
+
+    /// <summary>True for an integer of more bits than the runtime has a type for.</summary>
+    public static bool IsWideInteger(IRType type) => type is IntType { Bits: > 128 };
 
     private static bool IsSplit(VectorType vector) => MostElements(vector.Element) is var most && (most == 1 || vector.Count > most);
 
@@ -31,6 +37,9 @@ internal static class Aggregates
     {
         _ when CilTypes.LaneOf(element) is { } lane => WidestVector / CilTypes.BitsOf(lane),
         IntType { Bits: 128 } or FloatType { Bits: 128 } => 1,
+
+        // (in memory, those that are no whole bytes follow each other within a byte)
+        IntType { Bits: > 128 } integer when integer.Bits % 8 == 0 => 1,
 
         // (one that is not compiled, as wide or as narrow as it may be)
         _ => int.MaxValue,
@@ -88,11 +97,19 @@ internal static class Aggregates
                 for (int first = 0; first < vector.Count; first += most)
                 {
                     var leaf = StretchOf(vector.Element, Math.Min(most, vector.Count - first), most);
-                    leaves.Add(new AggregateLeaf(leaf, offset + ((long)first * FunctionCompiler.ElementBits(vector.Element) / 8)));
+                    Add(leaf, offset + ((long)first * FunctionCompiler.ElementBits(vector.Element) / 8), leaves);
                 }
 
                 break;
             }
+
+            case IntType integer when IsWideInteger(integer):
+                for (int bit = 0; bit < integer.Bits; bit += 64)
+                {
+                    leaves.Add(new AggregateLeaf(FunctionLowering.IntegerOf(Math.Min(integer.Bits - bit, 64)), offset + (bit / 8)));
+                }
+
+                break;
 
             default:
                 leaves.Add(new AggregateLeaf(type, offset));
@@ -105,7 +122,10 @@ internal static class Aggregates
     {
         StructType structure => structure.Elements.Sum(CountOf),
         ArrayType array => checked((int)(array.Count * CountOf(array.Element))),
-        VectorType vector when IsSplit(vector) => CountOfStretches(vector, MostElements(vector.Element)),
+        VectorType vector when IsSplit(vector) => IsWideInteger(vector.Element)
+            ? checked(vector.Count * CountOf(vector.Element))
+            : CountOfStretches(vector, MostElements(vector.Element)),
+        IntType integer when IsWideInteger(integer) => (integer.Bits + 63) / 64,
         VoidType => 0,
         _ => 1,
     };
@@ -206,7 +226,11 @@ internal static class Aggregates
 
         if (constant.Type is VectorType vector)
         {
-            leaves.AddRange(StretchesOf(constant, MostElements(vector.Element)));
+            foreach (var stretch in StretchesOf(constant, MostElements(vector.Element)))
+            {
+                Add(stretch, leaves);
+            }
+
             return;
         }
 
@@ -216,6 +240,14 @@ internal static class Aggregates
                 foreach (var element in aggregate.Elements)
                 {
                     Add(element, leaves);
+                }
+
+                break;
+
+            case ConstantBytes { Type: IntType } bytes:
+                foreach (var leaf in LeavesOf(constant.Type))
+                {
+                    leaves.Add(Scalar(leaf.Type, bytes.Data.AsSpan((int)leaf.Offset, (int)leaf.Type.StoreSize)));
                 }
 
                 break;
@@ -280,6 +312,7 @@ internal static class Aggregates
 
     public static Constant Zero(IRType type) => type switch
     {
+        _ when IsWideInteger(type) => new ConstantZero { Type = type },
         IntType => new ConstantInt { Type = type, Value = UInt128.Zero },
         FloatType => new ConstantFloat { Type = type, Value = 0 },
         PointerType => new ConstantNull { Type = type },

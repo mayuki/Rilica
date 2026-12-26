@@ -287,9 +287,14 @@ public static class ModuleLoader
         {
             if (!s_targetsInitialized)
             {
-                LLVM.InitializeAllTargetInfos();
-                LLVM.InitializeAllTargets();
-                LLVM.InitializeAllTargetMCs();
+                // The targets of the programs that are compiled here. (Not all that LLVM has: its library for Windows
+                // is built without some of those that LLVMSharp would ask for then.)
+                LLVM.InitializeWebAssemblyTargetInfo();
+                LLVM.InitializeWebAssemblyTarget();
+                LLVM.InitializeWebAssemblyTargetMC();
+                LLVM.InitializeAArch64TargetInfo();
+                LLVM.InitializeAArch64Target();
+                LLVM.InitializeAArch64TargetMC();
                 s_targetsInitialized = true;
             }
         }

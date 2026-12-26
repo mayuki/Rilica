@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Rilica.Runtime;
 
 /// <summary>
@@ -48,17 +50,25 @@ public static unsafe class AtomicWaiters
             }
 
             bucket.Waiters.Add(waiter);
-            long deadline = timeoutNanoseconds < 0 ? long.MaxValue : Environment.TickCount64 + Math.Max(1, timeoutNanoseconds / 1_000_000);
+            long started = Stopwatch.GetTimestamp();
             while (!waiter.IsWoken)
             {
-                long remaining = deadline - Environment.TickCount64;
-                if (timeoutNanoseconds >= 0 && remaining <= 0)
+                int milliseconds = Timeout.Infinite;
+                if (timeoutNanoseconds >= 0)
                 {
-                    bucket.Waiters.Remove(waiter);
-                    return TimedOut;
+                    // (The time is up when a clock says so, and not when the system ends the wait: Windows counts it in
+                    // ticks of 15.6 ms, and may end it by a part of one too early)
+                    double remaining = timeoutNanoseconds / 1e6 - Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    if (remaining <= 0)
+                    {
+                        bucket.Waiters.Remove(waiter);
+                        return TimedOut;
+                    }
+
+                    milliseconds = (int)Math.Min(Math.Ceiling(remaining), int.MaxValue);
                 }
 
-                Monitor.Wait(bucket, timeoutNanoseconds < 0 ? Timeout.Infinite : (int)Math.Min(remaining, int.MaxValue));
+                Monitor.Wait(bucket, milliseconds);
             }
 
             return Woken;

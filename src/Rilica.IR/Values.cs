@@ -67,7 +67,10 @@ public sealed class MetadataValue : Value
 
 public abstract class Constant : Value;
 
-/// <summary>An integer constant. The value is kept zero-extended to 128 bits.</summary>
+/// <summary>
+/// An integer constant of at most 128 bits, to which the value is kept zero-extended. A wider one is
+/// <see cref="ConstantBytes"/>.
+/// </summary>
 public sealed class ConstantInt : Constant
 {
     public required UInt128 Value { get; init; }
@@ -137,7 +140,10 @@ public sealed class ConstantAggregate : Constant
     public required Constant[] Elements { get; init; }
 }
 
-/// <summary>A constant array or vector of integers or floating point numbers, as its bytes (little-endian).</summary>
+/// <summary>
+/// A constant array or vector of integers or floating point numbers, or an integer of more than 128 bits, as its bytes
+/// (little-endian).
+/// </summary>
 public sealed class ConstantBytes : Constant
 {
     public required byte[] Data { get; init; }

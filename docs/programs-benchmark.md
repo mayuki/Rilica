@@ -480,8 +480,9 @@ host"`:
   slower here too (1.08 for 0.88), as is `sqlite.group` (1.30 for 1.14).
 - The first pass takes 3.6 times the host's, and a driver that measures nothing ends after 35 to 63 ms (5 to 11 ms
   compiled for the host).
-- With `malloc-host.o` the libraries take the same time as without it (1.26 for 1.26, `crc32` among them). What an
-  allocation alone takes is in [design.md](design.md) (A `malloc` that is .NET's).
+- The programs of the table had musl's `malloc`, which now takes `malloc-musl.o` to have. With .NET's, measured in the
+  same turns, the libraries take the same time (1.26 for 1.26, `crc32` among them). What an allocation alone takes is in
+  [design.md](design.md) (A `malloc` that is .NET's).
 
 **LZ4's decompression with vectors is slower by its checksum.** The driver's frames have a checksum of what was
 compressed (XXH32), which compression and decompression compute over the whole input. Its loop has four independent
