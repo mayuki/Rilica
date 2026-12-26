@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Rilica.Runtime;
@@ -7,7 +8,7 @@ namespace Rilica.Runtime;
 /// What the hosts of programs take from the process that they are in, for a program that is this process
 /// (<c>rilica compile --executable</c>).
 /// </summary>
-internal static class HostProcess
+internal static unsafe partial class HostProcess
 {
     /// <summary>The size of a program's stack: what Linux gives the first thread of a process.</summary>
     private const int StackSize = 8 << 20;
@@ -29,7 +30,7 @@ internal static class HostProcess
     /// </summary>
     private static string? StartedAs()
     {
-        if (!OperatingSystem.IsLinux() || Path.GetFileName(Environment.ProcessPath) == "dotnet")
+        if (!TellsCommandLine || Path.GetFileName(Environment.ProcessPath) == "dotnet")
         {
             return null;
         }
@@ -47,13 +48,13 @@ internal static class HostProcess
 
     /// <summary>
     /// The arguments of the process with every byte that they have. .NET has a character for what is not UTF-8 that does not
-    /// say what it was, and on Linux an argument may be any bytes, as a file's name may. Such a byte is a character from
+    /// say what it was, and on Linux and macOS an argument may be any bytes, as a file's name may. Such a byte is a character from
     /// U+DC80 on here, which no text has, and <see cref="BytesOf"/> makes it the byte again.
     /// </summary>
     /// <param name="arguments">Those that .NET gave, which are the last of the command line.</param>
     public static string[] ArgumentsOf(string[] arguments)
     {
-        if (!OperatingSystem.IsLinux() || !arguments.Any(static argument => argument.Contains('\uFFFD')))
+        if (!TellsCommandLine || !arguments.Any(static argument => argument.Contains('\uFFFD')))
         {
             return arguments;
         }
@@ -70,9 +71,19 @@ internal static class HostProcess
         }
     }
 
-    /// <summary>The items of the command line as Linux has it.</summary>
+    /// <summary>Whether the operating system has the command line as bytes. (Windows has it as one text.)</summary>
+    private static bool TellsCommandLine => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
+
+    /// <summary>The items of the command line as the operating system has it.</summary>
     private static byte[][] CommandLine()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            byte** arguments = *NSGetArgv();
+            byte[][] all = [.. Enumerable.Range(0, *NSGetArgc()).Select(i => MemoryMarshal.CreateReadOnlySpanFromNullTerminated(arguments[i]).ToArray())];
+            return all.Length == 0 ? [[]] : all;
+        }
+
         byte[] line = File.ReadAllBytes("/proc/self/cmdline");
         var items = new List<byte[]>();
         for (int start = 0; start < line.Length;)
@@ -148,4 +159,11 @@ internal static class HostProcess
         thread.Join();
         return exitCode;
     }
+
+    // (crt_externs.h: where `main` has its arguments from)
+    [LibraryImport("libc", EntryPoint = "_NSGetArgc")]
+    private static partial int* NSGetArgc();
+
+    [LibraryImport("libc", EntryPoint = "_NSGetArgv")]
+    private static partial byte*** NSGetArgv();
 }

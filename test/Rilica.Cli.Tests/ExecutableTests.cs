@@ -262,8 +262,8 @@ public sealed class ExecutableTests : IDisposable
     [InlineData(Library.Wasi)]
     public void HasTheBytesOfItsArguments(Library library)
     {
-        // (a file's name on Linux may be any bytes, and a shell passes them on)
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells the bytes of a process's arguments.");
+        // (a file's name may be any bytes on Linux, and a shell passes them on)
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The arguments of Windows are text.");
         const string Source =
             """
             #include <stdio.h>

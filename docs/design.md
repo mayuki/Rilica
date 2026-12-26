@@ -368,9 +368,9 @@ dotnet program.dll ARGUMENTS
     gets the error (`EPIPE`), as natively; and so does one that has a handler, which is never called. WASI has no
     signals, and a program for it ends the same.
   - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
-    UTF-8, as a file's name need not be; Linux still has the bytes (`/proc/self/cmdline`), and the host takes them
-    from there where there is that character (`HostProcess.ArgumentsOf`). On macOS and Windows an argument is what
-    .NET says. The names of files are text to the host's calls all the same, so a file with such a name is not found
+    UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
+    macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
+    program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls all the same, so a file with such a name is not found
     by it.
   - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
     ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
