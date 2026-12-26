@@ -76,9 +76,13 @@ internal sealed class MethodPlan
             whole += costs[b];
         }
 
+        // (a block that ends with a call that must be a tail call is in no part: a part returns to the function's method)
         for (int i = order.Count - 1; i >= 1; i--)
         {
-            total[dominators[order[i]]] += total[order[i]];
+            if (!EndsWithTailCall(blocks[order[i]]))
+            {
+                total[dominators[order[i]]] += total[order[i]];
+            }
         }
 
         bool Fits(ILMeasure measure) => !IsPast(limits, measure, measure.Instructions * bytesPerInstruction, share);
@@ -88,7 +92,7 @@ internal sealed class MethodPlan
         for (int i = 1; i < order.Count; i++)
         {
             int block = order[i];
-            if (Fits(total[block] + s_partCost) && !Fits(total[dominators[block]] + s_partCost) &&
+            if (!EndsWithTailCall(blocks[block]) && Fits(total[block] + s_partCost) && !Fits(total[dominators[block]] + s_partCost) &&
                 total[block].Instructions >= limits.SmallestPart)
             {
                 candidates.Add(block);
@@ -128,7 +132,7 @@ internal sealed class MethodPlan
         var partOf = new int[count];
         foreach (int block in order)
         {
-            partOf[block] = partOfEntry.TryGetValue(block, out int own) ? own : block == 0 ? 0 : partOf[dominators[block]];
+            partOf[block] = partOfEntry.TryGetValue(block, out int own) ? own : block == 0 || EndsWithTailCall(blocks[block]) ? 0 : partOf[dominators[block]];
         }
 
         // A block that nothing reaches is in the function's method, and may name a block in the middle of a part
@@ -153,4 +157,6 @@ internal sealed class MethodPlan
             Reserve = reserve,
         };
     }
+
+    private static bool EndsWithTailCall(BasicBlock block) => block.Instructions is [.., CallInst { IsMustTail: true }, _];
 }

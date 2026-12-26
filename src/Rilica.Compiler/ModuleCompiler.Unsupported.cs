@@ -11,10 +11,10 @@ internal sealed partial class ModuleCompiler
     private const string WarningMark = "dontcall-warn", ErrorMark = "dontcall-error";
 
     /// <summary>
-    /// Tells every call of a function that its header marks as one not to call. LLVM leaves this to the code generator
-    /// of a target, which sees what is left after the optimizations; here that is this compiler. The mark is the one
-    /// that the module of the call has, not the one of the definition: a library's own calls were compiled without the
-    /// header that has the marks.
+    /// Tells every call of a function that its header marks as one not to call, and every call that must be a tail call
+    /// and passes a variable that is gone by then. LLVM leaves the first to the code generator of a target, which sees
+    /// what is left after the optimizations; here that is this compiler. The mark is the one that the module of the call
+    /// has, not the one of the definition: a library's own calls were compiled without the header that has the marks.
     /// </summary>
     private void CheckCalls()
     {
@@ -27,8 +27,24 @@ internal sealed partial class ModuleCompiler
         foreach (var function in DefinedFunctions().Select(static target => target.Function))
         {
             warned.Clear();
+            bool isToldOfVariable = false;
             foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
             {
+                if (call.IsMustTail && !isToldOfVariable && Array.Exists(call.Operands, IsVariableOfTheCaller))
+                {
+                    isToldOfVariable = true;
+                    if (Options.UnsupportedCalls == UnsupportedCalls.Error)
+                    {
+                        Report(function, "a call that must be a tail call (musttail) and passes the address of a variable of the caller, which is gone by then", LineOf(call));
+                    }
+                    else
+                    {
+                        _logger.LogWarning(
+                            "{Function} ({Place}) passes the address of a variable of its own to a call that must be a tail call (musttail): the variable is gone when the callee runs",
+                            function.Name, PlaceOf(function, call));
+                    }
+                }
+
                 if (call.Callee is not GlobalValue callee || CalledFunction(callee) is not { Attributes.Count: > 0 } called)
                 {
                     continue;
@@ -40,21 +56,36 @@ internal sealed partial class ModuleCompiler
                     continue;
                 }
 
-                // (the line of the function's own that code inlined into it stands at)
-                var location = call.Location?.Outermost;
                 if (error is not null || Options.UnsupportedCalls == UnsupportedCalls.Error)
                 {
-                    Report(function, $"a call of {callee.Name}: {message}", location?.Line ?? 0);
+                    Report(function, $"a call of {callee.Name}: {message}", LineOf(call));
                 }
                 else if (warned.Add(callee.Name!))
                 {
-                    string file = function.SourceFile ?? function.Parent.Name;
-                    _logger.LogWarning(
-                        "{Function} ({Place}) calls {Callee}: {Message}",
-                        function.Name, location is { Line: > 0 } ? $"{file}:{location.Line}" : file, callee.Name, message);
+                    _logger.LogWarning("{Function} ({Place}) calls {Callee}: {Message}", function.Name, PlaceOf(function, call), callee.Name, message);
                 }
             }
         }
+    }
+
+    // (the line of the function's own that code inlined into it stands at)
+    private static int LineOf(CallInst call) => call.Location?.Outermost.Line ?? 0;
+
+    private static string PlaceOf(Function function, CallInst call)
+    {
+        string file = function.SourceFile ?? function.Parent.Name;
+        return LineOf(call) is > 0 and int line ? $"{file}:{line}" : file;
+    }
+
+    /// <summary>Whether a value is the address of a variable in the frame of the function, or of a place in one.</summary>
+    private static bool IsVariableOfTheCaller(Value value)
+    {
+        while (value is GetElementPtrInst place)
+        {
+            value = place.Operands[0];
+        }
+
+        return value is AllocaInst;
     }
 
     /// <summary>The function a module calls by a name of its own: a function of it, or what an alias of it names.</summary>

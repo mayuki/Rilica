@@ -128,7 +128,7 @@ internal sealed partial class FunctionCompiler
             PhiInst or AllocaInst or AtomicRMWInst or AtomicCmpXchgInst => false,
 
             // A call through a pointer branches on what it finds in the table: it is kept apart from an expression
-            CallInst call => call.Callee is Function or InlineAsm,
+            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call),
             _ => true,
         };
     }
@@ -710,7 +710,7 @@ internal sealed partial class FunctionCompiler
 
     private bool NeedsLocal(Instruction instruction)
     {
-        if (instruction.Type.IsVoid || !IsUsed(instruction) || _inlined[instruction.Id])
+        if (instruction.Type.IsVoid || !IsUsed(instruction) || _inlined[instruction.Id] || (instruction is CallInst call && IsTailCall(call)))
         {
             return false;
         }

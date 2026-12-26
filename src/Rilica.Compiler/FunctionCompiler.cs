@@ -313,6 +313,11 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
+                if (instruction is CallInst { IsMustTail: true } tail)
+                {
+                    CheckTailCall(tail, Report);
+                }
+
                 CheckType(instruction.Type, instruction);
                 foreach (var operand in instruction.Operands)
                 {
@@ -1393,6 +1398,11 @@ internal sealed partial class FunctionCompiler
 
     private void EmitReturn(Instruction instruction)
     {
+        if (IsAfterTailCall(instruction))
+        {
+            return;
+        }
+
         if (_part != 0)
         {
             EmitReturnFromPart(instruction);

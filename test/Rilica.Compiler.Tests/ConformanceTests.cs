@@ -34,10 +34,13 @@ public class ConformanceTests
 
     /// <summary>
     /// The options of a program for a triple. The programs take a <c>char</c> to be signed, as it is on the host and
-    /// for WebAssembly, and as it is not on AArch64.
+    /// for WebAssembly, and as it is not on AArch64. Clang knows <c>musttail</c> for WebAssembly only where it may use
+    /// the instructions for such calls, and otherwise makes calls of them that no stack has room for.
     /// </summary>
-    private static string[] OptionsFor(string triple, string optimization) =>
-        triple != Clang.TripleAArch64 ? [optimization] : [optimization, "-fsigned-char"];
+    internal static string[] OptionsFor(string program, string triple, params string[] options) =>
+        triple == Clang.TripleAArch64 ? [.. options, "-fsigned-char"] : program == TailCalls ? [.. options, "-mtail-call"] : options;
+
+    private const string TailCalls = "tail_calls.c";
 
     public static TheoryData<string, string, string> Programs()
     {
@@ -67,7 +70,7 @@ public class ConformanceTests
 
         using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(triple, optimization),
+            ClangOptions = OptionsFor(program, triple, optimization),
             Triple = triple,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
@@ -91,7 +94,7 @@ public class ConformanceTests
         long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(triple, "-O1"),
+            ClangOptions = OptionsFor(program, triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {
@@ -120,7 +123,7 @@ public class ConformanceTests
         long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = [optimization],
+            ClangOptions = OptionsFor(program, Clang.Triple, optimization),
             Link = options => options.MaxMemory = 1L << 32,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
@@ -144,7 +147,7 @@ public class ConformanceTests
         long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(triple, optimization),
+            ClangOptions = OptionsFor(program, triple, optimization),
             Triple = triple,
             Link = options => options.AddressModel = Linker.AddressModel.Host,
             Compile = options =>
@@ -204,7 +207,7 @@ public class ConformanceTests
         long[] expected = Native(path);
         using var compiled = RulidotProgram.Build(File.ReadAllText(path), new RulidotProgram.Options
         {
-            ClangOptions = ["-O2"],
+            ClangOptions = OptionsFor(program, Clang.Triple, "-O2"),
             Compile = options => options.StateMode = mode,
         });
 
@@ -268,7 +271,8 @@ public class ConformanceTests
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = Native(path);
-        string[] options = [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()];
+        string[] options = OptionsFor(
+            program, triple, [optimization, "-ffreestanding", "-fno-builtin", "-nostdlib", "-mbulk-memory", .. feature.Length > 0 ? [feature] : Array.Empty<string>()]);
         var module = WasmObjectReader.Read(Clang.Run(File.ReadAllText(path), "input.c", options, triple), program);
         using var compiled = CompiledProgram.Build([module], new CompiledProgram.Options
         {
@@ -346,13 +350,15 @@ public class ConformanceTests
     [InlineData("varargs.c", false, false, Clang.TripleAArch64)]
     [InlineData("varargs.c", true, false, Clang.TripleAArch64)]
     [InlineData("varargs.c", false, true, Clang.TripleAArch64)]
+    [InlineData("tail_calls.c", false, false, Clang.TripleAArch64)]
+    [InlineData("tail_calls.c", true, false, Clang.Triple)]
     public void RunsTheSameWhereverValuesAreHeld(string program, bool keepOnStack, bool shareLocals, string triple)
     {
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         long[] expected = Native(path);
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(triple, "-O1"),
+            ClangOptions = OptionsFor(program, triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {
