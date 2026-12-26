@@ -40,9 +40,10 @@ internal sealed partial class FunctionLowering
     private bool IsTakenApart(Instruction instruction) => instruction switch
     {
         { Op: Opcode.ShuffleVector or Opcode.InsertElement } => IsOfWideVectors(instruction),
-        { Op: Opcode.BitCast or Opcode.ExtractElement } => IsOfWideVectors(instruction) || IsMaskInStretches(instruction.Operands[0]),
+        { Op: Opcode.BitCast or Opcode.ExtractElement } =>
+            IsOfWideVectors(instruction) || IsMaskInStretches(instruction.Operands[0]) || IsOfWideIntegers(instruction),
         CallInst call when IsReduction(call) => IsOfWideVectors(call) || IsMaskInStretches(call.Operands[^1]),
-        _ => ElementsAtOnce(instruction) > 0,
+        _ => ElementsAtOnce(instruction) > 0 || IsOfWideIntegers(instruction),
     };
 
     private static bool IsOfWideVectors(Instruction instruction) =>
@@ -103,7 +104,10 @@ internal sealed partial class FunctionLowering
 
     // ---- Values in stretches ----
 
-    private Value[] ValuesOf(Value value) => Aggregates.IsSplit(value.Type) ? LeavesOf(value) : [Map(value)];
+    /// <summary>The vectors that a vector is, or its elements where no vector has them: each a value, if one in parts.</summary>
+    private Value[] ValuesOf(Value value) => !Aggregates.IsSplit(value.Type) ? [Map(value)]
+        : value.Type is VectorType { Element: var element } && Aggregates.IsWideInteger(element) ? InParts(LeavesOf(value), element)
+        : LeavesOf(value);
 
     /// <summary>The truth values an instruction computes, in the stretches it computes them in.</summary>
     private Value[] MaskOf(Instruction instruction)
@@ -244,19 +248,25 @@ internal sealed partial class FunctionLowering
         switch (instruction)
         {
             case ShuffleVectorInst shuffle:
-                return ComputeShuffle(shuffle, code);
+                return AsLeaves(ComputeShuffle(shuffle, code));
+            case { Op: Opcode.BitCast } when IsWide(instruction.Type) || IsWide(instruction.Operands[0].Type):
+                return ComputeWideBitCast(instruction, code);
             case { Op: Opcode.BitCast }:
                 return ComputeBitCast(instruction, code);
             case { Op: Opcode.ExtractElement }:
-                return [ComputeExtraction(instruction, code)];
+                return AsLeaves([ComputeExtraction(instruction, code)]);
             case { Op: Opcode.InsertElement }:
-                return ComputeInsertion(instruction, code);
+                return AsLeaves(ComputeInsertion(instruction, code));
             case CallInst call when IsReduction(call):
-                return [ComputeReduction(call, FunctionCompiler.BaseName(call.IntrinsicName!)["vector.reduce.".Length..], code)];
+                return AsLeaves([ComputeReduction(call, FunctionCompiler.BaseName(call.IntrinsicName!)["vector.reduce.".Length..], code)]);
         }
 
-        int length = ElementsAtOnce(instruction);
-        return LeavesOfStretches(code, instruction, ComputeEach(instruction, length, code), length, (VectorType)instruction.Type);
+        if (ElementsAtOnce(instruction) is > 0 and var length)
+        {
+            return AsLeaves(LeavesOfStretches(code, instruction, ComputeEach(instruction, length, code), length, (VectorType)instruction.Type));
+        }
+
+        return ComputeWide(instruction, MapAll(instruction.Operands), code);
     }
 
     /// <summary>An instruction that computes each element from the same of its operands, in stretches of a length.</summary>
@@ -277,7 +287,7 @@ internal sealed partial class FunctionLowering
         for (int i = 0; i < made.Length; i++)
         {
             var type = Aggregates.StretchOf(vector.Element, Math.Min(length, vector.Count - (i * length)), length);
-            made[i] = Append(code, instruction, Again(instruction, type, [.. operands.Select(stretches => stretches[i])]));
+            made[i] = AppendOne(code, instruction, Again(instruction, type, [.. operands.Select(stretches => stretches[i])]));
         }
 
         return made;
@@ -392,7 +402,7 @@ internal sealed partial class FunctionLowering
         for (int i = stretches.Length - 1; i >= 0; i--)
         {
             var other = ElementIn(stretches[i], PlaceIn(code, extract, stretches[i], index, length));
-            element = element is null ? other : Append(code, extract, new Instruction
+            element = element is null ? other : AppendOne(code, extract, new Instruction
             {
                 Type = extract.Type,
                 Op = Opcode.Select,
@@ -408,7 +418,7 @@ internal sealed partial class FunctionLowering
     private Value[] ComputeInsertion(Instruction insert, List<Instruction> code)
     {
         int length = Aggregates.MostElements(((VectorType)insert.Type).Element);
-        Value[] leaves = [.. LeavesOf(insert.Operands[0])];
+        Value[] leaves = [.. ValuesOf(insert.Operands[0])];
         Value element = Map(insert.Operands[1]), index = Map(insert.Operands[2]);
         if (index is ConstantInt constant)
         {
@@ -423,7 +433,7 @@ internal sealed partial class FunctionLowering
 
         for (int i = 0; i < leaves.Length; i++)
         {
-            leaves[i] = Append(code, insert, new Instruction
+            leaves[i] = AppendOne(code, insert, new Instruction
             {
                 Type = leaves[i].Type,
                 Op = Opcode.Select,
@@ -539,7 +549,8 @@ internal sealed partial class FunctionLowering
             : (type, FunctionCompiler.ElementBits(type), 1);
     }
 
-    private static IntType IntegerOf(int bits)
+    /// <summary>The type of the integers of a number of bits, of 64 at most.</summary>
+    internal static IntType IntegerOf(int bits)
     {
         int size = (int)BitOperations.RoundUpToPowerOf2((uint)(bits + 7) / 8);
         return new IntType { Bits = bits, Size = size, StoreSize = (bits + 7) / 8, Align = size };
@@ -587,7 +598,7 @@ internal sealed partial class FunctionLowering
         CallInst Reduce(Value vector, Value[] operands) =>
             Intrinsic($"{ReductionPrefix}{operation}.{SuffixOf(vector.Type)}", call.Type, operands);
 
-        Instruction Both(Value first, Value second)
+        Value Both(Value first, Value second)
         {
             // (a truth that holds is the greatest without a sign, and the least with one)
             bool isMask = FunctionCompiler.IsMask(source.Type);
@@ -602,7 +613,7 @@ internal sealed partial class FunctionLowering
                 "umin" or "smax" when isMask => Opcode.And,
                 _ => Opcode.Unsupported,
             };
-            return Append(code, call, opcode != Opcode.Unsupported
+            return AppendOne(code, call, opcode != Opcode.Unsupported
                 ? new Instruction { Type = first.Type, Op = opcode, Operands = [first, second] }
                 : IntrinsicOf(
                     operation switch { "fmax" => "maxnum", "fmin" => "minnum", "fmaximum" => "maximum", "fminimum" => "minimum", _ => operation },

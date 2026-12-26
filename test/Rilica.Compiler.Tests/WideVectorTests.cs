@@ -437,12 +437,12 @@ public unsafe class WideVectorTests
                   %w = zext <128 x i1> %t to <128 x i8>
                   store <128 x i8> %w, ptr %p
                 """),
-            ("too_wide_a_number", "<16 x i64> to i1024",
+            ("truths_of_more_bits", "i256 to <256 x i1>",
                 """
-                  %v = load <16 x i64>, ptr %p
-                  %n = bitcast <16 x i64> %v to i1024
-                  %b = trunc i1024 %n to i8
-                  store i8 %b, ptr %p
+                  %b = load i256, ptr %p
+                  %t = bitcast i256 %b to <256 x i1>
+                  %w = zext <256 x i1> %t to <256 x i8>
+                  store <256 x i8> %w, ptr %p
                 """),
             ("odd_elements", "<64 x i24>",
                 """

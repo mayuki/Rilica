@@ -12,7 +12,7 @@ namespace Rilica.Compiler;
 /// each, and nothing for an <c>insertvalue</c> or an <c>extractvalue</c>. An aggregate that a function returns is
 /// stored where the caller says.</item>
 /// <item>A vector of more bits than the runtime has a type for becomes several, and so does what is computed of
-/// it.</item>
+/// it. So does an integer of more bits than it has a type for.</item>
 /// <item>The variable arguments of a call for AArch64 are stored as its procedure call standard (AAPCS64) lays them
 /// out on the stack, and <c>va_start</c> makes its <c>va_list</c>.</item>
 /// <item>An operation that says which rounding and which exceptions it is made with
@@ -205,6 +205,11 @@ internal sealed partial class FunctionLowering
             }
         }
 
+        if (_hasWideIntegers)
+        {
+            DropUnused();
+        }
+
         foreach (var block in _function.Blocks)
         {
             var instructions = new List<Instruction>(block.Instructions.Count);
@@ -368,6 +373,8 @@ internal sealed partial class FunctionLowering
     {
         switch (value)
         {
+            case Parts parts:
+                return parts.Leaves;
             case Argument argument:
                 return _arguments[argument];
             case Constant constant:
@@ -503,7 +510,7 @@ internal sealed partial class FunctionLowering
     private void Keep(Instruction instruction)
     {
         instruction.Operands = MapAll(instruction.Operands);
-        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType && Aggregates.IsSplit(operand.Type)) is { } wide)
+        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType or IntType && Aggregates.IsSplit(operand.Type)) is { } wide)
         {
             _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
         }

@@ -358,6 +358,7 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `fp128` (a `long double` for WebAssembly and AArch64) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
@@ -424,6 +425,18 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
+there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
+that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
+`i256` that the vector is as well (Zstandard at `-O3`). Before its function is compiled (`FunctionLowering`), such an
+integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
+`select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
+puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
+conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
+nothing was seen to make them.
+
 **A number of 128 bits.** CIL has no binary128 and .NET no type for it, so an `fp128` is its 128 bits and every
 operation on it is a call of the runtime (`SoftFloat`): the exact result as an integer of any length and an exponent,
 rounded once to the nearest. That is plain and slow (half a microsecond for a sum or a product, a microsecond for
@@ -460,7 +473,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More than 512 bits | Several, of 512 bits but for the last |
-| `i128`, `fp128` | Each element a value of its own |
+| `i128`, `fp128`, and wider integers of whole bytes | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole

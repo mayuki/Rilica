@@ -396,6 +396,13 @@ internal sealed class ModuleConverter
         var type = ConvertType(value.TypeOf);
         switch (value.Kind)
         {
+            case LLVMValueKind.LLVMConstantIntValueKind when type is IntType { Bits: > 128 } wide:
+            {
+                var data = new byte[(wide.Bits + 7) / 8];
+                ReadWideInteger(value, wide).TryWriteBytes(data, out _, isUnsigned: true);
+                return new ConstantBytes { Type = type, Data = data };
+            }
+
             case LLVMValueKind.LLVMConstantIntValueKind:
                 return new ConstantInt { Type = type, Value = ReadInteger(value, (IntType)type) };
 
@@ -453,28 +460,19 @@ internal sealed class ModuleConverter
         }
     }
 
-    private UInt128 ReadInteger(LLVMValueRef value, IntType type)
+    private static UInt128 ReadInteger(LLVMValueRef value, IntType type) =>
+        type.Bits <= 64 ? value.ConstIntZExt : (UInt128)ReadWideInteger(value, type);
+
+    /// <summary>
+    /// The bits of an integer constant as a number that is not negative. The C API reads at most 64 bits of one: it is
+    /// read from its text ("i128 -5").
+    /// </summary>
+    private static BigInteger ReadWideInteger(LLVMValueRef value, IntType type)
     {
-        if (type.Bits <= 64)
-        {
-            return value.ConstIntZExt;
-        }
-
-        if (type.Bits > 128)
-        {
-            throw new ModuleLoadException($"{_name}: an integer constant of {type.Bits} bits is not supported");
-        }
-
-        // The C API reads at most 64 bits of a constant: a wider one is read from its text ("i128 -5")
         string text = value.PrintToString();
         int space = text.LastIndexOf(' ');
         var number = BigInteger.Parse(text.AsSpan(space + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
-        if (number.Sign < 0)
-        {
-            number += BigInteger.One << 128;
-        }
-
-        return (UInt128)number;
+        return number.Sign < 0 ? number + (BigInteger.One << type.Bits) : number;
     }
 
     /// <summary>
@@ -645,6 +643,9 @@ internal sealed class ModuleConverter
                     TrueTarget = Block(i.GetSuccessor(0)),
                     FalseTarget = i.SuccessorsCount == 2 ? Block(i.GetSuccessor(1)) : null,
                 };
+
+            case LLVMOpcode.LLVMSwitch when ConvertType(i.GetOperand(0).TypeOf) is IntType { Bits: > 128 } wide:
+                return new UnsupportedInst { Type = type, Op = Opcode.Unsupported, Description = $"switch {wide}" };
 
             case LLVMOpcode.LLVMSwitch:
             {
