@@ -2366,6 +2366,43 @@ internal sealed partial class FunctionCompiler
                 break;
             }
 
+            case VectorIdioms.PairsLow or VectorIdioms.PairsHigh or VectorIdioms.HalvesLow or VectorIdioms.HalvesHigh:
+            {
+                var vector = VSig(width, Elem(lane));
+                Push(arguments[0], false);
+                Push(arguments[1], false);
+                Helper(
+                    name switch
+                    {
+                        VectorIdioms.PairsLow => "VectorPairsLow",
+                        VectorIdioms.PairsHigh => "VectorPairsHigh",
+                        VectorIdioms.HalvesLow => "VectorHalvesLow",
+                        _ => "VectorHalvesHigh",
+                    },
+                    vector,
+                    vector,
+                    vector);
+                break;
+            }
+
+            // (all by places of bytes, whatever the elements are)
+            case VectorIdioms.Arranged or VectorIdioms.OneOfThree or VectorIdioms.JoinOfThree:
+            {
+                var bytes = VSig(128, SigType.UInt8);
+                foreach (var argument in arguments)
+                {
+                    Push(argument, false);
+                    EmitAs(128, CilTypes.LaneOf(CilTypes.Of(argument.Type)), false, Lane.U8, false);
+                }
+
+                Helper(
+                    name switch { VectorIdioms.Arranged => "VectorArrange", VectorIdioms.OneOfThree => "VectorOneOfThree", _ => "VectorJoinOfThree" },
+                    bytes,
+                    [.. Enumerable.Repeat(bytes, arguments.Length)]);
+                EmitAs(128, Lane.U8, false, lane, false);
+                break;
+            }
+
             default:
             {
                 bool isSigned = name != VectorIdioms.UnsignedNarrow, givesSigned = name == VectorIdioms.SignedNarrow;

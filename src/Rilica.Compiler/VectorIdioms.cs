@@ -51,6 +51,14 @@ internal sealed class VectorIdioms : FunctionRewriting
     /// </summary>
     internal const string SignedUpper = Prefix + "sxtl2", UnsignedUpper = Prefix + "uxtl2";
 
+    /// <summary>
+    /// The steps that take points of three or four elements apart and put them together (<see cref="ElementGroups"/>): the
+    /// elements of a vector in other places where a processor has no <c>uzp1</c>; then elements of two vectors, by pairs
+    /// and by halves of what they are then; and those of three.
+    /// </summary>
+    internal const string Arranged = Prefix + "arranged", PairsLow = Prefix + "pairs.low", PairsHigh = Prefix + "pairs.high",
+        HalvesLow = Prefix + "halves.low", HalvesHigh = Prefix + "halves.high", OneOfThree = Prefix + "one.of.three", JoinOfThree = Prefix + "join.of.three";
+
     private readonly Dictionary<Value, int> _uses = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The vectors whose upper halves are multiplied with a sign.</summary>

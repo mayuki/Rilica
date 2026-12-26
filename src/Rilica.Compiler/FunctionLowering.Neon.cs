@@ -509,53 +509,32 @@ internal sealed partial class FunctionLowering
 
     /// <summary>
     /// Of vectors that follow each other, the first element and each that is their number after it, the second and those
-    /// after that, and so on. With four, the ones at even places of those at even places are the first.
+    /// after that, and so on.
     /// </summary>
     private Value[] Deinterleave(List<Instruction> code, Instruction at, Value[] vectors)
     {
         int ways = vectors.Length, count = CountOf(vectors[0]);
-        if (ways == 1 || count == 1)
-        {
-            return vectors;
-        }
-
-        if (ways % 2 != 0)
-        {
-            return [.. Enumerable.Range(0, ways).Select(way => Gather(
+        return ways % 2 == 0 || ElementGroups.HasSteps(ways, (VectorType)vectors[0].Type)
+            ? GroupsAt(code, at).Split(vectors)
+            : [.. Enumerable.Range(0, ways).Select(way => Gather(
                 code, at, ((VectorType)vectors[0].Type).Element, count,
                 [.. Enumerable.Range(0, count).Select(i => (vectors[((i * ways) + way) / count], ((i * ways) + way) % count))]))];
-        }
-
-        Value[] Half(int odd) => Deinterleave(code, at, [.. vectors.Chunk(2).Select(pair =>
-            Shuffle(code, at, pair[0], pair[1], [.. Enumerable.Range(0, count).Select(i => (2 * i) + odd)]))]);
-        Value[] even = Half(0), odd = Half(1);
-        return [.. even.Zip(odd, static (first, second) => (Value[])[first, second]).SelectMany(static both => both)];
     }
 
     /// <summary>The first element of each vector, then the second of each, and so on, in as many vectors.</summary>
     private Value[] Interleave(List<Instruction> code, Instruction at, Value[] vectors)
     {
         int ways = vectors.Length, count = CountOf(vectors[0]);
-        if (ways == 1 || count == 1)
-        {
-            return vectors;
-        }
-
-        if (ways % 2 != 0)
-        {
-            return [.. Enumerable.Range(0, ways).Select(vector => Gather(
+        return ways % 2 == 0 || ElementGroups.HasSteps(ways, (VectorType)vectors[0].Type)
+            ? GroupsAt(code, at).Join(vectors)
+            : [.. Enumerable.Range(0, ways).Select(vector => Gather(
                 code, at, ((VectorType)vectors[0].Type).Element, count,
                 [.. Enumerable.Range(vector * count, count).Select(i => (vectors[i % ways], i / ways))]))];
-        }
-
-        // The ones at even places by themselves and the others, and then an element of the one and of the other in turns
-        Value[] even = Interleave(code, at, [.. vectors.Where(static (_, i) => i % 2 == 0)]);
-        Value[] odd = Interleave(code, at, [.. vectors.Where(static (_, i) => i % 2 != 0)]);
-        return [.. even.Zip(odd).SelectMany(pair => (Value[])[InTurns(pair, 0), InTurns(pair, count / 2)])];
-
-        Value InTurns((Value First, Value Second) pair, int from) =>
-            Shuffle(code, at, pair.First, pair.Second, [.. Enumerable.Range(0, count).Select(i => from + (i / 2) + (i % 2 * count))]);
     }
+
+    private ElementGroups GroupsAt(List<Instruction> code, Instruction at) => new(
+        instruction => Append(code, at, instruction),
+        (name, type, operands) => Append(code, at, IntrinsicOf(name, type, operands)));
 
     // ---- What the instructions are made with ----
 
