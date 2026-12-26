@@ -113,5 +113,48 @@ internal static unsafe class HostAllocator
         NativeMemory.Free((void*)block);
     }
 
+    /// <summary>
+    /// How many bytes of a block are the program's: what it asked for where that is written down, and what the C library
+    /// says of the others.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The C library has no function that says it.</exception>
+    public static long UsableSizeOf(long block)
+    {
+        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
+        {
+            return (long)size;
+        }
+
+        return SystemAllocator.UsableSize is var usableSize and not null
+            ? (long)usableSize((void*)block)
+            : throw new NotSupportedException(
+                "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program without malloc-host.o, or have it not ask.");
+    }
+
+    /// <summary>
+    /// The allocator that <see cref="NativeMemory"/> takes its memory from, which .NET has no other question for. It is the
+    /// <c>malloc</c> of the C library: on Windows that of <c>ucrtbase.dll</c>, elsewhere the one that a library of .NET's
+    /// is bound to when it is loaded (and that library asks the same functions, to make an aligned block larger).
+    /// </summary>
+    private static class SystemAllocator
+    {
+        /// <summary>The function that says how large a block is, or null where there is none.</summary>
+        public static readonly delegate* unmanaged[Cdecl]<void*, nuint> UsableSize = (delegate* unmanaged[Cdecl]<void*, nuint>)Find();
+
+        private static nint Find()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return NativeLibrary.TryLoad("ucrtbase.dll", typeof(HostAllocator).Assembly, DllImportSearchPath.System32, out nint library) &&
+                    NativeLibrary.TryGetExport(library, "_msize", out nint size) ? size : 0;
+            }
+
+            // Not of the C library by its name, but of the process: another allocator may be in the place of the library's
+            // own (LD_PRELOAD), and .NET has its memory from that then
+            string name = OperatingSystem.IsMacOS() ? "malloc_size" : "malloc_usable_size";
+            return NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), name, out nint found) ? found : 0;
+        }
+    }
+
     private static bool MayBeAligned(long block) => (block & (LeastAlignment - 1)) == 0 && s_hasAligned;
 }

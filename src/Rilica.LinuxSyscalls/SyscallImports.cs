@@ -55,7 +55,6 @@ public static class SyscallImports
         }
     }
 
-    /// <summary>How large a block is, which .NET does not tell.</summary>
-    public static long __rilica_malloc_usable_size(long block) => throw new NotSupportedException(
-        "The program calls malloc_usable_size, which cannot be told of the host's memory: link it without malloc-host.o, or have it not ask.");
+    /// <summary>How many bytes of a block the program may use: those it asked for, or more.</summary>
+    public static long __rilica_malloc_usable_size(long block) => HostAllocator.UsableSizeOf(block);
 }

@@ -277,10 +277,54 @@ public sealed class HostMallocTests : IDisposable
     }
 
     [Fact]
-    public void DoesNotSayHowLargeABlockIs()
+    public unsafe void SaysHowLargeABlockIs()
     {
-        using var library = Build("long size_of(void) { char *p = malloc(100); long size = malloc_usable_size(p); free(p); return size; }", "size_of");
-        Assert.Contains("malloc_usable_size", Assert.Throws<NotSupportedException>(() => library.Call<long>("size_of")).Message);
+        using var library = Build(
+            """
+            // All that a block is said to hold can be written and is still there when the block has moved
+            static int holds(char *p, size_t least)
+            {
+                size_t size = malloc_usable_size(p);
+                if (!p || size < least || size > least * 2 + 4096) return 0;
+                memset(p, 'x', size);
+                if (!(p = realloc(p, size + 100000))) return 0;
+                for (size_t i = 0; i < size; i++) if (p[i] != 'x') return 0;
+                if (malloc_usable_size(p) < size + 100000) return 0;
+                free(p);
+                return 1;
+            }
+
+            int sizes(void)
+            {
+                if (malloc_usable_size(NULL)) return 1;
+                for (size_t round = 0; round < 2; round++)
+                {
+                    // (in the second round there have been aligned blocks, and others are looked for among them)
+                    for (size_t size = 1; size < 3000000; size += size / 3 + 1)
+                    {
+                        if (!holds(malloc(size), size)) return 2;
+                        if (!holds(calloc(size, 2), size * 2)) return 3;
+                        if (!holds(realloc(malloc(size * 2), size), size)) return 4;
+                        if (round && !holds(memalign(4096, size), size)) return 5;
+                        if (round && !holds(memalign(16, size), size)) return 6;
+                    }
+                    char *copy = strdup("a text of the library's"), *aligned = memalign(64, 100);
+                    if (malloc_usable_size(copy) < 24 || malloc_usable_size(aligned) < 100) return 7;
+                    free(aligned);
+                    if (!holds(copy, 24)) return 8;
+                }
+                return 0;
+            }
+
+            long size_of(void *p) { return malloc_usable_size(p); }
+            """,
+            "sizes", "size_of");
+        Assert.Equal(0, library.Call<int>("sizes"));
+
+        // (.NET code's own)
+        void* own = NativeMemory.Alloc(1000);
+        Assert.InRange(library.Call<long>("size_of", (nint)own), 1000, 4096);
+        NativeMemory.Free(own);
     }
 
     [Fact]
