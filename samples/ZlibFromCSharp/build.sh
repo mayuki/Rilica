@@ -52,6 +52,8 @@ for project in Rilica.Cli Rilica.LinuxSyscalls; do
     }
 done
 
+# +crc: zlib's crc32 by the instructions that AArch64 has for it, and not by tables. The assembly runs anywhere: on x64
+# they are what the runtime has in their place, which is faster than the tables as well
 echo "Compiling zlib $version"
 bitcode="$output/bitcode"
 rm -rf "$bitcode"
@@ -60,7 +62,7 @@ resources="$("$clang" -print-resource-dir)"
 for file in "$source/zlib-$version"/*.c; do
     name="$(basename "$file" .c)"
     "$clang" --target=aarch64-unknown-linux-musl -nostdinc \
-        -isystem "$sysroot/include" -isystem "$resources/include" -O2 -fno-pic \
+        -isystem "$sysroot/include" -isystem "$resources/include" -O2 -fno-pic -march=armv8-a+crc \
         -D_LARGEFILE64_SOURCE=1 -DHAVE_UNISTD_H -DHAVE_STDARG_H \
         -c -emit-llvm "$file" -o "$bitcode/$name.bc"
 done
