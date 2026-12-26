@@ -1541,6 +1541,20 @@ internal sealed partial class FunctionCompiler
             return true;
         }
 
+        // Whether a number narrower than what holds it is less than zero is one bit of it, whatever is above: a processor tests
+        // that as it is, and need not extend it first
+        int bits = left.Type.IntegerBits;
+        bool isAgainstZero = predicate is IntPredicate.Slt or IntPredicate.Sge && right is ConstantInt { IsZero: true };
+        bool isAgainstMinusOne = predicate is IntPredicate.Sgt or IntPredicate.Sle && right is ConstantInt { SExtValue: -1 };
+        if ((isAgainstZero || isAgainstMinusOne) && bits < CilTypes.BitsOf(CilTypes.Of(left.Type)))
+        {
+            EmitValue(left);
+            EmitInteger(UInt128.One << (bits - 1), CilTypes.Of(left.Type));
+            _il.Emit(ILOpCode.And);
+            _il.Branch(predicate is IntPredicate.Slt or IntPredicate.Sle ? ILOpCode.Brtrue : ILOpCode.Brfalse, target);
+            return true;
+        }
+
         EmitValue(left, extension);
         EmitValue(right, extension);
         _il.Branch(
