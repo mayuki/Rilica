@@ -98,10 +98,11 @@ public sealed partial class LinuxSyscallHost
                 // (a C library moves the bytes itself then)
                 return Error(LinuxErrno.NoMemory);
             case 222: // mmap
-                return Map(b, d);
+                return Map(b, c, d, e, f);
             case 226: // mprotect
-                // All of the memory can be read and written, whatever the program says of it
-                return 0;
+                return Protect(a, b, c);
+            case 227: // msync
+                return SynchronizeMemory(a, b, c);
             case 233: // madvise
                 return Advise(a, b, c);
 

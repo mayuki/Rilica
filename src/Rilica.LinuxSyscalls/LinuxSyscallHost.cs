@@ -25,8 +25,9 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </para>
 /// <para>
 /// Other processes may have the files open that the program has. On Linux (x64 and Arm64) its locks on them
-/// (<c>fcntl</c>) are the operating system's. Elsewhere a program gets every lock that it asks for, and is safe only
-/// with files that no other process writes.
+/// (<c>fcntl</c>) are the operating system's, and so are the pages of a file that a program with addresses of the host
+/// maps (<c>mmap</c>). Elsewhere a program gets every lock that it asks for, and is safe only with files that no other
+/// process writes; and no file is mapped.
 /// </para>
 /// <para>
 /// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
@@ -293,7 +294,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         long block;
         lock (_lock)
         {
-            block = Map(size, MapPrivate | MapAnonymous);
+            block = Map(size, ProtectionReadWrite, MapPrivate | MapAnonymous, descriptor: -1, offset: 0);
         }
 
         if (block < 0)

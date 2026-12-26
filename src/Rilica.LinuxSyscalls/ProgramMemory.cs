@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -28,11 +29,32 @@ internal abstract class ProgramMemory : IDisposable
     /// <param name="length">How many bytes, a multiple of <see cref="PageSize"/>.</param>
     public abstract long? Map(long length);
 
+    /// <summary>
+    /// Gives the program pages that are a file's, and answers where they are, or an error's number as its negative. A
+    /// memory that a file cannot be mapped into has none.
+    /// </summary>
+    /// <param name="file">The file, which may be closed after that.</param>
+    /// <param name="length">How many bytes, a multiple of <see cref="PageSize"/>: they may go beyond the file's end.</param>
+    /// <param name="protection">Whether the program reads (1) and writes (2) them.</param>
+    /// <param name="shared">Whether what the program writes is written to the file, or is its own.</param>
+    /// <param name="offset">Where in the file they begin, a multiple of <see cref="PageSize"/>.</param>
+    public virtual long MapFile(SafeFileHandle file, long length, int protection, bool shared, long offset) => -(long)LinuxErrno.NoDevice;
+
     /// <summary>Takes the pages from one address to before another back. What of them was not given stays as it is.</summary>
     public abstract void Unmap(long start, long end);
 
-    /// <summary>Makes the pages from one address to before another zero; what is wrong where some of them are not the program's.</summary>
+    /// <summary>
+    /// Makes the pages from one address to before another what they were when they were given: zero, or what the file
+    /// has. Says what is wrong where some of them are not the program's.
+    /// </summary>
     public abstract LinuxErrno Clear(long start, long end);
+
+    /// <summary>Has what the program may do with the pages of a file from one address to before another change.</summary>
+    public virtual LinuxErrno Protect(long start, long end, int protection) => LinuxErrno.None;
+
+    /// <summary>Has what was written to the pages of a file from one address to before another written to where the file is kept.</summary>
+    /// <param name="flags">Those of <c>msync</c>.</param>
+    public virtual LinuxErrno Synchronize(long start, long end, int flags) => LinuxErrno.None;
 
     public virtual void Dispose()
     {
