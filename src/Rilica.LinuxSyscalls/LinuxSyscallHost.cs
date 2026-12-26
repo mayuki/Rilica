@@ -9,7 +9,7 @@ namespace Rilica.LinuxSyscalls;
 public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
-/// What a program built for Linux on AArch64 asks of its kernel, as a process that is alone needs it: its arguments
+/// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
 /// and environment, memory, files under one directory of the host, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
@@ -20,14 +20,20 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// There are no other processes, and no signals: a handler is taken and never called. A program starts no thread. A
-/// system call that is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// A program starts no process and no thread, and there are no signals: a handler is taken and never called. A system
+/// call that is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// </para>
+/// <para>
+/// Other processes may have the files open that the program has. On Linux (x64 and Arm64) its locks on them
+/// (<c>fcntl</c>) are the operating system's, and so are the pages of a file that a program with addresses of the host
+/// maps (<c>mmap</c>). Elsewhere a program gets every lock that it asks for, and is safe only with files that no other
+/// process writes; and no file is mapped.
 /// </para>
 /// <para>
 /// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
 /// that several threads call (one whose pointers are addresses of the host). The host answers one at a time, so that a
-/// read of the standard input keeps the others waiting; but a sleep, and a wait for another thread (a futex, which a
-/// mutex of the C library waits on), do not.
+/// read of the standard input keeps the others waiting; but a sleep, a wait for another thread (a futex, which a mutex
+/// of the C library waits on), and one for a lock on a file do not.
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
@@ -288,7 +294,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         long block;
         lock (_lock)
         {
-            block = Map(size, MapPrivate | MapAnonymous);
+            block = Map(size, ProtectionReadWrite, MapPrivate | MapAnonymous, descriptor: -1, offset: 0);
         }
 
         if (block < 0)
@@ -334,18 +340,6 @@ public sealed partial class LinuxSyscallHost : IDisposable
     // ---- Clocks, random bytes, waiting ----
 
     private const long NanosecondsPerSecond = 1_000_000_000;
-
-    private static void WriteTime(Span<byte> time, long ticks)
-    {
-        var (seconds, rest) = Math.DivRem(ticks, TimeSpan.TicksPerSecond);
-        if (rest < 0)
-        {
-            (seconds, rest) = (seconds - 1, rest + TimeSpan.TicksPerSecond);
-        }
-
-        BinaryPrimitives.WriteInt64LittleEndian(time, seconds);
-        BinaryPrimitives.WriteInt64LittleEndian(time[8..], rest * 100);
-    }
 
     /// <summary>A clock's time in nanoseconds, or null for a clock there is none of.</summary>
     private long? Now(long clock) => clock switch

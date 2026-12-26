@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -19,13 +20,21 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     private const long LowestAddress = 65536;
 
     /// <summary>What one request was given, and what of it the program has not given back.</summary>
-    private sealed class Mapping(long start, long end)
+    /// <param name="start">Where it begins.</param>
+    /// <param name="end">Where it ends.</param>
+    /// <param name="isFile">Whether the pages are a file's.</param>
+    /// <param name="before">How much the operating system mapped before it: its pages may be larger than the program's.</param>
+    private sealed class Mapping(long start, long end, bool isFile = false, long before = 0)
     {
         public long Start => start;
         public long End => end;
+        public bool IsFile => isFile;
 
         /// <summary>The ranges that are still the program's, by address.</summary>
         public List<(long Start, long End)> Mapped { get; } = [(start, end)];
+
+        /// <summary>Gives all of it back to the operating system.</summary>
+        public void Release() => VirtualMemory.Release((byte*)(start - before), (nuint)(end - start + before));
     }
 
     /// <summary>What the program was given and has not given back as a whole, by address.</summary>
@@ -74,6 +83,30 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         return start;
     }
 
+    /// <summary>
+    /// The pages are the operating system's own mapping of the file, so that another process sees at once what the
+    /// program writes. An access after the page that the file's end is in ends the process (<c>SIGBUS</c>), until the
+    /// file has grown: a program knows how long its file is.
+    /// </summary>
+    public override long MapFile(SafeFileHandle file, long length, int protection, bool shared, long offset)
+    {
+        if (!HostKernel.IsLinux)
+        {
+            return -(long)LinuxErrno.NoDevice;
+        }
+
+        long before = offset % Environment.SystemPageSize;
+        long mapped = HostKernel.Map(file, length + before, protection, shared, offset - before);
+        if (mapped < 0)
+        {
+            return mapped;
+        }
+
+        long start = mapped + before;
+        _mappings.Insert(FirstAfter(start), new Mapping(start, start + length, isFile: true, before));
+        return start;
+    }
+
     /// <summary>The first of <see cref="_mappings"/> that ends after an address.</summary>
     private int FirstAfter(long address)
     {
@@ -112,7 +145,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
             }
 
             _mappings.RemoveAt(i);
-            Release(mapping);
+            mapping.Release();
         }
     }
 
@@ -139,25 +172,70 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         }
     }
 
-    private static void Release(Mapping mapping) => VirtualMemory.Release((byte*)mapping.Start, (nuint)(mapping.End - mapping.Start));
-
-    public override LinuxErrno Clear(long start, long end)
+    /// <summary>What the program has between two addresses, range by range.</summary>
+    private IEnumerable<(Mapping Mapping, long Start, long End)> Within(long start, long end)
     {
-        long cleared = 0;
         for (int i = FirstAfter(start); i < _mappings.Count && _mappings[i].Start < end; i++)
         {
             foreach (var range in _mappings[i].Mapped)
             {
-                long first = Math.Max(range.Start, start), last = Math.Min(range.End, end);
-                if (first < last)
+                if (range.Start < end && range.End > start)
                 {
-                    NativeMemory.Clear((void*)first, (nuint)(last - first));
-                    cleared += last - first;
+                    yield return (_mappings[i], Math.Max(range.Start, start), Math.Min(range.End, end));
                 }
             }
         }
+    }
+
+    public override LinuxErrno Clear(long start, long end)
+    {
+        long cleared = 0;
+        foreach (var range in Within(start, end))
+        {
+            if (!range.Mapping.IsFile)
+            {
+                NativeMemory.Clear((void*)range.Start, (nuint)(range.End - range.Start));
+            }
+            else if (HostKernel.DropPages(range.Start, range.End - range.Start) is < 0 and var error)
+            {
+                return (LinuxErrno)(-error);
+            }
+
+            cleared += range.End - range.Start;
+        }
 
         return cleared == end - start ? LinuxErrno.None : LinuxErrno.NoMemory;
+    }
+
+    public override LinuxErrno Protect(long start, long end, int protection)
+    {
+        foreach (var range in Within(start, end))
+        {
+            if (range.Mapping.IsFile && HostKernel.Protect(range.Start, range.End - range.Start, protection) is < 0 and var error)
+            {
+                return (LinuxErrno)(-error);
+            }
+        }
+
+        return LinuxErrno.None;
+    }
+
+    public override LinuxErrno Synchronize(long start, long end, int flags)
+    {
+        long done = 0;
+        foreach (var range in Within(start, end))
+        {
+            // (from the start of a page of the system's: what is before the range is the same file)
+            long before = range.Start % Environment.SystemPageSize;
+            if (range.Mapping.IsFile && HostKernel.Synchronize(range.Start - before, range.End - range.Start + before, flags) is < 0 and var error)
+            {
+                return (LinuxErrno)(-error);
+            }
+
+            done += range.End - range.Start;
+        }
+
+        return done == end - start ? LinuxErrno.None : LinuxErrno.NoMemory;
     }
 
     /// <summary>Gives the operating system back what the program still has: it is not to run after that.</summary>
@@ -165,7 +243,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     {
         foreach (var mapping in _mappings)
         {
-            Release(mapping);
+            mapping.Release();
         }
 
         _mappings.Clear();

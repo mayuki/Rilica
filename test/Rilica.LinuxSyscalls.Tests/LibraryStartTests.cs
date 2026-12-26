@@ -26,14 +26,17 @@ public sealed class LibraryStartTests : IDisposable
         Directory.Delete(_directory, recursive: true);
     }
 
-    private static readonly string[] s_exports = ["constructed", "copy_variable", "directory", "save", "load", "turns", "end", "malloc", "free", "sort"];
+    private static readonly string[] s_exports = ["constructed", "copy_variable", "directory", "save", "load", "share", "turns", "end", "malloc", "free", "sort"];
 
     private const string Source =
         """
         #include <errno.h>
+        #include <fcntl.h>
         #include <stdio.h>
         #include <stdlib.h>
         #include <string.h>
+        #include <sys/mman.h>
+        #include <sys/stat.h>
         #include <unistd.h>
 
         static int constructions;
@@ -61,6 +64,22 @@ public sealed class LibraryStartTests : IDisposable
             long got = fread(to, 1, size, file);
             fclose(file);
             return got;
+        }
+
+        // What a database does with a file that other processes have too: 0, or the step that failed
+        int share(const char *path)
+        {
+            struct stat by_name, by_descriptor;
+            int fd = open(path, O_RDWR);
+            if (fd < 0 || fstat(fd, &by_descriptor) || stat(path, &by_name)) return 1;
+            if (by_name.st_ino != by_descriptor.st_ino || by_name.st_dev != by_descriptor.st_dev) return 2;
+            struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 1 << 30, .l_len = 1 };
+            if (fcntl(fd, F_SETLKW, &lock) || lockf(fd, F_TLOCK, 10)) return 3;
+            char *shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (shared == MAP_FAILED) return 4;
+            shared[0] = 'S';
+            if (msync(shared, 4096, MS_SYNC) || munmap(shared, 4096)) return 5;
+            return close(fd) ? 6 : 0;
         }
 
         // Memory of every size, that no other thread's calls have touched
@@ -167,6 +186,26 @@ public sealed class LibraryStartTests : IDisposable
     }
 
     [Fact]
+    public void SharesAFileWithOtherProcesses()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Files are locked and mapped on Linux only.");
+        using var library = Build();
+        string path = Path.Combine(_directory, "shared.txt");
+        Assert.Equal(0, Save(library, path, "shared"));
+        nint name = Marshal.StringToCoTaskMemUTF8(path);
+        try
+        {
+            Assert.Equal(0, library.Call<int>("share", name));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(name);
+        }
+
+        Assert.Equal("Shared", File.ReadAllText(path));
+    }
+
+    [Fact]
     public void ADefaultHostOfTheCallersIsUsedAsItIs()
     {
         using var host = new LinuxSyscallHost { RootDirectory = _directory };
@@ -252,8 +291,8 @@ public sealed class LibraryStartTests : IDisposable
                     Exports.sort(numbers, 4, Callbacks.Create(&Compare));
                     Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]}");
                     long length = Exports.copy_variable(name, to, value.Length);
-                    int saved = Exports.save(path, text);
-                    Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved}");
+                    int saved = Exports.save(path, text), shared = OperatingSystem.IsLinux() ? Exports.share(path) : 0;
+                    Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved} {shared}");
                 }
 
                 static int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
@@ -270,9 +309,9 @@ public sealed class LibraryStartTests : IDisposable
         }
 
         Assert.True(code == 0, output);
-        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
+        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
-        Assert.Equal("saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
+        Assert.Equal(OperatingSystem.IsLinux() ? "Saved" : "saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }
 
     private (int Code, string Output) Run(string file, string[] arguments, params (string Name, string Value)[] environment)

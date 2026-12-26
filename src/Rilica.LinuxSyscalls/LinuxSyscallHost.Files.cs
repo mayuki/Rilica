@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -13,7 +16,8 @@ public sealed partial class LinuxSyscallHost
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000;
     private const byte EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
     private const int StatSize = 128;
-    private const long AtRemoveDirectory = 0x200, AtEmptyPath = 0x1000, RenameNoReplace = 1;
+    private const long AtSymbolicLinkNoFollow = 0x100, AtRemoveDirectory = 0x200, AtEmptyPath = 0x1000, RenameNoReplace = 1;
+    private const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
 
     /// <summary>The most that one call reads or writes, as Linux has it.</summary>
     private const long MaximumTransfer = 0x7ffff000;
@@ -41,6 +45,9 @@ public sealed partial class LinuxSyscallHost
     private sealed class FileDescriptor(FileStream stream) : Descriptor
     {
         public FileStream Stream { get; } = stream;
+
+        /// <summary>The operating system's descriptor (that <see cref="FileStream.SafeFileHandle"/> moves in the file each time it is asked).</summary>
+        public SafeFileHandle Handle { get; } = stream.SafeFileHandle;
         public bool Append { get; set; }
 
         public override void Dispose() => Stream.Dispose();
@@ -220,16 +227,28 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Exists);
         }
 
+        // Whether the file is made is decided where it is opened: another process may have made it, or taken it away,
+        // since it was looked for.
+        var mode = (create, exclusive, truncate) switch
+        {
+            (true, true, _) => FileMode.CreateNew,
+            (true, false, true) => FileMode.Create,
+            (true, false, false) => FileMode.OpenOrCreate,
+            (false, _, true) => FileMode.Truncate,
+            (false, _, false) => FileMode.Open,
+        };
+
         // Not buffered: a read or a write at a place of its own (pread, pwrite) goes past the stream to the file.
-        // (a file is made or emptied through an access that writes, whatever the program then does with it)
+        // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
+        // program then does with it)
         var options = new FileStreamOptions
         {
-            Mode = !exists ? FileMode.CreateNew : truncate ? FileMode.Truncate : FileMode.Open,
-            Access = write || truncate || !exists ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read,
+            Mode = mode,
+            Access = write || truncate || mode == FileMode.CreateNew ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read,
             Share = FileShare.ReadWrite | FileShare.Delete,
             BufferSize = 0,
         };
-        if (!exists && !OperatingSystem.IsWindows())
+        if (create && !OperatingSystem.IsWindows())
         {
             options.UnixCreateMode = (UnixFileMode)(permissions & 0x1ff);
         }
@@ -273,6 +292,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         Stream stream;
+        SafeFileHandle? handle = null;
         switch (Get(descriptor))
         {
             case StreamDescriptor standard when at is null:
@@ -281,7 +301,7 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor:
                 return Error(LinuxErrno.NotSeekable);
             case FileDescriptor file:
-                stream = file.Stream;
+                (stream, handle) = (file.Stream, file.Handle);
                 if (write && at is null && file.Append)
                 {
                     stream.Seek(0, SeekOrigin.End);
@@ -311,14 +331,13 @@ public sealed partial class LinuxSyscallHost
             int done = buffer.Length;
             if (at is { } place)
             {
-                var handle = ((FileStream)stream).SafeFileHandle;
                 if (write)
                 {
-                    RandomAccess.Write(handle, buffer, place + total);
+                    RandomAccess.Write(handle!, buffer, place + total);
                 }
                 else
                 {
-                    done = RandomAccess.Read(handle, buffer, place + total);
+                    done = RandomAccess.Read(handle!, buffer, place + total);
                 }
             }
             else if (write)
@@ -463,8 +482,6 @@ public sealed partial class LinuxSyscallHost
     private long ControlDescriptor(long descriptor, long command, long argument)
     {
         const long GetDescriptorFlags = 1, SetDescriptorFlags = 2, GetStatusFlags = 3, SetStatusFlags = 4;
-        const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
-        const short Unlocked = 2;
         if (Get(descriptor) is not { } open)
         {
             return Error(LinuxErrno.BadDescriptor);
@@ -494,30 +511,89 @@ public sealed partial class LinuxSyscallHost
 
                 return 0;
 
-            // A lock on a range of a file is one against other processes, and the program is the only one there is:
-            // it gets every lock it asks for, and finds none held. (A process of the host's that has the same file
-            // open is not kept out by it: a database that two such share is not safe.)
-            case SetLock or SetLockAndWait or SetOpenFileLock or SetOpenFileLockAndWait:
-                return open is FileDescriptor ? 0 : Error(LinuxErrno.Invalid);
-
-            case GetLock or GetOpenFileLock:
-                // (struct flock begins with the kind of the lock that is in the way)
-                if (open is not FileDescriptor)
-                {
-                    return Error(LinuxErrno.Invalid);
-                }
-
-                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(_memory.GetSpan(argument, 2), Unlocked);
-                return 0;
-
             default:
                 return Error(LinuxErrno.Invalid);
         }
     }
 
+    /// <summary>
+    /// The locks on ranges of a file (<c>struct flock</c>), those of the process and those of an open file: they are the
+    /// operating system's, against its other processes. What waits for one does not keep other threads from the host,
+    /// which may have to give the lock back.
+    /// </summary>
+    /// <remarks>
+    /// They are as POSIX has them, which a program that uses them knows: all threads of the process have them together,
+    /// and closing any descriptor of a file ends all that the process has on it. The host opens no file of the
+    /// program's besides, so that this is of the program's own doing.
+    /// </remarks>
+    private long LockRange(long descriptor, long command, long argument)
+    {
+        const short Unlocked = 2, FromStart = 0, FromPosition = 1;
+        SafeFileHandle handle;
+        long position;
+        lock (_lock)
+        {
+            switch (Get(descriptor))
+            {
+                case null:
+                    return Error(LinuxErrno.BadDescriptor);
+                case FileDescriptor file:
+                    (handle, position) = (file.Handle, file.Stream.CanSeek ? file.Stream.Position : 0);
+                    break;
+                default:
+                    return Error(LinuxErrno.Invalid);
+            }
+        }
+
+        bool asks = command is GetLock or GetOpenFileLock;
+        var memory = _memory.GetSpan(argument, Unsafe.SizeOf<HostKernel.FileLock>());
+        if (!HostKernel.IsLinux)
+        {
+            // Where the locks are not the system's, the program gets every one it asks for and finds none held: a file
+            // that another process writes at the same time is not safe
+            if (asks)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(memory, Unlocked);
+            }
+
+            return 0;
+        }
+
+        // (the place of the descriptor in the file is the stream's to know, and not the system's)
+        var range = MemoryMarshal.Read<HostKernel.FileLock>(memory);
+        if (range.Whence == FromPosition)
+        {
+            if (range.Start > long.MaxValue - position)
+            {
+                return Error(LinuxErrno.Overflow);
+            }
+
+            range.Start += position;
+            range.Whence = FromStart;
+        }
+
+        long result = HostKernel.Lock(handle, (int)command, ref range);
+        if (asks && result == 0)
+        {
+            if (range.Type == Unlocked)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(memory, Unlocked);
+            }
+            else
+            {
+                MemoryMarshal.Write(memory, in range);
+            }
+        }
+
+        return result;
+    }
+
     // ---- What a file is ----
 
-    /// <summary>A number for a file that two paths of one file share and two files do not, as far as a path tells.</summary>
+    /// <summary>
+    /// A number for a file where the system does not tell its own: one that two files do not share, as far as a path
+    /// tells.
+    /// </summary>
     private static long FileNumber(string hostPath)
     {
         ulong hash = 14695981039346656037;
@@ -529,27 +605,75 @@ public sealed partial class LinuxSyscallHost
         return (long)hash;
     }
 
-    /// <summary>Writes a <c>struct stat</c> of AArch64.</summary>
-    private void WriteStat(long buffer, long number, int mode, long size, DateTime accessed, DateTime modified)
+    /// <summary>Writes a <c>struct stat</c> of AArch64. All that there is belongs to the program's user.</summary>
+    private void WriteStat(long buffer, in HostKernel.FileStatus status)
     {
         var stat = _memory.GetSpan(buffer, StatSize);
         stat.Clear();
-        BinaryPrimitives.WriteInt64LittleEndian(stat, 1);
-        BinaryPrimitives.WriteInt64LittleEndian(stat[8..], number);
-        BinaryPrimitives.WriteInt32LittleEndian(stat[16..], mode);
-        BinaryPrimitives.WriteInt32LittleEndian(stat[20..], 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(stat, DeviceNumber(status.DeviceMajor, status.DeviceMinor));
+        BinaryPrimitives.WriteInt64LittleEndian(stat[8..], status.Number);
+        BinaryPrimitives.WriteInt32LittleEndian(stat[16..], status.Mode);
+        BinaryPrimitives.WriteUInt32LittleEndian(stat[20..], status.Links);
         BinaryPrimitives.WriteInt32LittleEndian(stat[24..], UserId);
         BinaryPrimitives.WriteInt32LittleEndian(stat[28..], UserId);
-        BinaryPrimitives.WriteInt64LittleEndian(stat[48..], size);
-        BinaryPrimitives.WriteInt32LittleEndian(stat[56..], (int)PageSize);
-        BinaryPrimitives.WriteInt64LittleEndian(stat[64..], (size + 511) / 512);
-        WriteTime(stat[72..], (accessed - DateTime.UnixEpoch).Ticks);
-        WriteTime(stat[88..], (modified - DateTime.UnixEpoch).Ticks);
-        WriteTime(stat[104..], (modified - DateTime.UnixEpoch).Ticks);
+        BinaryPrimitives.WriteUInt64LittleEndian(stat[32..], DeviceNumber(status.SpecialMajor, status.SpecialMinor));
+        BinaryPrimitives.WriteInt64LittleEndian(stat[48..], status.Size);
+        BinaryPrimitives.WriteUInt32LittleEndian(stat[56..], status.BlockSize);
+        BinaryPrimitives.WriteInt64LittleEndian(stat[64..], status.Blocks);
+        WriteTime(stat[72..], status.Accessed);
+        WriteTime(stat[88..], status.Modified);
+        WriteTime(stat[104..], status.Changed);
+
+        // (makedev of a C library)
+        static ulong DeviceNumber(uint major, uint minor) =>
+            ((major & 0xfffff000ul) << 32) | ((major & 0xfffu) << 8) | ((minor & 0xffffff00ul) << 12) | (minor & 0xffu);
+
+        static void WriteTime(Span<byte> stat, HostKernel.Time time)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(stat, time.Seconds);
+            BinaryPrimitives.WriteInt64LittleEndian(stat[8..], time.Nanoseconds);
+        }
     }
 
-    private long StatPath(string hostPath, long buffer)
+    /// <summary>What there is to say of a file where the system is not asked for the whole of it.</summary>
+    private static HostKernel.FileStatus StatusOf(long number, int mode, long size, DateTime accessed, DateTime modified)
     {
+        return new HostKernel.FileStatus
+        {
+            DeviceMinor = 1,
+            Number = number,
+            Mode = (ushort)mode,
+            Links = 1,
+            Size = size,
+            BlockSize = (uint)PageSize,
+            Blocks = (size + 511) / 512,
+            Accessed = TimeOf(accessed),
+            Modified = TimeOf(modified),
+            Changed = TimeOf(modified),
+        };
+
+        static HostKernel.Time TimeOf(DateTime time)
+        {
+            var (seconds, ticks) = Math.DivRem((time - DateTime.UnixEpoch).Ticks, TimeSpan.TicksPerSecond);
+            return ticks < 0
+                ? new() { Seconds = seconds - 1, Nanoseconds = (uint)(ticks + TimeSpan.TicksPerSecond) * 100 }
+                : new() { Seconds = seconds, Nanoseconds = (uint)ticks * 100 };
+        }
+    }
+
+    private long StatPath(string hostPath, long buffer, long flags = 0)
+    {
+        if (HostKernel.HasStatus)
+        {
+            long result = HostKernel.GetStatus(hostPath, (int)(flags & AtSymbolicLinkNoFollow), out var status);
+            if (result == 0)
+            {
+                WriteStat(buffer, in status);
+            }
+
+            return result;
+        }
+
         FileSystemInfo info = Directory.Exists(hostPath) ? new DirectoryInfo(hostPath) : new FileInfo(hostPath);
         if (!info.Exists)
         {
@@ -557,13 +681,12 @@ public sealed partial class LinuxSyscallHost
         }
 
         int permissions = OperatingSystem.IsWindows() ? (info is DirectoryInfo ? 0x1ed : 0x1a4) : (int)info.UnixFileMode;
-        WriteStat(
-            buffer,
+        WriteStat(buffer, StatusOf(
             FileNumber(info.FullName),
             permissions | (info is DirectoryInfo ? ModeDirectory : ModeRegularFile),
             info is FileInfo file ? file.Length : 0,
             info.LastAccessTimeUtc,
-            info.LastWriteTimeUtc);
+            info.LastWriteTimeUtc));
         return 0;
     }
 
@@ -572,19 +695,25 @@ public sealed partial class LinuxSyscallHost
         switch (Get(descriptor))
         {
             case StreamDescriptor standard:
-                WriteStat(buffer, descriptor, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
+                WriteStat(buffer, StatusOf(descriptor, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
-            case FileDescriptor { Stream: var stream }:
-                // By the file and not by its name, which the program may have taken from it since
-                int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(stream.SafeFileHandle);
-                WriteStat(
-                    buffer,
-                    FileNumber(stream.Name),
-                    permissions | ModeRegularFile,
-                    stream.Length,
-                    File.GetLastAccessTimeUtc(stream.SafeFileHandle),
-                    File.GetLastWriteTimeUtc(stream.SafeFileHandle));
+
+            // By the file and not by its name, which the program may have taken from it since
+            case FileDescriptor { Handle: var handle } when HostKernel.HasStatus:
+                long result = HostKernel.GetStatus(handle, out var status);
+                if (result == 0)
+                {
+                    WriteStat(buffer, in status);
+                }
+
+                return result;
+
+            case FileDescriptor { Stream: var stream, Handle: var handle }:
+                int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(handle);
+                WriteStat(buffer, StatusOf(
+                    FileNumber(stream.Name), permissions | ModeRegularFile, stream.Length, File.GetLastAccessTimeUtc(handle), File.GetLastWriteTimeUtc(handle)));
                 return 0;
+
             case DirectoryDescriptor directory:
                 return StatPath(HostPathOf(directory.Parts), buffer);
             default:
@@ -600,7 +729,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var errno = Resolve(directory, path, out _, out string hostPath);
-        return errno != LinuxErrno.None ? Error(errno) : StatPath(hostPath, buffer);
+        return errno != LinuxErrno.None ? Error(errno) : StatPath(hostPath, buffer, flags);
     }
 
     /// <summary>Whether there is something at a path. Whether it may be written is told when it is opened.</summary>
@@ -641,6 +770,21 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
+    /// <summary>The number of what a directory's entry is, which <see cref="StatPath"/> tells of it too.</summary>
+    private long EntryNumber(string[] directory, string name)
+    {
+        // (the root is its own parent)
+        string hostPath = HostPathOf(name switch
+        {
+            "." => directory,
+            ".." => directory.Length == 0 ? [] : directory[..^1],
+            _ => [.. directory, name],
+        });
+        return HostKernel.HasStatus && HostKernel.GetStatus(hostPath, (int)AtSymbolicLinkNoFollow, out var status) == 0
+            ? status.Number
+            : FileNumber(hostPath);
+    }
+
     /// <summary>Writes entries (<c>struct linux_dirent64</c>) as long as whole ones fit: none is the directory's end.</summary>
     private long ReadDirectory(long descriptor, long buffer, long length)
     {
@@ -677,7 +821,7 @@ public sealed partial class LinuxSyscallHost
 
             var entry = output.Slice(written, size);
             entry.Clear();
-            BinaryPrimitives.WriteInt64LittleEndian(entry, FileNumber(Path.Join(hostPath, name)));
+            BinaryPrimitives.WriteInt64LittleEndian(entry, EntryNumber(directory.Parts, name));
             BinaryPrimitives.WriteInt64LittleEndian(entry[8..], directory.Position + 1);
             BinaryPrimitives.WriteUInt16LittleEndian(entry[16..], (ushort)size);
             entry[18] = type;

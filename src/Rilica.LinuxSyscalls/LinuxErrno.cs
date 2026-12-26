@@ -25,6 +25,7 @@ public enum LinuxErrno
     NameTooLong = 36,
     NotImplemented = 38,
     NotEmpty = 39,
+    Overflow = 75,
     NotSupported = 95,
     TimedOut = 110,
 }

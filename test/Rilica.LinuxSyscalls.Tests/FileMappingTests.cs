@@ -1,0 +1,203 @@
+using Rilica.Linker;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>
+/// Files mapped into the memory of a program whose pointers are addresses of the host (<c>mmap</c>): the pages are the
+/// file's, which another process that maps it shares.
+/// </summary>
+public sealed class FileMappingTests : IDisposable
+{
+    private const string Source =
+        """
+        static char *at;
+        long open_file(const char *path, long flags) { return open_at(path, flags); }
+        long close_file(long fd) { return close_it(fd); }
+        long map_file(long fd, long length, long protection, long flags, long offset)
+        {
+            long result = __rilica_syscall(222, 0, length, protection, flags, fd, offset);
+            if (result > 0) { at = (char *)result; return 0; }
+            return result;
+        }
+        long give_back(long from, long length) { return unmap(at + from, length); }
+        long put(long place, long value) { return at[place] = (char)value; }
+        long get(long place) { return at[place]; }
+        long synchronize(long from, long length, long flags) { return CALL(227, at + from, length, flags, 0, 0); }
+        long protect(long from, long length, long protection) { return CALL(226, at + from, length, protection, 0, 0); }
+        long drop(long from, long length) { return CALL(233, at + from, length, 4, 0, 0); }
+        long resize(long fd, long length) { return CALL(46, fd, length, 0, 0, 0); }
+        long write_at(long fd, long place, long value) { char c = (char)value; return CALL(68, fd, &c, 1, place, 0); }
+        long read_into_it(long fd, long place) { return CALL(67, fd, at + place, 1, 0, 0); }
+        """;
+
+    private const long Page = 4096, ReadOnly = 1, ReadWrite = 3, Shared = 1, Private = 2;
+
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-mapping-").FullName;
+    private readonly LinuxProgram _program;
+
+    public FileMappingTests()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Files are mapped on Linux only.");
+        File.WriteAllText(FilePath, new string('a', (int)Page) + "bcd");
+        _program = LinuxProgram.BuildFreestanding(Source, AddressModel.Host);
+        _program.Host.RootDirectory = _directory;
+    }
+
+    private string FilePath => Path.Combine(_directory, "data");
+
+    /// <summary>How many mappings of the file the process has.</summary>
+    private int Mappings => File.ReadLines("/proc/self/maps").Count(line => line.EndsWith(FilePath, StringComparison.Ordinal));
+
+    private long Call(string name, params object[] arguments) =>
+        _program.Call<long>(name, [.. arguments.Select(static a => a is string ? a : (object)Convert.ToInt64(a))]);
+
+    private unsafe long Open(string path, long flags)
+    {
+        fixed (byte* text = System.Text.Encoding.UTF8.GetBytes(path + "\0"))
+        {
+            return _program.Call<long>("open_file", (nint)text, flags);
+        }
+    }
+
+    public void Dispose()
+    {
+        _program?.Dispose();
+        Directory.Delete(_directory, recursive: true);
+    }
+
+    [Fact]
+    public void AreTheFileForEveryProcess()
+    {
+        using var other = new OtherProcess(FilePath);
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 2 * Page, ReadWrite, Shared, 0));
+        Assert.Equal(('a', 'b', 0), (Call("get", 0), Call("get", Page), Call("get", Page + 3)));
+
+        // What is written to one is in the other, and in the file, at once
+        Assert.Equal("0", other.Ask($"map u 0 {2 * Page}"));
+        Call("put", 5, 'X');
+        Assert.Equal($"{(int)'X'}", other.Ask("get u 5"));
+        Assert.Equal((byte)'X', File.ReadAllBytes(FilePath)[5]);
+        Assert.Equal("0", other.Ask($"put u {Page + 1} 89"));
+        Assert.Equal('Y', Call("get", Page + 1));
+        Assert.Equal(1, Call("write_at", file, 7, 'Z'));
+        Assert.Equal('Z', Call("get", 7));
+
+        // The descriptor is not needed any more, and a system call reads into the pages as into any memory
+        Assert.Equal(0, Call("synchronize", 0, 2 * Page, 4));
+        Assert.Equal(0, Call("close_file", file));
+        file = Open("data", 0);
+        Assert.Equal(1, Call("read_into_it", file, 6));
+        Assert.Equal($"{(int)'a'}", other.Ask("get u 6"));
+    }
+
+    [Fact]
+    public void BeginAtAnyPageOfTheFile()
+    {
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 3, ReadWrite, Shared, Page));
+        Assert.Equal('b', Call("get", 0));
+        Call("put", 0, 'B');
+        Assert.Equal("Bcd", File.ReadAllText(FilePath)[(int)Page..]);
+    }
+
+    [Fact]
+    public void GrowWithTheFile()
+    {
+        // (a database maps more than there is, and makes the file as long before it uses that)
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 8 * Page, ReadWrite, Shared, 0));
+        Assert.Equal(0, Call("resize", file, 8 * Page));
+        Assert.Equal(0, Call("get", 7 * Page));
+        Call("put", 8 * Page - 1, 'e');
+        Assert.Equal((byte)'e', File.ReadAllBytes(FilePath)[^1]);
+        Assert.Equal(8 * Page, new FileInfo(FilePath).Length);
+    }
+
+    [Fact]
+    public void KeepWhatIsPrivateFromTheFile()
+    {
+        long file = Open("data", 0);
+        Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Private, 0));
+        Call("put", 0, 'X');
+        Assert.Equal(('X', 'a'), (Call("get", 0), Call("get", 1)));
+        Assert.Equal((byte)'a', File.ReadAllBytes(FilePath)[0]);
+
+        // What the program drops is the file's again, and not zero as with memory of its own
+        Assert.Equal(0, Call("drop", 0, Page));
+        Assert.Equal('a', Call("get", 0));
+    }
+
+    [Fact]
+    public void AreAccessedAsTheProgramAsked()
+    {
+        long file = Open("data", 0);
+        Assert.Equal(-(long)LinuxErrno.Access, Call("map_file", file, Page, ReadWrite, Shared, 0));
+        Assert.Equal(0, Call("map_file", file, Page, ReadOnly, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.Access, Call("protect", 0, Page, ReadWrite));
+        Assert.Equal('a', Call("get", 0));
+
+        Assert.Equal(0, Call("map_file", file, Page, ReadOnly, Private, 0));
+        Assert.Equal(0, Call("protect", 0, Page, ReadWrite));
+        Call("put", 0, 'X');
+        Assert.Equal('X', Call("get", 0));
+    }
+
+    [Fact]
+    public void AreGivenBackToTheSystem()
+    {
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 2 * Page, ReadWrite, Shared, 0));
+        Assert.Equal(1, Mappings);
+        Call("put", 1, 'X');
+
+        // (the system has a mapping back when all of it was given back)
+        Assert.Equal(0, Call("give_back", 0, Page));
+        Assert.Equal('b', Call("get", Page));
+        Assert.Equal(-(long)LinuxErrno.NoMemory, Call("synchronize", 0, 2 * Page, 4));
+        Assert.Equal(0, Call("synchronize", Page, Page, 4));
+        Assert.Equal(0, Call("give_back", Page, 1));
+        Assert.Equal(0, Mappings);
+        Assert.Equal((byte)'X', File.ReadAllBytes(FilePath)[1]);
+
+        Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Shared, 0));
+        Assert.Equal(1, Mappings);
+        _program.Host.Dispose();
+        Assert.Equal(0, Mappings);
+    }
+
+    [Fact]
+    public void AreRefusedWhereTheRequestIsWrong()
+    {
+        long file = Open("data", 2), writeOnly = Open("data", 1), directory = Open("/", 0);
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("map_file", file, Page, ReadWrite, Shared, 100));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("map_file", file, 0, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("map_file", file, Page, ReadWrite, 0, 0));
+        Assert.Equal(-(long)LinuxErrno.NotSupported, Call("map_file", file, Page, ReadWrite, Shared | 0x10, 0));
+        Assert.Equal(-(long)LinuxErrno.NoMemory, Call("map_file", file, 1L << 60, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.NoMemory, Call("map_file", file, long.MaxValue, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("map_file", 77, Page, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.Access, Call("map_file", writeOnly, Page, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.NoDevice, Call("map_file", directory, Page, ReadOnly, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.NoDevice, Call("map_file", 1, Page, ReadWrite, Shared, 0));
+        Assert.Equal(0, Mappings);
+
+        Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Shared, 0));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("synchronize", 1, Page, 4));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("synchronize", 0, Page, 5));
+        Assert.Empty(_program.Logged);
+    }
+
+    [Fact]
+    public void AreNotForAProgramWithAMemoryOfItsOwn()
+    {
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long file(void) { return CALL(222, 0, 4096, 3, 1, open_at("data", 2)); }
+            long memory(void) { char *p = map(4096); return CALL(227, p, 4096, 4, 0, 0); }
+            """);
+        program.Host.RootDirectory = _directory;
+        Assert.Equal(-(long)LinuxErrno.NoDevice, program.Call<long>("file"));
+        Assert.Equal(0, program.Call<long>("memory"));
+    }
+}

@@ -1,22 +1,42 @@
 namespace Rilica.LinuxSyscalls;
 
-// The memory a program asks for: the break (brk), and pages of its own (mmap).
+// The memory a program asks for: the break (brk), and pages of its own or of a file (mmap).
 public sealed partial class LinuxSyscallHost
 {
     private const long PageSize = ProgramMemory.PageSize;
-    private const long MapShared = 1, MapPrivate = 2, MapFixed = 0x10, MapAnonymous = 0x20, MapFixedNoReplace = 0x100000;
+    private const long MapShared = 1, MapPrivate = 2, MapKind = 0xf, MapFixed = 0x10, MapAnonymous = 0x20, MapFixedNoReplace = 0x100000;
     private const long AdviceDontNeed = 4;
 
-    private long Map(long length, long flags)
+    /// <summary>What a program may do with its memory: it runs none of it.</summary>
+    private const long ProtectionReadWrite = 3;
+
+    private long Map(long length, long protection, long flags, long descriptor, long offset)
     {
         if (length <= 0)
         {
             return Error(LinuxErrno.Invalid);
         }
 
-        if ((flags & MapAnonymous) == 0 || (flags & (MapShared | MapPrivate)) != MapPrivate)
+        bool isFile = (flags & MapAnonymous) == 0;
+        long kind = flags & MapKind;
+        if (isFile)
         {
-            // Memory that is a file's, or another process's too
+            switch (Get(descriptor))
+            {
+                case null:
+                    return Error(LinuxErrno.BadDescriptor);
+                case not FileDescriptor:
+                    return Error(LinuxErrno.NoDevice);
+            }
+
+            if (kind is not (MapShared or MapPrivate) || (offset & (PageSize - 1)) != 0)
+            {
+                return Error(LinuxErrno.Invalid);
+            }
+        }
+        else if (kind != MapPrivate)
+        {
+            // Memory that is another process's too
             return Error(LinuxErrno.NoDevice);
         }
 
@@ -25,9 +45,15 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NotSupported);
         }
 
-        return length <= long.MaxValue - PageSize && _memory.Map(ProgramMemory.PageUp(length)) is { } address
-            ? address
-            : Error(LinuxErrno.NoMemory);
+        if (length > long.MaxValue - PageSize)
+        {
+            return Error(LinuxErrno.NoMemory);
+        }
+
+        length = ProgramMemory.PageUp(length);
+        return isFile
+            ? _memory.MapFile(((FileDescriptor)Get(descriptor)!).Handle, length, (int)(protection & ProtectionReadWrite), kind == MapShared, offset)
+            : _memory.Map(length) ?? Error(LinuxErrno.NoMemory);
     }
 
     private long Unmap(long address, long length)
@@ -56,5 +82,29 @@ public sealed partial class LinuxSyscallHost
         }
 
         return Error(_memory.Clear(address, address + ProgramMemory.PageUp(length)));
+    }
+
+    /// <summary>
+    /// What the program says it does with a range of its memory. It counts for pages of a file, which are as they were
+    /// asked for; all other memory can be read and written, whatever the program says of it.
+    /// </summary>
+    private long Protect(long address, long length, long protection) =>
+        address < 0 || length < 0 || length > long.MaxValue - address - PageSize
+            ? Error(LinuxErrno.NoMemory)
+            : Error(_memory.Protect(address, ProgramMemory.PageUp(address + length), (int)(protection & ProtectionReadWrite)));
+
+    /// <summary>Writes what the program changed in the pages of a file to where the file is kept: the file itself has it already.</summary>
+    private long SynchronizeMemory(long address, long length, long flags)
+    {
+        const long Asynchronous = 1, Invalidate = 2, Synchronous = 4;
+        if ((address & (PageSize - 1)) != 0 || (flags & ~(Asynchronous | Invalidate | Synchronous)) != 0
+            || (flags & (Asynchronous | Synchronous)) == (Asynchronous | Synchronous))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        return address < 0 || length < 0 || length > long.MaxValue - address - PageSize
+            ? Error(LinuxErrno.NoMemory)
+            : Error(_memory.Synchronize(address, address + ProgramMemory.PageUp(length), (int)flags));
     }
 }

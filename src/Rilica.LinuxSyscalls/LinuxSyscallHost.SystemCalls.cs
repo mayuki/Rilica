@@ -11,10 +11,12 @@ public sealed partial class LinuxSyscallHost
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
-        // What waits for other threads, or for time to pass, does not keep them from the host. It uses nothing of the
-        // host's that another call changes.
+        // What waits for other threads, for other processes or for time to pass does not keep the threads from the host.
+        // It uses nothing of the host's that another call changes.
         switch (number)
         {
+            case 25 when b is GetLock or SetLock or SetLockAndWait or GetOpenFileLock or SetOpenFileLock or SetOpenFileLockAndWait: // fcntl
+                return LockRange(a, b, c);
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
@@ -96,10 +98,11 @@ public sealed partial class LinuxSyscallHost
                 // (a C library moves the bytes itself then)
                 return Error(LinuxErrno.NoMemory);
             case 222: // mmap
-                return Map(b, d);
+                return Map(b, c, d, e, f);
             case 226: // mprotect
-                // All of the memory can be read and written, whatever the program says of it
-                return 0;
+                return Protect(a, b, c);
+            case 227: // msync
+                return SynchronizeMemory(a, b, c);
             case 233: // madvise
                 return Advise(a, b, c);
 
