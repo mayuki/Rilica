@@ -1,0 +1,607 @@
+using System.Buffers.Binary;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Rilica.LinuxSyscalls;
+
+// Sockets, which are the operating system's.
+public sealed partial class LinuxSyscallHost
+{
+    private const int FamilyUnix = 1, SocketLevel = 1;
+
+    /// <summary>The largest address of any family (<c>struct sockaddr_storage</c>).</summary>
+    private const int MaximumAddress = 128;
+
+    /// <summary>Where the path begins in an address of a socket that has one, and how long it can be (<c>struct sockaddr_un</c>).</summary>
+    private const int PathAt = 2, MaximumPath = 108;
+
+    /// <summary>What the program has bound a socket to, where that is a path: its own words, and not the host's path.</summary>
+    private sealed class SocketName
+    {
+        public byte[]? Bound { get; set; }
+    }
+
+    /// <summary>
+    /// Whether the program has the network of the process: sockets of the internet, and all others that are not between
+    /// two ends of the program's own (<c>socketpair</c>) or under a path, which is one of its files. Without it the
+    /// program is refused them (<c>EACCES</c>), which is told to <see cref="Log"/>.
+    /// </summary>
+    public bool HasNetwork { get; set; }
+
+    private bool _toldOfNetwork;
+
+    private long RefuseNetwork()
+    {
+        lock (_lock)
+        {
+            if (!_toldOfNetwork)
+            {
+                _toldOfNetwork = true;
+                Log($"Rilica.LinuxSyscalls: the program asks for a socket of the network, which it does not have (EACCES): {nameof(LinuxSyscallHost)}.{nameof(HasNetwork)} gives it one");
+            }
+        }
+
+        return Error(LinuxErrno.Access);
+    }
+
+    /// <summary>The socket of a descriptor, or what is wrong with it.</summary>
+    private LinuxErrno FindSocket(long descriptor, out SystemDescriptor socket)
+    {
+        lock (_lock)
+        {
+            var open = Get(descriptor);
+            socket = (open as SystemDescriptor)!;
+            return open is null ? LinuxErrno.BadDescriptor
+                : open is not SystemDescriptor { Kind: SystemKind.Socket } ? LinuxErrno.NotSocket : LinuxErrno.None;
+        }
+    }
+
+    // (what socket, socketpair and accept4 are told besides are the flags of open: SOCK_NONBLOCK and SOCK_CLOEXEC)
+
+    private long MakeSocket(long family, long type, long protocol)
+    {
+        if (family != FamilyUnix && !HasNetwork)
+        {
+            return RefuseNetwork();
+        }
+
+        long result = HostKernel.OpenSocket((int)family, (int)type, (int)protocol, out var socket);
+        return result < 0 ? result : Allocate(socket, SystemKind.Socket, type);
+    }
+
+    private long MakeSocketPair(long family, long type, long protocol, long ends)
+    {
+        _ = _memory.GetSpan(ends, 2 * sizeof(int));
+        long result = HostKernel.OpenSocketPair((int)family, (int)type, (int)protocol, out var first, out var second);
+        return result < 0 ? result : AllocatePair(first, second, SystemKind.Socket, type, ends);
+    }
+
+    // ---- Addresses ----
+
+    /// <summary>
+    /// Reads an address that the program names, as the system is given it: a path in it is one of the program's, and is
+    /// the host's then.
+    /// </summary>
+    /// <param name="result">Room for one address.</param>
+    /// <param name="directory">
+    /// What is to be open until the system has been given the address, or null: a path of the host's may be too long for
+    /// an address, and begins at its directory then.
+    /// </param>
+    private LinuxErrno ReadAddress(long address, long length, Span<byte> result, out int size, out SafeFileHandle? directory)
+    {
+        directory = null;
+        size = 0;
+        if (length is < 0 or > MaximumAddress)
+        {
+            return LinuxErrno.Invalid;
+        }
+
+        size = (int)length;
+        _memory.GetSpan(address, size).CopyTo(result);
+        if (size <= PathAt || BinaryPrimitives.ReadUInt16LittleEndian(result) != FamilyUnix)
+        {
+            return LinuxErrno.None;
+        }
+
+        var name = PathOf(result[..size]);
+        if (name.IsEmpty)
+        {
+            // A name that is no file's, which every process of the system may use
+            return HasNetwork ? LinuxErrno.None : (LinuxErrno)(-RefuseNetwork());
+        }
+
+        string hostPath;
+        lock (_lock)
+        {
+            var errno = Follow(_currentDirectory, Encoding.UTF8.GetString(name), out string[] parts);
+            if (errno != LinuxErrno.None)
+            {
+                return errno;
+            }
+
+            hostPath = HostPathOf(parts);
+        }
+
+        if (Encoding.UTF8.GetByteCount(hostPath) >= MaximumPath)
+        {
+            long opened = HostKernel.OpenDirectory(Path.GetDirectoryName(hostPath)!, out directory);
+            if (opened < 0)
+            {
+                return (LinuxErrno)(-opened);
+            }
+
+            hostPath = $"{HostKernel.DescriptorPaths}{directory.DangerousGetHandle()}/{Path.GetFileName(hostPath)}";
+            if (Encoding.UTF8.GetByteCount(hostPath) >= MaximumPath)
+            {
+                directory.Dispose();
+                return LinuxErrno.NameTooLong;
+            }
+        }
+
+        size = WritePath(hostPath, result);
+        return LinuxErrno.None;
+    }
+
+    /// <summary>The path of an address of a socket that has one, without the zero that ends it.</summary>
+    private static ReadOnlySpan<byte> PathOf(ReadOnlySpan<byte> address)
+    {
+        var path = address[PathAt..];
+        int end = path.IndexOf((byte)0);
+        return end < 0 ? path : path[..end];
+    }
+
+    /// <summary>Puts a path in an address, and returns how long that is.</summary>
+    private static int WritePath(string path, Span<byte> address)
+    {
+        int size = PathAt + Encoding.UTF8.GetBytes(path, address[PathAt..]);
+        address[size] = 0;
+        return size + 1;
+    }
+
+    /// <summary>
+    /// Writes an address to where the program says, as much of it as the program has room for, and how long it is. A path
+    /// in it is the host's, and is the program's then; one that is not under the program's root is left out.
+    /// </summary>
+    /// <param name="address">The address, in room for one that a path can be put in.</param>
+    private void WriteAddress(Span<byte> address, int size, long to, long lengthAt)
+    {
+        if (to == 0)
+        {
+            return;
+        }
+
+        if (size > PathAt && address.Length >= size && BinaryPrimitives.ReadUInt16LittleEndian(address) == FamilyUnix
+            && PathOf(address[..size]) is { IsEmpty: false } path && _root != FileSystemRoot)
+        {
+            string hostPath = Encoding.UTF8.GetString(path), root = _root + Path.DirectorySeparatorChar;
+            size = _root is not null && hostPath.StartsWith(root, StringComparison.Ordinal) ? WritePath(hostPath[(root.Length - 1)..], address) : PathAt;
+        }
+
+        var length = _memory.GetSpan(lengthAt, sizeof(int));
+        int room = BinaryPrimitives.ReadInt32LittleEndian(length);
+        ArgumentOutOfRangeException.ThrowIfNegative(room);
+        int written = Math.Min(Math.Min(room, size), address.Length);
+        address[..written].CopyTo(_memory.GetSpan(to, written));
+        BinaryPrimitives.WriteInt32LittleEndian(length, size);
+    }
+
+    private long BindSocket(long descriptor, long address, long length)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        Span<byte> bytes = stackalloc byte[MaximumAddress];
+        errno = ReadAddress(address, length, bytes, out int size, out var directory);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        using (directory)
+        {
+            long result = HostKernel.Bind(socket.Handle, bytes[..size]);
+            if (result < 0 || size <= PathAt || BinaryPrimitives.ReadUInt16LittleEndian(bytes) != FamilyUnix || PathOf(bytes[..size]).IsEmpty)
+            {
+                return result;
+            }
+
+            if (_creationMask is not null)
+            {
+                HostKernel.SetMode(Encoding.UTF8.GetString(PathOf(bytes[..size])), ModeOfNew(0x1ff));
+            }
+        }
+
+        // (with one zero at its end, however the program has given it)
+        byte[] name = new byte[MaximumAddress];
+        _memory.GetSpan(address, (int)length).CopyTo(name);
+        socket.Name.Bound = name[..(PathAt + PathOf(name).Length + 1)];
+        return 0;
+    }
+
+    private long ConnectSocket(long descriptor, long address, long length)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        Span<byte> bytes = stackalloc byte[MaximumAddress];
+        errno = ReadAddress(address, length, bytes, out int size, out var directory);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        using (directory)
+        {
+            return HostKernel.Connect(socket.Handle, bytes[..size]);
+        }
+    }
+
+    private long ListenOnSocket(long descriptor, long backlog)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        return errno != LinuxErrno.None ? Error(errno) : HostKernel.Listen(socket.Handle, (int)backlog);
+    }
+
+    private long AcceptConnection(long descriptor, long address, long lengthAt, long flags)
+    {
+        if ((flags & ~(OpenNonBlocking | OpenCloseOnExecute)) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        lock (_lock)
+        {
+            if ((ulong)FirstFree(0) >= _descriptorLimit)
+            {
+                // (the connection is left where it is, until there is a number for it)
+                return Error(LinuxErrno.TooManyOpenFiles);
+            }
+        }
+
+        Span<byte> bytes = stackalloc byte[MaximumAddress];
+        long result = HostKernel.Accept(socket.Handle, bytes, out int size, (flags & OpenNonBlocking) != 0, out var accepted);
+        if (result < 0)
+        {
+            return result;
+        }
+
+        try
+        {
+            WriteAddress(bytes, size, address, lengthAt);
+        }
+        catch
+        {
+            accepted.Dispose();
+            throw;
+        }
+
+        // (it has the name of the one that it was accepted on)
+        return Allocate(accepted, SystemKind.Socket, flags, new SocketName { Bound = socket.Name.Bound });
+    }
+
+    private long GetSocketName(long descriptor, long address, long lengthAt, bool ofPeer)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        Span<byte> bytes = stackalloc byte[MaximumAddress];
+        long result = HostKernel.GetName(socket.Handle, ofPeer, bytes, out int size);
+        if (result < 0)
+        {
+            return result;
+        }
+
+        if (!ofPeer && socket.Name.Bound is { } name)
+        {
+            var length = _memory.GetSpan(lengthAt, sizeof(int));
+            int room = BinaryPrimitives.ReadInt32LittleEndian(length);
+            ArgumentOutOfRangeException.ThrowIfNegative(room);
+            _memory.Write(address, name.AsSpan(0, Math.Min(room, name.Length)));
+            BinaryPrimitives.WriteInt32LittleEndian(length, name.Length);
+            return 0;
+        }
+
+        WriteAddress(bytes, size, address, lengthAt);
+        return 0;
+    }
+
+    private long ShutSocketDown(long descriptor, long how)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        return errno != LinuxErrno.None ? Error(errno) : HostKernel.Shutdown(socket.Handle, (int)how);
+    }
+
+    // ---- Options ----
+
+    /// <summary>
+    /// Whether an option of a socket has something that is not the system's to know: a pointer in what it points at, or
+    /// a descriptor.
+    /// </summary>
+    private static bool IsOfTheProgramAlone(long level, long name) => level switch
+    {
+        // SO_ATTACH_FILTER, SO_ATTACH_BPF, SO_ATTACH_REUSEPORT_CBPF and _EBPF, SO_PASSPIDFD and SO_PEERPIDFD
+        SocketLevel => name is 26 or 50 or 51 or 52 or 76 or 77,
+
+        // TCP_ZEROCOPY_RECEIVE
+        6 => name is 35,
+        _ => false,
+    };
+
+    private unsafe long SetSocketOption(long descriptor, long level, long name, long value, long length)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        return errno != LinuxErrno.None ? Error(errno)
+            : (int)length < 0 ? Error(LinuxErrno.Invalid)
+            : IsOfTheProgramAlone((int)level, (int)name) ? Error(LinuxErrno.NoSuchOption)
+            : HostKernel.SetOption(socket.Handle, (int)level, (int)name, _memory.PointerTo(value, (int)length), (int)length);
+    }
+
+    private unsafe long GetSocketOption(long descriptor, long level, long name, long value, long lengthAt)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        int length = _memory.ReadInt32(lengthAt);
+        if (length < 0 || IsOfTheProgramAlone((int)level, (int)name))
+        {
+            return Error(length < 0 ? LinuxErrno.Invalid : LinuxErrno.NoSuchOption);
+        }
+
+        long result = HostKernel.GetOption(socket.Handle, (int)level, (int)name, _memory.PointerTo(value, length), ref length);
+        if (result >= 0)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetSpan(lengthAt, sizeof(int)), length);
+        }
+
+        return result;
+    }
+
+    // ---- Messages ----
+
+    private unsafe long SendTo(long descriptor, long buffer, long length, long flags, long address, long addressLength)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        int size = (int)Math.Clamp(length, 0, MaximumTransfer);
+        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size), (nuint)size);
+        var message = new HostKernel.Message { Buffers = &part, BufferCount = 1 };
+        return Send(socket, ref message, address, address == 0 ? 0 : (int)addressLength, flags);
+    }
+
+    /// <summary>Sends a message, to an address if the program names one.</summary>
+    private unsafe long Send(SystemDescriptor socket, ref HostKernel.Message message, long address, int addressLength, long flags)
+    {
+        if (address == 0)
+        {
+            return HostKernel.Send(socket.Handle, ref message, (int)flags);
+        }
+
+        Span<byte> bytes = stackalloc byte[MaximumAddress];
+        var errno = ReadAddress(address, addressLength, bytes, out int size, out var directory);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        using (directory)
+        fixed (byte* name = bytes)
+        {
+            message.Name = name;
+            message.NameLength = size;
+            return HostKernel.Send(socket.Handle, ref message, (int)flags);
+        }
+    }
+
+    private unsafe long ReceiveFrom(long descriptor, long buffer, long length, long flags, long address, long lengthAt)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        int size = (int)Math.Clamp(length, 0, MaximumTransfer);
+        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size), (nuint)size);
+        byte* name = stackalloc byte[MaximumAddress];
+        var message = new HostKernel.Message
+        {
+            Name = address == 0 ? null : name,
+            NameLength = address == 0 ? 0 : MaximumAddress,
+            Buffers = &part,
+            BufferCount = 1,
+        };
+        long result = HostKernel.Receive(socket.Handle, ref message, (int)flags);
+        if (result >= 0)
+        {
+            WriteAddress(new Span<byte>(name, MaximumAddress), message.NameLength, address, lengthAt);
+        }
+
+        return result;
+    }
+
+    // Where the members of struct msghdr are, which is as large on every processor of 64 bits
+    private const int MessageNameLength = 8, MessageBuffers = 16, MessageBufferCount = 24, MessageControl = 32, MessageControlLength = 40,
+        MessageFlags = 48, MessageSize = 56;
+
+    /// <summary>The most that a program may give or get beside a message (Linux has a limit of its own for what is sent).</summary>
+    private const long MaximumControl = 1 << 20;
+
+    private long SendMessage(long descriptor, long message, long flags)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        return errno != LinuxErrno.None ? Error(errno) : Exchange(socket, message, flags, send: true);
+    }
+
+    private long ReceiveMessage(long descriptor, long message, long flags)
+    {
+        var errno = FindSocket(descriptor, out var socket);
+        return errno != LinuxErrno.None ? Error(errno) : Exchange(socket, message, flags, send: false);
+    }
+
+    /// <summary>
+    /// Several messages, each a <c>struct mmsghdr</c>, until one cannot be had or the time is over, which is looked at
+    /// after each: how many there were.
+    /// </summary>
+    private long ReceiveMessages(long descriptor, long messages, long count, long flags, long time)
+    {
+        const int Size = 64, LengthAt = MessageSize;
+        const long DoNotWait = 0x40, WaitForOne = 0x10000;
+        var errno = FindSocket(descriptor, out var socket);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        Int128? wait = null;
+        if (time != 0 && (wait = ReadTime(time)) is null)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        long started = _time.GetTimestamp();
+        count = Math.Clamp((uint)count, 0, MaximumBuffers);
+        for (int i = 0; i < count; i++)
+        {
+            long result = Exchange(socket, messages + i * (long)Size, flags & ~WaitForOne, send: false);
+            if (result < 0)
+            {
+                return i > 0 ? i : result;
+            }
+
+            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetSpan(messages + i * (long)Size + LengthAt, sizeof(int)), (int)result);
+            if (wait is { } limit && (Int128)_time.GetElapsedTime(started).Ticks * 100 >= limit)
+            {
+                return i + 1;
+            }
+
+            if ((flags & WaitForOne) != 0)
+            {
+                flags |= DoNotWait;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>Sends or receives one message, with an address and what is beside it (<c>struct msghdr</c>).</summary>
+    private unsafe long Exchange(SystemDescriptor socket, long at, long flags, bool send)
+    {
+        var header = _memory.GetSpan(at, MessageSize);
+        long name = BinaryPrimitives.ReadInt64LittleEndian(header), vectors = BinaryPrimitives.ReadInt64LittleEndian(header[MessageBuffers..]);
+        int nameLength = name == 0 ? 0 : BinaryPrimitives.ReadInt32LittleEndian(header[MessageNameLength..]);
+        long control = BinaryPrimitives.ReadInt64LittleEndian(header[MessageControl..]);
+        long controlLength = control == 0 ? 0 : BinaryPrimitives.ReadInt64LittleEndian(header[MessageControlLength..]);
+        ulong count = BinaryPrimitives.ReadUInt64LittleEndian(header[MessageBufferCount..]);
+        if (count > MaximumBuffers)
+        {
+            return Error(LinuxErrno.MessageTooLong);
+        }
+
+        if (nameLength < 0 || controlLength is < 0 or > MaximumControl)
+        {
+            return Error(nameLength < 0 ? LinuxErrno.Invalid : LinuxErrno.NoBufferSpace);
+        }
+
+        Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
+        buffers = buffers[..(int)count];
+        ReadBuffers(vectors, buffers);
+        byte* beside = controlLength == 0 ? null : (byte*)_memory.PointerTo(control, (int)controlLength);
+        fixed (HostKernel.Buffer* first = buffers)
+        {
+            var message = new HostKernel.Message { Buffers = first, BufferCount = (nuint)count, Control = beside, ControlLength = (nuint)controlLength };
+            if (send)
+            {
+                if (TakeDescriptorsFrom(ref message, close: false))
+                {
+                    // Another process could be given a descriptor so, and this program has none
+                    return Error(LinuxErrno.NotSupported);
+                }
+
+                return Send(socket, ref message, name, nameLength, flags);
+            }
+
+            byte* address = stackalloc byte[MaximumAddress];
+            message.Name = name == 0 ? null : address;
+            message.NameLength = name == 0 ? 0 : MaximumAddress;
+            long result = HostKernel.Receive(socket.Handle, ref message, (int)flags);
+            if (result < 0)
+            {
+                return result;
+            }
+
+            const int ControlTruncated = 8;
+            if (TakeDescriptorsFrom(ref message, close: true))
+            {
+                message.Flags |= ControlTruncated;
+            }
+
+            BinaryPrimitives.WriteInt64LittleEndian(header[MessageControlLength..], (long)message.ControlLength);
+            BinaryPrimitives.WriteInt32LittleEndian(header[MessageFlags..], message.Flags);
+            WriteAddress(new Span<byte>(address, MaximumAddress), message.NameLength, name, at + MessageNameLength);
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// Looks for descriptors beside a message (<c>SCM_RIGHTS</c>), which are the system's and not the program's. What was
+    /// received ends before them then.
+    /// </summary>
+    /// <param name="close">Whether they are the process's now, and are closed.</param>
+    private static unsafe bool TakeDescriptorsFrom(ref HostKernel.Message message, bool close)
+    {
+        const int Rights = 1, HeaderSize = 16;
+        bool found = false;
+        var control = new ReadOnlySpan<byte>(message.Control, (int)message.ControlLength);
+        for (int at = 0; control.Length - at >= HeaderSize;)
+        {
+            // (struct cmsghdr: its length with what comes after it, which begins the next at a multiple of 8; its level, its type)
+            var entry = control[at..];
+            long length = BinaryPrimitives.ReadInt64LittleEndian(entry);
+            if (length < HeaderSize || length > entry.Length)
+            {
+                break;
+            }
+
+            if (BinaryPrimitives.ReadInt32LittleEndian(entry[8..]) == SocketLevel && BinaryPrimitives.ReadInt32LittleEndian(entry[12..]) == Rights)
+            {
+                for (int i = HeaderSize; close && i + sizeof(int) <= length; i += sizeof(int))
+                {
+                    new SafeFileHandle(BinaryPrimitives.ReadInt32LittleEndian(entry[i..]), ownsHandle: true).Dispose();
+                }
+
+                if (!found)
+                {
+                    message.ControlLength = (nuint)at;
+                }
+
+                found = true;
+            }
+
+            at += (int)Math.Min((length + 7) & ~7, entry.Length);
+        }
+
+        return found;
+    }
+}

@@ -3,13 +3,16 @@
 // host for the programs of every subject and gives them a directory; a program that is to start by itself is compiled
 // with `--executable`.
 //
-//   dotnet run --project eng/bench/programs/musl-run -- [--root DIRECTORY] Program.dll [ARGUMENTS]...
+//   dotnet run --project eng/bench/programs/musl-run -- [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...
 //
 // The program is compiled with its system calls bound to the host's type:
 //
 //   rilica compile program.bc crt1.o libc.a --export _start_c \
 //       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
 //       --reference Rilica.LinuxSyscalls.dll -o Program.dll
+//
+// Without --root the program has no files, and with `--root /` those that this process has, from where it is.
+// --network gives it the network as well.
 //
 // One compiled with `--address-model host` runs as well. It has no memory of its own to be given: what a wrong pointer
 // of the program's reaches is this process.
@@ -18,18 +21,29 @@ using System.Reflection;
 using Rilica.LinuxSyscalls;
 using Rilica.Runtime;
 
-// The directory that is the program's /: without one it has no files
+// The directory that is the program's /: without one it has no files. And whether it has the network
 string? root = null;
+bool network = false;
 int first = 0;
-if (args.Length > 1 && args[0] == "--root")
+for (; first < args.Length && args[first].StartsWith("--", StringComparison.Ordinal); first++)
 {
-    root = args[1];
-    first = 2;
+    if (args[first] == "--network")
+    {
+        network = true;
+    }
+    else if (args[first] == "--root" && first + 1 < args.Length)
+    {
+        root = args[++first];
+    }
+    else
+    {
+        first = args.Length;
+    }
 }
 
 if (first >= args.Length)
 {
-    Console.Error.WriteLine("usage: MuslRun [--root DIRECTORY] Program.dll [ARGUMENTS]...");
+    Console.Error.WriteLine("usage: MuslRun [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...");
     return 2;
 }
 
@@ -60,6 +74,13 @@ else
 
 using var linux = memory is null ? new LinuxSyscallHost() : new LinuxSyscallHost(memory);
 linux.RootDirectory = root;
+if (root == LinuxSyscallHost.FileSystemRoot)
+{
+    // With all files that the process has, the program starts where the process is
+    linux.CurrentDirectory = Environment.CurrentDirectory;
+}
+
+linux.HasNetwork = network;
 linux.Arguments.AddRange(args[first..]);
 foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 {

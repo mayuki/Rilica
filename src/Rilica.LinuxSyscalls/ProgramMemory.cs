@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -18,6 +19,10 @@ internal abstract class ProgramMemory : IDisposable
     /// <see cref="Runtime.TrapException"/>, as far as that can be told.
     /// </summary>
     public abstract Span<byte> GetSpan(long address, int length);
+
+    /// <summary>Where the bytes are for the system, which may write them while the host does something else.</summary>
+    /// <inheritdoc cref="GetSpan"/>
+    public unsafe void* PointerTo(long address, int length) => Unsafe.AsPointer(ref MemoryMarshal.GetReference(GetSpan(address, length)));
 
     /// <summary>
     /// Whether a file is not to be read into these bytes, or written from them, by the operating system itself: another

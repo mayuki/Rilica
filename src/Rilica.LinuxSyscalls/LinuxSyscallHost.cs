@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -11,7 +12,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
 /// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
-/// and environment, memory, files under one directory of the host, the standard streams, clocks and random bytes. The
+/// and environment, memory, files under one directory of the host, sockets, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
 /// </summary>
@@ -34,7 +35,12 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
 /// that several threads call (one whose pointers are addresses of the host). The host answers one at a time, so that a
 /// read of the standard input keeps the others waiting; but a sleep, a wait for another thread (a futex, which a mutex
-/// of the C library waits on), and one for a lock on a file do not.
+/// of the C library waits on), one for a lock on a file, and what is done with sockets and pipes do not.
+/// </para>
+/// <para>
+/// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
+/// operating system's on Linux (x64 and Arm64), and are not there elsewhere (<c>ENOSYS</c>). The network is a program's
+/// where <see cref="HasNetwork"/> says so.
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
@@ -94,11 +100,19 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _started = _time.GetTimestamp();
         _descriptors =
         [
-            new StreamDescriptor(0, Console.OpenStandardInput(), !Console.IsInputRedirected),
-            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected),
-            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected),
+            new StreamDescriptor(0, OpenStandardInput(), !Console.IsInputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
     }
+
+    /// <summary>
+    /// The process's standard input. Of a terminal .NET reads a line and keeps what it was not asked for: a program that
+    /// reads one character and waits for the next (<c>poll</c>) would not be told of it.
+    /// </summary>
+    private static Stream OpenStandardInput() => HostKernel.HasDescriptors && !Console.IsInputRedirected
+        ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, bufferSize: 0)
+        : Console.OpenStandardInput();
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
     public static LinuxSyscallHost? Default { get; set; }
@@ -163,8 +177,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     public Action<string> Log { get; set; } = Console.Error.WriteLine;
 
     /// <summary>
-    /// Gives the program what is around the process that it is in: the environment variables, the files, by the process's
-    /// own paths, and the current directory as it is now.
+    /// Gives the program what is around the process that it is in: the environment variables, the network, the files, by
+    /// the process's own paths, and the current directory as it is now.
     /// </summary>
     internal void TakeSurroundings()
     {
@@ -173,6 +187,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
+        HasNetwork = true;
         RootDirectory = FileSystemRoot;
         try
         {
@@ -559,7 +574,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
-    /// <summary>The limits of the process: none, and none can be set.</summary>
+    /// <summary>The limits of the process: none, and none can be set but that on descriptors.</summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
         if (process is not (0 or ProcessId))
@@ -572,14 +587,28 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
+        const long Descriptors = 7;
+        var (limit, highest) = resource == Descriptors ? (_descriptorLimit, _highestDescriptorLimit) : (ulong.MaxValue, ulong.MaxValue);
         if (changed != 0)
         {
-            return Error(LinuxErrno.NotPermitted);
+            ulong newLimit = (ulong)_memory.ReadInt64(changed), newHighest = (ulong)_memory.ReadInt64(changed + 8);
+            if (newLimit > newHighest)
+            {
+                return Error(LinuxErrno.Invalid);
+            }
+
+            if (resource != Descriptors || newHighest > highest)
+            {
+                return Error(LinuxErrno.NotPermitted);
+            }
+
+            (_descriptorLimit, _highestDescriptorLimit) = (newLimit, newHighest);
         }
 
         if (previous != 0)
         {
-            _memory.GetSpan(previous, 16).Fill(0xff);
+            _memory.WriteInt64(previous, (long)limit);
+            _memory.WriteInt64(previous + 8, (long)highest);
         }
 
         return 0;
