@@ -119,6 +119,8 @@ public class LinkerTests
     [InlineData("llvm.experimental.constrained.ldexp.f64.i32", "ldexp")]
     [InlineData("llvm.experimental.constrained.fadd.f64", null)]
     [InlineData("llvm.sqrt.f64", null)]
+    [InlineData("llvm.thread.pointer", "__rilica_get_tp")]
+    [InlineData("llvm.thread.pointer.p0", "__rilica_get_tp")]
     public void KnowsTheFunctionThatAnIntrinsicIsACallOf(string intrinsic, string? function) =>
         Assert.Equal(function, Libcalls.NameOf(intrinsic));
 
@@ -547,6 +549,24 @@ public class LinkerTests
         Assert.Equal(2, program.Modules.Count);
         Assert.True(program.Definitions.ContainsKey("needed"));
         Assert.False(program.Definitions.ContainsKey("unused"));
+        Assert.Empty(program.Imports);
+    }
+
+    [Theory]
+    [InlineData("return __builtin_thread_pointer();", true)]
+    [InlineData("""void *pointer; __asm__("mrs %0, tpidr_el0" : "=r" (pointer)); return pointer;""", true)]
+    [InlineData("""void *pointer; __asm__("mrs %0, tpidrro_el0" : "=r" (pointer)); return pointer;""", false)]
+    [InlineData("return 0;", false)]
+    public void TakesTheMemberThatHasTheThreadPointerForAProgramThatReadsIt(string body, bool isNeeded)
+    {
+        static IR.Module Compile(string source) => Clang.CompileToModule(source, Clang.TripleAArch64, []);
+        var linker = new Linker();
+        linker.Add(Compile("extern void *second(void); void *first(void) { return second(); }"));
+
+        // (a member asks for it as well as an object does)
+        linker.AddArchive([Compile("void *__rilica_get_tp(void) { return 0; }"), Compile($"void *second(void) {{ {body} }}")]);
+        var program = linker.Link();
+        Assert.Equal(isNeeded, program.Definitions.ContainsKey(Libcalls.ThreadPointer));
         Assert.Empty(program.Imports);
     }
 

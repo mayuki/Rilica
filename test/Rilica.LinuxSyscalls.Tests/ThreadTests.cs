@@ -115,6 +115,52 @@ public sealed class ThreadTests : IDisposable
         Assert.Equal(1, library.Call<int>("is_process"));
     }
 
+    // (a program names one of them alone, so that the library is asked for its part by either)
+    [Theory]
+    [InlineData("return __builtin_thread_pointer();")]
+    [InlineData("""void *pointer; __asm__("mrs %0, tpidr_el0" : "=r" (pointer)); return pointer;""")]
+    [InlineData("""long pointer; __asm__ volatile("mrs %x0, TPIDR_EL0" : "=r" (pointer)); return (void *)pointer;""")]
+    public void TheThreadPointerIsTheLibrarys(string body)
+    {
+        string source =
+            $$"""
+            #include <pthread.h>
+            __attribute__((noinline)) static void *pointer(void) { {{body}} }
+            void *where(void) { return pointer(); }
+
+            // What musl has it in, and what it has before it: a struct pthread, which begins with its own address
+            extern unsigned long __rilica_thread_pointer;
+            int is_the_librarys(void)
+            {
+                char *self = (char *)pthread_self(), *mine = pointer();
+                return (unsigned long)mine == __rilica_thread_pointer && *(char **)self == self && mine > self && mine < self + 1024;
+            }
+            """;
+
+        // The first that a thread does with the library is to read it, or something else is
+        using var library = LinuxProgram.BuildSelfStarting(source, "where", "is_the_librarys");
+        using var all = new Barrier(Threads);
+        var pointers = OnThreads(Threads, i =>
+        {
+            Assert.Equal(1, i % 2 == 0 ? 1 : library.Call<int>("is_the_librarys"));
+            nint mine = library.Call<nint>("where");
+            all.SignalAndWait();
+            Assert.Equal(1, library.Call<int>("is_the_librarys"));
+            Assert.Equal(mine, library.Call<nint>("where"));
+            all.SignalAndWait();
+            return mine;
+        });
+        Assert.DoesNotContain(0, pointers);
+        Assert.Equal(Threads, pointers.Distinct().Count());
+
+        // A program with main has one thread, whatever its addresses are
+        foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
+        {
+            using var program = LinuxProgram.BuildWithLibc($"{source}\nint main(void) {{ return where() && where() == pointer() && is_the_librarys() ? 7 : 1; }}", model);
+            Assert.Equal(7, program.Run());
+        }
+    }
+
     [Fact]
     public void AllocatesForAllThreads()
     {

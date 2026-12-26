@@ -409,20 +409,30 @@ public sealed class Linker
 
     private void AddSymbols(Module module)
     {
+        // A call of a C library's function, by another name: a library that has the function is asked for it, and a
+        // program without one is not wrong for that
+        void AskFor(string function)
+        {
+            if (!_symbols.TryGetValue(function, out var called))
+            {
+                _symbols[function] = called = new Symbol();
+            }
+
+            called.IsReferenced = true;
+        }
+
+        if (ProgramTargets.Of(module.TargetTriple) == ProgramTarget.AArch64Linux && module.Functions.Exists(ReadsThreadPointer))
+        {
+            AskFor(Libcalls.ThreadPointer);
+        }
+
         foreach (var value in AllValues(module))
         {
             if (value is Function { IsIntrinsic: true } intrinsic)
             {
-                // A call of a C library's function, by another name: a library that has the function is asked for
-                // it, and a program without one is not wrong for that
                 foreach (string function in Libcalls.NamesOf(intrinsic.Name!))
                 {
-                    if (!_symbols.TryGetValue(function, out var called))
-                    {
-                        _symbols[function] = called = new Symbol();
-                    }
-
-                    called.IsReferenced = true;
+                    AskFor(function);
                 }
             }
 
@@ -455,6 +465,11 @@ public sealed class Linker
             }
         }
     }
+
+    /// <summary>Whether a function has assembly that reads the thread pointer.</summary>
+    private static bool ReadsThreadPointer(Function function) =>
+        function.Blocks.Any(static block => block.Instructions.Any(static instruction =>
+            instruction is CallInst { Callee: InlineAsm assembly } && Libcalls.NameOf(assembly) == Libcalls.ThreadPointer));
 
     private static IEnumerable<GlobalValue> AllValues(Module module)
     {

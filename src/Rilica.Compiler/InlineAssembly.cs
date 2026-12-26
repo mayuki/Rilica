@@ -1,4 +1,5 @@
 using Rilica.IR;
+using Rilica.Linker;
 
 namespace Rilica.Compiler;
 
@@ -26,6 +27,15 @@ internal enum InlineAssemblyKind
 
     /// <summary>An instruction for a checksum (AArch64's <c>crc32b</c> and its kin).</summary>
     Checksum,
+
+    /// <summary>The thread waits a little for another one (AArch64's <c>yield</c>, <c>wfe</c>, <c>isb</c>).</summary>
+    Pause,
+
+    /// <summary>A barrier of the processor's (AArch64's <c>dmb</c> and <c>dsb</c>).</summary>
+    Fence,
+
+    /// <summary>The result is the thread pointer of the C library (AArch64's <c>mrs x0, tpidr_el0</c>).</summary>
+    ThreadPointer,
 }
 
 /// <summary>What a piece of inline assembly does, and the register global it names if it names one.</summary>
@@ -46,8 +56,9 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// Reads inline assembly. The only assembly a program compiled this way can have is what reads and writes the
     /// globals of a WebAssembly module, which are the register globals here, the empty templates that C code hides
     /// values from its compiler with, and the few instructions of AArch64 that libraries write so: one beside functions
-    /// of <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash), and those for a checksum
-    /// (zlib). Anything else is an error: it cannot be compiled.
+    /// of <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash), those for a checksum (zlib),
+    /// and those by which threads wait for each other and know themselves (mimalloc). Anything else is an error: it
+    /// cannot be compiled.
     /// </summary>
     public static InlineAssembly Parse(InlineAsm asm) =>
         TryParse(asm) ?? throw new CompileException($"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints})");
@@ -91,7 +102,37 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             return new InlineAssembly(InlineAssemblyKind.MultiplyAndAdd);
         }
 
-        return TryParseChecksum(asm);
+        if (Libcalls.NameOf(asm) == Libcalls.ThreadPointer)
+        {
+            return new InlineAssembly(InlineAssemblyKind.ThreadPointer);
+        }
+
+        return TryParseWait(asm) is { } kind ? new InlineAssembly(kind) : TryParseChecksum(asm);
+    }
+
+    /// <summary>
+    /// Reads one instruction by which a thread waits for others, wakes them, or orders what they see of it. It has no
+    /// operands, and may say that memory changes.
+    /// </summary>
+    private static InlineAssemblyKind? TryParseWait(InlineAsm asm)
+    {
+        if (asm.Constraints.Split(',', StringSplitOptions.RemoveEmptyEntries).Any(static constraint => !constraint.StartsWith('~')))
+        {
+            return null;
+        }
+
+        return asm.AsmString.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) switch
+        {
+            // isb is no hint by its name: it empties the processor's pipeline, and loops that wait have it for the time
+            // that takes, since many processors do nothing for yield. wfe may always return without an event
+            ["yield" or "wfe" or "isb"] or ["isb", "sy"] => InlineAssemblyKind.Pause,
+
+            // No thread sleeps until an event
+            ["sev" or "sevl"] => InlineAssemblyKind.Nothing,
+            ["dmb" or "dsb", "sy" or "ld" or "st" or "ish" or "ishld" or "ishst" or "osh" or "oshld" or "oshst" or "nsh" or "nshld" or "nshst"] =>
+                InlineAssemblyKind.Fence,
+            _ => null,
+        };
     }
 
     /// <summary>

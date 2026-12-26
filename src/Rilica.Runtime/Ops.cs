@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Rilica.Runtime;
@@ -262,6 +263,31 @@ public static unsafe partial class Ops
                 case 3: Sse.Prefetch0((void*)address); break;
             }
         }
+    }
+
+    /// <summary>
+    /// Tells the processor that the thread waits for another one in a loop: what C code says with AArch64's <c>yield</c>,
+    /// <c>wfe</c> and <c>isb</c>. It gives no time to other threads of the system, and is no instruction on a processor
+    /// without one for it.
+    /// </summary>
+    /// <remarks>
+    /// The loop looks at memory again after it, which the C compiler sees to, and the JIT would not: it knows no more
+    /// than that the instruction writes no memory, and reads what the loop waits for once, before the loop. The barrier
+    /// is what it does not take a load across. (It is no instruction on x64.)
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Pause()
+    {
+        if (ArmBase.IsSupported)
+        {
+            ArmBase.Yield();
+        }
+        else if (X86Base.IsSupported)
+        {
+            X86Base.Pause();
+        }
+
+        Volatile.ReadBarrier();
     }
 
     /// <summary>

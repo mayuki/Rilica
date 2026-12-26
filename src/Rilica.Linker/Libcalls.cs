@@ -1,3 +1,5 @@
+using Rilica.IR;
+
 namespace Rilica.Linker;
 
 /// <summary>
@@ -5,9 +7,16 @@ namespace Rilica.Linker;
 /// of <c>sin</c> where the call sets no <c>errno</c>, and a target with no instruction for it (WebAssembly has none
 /// for any of these) calls <c>sin</c> again. So does this one: the function is the program's own where it is linked
 /// with a C library, and the member of the library that defines it is part of the program for the intrinsic alone.
+/// <para>So is the thread pointer, which is a register on AArch64 and a function of musl's here.</para>
 /// </summary>
 public static class Libcalls
 {
+    /// <summary>
+    /// The function of musl (<c>eng/musl/src/thread</c>) that returns the thread pointer, and makes the calling thread one
+    /// of the library's if it is none yet.
+    /// </summary>
+    public const string ThreadPointer = "__rilica_get_tp";
+
     private static readonly HashSet<string> s_functions = new(StringComparer.Ordinal)
     {
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp", "exp2", "exp10", "log", "log2", "log10",
@@ -36,6 +45,12 @@ public static class Libcalls
     /// </summary>
     public static string? NameOf(string intrinsic)
     {
+        // (with the type of the pointer or without it, as the version of LLVM has it)
+        if (intrinsic is "llvm.thread.pointer" || intrinsic.StartsWith("llvm.thread.pointer.", StringComparison.Ordinal))
+        {
+            return ThreadPointer;
+        }
+
         // (The same intrinsic with a rounding mode and exceptions to say calls the same function)
         const string Prefix = "llvm.", Constrained = "llvm.experimental.constrained.";
         if (!intrinsic.StartsWith(Prefix, StringComparison.Ordinal))
@@ -68,4 +83,15 @@ public static class Libcalls
             _ => null,
         };
     }
+
+    /// <summary>
+    /// The function that inline assembly is a call of, or null for any other: the thread pointer is read by an
+    /// instruction too (<c>mrs x0, tpidr_el0</c>).
+    /// </summary>
+    public static string? NameOf(InlineAsm assembly) =>
+        assembly.AsmString.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries) is [var read, "$0" or "${0:x}", var register] &&
+        read.Equals("mrs", StringComparison.OrdinalIgnoreCase) && register.Equals("tpidr_el0", StringComparison.OrdinalIgnoreCase) &&
+        assembly.Constraints.Split(',') is ["=r" or "=&r", .. var others] && others.All(static constraint => constraint.StartsWith('~'))
+            ? ThreadPointer
+            : null;
 }

@@ -492,6 +492,20 @@ internal sealed partial class FunctionCompiler
                 EmitConvert(CilType.I4, CilTypes.Of(call.Type), signed: false);
                 StoreResult(call);
                 break;
+
+            case InlineAssemblyKind.Pause:
+                Ops("Pause", CilType.Void);
+                break;
+
+            case InlineAssemblyKind.Fence:
+                EmitFence();
+                break;
+
+            case InlineAssemblyKind.ThreadPointer:
+                EmitThreadPointer($"inline assembly (\"{asm.AsmString.Trim()}\")");
+                EmitConvert(_module.PointerType, CilTypes.Of(call.Type), signed: false);
+                StoreResult(call);
+                break;
         }
     }
 }

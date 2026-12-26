@@ -48,6 +48,13 @@ internal sealed partial class FunctionCompiler
         // A function of a C library: the program's own, as a target without an instruction for it would call it
         if (Libcalls.NameOf(name) is { } function)
         {
+            if (function == Libcalls.ThreadPointer)
+            {
+                EmitThreadPointer($"the intrinsic '{name}'");
+                StoreResult(call);
+                return;
+            }
+
             if (LibraryFunction(function, call.FunctionType) is { } target)
             {
                 EmitDirectCall(call, target);
@@ -82,6 +89,24 @@ internal sealed partial class FunctionCompiler
                     EmitDiscarded(arguments[0]);
                 }
 
+                return;
+
+            // What __yield, __wfe and the others of arm_acle.h are: as inline assembly they are other instructions
+            // (InlineAssembly). The rest of the hints is nothing on a processor that does not know them
+            case "aarch64.hint":
+                if (arguments[0] is ConstantInt { ZExtValue: YieldHint or WaitForEventHint })
+                {
+                    Ops("Pause", CilType.Void);
+                }
+
+                return;
+
+            case "aarch64.isb":
+                Ops("Pause", CilType.Void);
+                return;
+
+            case "aarch64.dmb" or "aarch64.dsb":
+                EmitFence();
                 return;
 
             case "memcpy" or "memcpy.inline" or "memmove":
@@ -518,6 +543,9 @@ internal sealed partial class FunctionCompiler
         StoreResult(call);
     }
 
+    /// <summary>The numbers of <c>yield</c> and <c>wfe</c> among the hints of AArch64 (<c>hint #1</c>).</summary>
+    private const ulong YieldHint = 1, WaitForEventHint = 2;
+
     private static CompileException Unsupported(string intrinsic) => new($"the intrinsic '{intrinsic}' is not supported");
 
     // (the C of arm_acle.h, __crc32b, is this intrinsic, and zlib has the instruction as assembly)
@@ -858,6 +886,23 @@ internal sealed partial class FunctionCompiler
             _ => null,
         };
         return target is DefinedFunction && _module.LowerStrictly(target.Type).Equals(_module.LowerStrictly(type)) ? target : null;
+    }
+
+    /// <summary>
+    /// Leaves the thread pointer on the stack: what musl has in place of the register, which a thread that is new to the
+    /// library is given here. Without musl there is none.
+    /// </summary>
+    /// <param name="reader">What reads it, for a message.</param>
+    private void EmitThreadPointer(string reader)
+    {
+        if (LibraryFunction(Libcalls.ThreadPointer, new FunctionType { Return = _function.Parent.PointerType, Params = [] }) is not DefinedFunction target)
+        {
+            throw new CompileException(
+                $"{reader} is not supported in a program that is not linked with musl (eng/musl/build.sh), whose thread pointer it reads");
+        }
+
+        EmitStateArgument();
+        _il.EmitToken(ILOpCode.Call, _module.MethodToken(target), _module.ArgumentCount(_module.LowerStrictly(target.Type)), 1);
     }
 
     /// <summary>The fraction and the integer that a number is made of (<c>modf</c>).</summary>
