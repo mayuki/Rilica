@@ -72,20 +72,28 @@ internal static unsafe partial class HostProcess
         return arguments;
     }
 
-    /// <summary>The last items of the command line, if they are these arguments.</summary>
+    /// <summary>The arguments with the bytes of the command line, whose last items they are.</summary>
     private static string[] LastOfCommandLine(string[] arguments)
     {
         try
         {
             byte[][] line = CommandLine();
-            byte[][] last = line[^Math.Min(arguments.Length, line.Length)..];
-            return last.Select(Encoding.UTF8.GetString).SequenceEqual(arguments) ? [.. last.Select(TextOf)] : arguments;
+            return arguments.Length > line.Length ? arguments
+                : [.. arguments.Zip(line[^arguments.Length..], static (argument, bytes) => IsMadeOf(argument, bytes) ? TextOf(bytes) : argument)];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return arguments;
         }
     }
+
+    /// <summary>
+    /// Whether an argument with characters that stand for no text is what .NET made of these bytes. (How many of them
+    /// stand for the same bytes is not the same with the runtime, which made the argument, and with its library. An
+    /// argument may be another where a host of one's own gives the program others than the process has.)
+    /// </summary>
+    private static bool IsMadeOf(string argument, byte[] bytes) =>
+        argument.Contains('\uFFFD') && argument.Replace("\uFFFD", "") == Encoding.UTF8.GetString(bytes).Replace("\uFFFD", "");
 
     /// <summary>Whether the operating system has the command line as bytes. (Windows has it as one text.)</summary>
     private static bool TellsCommandLine => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();

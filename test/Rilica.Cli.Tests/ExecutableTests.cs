@@ -298,6 +298,11 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(0, Compile(library, Source, "--executable"));
         Assert.Equal((0, "61ff62;e3818280;;ed;", ""), RunCommand("/bin/sh", "", "-c",
             $"""exec {Dotnet} {At("program.dll")} "$(printf 'a\377b')" "$(printf 'あ\200')" '' "$(printf '\355')" """));
+
+        // (half of a pair of UTF-16, and more than there are characters: the runtime and its library count differently what
+        // they take for one that is none)
+        Assert.Equal((0, "ff;edb280;c3a9;f4908080efbfbd;", ""), RunCommand("/bin/sh", "", "-c",
+            $"""exec {Dotnet} {At("program.dll")} "$(printf '\377')" "$(printf '\355\262\200')" é "$(printf '\364\220\200\200\357\277\275')" """));
     }
 
     [Fact]
