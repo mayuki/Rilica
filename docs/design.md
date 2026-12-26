@@ -2285,10 +2285,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   that nobody reads any more is refused (`EPIPE`), or ends a program that [starts by
   itself](#a-program-that-starts-by-itself). The standard input is read as the program asks for it, without .NET's
   `Console` between, which would wait for a whole line and keep what the program did not take: one that waits for the
-  next character (`poll`) would not be told of it.
-  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
-  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
-  the time of that one instead, so that a run can be repeated.
+  next character (`poll`) would not be told of it. The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on
+  which `clock` is built, and that of a thread) is the system's count for the process, with all that .NET and other code
+  in it did. Where a `TimeProvider` is set, it is the time of that one instead, so that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
