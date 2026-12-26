@@ -43,7 +43,8 @@ public sealed partial class ExecutableTests
         Assert.DoesNotContain("warning", output);
     }
 
-    private (int ExitCode, string Output, string Error) Start(string command, string input, params string[] arguments)
+    /// <summary>Starts a program and waits for its end. Without an input (null) its standard input stays open, and has nothing in it.</summary>
+    private (int ExitCode, string Output, string Error) Start(string command, string? input, params string[] arguments)
     {
         var start = new ProcessStartInfo(command, arguments)
         {
@@ -68,8 +69,12 @@ public sealed partial class ExecutableTests
 
         using var process = Process.Start(start)!;
         var (output, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
-        process.StandardInput.Write(input);
-        process.StandardInput.Close();
+        if (input is not null)
+        {
+            process.StandardInput.Write(input);
+            process.StandardInput.Close();
+        }
+
         process.WaitForExit();
         return (process.ExitCode, output.Result, error.Result);
     }
@@ -95,6 +100,60 @@ public sealed partial class ExecutableTests
         Assert.Equal((7, "told"), (exitCode, error));
         Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
         Assert.Equal("made", File.ReadAllText(At("made.txt")));
+    }
+
+    /// <summary>Threads of a process: any of them ends it, also while the first one waits for what nobody types.</summary>
+    [Theory]
+    [InlineData]
+    [InlineData(AheadOfTime)]
+    public void AThreadOfItsOwnEndsTheProcess(params string[] options)
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+            static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+            static _Thread_local long own = 1;
+            static long sum;
+            static void *add(void *number)
+            {
+                for (int i = 0; i < 1000; i++) own += (long)number;
+                pthread_mutex_lock(&lock);
+                sum += own;
+                pthread_mutex_unlock(&lock);
+                return number;
+            }
+            static void end(void *unused)
+            {
+                usleep(100000);
+                printf("%ld %d", sum, getpid() == gettid());
+                exit(9);
+            }
+            int main(void)
+            {
+                pthread_t threads[4];
+                for (long i = 0; i < 4; i++) if (pthread_create(&threads[i], NULL, add, (void *)i)) return 1;
+                for (long i = 0; i < 4; i++) if (pthread_join(threads[i], NULL)) return 2;
+                if (pthread_create(threads, NULL, (void *(*)(void *))end, NULL)) return 3;
+
+                // (with getchar musl's exit would wait for the end of it, since the thread that reads has the file's lock)
+                char typed;
+                read(0, &typed, 1);
+                return 4;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        string program = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+        if (options.Length > 0)
+        {
+            PublishProgram(options);
+            program = At("out/" + NameOf("program"));
+        }
+
+        Assert.Equal((9, "6004 0", ""), Start(program, null, options.Length > 0 ? [] : [At("program.dll")]));
     }
 
     [Theory]

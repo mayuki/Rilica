@@ -2,6 +2,7 @@
 #include "syscall.h"
 
 hidden uintptr_t __rilica_thread_pointer;
+hidden struct __pthread *__rilica_library_thread;
 
 int __set_thread_area(void *p)
 {
@@ -16,15 +17,15 @@ weak_alias(dummy, __pthread_tsd_size);
 /* A thread that has no thread pointer uses the library. Where the library was started for calls of the host's threads
  * (src/crt/crt1-reactor.c), it is new to it, and gets here what pthread_create gives a thread: a struct pthread and
  * the values of its keys. (There are no thread-local variables of the thread's: the compiler has one for all threads.)
- * It is on no list of threads, which pthread_create, fork and dlopen are for, and nothing tells the library of its end:
- * the host takes the memory back then, and no destructor of a key is called.
+ * It is not on the list of threads, which has those that pthread_create started, and nothing tells the library of its
+ * end: the host takes the memory back then, and no destructor of a key is called.
  *
- * Otherwise the library was not started at all, or it is part of a program with main, which has one thread. The host
- * says so, with an exception that ends the call. (Without this, errno would be somewhere at the end of the memory, and
- * malloc would ask for pages of no size.) */
+ * Otherwise the library was not started at all, or it is part of a program with main, whose threads are those that it
+ * starts itself. The host says so, with an exception that ends the call. (Without this, errno would be somewhere at
+ * the end of the memory, and malloc would ask for pages of no size.) */
 hidden uintptr_t __rilica_join_thread(void)
 {
-	if (!libc.threaded) {
+	if (!__rilica_library_thread) {
 		__rilica_syscall(RILICA_NOT_STARTED, libc.can_do_threads, 0, 0, 0, 0, 0);
 		a_crash();
 	}

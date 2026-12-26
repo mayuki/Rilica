@@ -293,8 +293,22 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsRegisterAccessor => Name is not null && Name.StartsWith("rilica.global.", StringComparison.Ordinal);
 
+    /// <summary>
+    /// True for the function <c>rilica.method.address</c>, which gives a program the address of the method that one of its
+    /// functions is compiled to: what its host calls on a thread of its own. (A pointer to a function is a number to the
+    /// program.) It gives 0 where one thread at a time runs the program.
+    /// </summary>
+    public bool IsMethodAddress => Name == "rilica.method.address";
+
+    /// <summary>
+    /// True for the function <c>rilica.call.by.registers</c>, which calls the function that its first argument points to
+    /// with the others, whatever the type of that function is: it takes the arguments that it has parameters for, as if
+    /// they were in the registers of a machine. An ordinary call of a function of another type is a trap.
+    /// </summary>
+    public bool IsCallByRegisters => Name == "rilica.call.by.registers";
+
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 

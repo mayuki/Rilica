@@ -7,6 +7,9 @@
 # the function fails, mostly with ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap
 # gives memory), nor what does no harm (a signal's handler is recorded, and never called). When the host learns a system
 # call, its functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
+#
+# `[one thread]` before the reason is for the compiler (ModuleCompiler.CheckCalls), which leaves the warning out for a
+# program that can have several threads.
 
 warning: it cannot work, since a program is the only process there is
     unistd.h fork vfork _Fork daemon
@@ -16,7 +19,7 @@ warning: it cannot work, since a program is the only process there is
     stdio.h popen
     sys/wait.h wait waitpid wait3 wait4 waitid
 
-warning: it always fails, since a program starts no thread
+warning: [one thread] it always fails, since one thread runs this program; one whose pointers are addresses of the host starts threads (--address-model host)
     pthread.h pthread_create
     threads.h thrd_create
 
@@ -41,18 +44,20 @@ warning: it calls its function as one of another type, which is a trap here; nft
     ftw.h ftw
 
 warning: it cannot work, since a program gets no signals
-    unistd.h alarm ualarm pause
+    unistd.h alarm ualarm
     sys/time.h setitimer getitimer
     time.h timer_create
     signal.h sigsuspend sigwait sigwaitinfo sigtimedwait sigpending sigqueue sigaltstack
+
+warning: [one thread] it does not wait, since a program gets no signals and nothing else would end the wait
+    unistd.h pause
 
 warning: it always fails, since the host does not tell or change what a process may use
     sys/resource.h getrusage getpriority setpriority
     sys/times.h times
     sys/sysinfo.h sysinfo
     sys/mman.h mlock mlockall
-    sys/prctl.h prctl
-    sched.h sched_getaffinity sched_setaffinity sched_getcpu
+    sched.h sched_setaffinity sched_getcpu
     unistd.h nice
 
 warning: it always fails, since the host does not change the user and has no sessions

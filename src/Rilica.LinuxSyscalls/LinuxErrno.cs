@@ -7,6 +7,7 @@ public enum LinuxErrno
     NotPermitted = 1,
     NoEntry = 2,
     NoProcess = 3,
+    Interrupted = 4,
     IO = 5,
     NoDeviceOrAddress = 6,
     BadDescriptor = 9,
@@ -62,8 +63,22 @@ public enum LinuxErrno
 }
 
 /// <summary>The program ended itself: <c>exit</c>, or a signal that ends a process (C's <c>abort</c>).</summary>
-public sealed class LinuxExitException(int exitCode) : Exception($"The program exited with {exitCode}")
+public class LinuxExitException : Exception
 {
+    public LinuxExitException(int exitCode)
+        : this(exitCode, $"The program exited with {exitCode}")
+    {
+    }
+
+    private protected LinuxExitException(int exitCode, string message)
+        : base(message) => ExitCode = exitCode;
+
     /// <summary>The low 8 bits of what <c>exit</c> was given, or 128 and the signal's number, as a shell tells it.</summary>
-    public int ExitCode { get; } = exitCode;
+    public int ExitCode { get; }
 }
+
+/// <summary>
+/// The program ended the thread that throws this, and not itself: <c>pthread_exit</c>, or the thread of a program that has
+/// ended. A thread that the program started ends by it, and a caller of a library gets it, whose thread goes on.
+/// </summary>
+internal sealed class ThreadExitException(int exitCode) : LinuxExitException(exitCode, "The program ended the thread that it was called on (pthread_exit)");

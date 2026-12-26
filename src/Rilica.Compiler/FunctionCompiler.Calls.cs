@@ -35,6 +35,14 @@ internal sealed partial class FunctionCompiler
                 break;
             }
 
+            case Function { IsMethodAddress: true }:
+                EmitMethodAddress(call);
+                break;
+
+            case Function { IsCallByRegisters: true }:
+                EmitCallByRegisters(call);
+                break;
+
             case Function function:
             {
                 var target = _program.ResolveFunction(function);
@@ -61,6 +69,41 @@ internal sealed partial class FunctionCompiler
                 EmitIndirectCall(call);
                 break;
         }
+    }
+
+    /// <summary>The address of the method of a function that the call names, or 0 where one thread at a time runs the program.</summary>
+    private void EmitMethodAddress(CallInst call)
+    {
+        if (call.Operands is not [Function function] || _program.ResolveFunction(function) is not DefinedFunction target || CilTypes.Of(call.Type) != CilType.I8)
+        {
+            throw new CompileException($"'{call.Callee.Name}' takes a function of the program, by its name, and gives an address of 64 bits");
+        }
+
+        if (_module.RunsOnSeveralThreads)
+        {
+            _il.EmitToken(ILOpCode.Ldftn, _module.MethodToken(target), 0, 1);
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+        else
+        {
+            _il.LoadConstant(0L);
+        }
+
+        StoreResult(call);
+    }
+
+    /// <summary>Calls the method that finds out what type the function of the first argument has (<c>ModuleCompiler.ByRegisters.cs</c>).</summary>
+    private void EmitCallByRegisters(CallInst call)
+    {
+        var signature = _module.LowerStrictly(call.FunctionType);
+        for (int i = 0; i < signature.Parameters.Length; i++)
+        {
+            EmitValue(call.Operands[i]);
+        }
+
+        EmitStateArgument();
+        _il.EmitToken(ILOpCode.Call, _module.CallByRegistersToken(signature), _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+        EmitCallResult(call, signature.Return);
     }
 
     private void EmitDirectCall(CallInst call, FunctionTarget target)

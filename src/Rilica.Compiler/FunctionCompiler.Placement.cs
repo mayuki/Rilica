@@ -191,7 +191,7 @@ internal sealed partial class FunctionCompiler
                             _ => true,
                         };
 
-                    case Function { IsRegisterAccessor: true }:
+                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true }:
                         return true;
 
                     case Function { IsIntrinsic: true } intrinsic:
@@ -247,6 +247,9 @@ internal sealed partial class FunctionCompiler
 
                     case Function { IsRegisterAccessor: true } accessor:
                         return accessor.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal) ? Effects.Reads : Effects.Writes;
+
+                    case Function { IsMethodAddress: true }:
+                        return Effects.None;
 
                     // The size of a memory that can grow is read where the program reads it, not after a call
                     // that may have grown it

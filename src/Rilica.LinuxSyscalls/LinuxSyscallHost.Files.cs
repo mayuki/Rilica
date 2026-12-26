@@ -554,11 +554,6 @@ public sealed partial class LinuxSyscallHost
         {
             case StreamDescriptor standard when at is null:
                 stream = standard.Stream;
-                if (!write && standard is { IsNonBlocking: true, IsOfTheSystem: true } && !IsReadable(standard.Number))
-                {
-                    return Error(LinuxErrno.Again);
-                }
-
                 break;
             case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.NotSeekable);

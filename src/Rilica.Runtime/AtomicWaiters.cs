@@ -10,6 +10,9 @@ public static unsafe class AtomicWaiters
 {
     public const int Woken = 0, NotEqual = 1, TimedOut = 2;
 
+    /// <summary>Another thread ended the wait (<see cref="WaitInterruption"/>).</summary>
+    internal const int Interrupted = 3;
+
     private sealed class Waiter
     {
         public nint Address;
@@ -37,7 +40,19 @@ public static unsafe class AtomicWaiters
     private static Bucket BucketOf(void* address) => s_buckets[(int)(((nuint)address >> 2) * 0x9E3779B1u >> 24) & 255];
 
     /// <summary>Waits while the word at an address holds the expected value. A negative timeout waits forever.</summary>
-    public static int Wait32(int* address, int expected, long timeoutNanoseconds)
+    public static int Wait32(int* address, int expected, long timeoutNanoseconds) => Wait32(address, expected, timeoutNanoseconds, null);
+
+    /// <inheritdoc cref="Wait32(int*, int, long)"/>
+    /// <param name="interruption">What ends the wait but a notification and the time, or null.</param>
+    internal static int Wait32(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption)
+    {
+        interruption?.WaitAt(address);
+        int result = WaitUntilWoken(address, expected, timeoutNanoseconds, interruption);
+        interruption?.WaitAt(null);
+        return result;
+    }
+
+    private static int WaitUntilWoken(int* address, int expected, long timeoutNanoseconds, WaitInterruption? interruption)
     {
         var bucket = BucketOf(address);
         var waiter = new Waiter { Address = (nint)address };
@@ -53,6 +68,12 @@ public static unsafe class AtomicWaiters
             long started = Stopwatch.GetTimestamp();
             while (!waiter.IsWoken)
             {
+                if (interruption?.Take() == true)
+                {
+                    bucket.Waiters.Remove(waiter);
+                    return Interrupted;
+                }
+
                 int milliseconds = Timeout.Infinite;
                 if (timeoutNanoseconds >= 0)
                 {
@@ -72,6 +93,16 @@ public static unsafe class AtomicWaiters
             }
 
             return Woken;
+        }
+    }
+
+    /// <summary>Has all that wait at an address look whether they still are to.</summary>
+    internal static void LookAgain(void* address)
+    {
+        var bucket = BucketOf(address);
+        lock (bucket)
+        {
+            Monitor.PulseAll(bucket);
         }
     }
 
