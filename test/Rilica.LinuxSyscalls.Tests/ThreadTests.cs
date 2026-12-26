@@ -77,7 +77,7 @@ public sealed class ThreadTests : IDisposable
 
             int number(void) { return gettid(); }
             long self(void) { return (long)pthread_self(); }
-            int is_process(void) { return getpid() == 1; }
+            int process(void) { return getpid(); }
 
             // errno, the values of keys and the locale are a thread's own
             long own(long rounds, long mine)
@@ -96,7 +96,7 @@ public sealed class ThreadTests : IDisposable
                 return 0;
             }
             """,
-            "number", "self", "is_process", "own");
+            "number", "self", "process", "own");
 
         Assert.All(OnThreads(Threads, i => library.Call<long>("own", 2000L, i + 1L)), static result => Assert.Equal(0, result));
 
@@ -112,7 +112,7 @@ public sealed class ThreadTests : IDisposable
         });
         Assert.Equal(Threads, identities.Select(static i => i.Item1).Distinct().Count());
         Assert.Equal(Threads, identities.Select(static i => i.Item2).Distinct().Count());
-        Assert.Equal(1, library.Call<int>("is_process"));
+        Assert.Equal(Environment.ProcessId, library.Call<int>("process"));
     }
 
     // (a program names one of them alone, so that the library is asked for its part by either)

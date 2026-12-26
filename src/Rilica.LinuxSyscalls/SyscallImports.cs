@@ -15,14 +15,18 @@ public static class SyscallImports
     /// </summary>
     public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f)
     {
+        var host = LinuxSyscallHost.Current;
+        long result;
         try
         {
-            return LinuxSyscallHost.Current.SystemCall(n, a, b, c, d, e, f);
+            result = host.SystemCall(n, a, b, c, d, e, f);
         }
         catch (Exception exception) when (LinuxSyscallHost.ErrnoOf(exception) is { } errno)
         {
-            return -(long)errno;
+            result = -(long)errno;
         }
+
+        return result == -(long)LinuxErrno.BrokenPipe ? host.AnswerClosedPipe(n, c, d) : result;
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----

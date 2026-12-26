@@ -2,11 +2,14 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
-// What the program changes of a file but what is in it: its names, its mode, its times.
+// What the program changes of a file but what is in it: its names, its mode, its owner, its times.
 public sealed partial class LinuxSyscallHost
 {
     private const int ModePermissions = 0xfff;
     private const long AtSymbolicLinkFollow = 0x400;
+
+    /// <summary>In place of a user or a group: the one that a file has.</summary>
+    private const uint Unchanged = uint.MaxValue;
 
     /// <summary>
     /// What the program's new files are not given of the mode they are made with, once the program has said it
@@ -75,6 +78,50 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Invalid);
         }
     }
+
+    private long ChangeOwner(long directory, long path, uint user, uint group, long flags)
+    {
+        if ((flags & ~(AtSymbolicLinkNoFollow | AtEmptyPath)) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        if ((flags & AtEmptyPath) != 0 && _memory.GetSpan(path, 1)[0] == 0 && (int)directory != CurrentDirectoryDescriptor)
+        {
+            return ChangeOwner((int)directory, user, group);
+        }
+
+        var errno = Resolve(directory, path, out _, out string hostPath);
+        return errno != LinuxErrno.None ? Error(errno) : ChangeOwner(hostPath, user, group, (flags & AtSymbolicLinkNoFollow) == 0);
+    }
+
+    private long ChangeOwner(string hostPath, uint user, uint group, bool follows)
+    {
+        if (HasOwners)
+        {
+            return HostKernel.SetOwner(hostPath, user, group, follows);
+        }
+
+        long error = IsOfTheProgramAlone(hostPath) ? 0
+            : HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, follows ? 0 : (int)AtSymbolicLinkNoFollow, out _)
+            : Path.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath));
+        return error != 0 ? error : LeaveOwner(user, group);
+    }
+
+    private long ChangeOwner(long descriptor, uint user, uint group) => Get(descriptor) switch
+    {
+        null => Error(LinuxErrno.BadDescriptor),
+        FileDescriptor file when HasOwners => HostKernel.SetOwner(file.Handle, user, group),
+        DirectoryDescriptor directory => ChangeOwner(HostPathOf(directory.Parts), user, group, follows: true),
+        _ => LeaveOwner(user, group),
+    };
+
+    /// <summary>
+    /// What a user is told who may not do everything, of a file of their own: it can be given to nobody else, and stays
+    /// theirs where that is asked for.
+    /// </summary>
+    private long LeaveOwner(uint user, uint group) =>
+        (user == Unchanged || user == _user.EffectiveUser) && (group == Unchanged || group == _user.EffectiveGroup) ? 0 : Error(LinuxErrno.NotPermitted);
 
     /// <summary>Changes the times of a path, or, without one, of a descriptor (<c>futimens</c>).</summary>
     private long ChangeTimes(long directory, long path, long times, long flags)

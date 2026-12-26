@@ -366,6 +366,26 @@ dotnet program.dll ARGUMENTS
   one can be right, and programs are mostly given relative ones. Its name (`argv[0]`) is that of the assembly, or what
   the process was started as where that is not `dotnet`: a program that is several commands (busybox) finds by that name
   which one is meant.
+- **It is a command as a native program is**, of which .NET hides some:
+  - It ends when nobody reads any more what it writes (`yes | head -1`), with 141, as a shell says that `SIGPIPE`
+    ended a process. .NET has the process ignore that signal and its own stream takes the error for a success, so the
+    hosts write the descriptor themselves (`StandardOutputStream`). A program that ignores the signal, or blocks it,
+    gets the error (`EPIPE`), as natively; and so does one that has a handler, which is never called. WASI has no
+    signals, and a program for it ends the same.
+  - A standard stream that is closed when it starts (`>&-`) is closed to it (`EBADF`), and its next `open` gets the
+    number. The runtime has often opened a file of its own there before any of this runs (a pipe, `/dev/urandom`), which
+    the program must neither read nor write. `HostProcess.ClosedStreams` tells it by `FD_CLOEXEC`: no descriptor that a process
+    is started with has that flag. A number that is still free is given to `/dev/null`, because what the runtime says of a
+    crash would go to whatever file .NET opens there next. (With its input closed no .NET program starts by `dotnet` of
+    .NET 11.0.0 on macOS: "Failed to create CoreCLR".)
+  - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
+    UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
+    macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
+    program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls
+    all the same, so a file with such a name is not found by it.
+  - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
+    ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
+    size.
 - **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](#addresses-of-the-host))
   unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
   program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
@@ -404,16 +424,16 @@ out/program ARGUMENTS
 ```
 
 The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
-with 34 commands, whose `program.dll` is 431 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+with 34 commands, whose `program.dll` is 534 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
 
 | Options | What is in `out` | Needs .NET | `echo` |
 |---|---|---|---|
 | none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
-| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 50 ms |
-| the same and `-p:PublishReadyToRun=true` | 1.4 MB | yes | 38 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.6 MB | yes | 50 ms |
+| the same and `-p:PublishReadyToRun=true` | 1.7 MB | yes | 38 ms |
 | `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
 | the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
-| `-p:PublishAot=true` | 2.8 MB | no | 6 ms |
+| `-p:PublishAot=true` | 3.0 MB | no | 6 ms |
 
 `-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
 that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.
@@ -428,8 +448,8 @@ that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-
   (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
   parentheses mean something: a program with such a character in its name is published under another.
 - **A path that is relative** is one from the current directory, though a project's are from its own.
-- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux, in every form: it is read
-  from the system. Elsewhere it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
+- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux and macOS, in every form: it is
+  read from the system. On Windows it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
   [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
   before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
   whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
@@ -2028,9 +2048,9 @@ the place of musl's files of the same name:
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
-what the host does not serve, as warnings: processes, starting a thread, pipes that have a name, timers, a file's owner
-(an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts the attribute in
-front of the declaration where it stands in the header it installs, so a function is marked under the conditions
+what the host does not serve, as warnings: processes, starting a thread, pipes that have a name, timers (an `error:`
+line of the list is for what the library does not define; it has none now). `build.sh` puts the attribute in front of
+the declaration where it stands in the header it installs, so a function is marked under the conditions
 (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
 that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`, which
@@ -2244,8 +2264,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   .NET's: the process's holds until the program sets one, and then a new file gets what that takes from its mode by a
   `chmod` after it. Windows keeps of a mode whether anyone may write the file (its attribute "read-only"), where
   `chmod` says so and not where the file is made; and such a file can be renamed, replaced and removed here, as on
-  Linux. `access` answers what the system does, on Windows by that attribute alone. An owner is not changed (`chown`
-  fails), and `stat` tells the program's own user as each file's. Extended attributes there are none (`ENOTSUP`).
+  Linux. `access` answers what the system does, on Windows by that attribute alone. Extended attributes there are none
+  (`ENOTSUP`).
+- **Users.** A program that has the process's surroundings (one that starts by itself, a library that does) is of the
+  process's user on Linux and macOS: `getuid`, `getgroups`, `stat` and `chown` say and do what the system does, and
+  `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
+  may not do everything and whose is all that there is: `chown` to that one works, and to another is refused
+  (`EPERM`). The number of its process is 1. No program changes its user (`setuid` fails).
 - **The times of a file** (`utimensat`, and `utimes` and `touch` by it) are set as finely as the file system keeps them,
   100 nanoseconds on Windows.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
@@ -2299,14 +2324,21 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   them: C# code that opens a database's file while it is in use is in the way of it there.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
+- **A console of Windows** is text of UTF-16, and its bytes are of a code page that is seldom that of UTF-8. The host
+  reads and writes the text (`ConsoleStream`), so that a program's UTF-8 is shown and typed whichever code page there
+  is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
+  console's: every program in the same window has it, also when this one has ended or was killed. The same is so
+  for [WASI](#the-host-of-wasi-rilicawasi).
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
-  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line. The
-  standard input is read as the program asks for it, without .NET's `Console` between, which would wait for a whole line
-  and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it. How
-  much there is to read of it is not told (`FIONREAD`: `ENOTTY`). The time that processors have worked
-  (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is the system's count for the process,
-  with all that .NET and other code in it did. Where a `TimeProvider` is set, it is the time of that one instead, so
-  that a run can be repeated.
+  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
+  has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
+  that nobody reads any more is refused (`EPIPE`), or ends a program that [starts by
+  itself](#a-program-that-starts-by-itself). The standard input is read as the program asks for it, without .NET's
+  `Console` between, which would wait for a whole line and keep what the program did not take: one that waits for the
+  next character (`poll`) would not be told of it. How much there is to read of it is not told (`FIONREAD`: `ENOTTY`).
+  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
+  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
+  the time of that one instead, so that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
@@ -2351,9 +2383,10 @@ What is not simply passed on:
   read would wait.
 - **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
   signal comes, and there are none: it answers `ENOSYS`, and does not wait for ever.
-- **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written to
-  a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one that
-  ignores the signal.
+- **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written
+  to a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one
+  that ignores the signal. One that [starts by itself](#a-program-that-starts-by-itself) is all of its process, and
+  ends as if by the signal, unless it ignores it or sends with `MSG_NOSIGNAL` itself.
 - **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
   is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
   has started.
@@ -2422,9 +2455,8 @@ What is not as on Linux there:
   ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
   which the linker warns of; those of `atexit` are.
 
-- **For a program that starts by itself**: the end that a native program comes to when nobody reads what it writes any more
-  (`yes | head -1` goes on for ever, since .NET takes the error of a closed pipe for a success), the width of the
-  terminal, arguments that are not UTF-8, and the numbers of the process's own user.
+- **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
+  as they are pressed, and names of files that are not UTF-8.
 
 - **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
   macOS with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked
