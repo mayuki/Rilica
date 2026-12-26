@@ -9,6 +9,9 @@
 //       --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
 //       --reference Rilica.LinuxSyscalls.dll -o Program.dll
 //
+// Without --root the program has no files, and with `--root /` those that this process has, from where it is.
+// --network gives it the network as well.
+//
 // One compiled with `--address-model host` runs as well. It has no memory of its own to be given: what a wrong pointer
 // of the program's reaches is this process.
 using System.Collections;
@@ -69,6 +72,12 @@ else
 
 using var linux = memory is null ? new LinuxSyscallHost() : new LinuxSyscallHost(memory);
 linux.RootDirectory = root;
+if (root == LinuxSyscallHost.FileSystemRoot)
+{
+    // With all files that the process has, the program starts where the process is
+    linux.CurrentDirectory = Environment.CurrentDirectory;
+}
+
 linux.HasNetwork = network;
 linux.Arguments.AddRange(args[first..]);
 foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
