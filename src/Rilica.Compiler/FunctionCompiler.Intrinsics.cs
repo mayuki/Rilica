@@ -523,7 +523,7 @@ internal sealed partial class FunctionCompiler
     // (the C of arm_acle.h, __crc32b, is this intrinsic, and zlib has the instruction as assembly)
     private const string ChecksumPrefix = "llvm.aarch64.";
 
-    private static bool IsChecksum(string intrinsic) =>
+    internal static bool IsChecksum(string intrinsic) =>
         intrinsic.StartsWith(ChecksumPrefix, StringComparison.Ordinal) && ChecksumMethod(intrinsic[ChecksumPrefix.Length..]) is not null;
 
     /// <summary>The runtime's method for an instruction of AArch64 for a checksum, and null for another instruction.</summary>

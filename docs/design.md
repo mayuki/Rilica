@@ -1050,6 +1050,13 @@ nothing but `crc32x` over the words of memory gets a call before it that does mo
 - It is done with `--address-model host` alone. In a memory of the program's own each address is masked, so that the
   words of a loop need not be beside each other.
 
+A program may keep such a sum in 64 bits, as zlib does (`unsigned long`). In C for AArch64 that costs nothing, since the
+instruction clears the upper half of its register. The JIT does not count on that and clears it once more, by an
+instruction that the next `crc32x` waits for, and a loop took a third longer on an Apple M4. So a phi of 64 bits that
+carries a sum gets 32 (`ChecksumSums`), where all that comes into it is known to have no more than those: a checksum, a
+number that was widened, a constant, `&` with a mask, and `|` and `^` of such. The next checksum takes it as it is, and it
+is widened where it is used as anything else. This is done with either kind of address, and to no other phi.
+
 zlib's times by the length of the data are in [programs-benchmark.md](programs-benchmark.md) (The CRC of zlib).
 
 ### Inlining
