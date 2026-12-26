@@ -2237,6 +2237,17 @@ internal sealed partial class FunctionCompiler
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
         switch (name)
         {
+            // (by one number: only divisions have those of 32 bits)
+            case VectorIdioms.SignedHigh or VectorIdioms.UnsignedHigh when lane == Lane.U32:
+            {
+                SigType element = Elem(lane, name == VectorIdioms.SignedHigh), vector = VSig(width, element);
+                Push(arguments[0], name == VectorIdioms.SignedHigh);
+                _il.LoadConstant((int)SplatConstant(arguments[1])!.Value);
+                Helper("VectorMultiplyHigh", vector, vector, element);
+                EmitAs(width, lane, name == VectorIdioms.SignedHigh, lane, false);
+                break;
+            }
+
             case VectorIdioms.SignedHigh or VectorIdioms.UnsignedHigh or VectorIdioms.DoubledHigh or VectorIdioms.RoundedHigh
                 or VectorIdioms.RoundedHighOfOthers:
             {
@@ -2288,6 +2299,61 @@ internal sealed partial class FunctionCompiler
                 }
 
                 EmitAs(width, lane, isSigned, lane, false);
+                break;
+            }
+
+            case VectorIdioms.SignedUpperProduct or VectorIdioms.UnsignedUpperProduct or VectorIdioms.SignedLowerProduct:
+            {
+                bool isSigned = name != VectorIdioms.UnsignedUpperProduct;
+                SigType whole = VSig(sourceWidth, Elem(source, isSigned));
+                Push(arguments[0], isSigned);
+                Push(arguments[1], isSigned);
+                Helper(name == VectorIdioms.SignedLowerProduct ? "VectorMultiplyWidenedLower" : "VectorMultiplyWidenedUpper", VSig(width, Elem(lane, isSigned)), whole, whole);
+                EmitAs(width, lane, isSigned, lane, false);
+                break;
+            }
+
+            // (of constants those of both products in turns as well, which the JIT does not compute by itself)
+            case VectorIdioms.SumOfProducts or VectorIdioms.UpperSumOfProducts:
+            {
+                bool isUpper = name == VectorIdioms.UpperSumOfProducts;
+                SigType part = VSig(128, Elem(source, true));
+                foreach (var argument in arguments)
+                {
+                    Push(argument, true);
+                }
+
+                var parameters = new List<SigType> { part, part, part, part };
+                if (arguments[1] is Constant one && arguments[3] is Constant other)
+                {
+                    Span<byte> first = stackalloc byte[16], second = stackalloc byte[16], both = stackalloc byte[16];
+                    first.Clear();
+                    second.Clear();
+                    _program.WriteBytes(one, first, [], []);
+                    _program.WriteBytes(other, second, [], []);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        int at = (isUpper ? 8 : 0) + (2 * i);
+                        first.Slice(at, 2).CopyTo(both[(4 * i)..]);
+                        second.Slice(at, 2).CopyTo(both[((4 * i) + 2)..]);
+                    }
+
+                    EmitVectorBytes(CilTypes.Vector(128, source), both);
+                    EmitAs(128, source, false, source, true);
+                    parameters.Add(part);
+                }
+
+                Helper(isUpper ? "VectorSumOfProductsUpper" : "VectorSumOfProducts", VSig(128, Elem(lane, true)), [.. parameters]);
+                EmitAs(width, lane, true, lane, false);
+                break;
+            }
+
+            case VectorIdioms.Average or VectorIdioms.RoundedAverage:
+            {
+                var vector = VSig(width, Elem(lane));
+                Push(arguments[0], false);
+                Push(arguments[1], false);
+                Helper(name == VectorIdioms.Average ? "VectorAverage" : "VectorAverageRounded", vector, vector, vector);
                 break;
             }
 

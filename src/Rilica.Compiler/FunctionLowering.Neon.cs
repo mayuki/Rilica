@@ -98,6 +98,8 @@ internal sealed partial class FunctionLowering
                 IntPredicate.Slt, b, on.Number(b.Type, 0), on.Call("usub.sat", a, on.Do(Opcode.Sub, on.Number(b.Type, 0), b)), on.Call("uadd.sat", a, b)),
 
             // Half of a sum: what both have, and half of what one has (which of two bits is the carry's)
+            "uhadd" when bits <= 16 => on.Call(VectorIdioms.Average, a, b),
+            "urhadd" when bits <= 16 => on.Call(VectorIdioms.RoundedAverage, a, b),
             "shadd" or "uhadd" => on.Do(Opcode.Add, on.Do(Opcode.And, a, b), Half(on.Do(Opcode.Xor, a, b))),
             "srhadd" or "urhadd" => on.Do(Opcode.Sub, on.Do(Opcode.Or, a, b), Half(on.Do(Opcode.Xor, a, b))),
             "shsub" or "uhsub" => on.Do(

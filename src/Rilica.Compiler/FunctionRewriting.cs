@@ -95,6 +95,12 @@ internal abstract class FunctionRewriting(Function function)
         return instruction;
     }
 
+    protected static ConstantAggregate Number(VectorType type, ulong number) => new()
+    {
+        Type = type,
+        Elements = [.. Enumerable.Repeat(new ConstantInt { Type = type.Element, Value = number }, type.Count)],
+    };
+
     /// <summary>A call of an intrinsic on vectors that only the function compiler knows (<see cref="VectorIdioms"/>).</summary>
     protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands)
     {

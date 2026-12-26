@@ -253,6 +253,32 @@ internal sealed partial class FunctionCompiler
                     break;
                 }
 
+                if (bits <= 16)
+                {
+                    // Numbers so small are data (the points of an image, samples of a sound), of which no processor
+                    // can tell the lesser beforehand, and a jump over a move is a jump in a loop (EmitSelect). Their
+                    // difference is exact in 32 bits, and what is left of it by its own sign is what the first is
+                    // less than the second: min = b + d, max = a - d
+                    int first = RentScratch(type), other = RentScratch(type);
+                    EmitValue(arguments[0], extension);
+                    _il.StoreLocal(first);
+                    EmitValue(arguments[1], extension);
+                    _il.StoreLocal(other);
+
+                    _il.LoadLocal(least ? other : first);
+                    _il.LoadLocal(first);
+                    _il.LoadLocal(other);
+                    _il.Emit(ILOpCode.Sub);
+                    _il.Emit(ILOpCode.Dup);
+                    _il.LoadConstant(31);
+                    _il.Emit(ILOpCode.Shr);
+                    _il.Emit(ILOpCode.And);
+                    _il.Emit(least ? ILOpCode.Add : ILOpCode.Sub);
+                    ReturnScratch(type, first);
+                    ReturnScratch(type, other);
+                    break;
+                }
+
                 // The first, and the second in its place where that is the lesser (or the greater): no helper is
                 // called for it, as for a select (EmitSelect)
                 int result = RentScratch(type), second = -1;

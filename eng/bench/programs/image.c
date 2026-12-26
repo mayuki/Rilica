@@ -44,6 +44,16 @@ static NOINLINE void edges(unsigned char *restrict to, const unsigned char *rest
 	}
 }
 
+/* The mean of the nine points around each */
+static NOINLINE void mean(unsigned char *restrict to, const unsigned char *restrict from, int width, int height)
+{
+	for (int y = 1; y < height - 1; y++) {
+		const unsigned char *r0 = from + (size_t)(y - 1) * width, *r1 = r0 + width, *r2 = r1 + width;
+		for (int x = 1; x < width - 1; x++)
+			to[(size_t)y * width + x] = (unsigned char)((r0[x - 1] + r0[x] + r0[x + 1] + r1[x - 1] + r1[x] + r1[x + 1] + r2[x - 1] + r2[x] + r2[x + 1]) / 9);
+	}
+}
+
 /* The middle one of the nine points around each (what takes single wrong points away): sorted by least and most */
 #define ORDER(a, b) do { unsigned char t = a < b ? a : b; b = a < b ? b : a; a = t; } while (0)
 static NOINLINE void median(unsigned char *restrict to, const unsigned char *restrict from, int width, int height)
@@ -126,6 +136,7 @@ static NOINLINE void turn(unsigned char *restrict to, const unsigned char *restr
 
 static void blur_pass(void) { blur(made, gray, rows, WIDTH, HEIGHT); made_size = POINTS; }
 static void edges_pass(void) { edges(made, gray, WIDTH, HEIGHT); made_size = POINTS; }
+static void mean_pass(void) { mean(made, gray, WIDTH, HEIGHT); made_size = POINTS; }
 static void median_pass(void) { median(made, gray, WIDTH, HEIGHT); made_size = POINTS; }
 static void resize_pass(void) { resize(made, 1000, 700, photo, WIDTH, HEIGHT); made_size = 1000 * 700 * 3; }
 static void equalize_pass(void) { equalize(made, gray, POINTS); made_size = POINTS; }
@@ -154,6 +165,7 @@ int main(int argc, char **argv)
 
 	bench_path("image.blur", blur_pass, made_check);
 	bench_path("image.edges", edges_pass, made_check);
+	bench_path("image.mean", mean_pass, made_check);
 	bench_path("image.median", median_pass, made_check);
 	bench_path("image.resize", resize_pass, made_check);
 	bench_path("image.equalize", equalize_pass, made_check);

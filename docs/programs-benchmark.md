@@ -20,7 +20,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
-| What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
+| What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
 A driver ([eng/bench/programs](../eng/bench/programs), one file for a library and `bench.h` for what they share)
 is a C program of the standard library and `clock_gettime` alone, so the same file is compiled for the host and
@@ -684,24 +684,26 @@ tables:
 `webp` and `image` were added to see at the level of machine code what an assembly does more than the host's own program,
 and `vector` measured again. The drivers are compiled for Linux on AArch64 with `--address-model host`, and run by the JIT
 (`musl --address-model host`) and as Native AOT (`musl-aot`). Before is Rilica `fcb00d0`. The median of five runs, each
-divided by one of `native` beside it, on a Xeon with AVX-512 (Emerald Rapids), clang 18.1.3 and .NET 11.0.1:
+divided by one of `native` beside it, on a Xeon with AVX-512 (Emerald Rapids), clang 18.1.3 and .NET 11.0.1 (the machine is
+shared, and one path differs by 10% from one time to the next):
 
 | Path | `native` | JIT before | JIT | AOT before | AOT |
 |---|---:|---:|---:|---:|---:|
-| `image.blur` | 0.90 ms | 0.70 | 0.62 | 3.47 | 0.83 |
-| `image.edges` | 1.46 ms | 0.63 | 0.53 | 1.75 | 0.84 |
-| `image.median` | 0.51 ms | 2.63 | 2.53 | 2.45 | 2.41 |
-| `image.resize` | 4.04 ms | 1.20 | 1.20 | 1.18 | 1.16 |
-| `image.equalize` | 0.77 ms | 1.32 | 1.34 | 1.30 | 1.26 |
-| `image.ycc` | 5.31 ms | 1.44 | 0.42 | 1.35 | 0.66 |
-| `image.turn` | 1.80 ms | 1.04 | 1.07 | 1.07 | 1.07 |
-| Geometric mean of `image` | | 1.16 | 0.93 | 1.65 | 1.08 |
-| `webp.lossy.encode` | 50.31 ms | 1.78 | 1.36 | 1.80 | 1.33 |
-| `webp.lossy.decode` | 2.86 ms | 1.80 | 1.52 | 7.33 | 1.57 |
-| `webp.lossless.encode` | 71.19 ms | 1.49 | 1.49 | 1.57 | 1.60 |
-| `webp.lossless.decode` | 3.15 ms | 1.34 | 1.26 | 1.36 | 1.34 |
-| `webp.scale` | 2.73 ms | 1.84 | 1.64 | 4.14 | 2.12 |
-| Geometric mean of `webp` | | 1.64 | 1.45 | 2.59 | 1.57 |
+| `image.blur` | 0.92 ms | 0.71 | 0.63 | 4.10 | 0.76 |
+| `image.edges` | 1.46 ms | 0.64 | 0.51 | 2.23 | 0.84 |
+| `image.mean` | 0.51 ms | 11.81 | 1.30 | 20.90 | 1.23 |
+| `image.median` | 0.50 ms | 2.54 | 0.91 | 2.49 | 0.93 |
+| `image.resize` | 4.18 ms | 1.20 | 1.16 | 1.18 | 1.15 |
+| `image.equalize` | 0.81 ms | 1.23 | 1.26 | 1.25 | 1.24 |
+| `image.ycc` | 5.27 ms | 1.35 | 0.40 | 1.33 | 0.65 |
+| `image.turn` | 1.88 ms | 0.99 | 0.99 | 1.00 | 0.99 |
+| Geometric mean of `image` | | 1.51 | 0.83 | 2.35 | 0.95 |
+| `webp.lossy.encode` | 50.23 ms | 1.79 | 1.31 | 1.78 | 1.25 |
+| `webp.lossy.decode` | 2.86 ms | 1.80 | 1.45 | 7.28 | 1.50 |
+| `webp.lossless.encode` | 72.54 ms | 1.51 | 1.46 | 1.55 | 1.52 |
+| `webp.lossless.decode` | 3.18 ms | 1.39 | 1.23 | 1.36 | 1.29 |
+| `webp.scale` | 2.81 ms | 1.76 | 1.62 | 3.85 | 1.96 |
+| Geometric mean of `webp` | | 1.64 | 1.41 | 2.54 | 1.48 |
 | `vector.sum` | 1.33 ms | 0.52 | 0.61 | 1.42 | 0.79 |
 | `vector.count` | 2.74 ms | 0.29 | 0.32 | 0.90 | 0.42 |
 | `vector.upper` | 1.04 ms | 0.88 | 0.87 | 0.88 | 0.90 |
@@ -729,14 +731,19 @@ What the time had been spent on, by samples of both programs' machine code:
   slower than before by vectors of 128 bits.
 - **Vectors of 48 bytes**, which is 16 points of three colours, went through memory in pieces of other sizes than they
   were read in.
+- **Divisions by a constant** (`image.mean`: nine points added and divided by 9) were done for one element after the other,
+  by a call of the runtime for each vector.
+- **The least and the greatest of two bytes** were a jump each, which a processor cannot foretell: 73% of the time of
+  `image.median` was the 14 points of each row that are left over from its vectors.
+- **Sums of two products and averages**, of which libwebp's transformations and its filters are made, took three to six
+  instructions where there is one.
+- **Shifts by another count for each element** took a loop of 80 instructions without AVX2, so under Native AOT: 6% of what
+  `webp.lossless.encode` runs.
 
 What is left:
 
 - **Other algorithms.** The host's `native` is not always the same C: `webp.scale` and `webp.lossless.encode` have loops
   with SSE2 in libwebp where the version for AArch64 has only C.
-- **`image.median`** is a loop of least and greatest over 16 points at a time, and 14 points of each row by themselves.
-  Those are numbers of 8 bits compared one by one with a jump each, which a processor cannot foretell: 73% of the time.
-  The host has conditional moves for them, which the JIT does not make in a loop.
 - **`vector.sum` and `vector.count`** take 0.76 and 0.85 times as long with `--widest-vector 512`, where there is AVX-512.
 - **The compressors and SQLite** are as before (JIT 0.96 to 1.29 on the mean of each, by the same runs): their code is of
   numbers one by one.

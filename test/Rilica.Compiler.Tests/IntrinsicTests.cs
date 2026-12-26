@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Text;
 using Rilica.Llvm;
 using Rilica.Runtime;
@@ -336,6 +337,60 @@ public class IntrinsicTests
         Assert.Equal(-1, program.Call<long>("s128", -1L, 1L));
         Assert.Equal(1, program.Call<long>("s128", 1L, -1L));
         Assert.Equal(0, program.Call<long>("s128", -1L, -1L));
+    }
+
+    /// <summary>
+    /// Of integers of 8 and 16 bits no jump tells which is the lesser: they are data, which a processor cannot foretell.
+    /// The bits above such an integer say nothing, and do not come into it.
+    /// </summary>
+    [Fact]
+    public void TheLesserAndTheGreaterOfTwoIntegers()
+    {
+        var ir = new StringBuilder();
+        foreach (int width in (int[])[8, 16, 32, 64])
+        {
+            foreach (string which in (string[])["umin", "umax", "smin", "smax"])
+            {
+                ir.AppendLine($$"""
+                    declare i{{width}} @llvm.{{which}}.i{{width}}(i{{width}}, i{{width}})
+                    define i64 @{{which}}{{width}}(i64 %x, i64 %y) {
+                      %a = {{(width == 64 ? "add i64 %x, 0" : $"trunc i64 %x to i{width}")}}
+                      %b = {{(width == 64 ? "add i64 %y, 0" : $"trunc i64 %y to i{width}")}}
+                      %r = call i{{width}} @llvm.{{which}}.i{{width}}(i{{width}} %a, i{{width}} %b)
+                      %e = {{(width == 64 ? "add i64 %r, 0" : $"{(which[0] == 'u' ? "zext" : "sext")} i{width} %r to i64")}}
+                      ret i64 %e
+                    }
+                    """);
+            }
+        }
+
+        using var program = Build(ir.ToString());
+        long[] values =
+        [
+            0, 1, 2, 0x7E, 0x7F, 0x80, 0x81, 0xFE, 0xFF, 0x100, 0x17F, 0x7FFF, 0x8000, 0x8001, 0xFFFF, 0x12345, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF,
+            0x180000000, long.MaxValue, long.MinValue, -1, -2,
+        ];
+        foreach (int width in (int[])[8, 16, 32, 64])
+        {
+            int above = 64 - width;
+            foreach (long x in values)
+            {
+                foreach (long y in values)
+                {
+                    long a = x << above >> above, b = y << above >> above;
+                    ulong ua = (ulong)x << above >> above, ub = (ulong)y << above >> above;
+                    Assert.Equal((long)Math.Min(ua, ub), program.Call<long>($"umin{width}", x, y));
+                    Assert.Equal((long)Math.Max(ua, ub), program.Call<long>($"umax{width}", x, y));
+                    Assert.Equal(Math.Min(a, b), program.Call<long>($"smin{width}", x, y));
+                    Assert.Equal(Math.Max(a, b), program.Call<long>($"smax{width}", x, y));
+                }
+            }
+
+            foreach (string which in (string[])["umin", "umax", "smin", "smax"])
+            {
+                Assert.Equal(width > 16, MethodCode.Of(program, which + width).Any(static code => code.FlowControl == FlowControl.Cond_Branch));
+            }
+        }
     }
 
     /// <summary>What clang makes of <c>modf</c> since its version 21: the fraction and the integer of a number, both with its sign.</summary>

@@ -39,6 +39,11 @@ public static unsafe partial class Ops
             return ShiftWithAdvSimd(value, Vector128.Min(counts, Vector128.Create(T.CreateTruncating(8 * sizeof(T)))));
         }
 
+        if (Sse41.IsSupported && sizeof(T) >= 4)
+        {
+            return sizeof(T) == 4 ? ShiftLeftEach(value.AsUInt32(), counts.AsUInt32()).As<uint, T>() : ShiftLeftEach(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
         return Avx2.IsSupported && sizeof(T) == 2 ? ShiftLeftWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftLeftByBits(value, counts);
     }
 
@@ -109,6 +114,11 @@ public static unsafe partial class Ops
             return ShiftWithAdvSimd(value, Vector128<T>.Zero - Vector128.Min(counts, Vector128.Create(T.CreateTruncating(8 * sizeof(T)))));
         }
 
+        if (Sse41.IsSupported && sizeof(T) >= 4)
+        {
+            return sizeof(T) == 4 ? ShiftRightEach(value.AsUInt32(), counts.AsUInt32()).As<uint, T>() : ShiftRightEach(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
         return Avx2.IsSupported && sizeof(T) == 2 ? ShiftRightWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftRightByBits(value, counts);
     }
 
@@ -164,6 +174,15 @@ public static unsafe partial class Ops
             return Avx2.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
         }
 
+        if (Sse41.IsSupported && sizeof(T) == 4)
+        {
+            var (first, second, third, fourth) = EachCount(counts.AsUInt32());
+            var signed = value.AsInt32();
+            return OfEach(
+                Sse2.ShiftRightArithmetic(signed, first.AsInt32()).AsUInt32(), Sse2.ShiftRightArithmetic(signed, second.AsInt32()).AsUInt32(),
+                Sse2.ShiftRightArithmetic(signed, third.AsInt32()).AsUInt32(), Sse2.ShiftRightArithmetic(signed, fourth.AsInt32()).AsUInt32()).As<uint, T>();
+        }
+
         var signs = Vector128<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
         return VectorShiftRight(value ^ signs, counts) ^ signs;
     }
@@ -217,6 +236,48 @@ public static unsafe partial class Ops
     {
         var shifted = Avx2.ShiftRightLogicalVariable(Avx2.ConvertToVector256Int32(value).AsUInt32(), Avx2.ConvertToVector256Int32(counts).AsUInt32());
         return Vector128.Narrow(shifted.GetLower(), shifted.GetUpper());
+    }
+
+    // (without AVX2 a processor shifts all by one count, the lower 64 bits of a vector: by each in turn, and of each the element
+    // whose count it was)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> ShiftLeftEach(Vector128<uint> value, Vector128<uint> counts)
+    {
+        var (first, second, third, fourth) = EachCount(counts);
+        return OfEach(
+            Sse2.ShiftLeftLogical(value, first), Sse2.ShiftLeftLogical(value, second), Sse2.ShiftLeftLogical(value, third), Sse2.ShiftLeftLogical(value, fourth));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> ShiftLeftEach(Vector128<ulong> value, Vector128<ulong> counts) => Sse41.Blend(
+        Sse2.ShiftLeftLogical(value, counts).AsUInt16(), Sse2.ShiftLeftLogical(value, Sse2.UnpackHigh(counts, counts)).AsUInt16(), 0b1111_0000).AsUInt64();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> ShiftRightEach(Vector128<uint> value, Vector128<uint> counts)
+    {
+        var (first, second, third, fourth) = EachCount(counts);
+        return OfEach(
+            Sse2.ShiftRightLogical(value, first), Sse2.ShiftRightLogical(value, second), Sse2.ShiftRightLogical(value, third), Sse2.ShiftRightLogical(value, fourth));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> ShiftRightEach(Vector128<ulong> value, Vector128<ulong> counts) => Sse41.Blend(
+        Sse2.ShiftRightLogical(value, counts).AsUInt16(), Sse2.ShiftRightLogical(value, Sse2.UnpackHigh(counts, counts)).AsUInt16(), 0b1111_0000).AsUInt64();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (Vector128<uint> First, Vector128<uint> Second, Vector128<uint> Third, Vector128<uint> Fourth) EachCount(Vector128<uint> counts)
+    {
+        var lower = Sse2.UnpackLow(counts, Vector128<uint>.Zero).AsUInt64();
+        var upper = Sse2.UnpackHigh(counts, Vector128<uint>.Zero).AsUInt64();
+        return (lower.AsUInt32(), Sse2.UnpackHigh(lower, lower).AsUInt32(), upper.AsUInt32(), Sse2.UnpackHigh(upper, upper).AsUInt32());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> OfEach(Vector128<uint> first, Vector128<uint> second, Vector128<uint> third, Vector128<uint> fourth)
+    {
+        var lower = Sse41.Blend(first.AsUInt16(), second.AsUInt16(), 0b0000_1100);
+        var upper = Sse41.Blend(third.AsUInt16(), fourth.AsUInt16(), 0b1100_0000);
+        return Sse41.Blend(lower, upper, 0b1111_0000).AsUInt32();
     }
 
     /// <summary>For each bit of the counts, shifts the elements whose count has it by what the bit is worth.</summary>

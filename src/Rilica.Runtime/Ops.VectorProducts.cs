@@ -188,23 +188,112 @@ public static unsafe partial class Ops
         Avx512F.IsSupported ? Avx512F.Multiply(Avx512F.ConvertToVector512Int64(left).AsUInt32(), Avx512F.ConvertToVector512Int64(right).AsUInt32())
         : Vector512.Create(VectorMultiplyWidened256(left.GetLower(), right.GetLower()), VectorMultiplyWidened256(left.GetUpper(), right.GetUpper()));
 
-    // (the last halves, where a vector of twice the bits is made of two)
+    // ---- The higher halves of products of 32 bits by one number, which are made of every other element ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<int> VectorMultiplyWidenedUpper(Vector128<short> left, Vector128<short> right) =>
+    public static Vector128<uint> VectorMultiplyHigh(Vector128<uint> left, uint right) =>
+        Sse2.IsSupported ? HigherHalves(Sse2.Multiply(left, Vector128.Create(right)), Sse2.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector128.Create(right)))
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.UnzipOdd(
+            AdvSimd.MultiplyWideningLower(left.GetLower(), Vector64.Create(right)).AsUInt32(), AdvSimd.MultiplyWideningUpper(left, Vector128.Create(right)).AsUInt32())
+        : Vector128.Create(High(left[0], right), High(left[1], right), High(left[2], right), High(left[3], right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyHigh(Vector128<int> left, int right) =>
+        Sse41.IsSupported ? HigherHalves(
+            Sse41.Multiply(left, Vector128.Create(right)).AsUInt64(), Sse41.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector128.Create(right)).AsUInt64()).AsInt32()
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.UnzipOdd(
+            AdvSimd.MultiplyWideningLower(left.GetLower(), Vector64.Create(right)).AsInt32(), AdvSimd.MultiplyWideningUpper(left, Vector128.Create(right)).AsInt32())
+        : Vector128.Create(High(left[0], right), High(left[1], right), High(left[2], right), High(left[3], right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<uint> VectorMultiplyHigh(Vector256<uint> left, uint right) =>
+        Avx2.IsSupported ? HigherHalves(Avx2.Multiply(left, Vector256.Create(right)), Avx2.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector256.Create(right)))
+        : Vector256.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<int> VectorMultiplyHigh(Vector256<int> left, int right) =>
+        Avx2.IsSupported ? HigherHalves(
+            Avx2.Multiply(left, Vector256.Create(right)).AsUInt64(), Avx2.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector256.Create(right)).AsUInt64()).AsInt32()
+        : Vector256.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<uint> VectorMultiplyHigh(Vector512<uint> left, uint right) =>
+        Avx512F.IsSupported ? HigherHalves(Avx512F.Multiply(left, Vector512.Create(right)), Avx512F.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector512.Create(right)))
+        : Vector512.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<int> VectorMultiplyHigh(Vector512<int> left, int right) =>
+        Avx512F.IsSupported ? HigherHalves(
+            Avx512F.Multiply(left, Vector512.Create(right)).AsUInt64(), Avx512F.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector512.Create(right)).AsUInt64()).AsInt32()
+        : Vector512.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    private static uint High(uint left, uint right) => (uint)(((ulong)left * right) >> 32);
+
+    private static int High(int left, int right) => (int)(((long)left * right) >> 32);
+
+    /// <summary>The higher halves of the products of even elements and of odd ones, where the elements were.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> HigherHalves(Vector128<ulong> even, Vector128<ulong> odd) => ((even >>> 32) | (odd & Vector128.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<uint> HigherHalves(Vector256<ulong> even, Vector256<ulong> odd) => ((even >>> 32) | (odd & Vector256.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<uint> HigherHalves(Vector512<ulong> even, Vector512<ulong> odd) => ((even >>> 32) | (odd & Vector512.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
+    // ---- The products of the last halves, and of the first ones where those of the last are wanted too ----
+
+    // x64 has the lower and the higher halves of eight products of 16 bits as two instructions, of which both are made
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyWidenedLower(Vector128<short> left, Vector128<short> right) =>
+        Sse2.IsSupported ? Sse2.UnpackLow(left * right, Sse2.MultiplyHigh(left, right)).AsInt32() : VectorMultiplyWidened(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyWidenedUpper(Vector128<short> left, Vector128<short> right) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right)
+        : Sse2.IsSupported ? Sse2.UnpackHigh(left * right, Sse2.MultiplyHigh(left, right)).AsInt32()
+        : Vector128.WidenUpper(left) * Vector128.WidenUpper(right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorMultiplyWidenedUpper(Vector128<ushort> left, Vector128<ushort> right) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right)
+        : Sse2.IsSupported ? Sse2.UnpackHigh(left * right, Sse2.MultiplyHigh(left, right)).AsUInt32()
+        : Vector128.WidenUpper(left) * Vector128.WidenUpper(right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<long> VectorMultiplyWidenedUpper(Vector128<int> left, Vector128<int> right) =>
         AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right) : VectorMultiplyWidened(Upper(left), Upper(right));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<uint> VectorMultiplyWidenedUpper(Vector128<ushort> left, Vector128<ushort> right) =>
+    public static Vector128<ulong> VectorMultiplyWidenedUpper(Vector128<uint> left, Vector128<uint> right) =>
         AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right) : VectorMultiplyWidened(Upper(left), Upper(right));
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<long> VectorMultiplyWidenedUpper(Vector128<int> left, Vector128<int> right) =>
-        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right) : VectorMultiplyWidened(Upper(left), Upper(right));
+    // ---- The sums of two products: of the first two vectors, and of the last two ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<ulong> VectorMultiplyWidenedUpper(Vector128<uint> left, Vector128<uint> right) =>
-        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpper(left, right) : VectorMultiplyWidened(Upper(left), Upper(right));
+    public static Vector128<int> VectorSumOfProducts(Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningLowerAndAdd(
+            AdvSimd.MultiplyWideningLower(left.GetLower(), right.GetLower()), otherLeft.GetLower(), otherRight.GetLower())
+        : Sse2.IsSupported ? Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(left, otherLeft), Sse2.UnpackLow(right, otherRight))
+        : (Vector128.WidenLower(left) * Vector128.WidenLower(right)) + (Vector128.WidenLower(otherLeft) * Vector128.WidenLower(otherRight));
+
+    /// <summary>With constants on the right, which are given in turns as well.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProducts(
+        Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight, Vector128<short> rights) =>
+        Sse2.IsSupported ? Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(left, otherLeft), rights) : VectorSumOfProducts(left, right, otherLeft, otherRight);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsUpper(Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpperAndAdd(AdvSimd.MultiplyWideningUpper(left, right), otherLeft, otherRight)
+        : Sse2.IsSupported ? Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(left, otherLeft), Sse2.UnpackHigh(right, otherRight))
+        : (Vector128.WidenUpper(left) * Vector128.WidenUpper(right)) + (Vector128.WidenUpper(otherLeft) * Vector128.WidenUpper(otherRight));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsUpper(
+        Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight, Vector128<short> rights) =>
+        Sse2.IsSupported ? Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(left, otherLeft), rights) : VectorSumOfProductsUpper(left, right, otherLeft, otherRight);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<T> Upper<T>(Vector128<T> value) => value.GetUpper().ToVector128Unsafe();
@@ -275,4 +364,66 @@ public static unsafe partial class Ops
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<long> VectorWidenUpper(Vector128<int> value) => Vector128.WidenUpper(value);
+
+    // ---- Half a sum, with one added before and without ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> VectorAverageRounded(Vector128<byte> left, Vector128<byte> right) =>
+        Sse2.IsSupported ? Sse2.Average(left, right) : AdvSimd.IsSupported ? AdvSimd.FusedAddRoundedHalving(left, right)
+        : (left | right) - ((left ^ right) >>> 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorAverageRounded(Vector128<ushort> left, Vector128<ushort> right) =>
+        Sse2.IsSupported ? Sse2.Average(left, right) : AdvSimd.IsSupported ? AdvSimd.FusedAddRoundedHalving(left, right)
+        : (left | right) - ((left ^ right) >>> 1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<byte> VectorAverageRounded(Vector256<byte> left, Vector256<byte> right) =>
+        Avx2.IsSupported ? Avx2.Average(left, right)
+        : Vector256.Create(VectorAverageRounded(left.GetLower(), right.GetLower()), VectorAverageRounded(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<ushort> VectorAverageRounded(Vector256<ushort> left, Vector256<ushort> right) =>
+        Avx2.IsSupported ? Avx2.Average(left, right)
+        : Vector256.Create(VectorAverageRounded(left.GetLower(), right.GetLower()), VectorAverageRounded(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<byte> VectorAverageRounded(Vector512<byte> left, Vector512<byte> right) =>
+        Avx512BW.IsSupported ? Avx512BW.Average(left, right)
+        : Vector512.Create(VectorAverageRounded(left.GetLower(), right.GetLower()), VectorAverageRounded(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<ushort> VectorAverageRounded(Vector512<ushort> left, Vector512<ushort> right) =>
+        Avx512BW.IsSupported ? Avx512BW.Average(left, right)
+        : Vector512.Create(VectorAverageRounded(left.GetLower(), right.GetLower()), VectorAverageRounded(left.GetUpper(), right.GetUpper()));
+
+    // (one less where the rounding came to something: where the numbers differ in their last bit)
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> VectorAverage(Vector128<byte> left, Vector128<byte> right) =>
+        AdvSimd.IsSupported ? AdvSimd.FusedAddHalving(left, right) : VectorAverageRounded(left, right) - ((left ^ right) & Vector128<byte>.One);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorAverage(Vector128<ushort> left, Vector128<ushort> right) =>
+        AdvSimd.IsSupported ? AdvSimd.FusedAddHalving(left, right) : VectorAverageRounded(left, right) - ((left ^ right) & Vector128<ushort>.One);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<byte> VectorAverage(Vector256<byte> left, Vector256<byte> right) =>
+        Avx2.IsSupported ? Avx2.Average(left, right) - ((left ^ right) & Vector256<byte>.One)
+        : Vector256.Create(VectorAverage(left.GetLower(), right.GetLower()), VectorAverage(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<ushort> VectorAverage(Vector256<ushort> left, Vector256<ushort> right) =>
+        Avx2.IsSupported ? Avx2.Average(left, right) - ((left ^ right) & Vector256<ushort>.One)
+        : Vector256.Create(VectorAverage(left.GetLower(), right.GetLower()), VectorAverage(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<byte> VectorAverage(Vector512<byte> left, Vector512<byte> right) =>
+        Avx512BW.IsSupported ? Avx512BW.Average(left, right) - ((left ^ right) & Vector512<byte>.One)
+        : Vector512.Create(VectorAverage(left.GetLower(), right.GetLower()), VectorAverage(left.GetUpper(), right.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<ushort> VectorAverage(Vector512<ushort> left, Vector512<ushort> right) =>
+        Avx512BW.IsSupported ? Avx512BW.Average(left, right) - ((left ^ right) & Vector512<ushort>.One)
+        : Vector512.Create(VectorAverage(left.GetLower(), right.GetLower()), VectorAverage(left.GetUpper(), right.GetUpper()));
 }
