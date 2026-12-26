@@ -691,6 +691,145 @@ public class LinkerTests
         Assert.Null(alone.MaxMemory);
     }
 
+    // ---- The bounds of sections ----
+
+    private static long Value(LinkedProgram program, string declaration)
+    {
+        var global = program.Modules.SelectMany(static m => m.Globals).First(g => g.Name == declaration);
+        return (long)(ulong)program.Evaluate(global).Number;
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void NamesTheStartAndTheEndOfASectionThatAProgramAsksFor(AddressModel model)
+    {
+        const string First =
+            """
+            int one __attribute__((section("my_table"))) = 1;
+            int other __attribute__((section("another"))) = 9;
+            int two __attribute__((section("my_table"))) = 2;
+            extern int __start_my_table[], __stop_my_table[];
+            int *start = __start_my_table;
+            int *end = __stop_my_table;
+            """;
+        const string Second =
+            """
+            long before __attribute__((section("another"))) = 8;
+            int three __attribute__((section("my_table"))) = 3;
+            """;
+        var program = Link(new LinkOptions { AddressModel = model }, First, Second);
+
+        // The pieces of the two modules lie together, and nothing else between the two names
+        long start = Address(program, "__start_my_table"), stop = Address(program, "__stop_my_table");
+        Assert.Equal([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0], Memory(program, start, 12));
+        Assert.Equal(start + 12, stop);
+        Assert.Equal(Address(program, "one"), start);
+        Assert.Equal("my_table", program.Chunks.Single(c => c.Address == start && c.Size > 0).Output);
+
+        // They are addresses as a variable's is
+        Assert.Equal(model == AddressModel.Host ? new[] { Address(program, "start"), Address(program, "end") }.Order() : [], program.Relocations);
+        Assert.Equal(stop, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "end"), 8)));
+        var name = program.Modules[0].Globals.Single(static g => g.Name == "__start_my_table");
+        Assert.Equal(model == AddressModel.Host, program.Evaluate(name).IsAddress);
+
+        // A section that nobody asks about has no such names, and lies with the others
+        Assert.False(program.TryGetSymbolAddress("__start_another", out _));
+        Assert.All(program.Chunks.Where(static c => c.Section == "another"), static c => Assert.Equal(".other", c.Output));
+    }
+
+    [Fact]
+    public void KeepsTheProgramsOwnNamesOfThatForm()
+    {
+        const string Entry = "int entry __attribute__((section(\"my_table\"))) = 1;";
+        var program = Link(null, $"{Entry} extern int __start_my_table; int *start = &__start_my_table;", "int __start_my_table = 5;");
+        Assert.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "__start_my_table"), 4)));
+        Assert.False(program.ScriptSymbols.ContainsKey("__start_my_table"));
+
+        // Without the section there is nothing to name: null where the name is weak, else an error as for any other
+        const string Weak = "extern int __start_none[] __attribute__((weak)); int *start = __start_none;";
+        Assert.Equal(0, Value(Link(null, Entry, Weak), "__start_none"));
+        var undefined = Assert.Throws<LinkException>(() => Link(null, Entry, "extern int __stop_none[]; int *stop = __stop_none;"));
+        Assert.Contains("__stop_none", undefined.Message);
+
+        // The weak name of a section that is there is no null
+        program = Link(null, Entry, "extern int __start_my_table[] __attribute__((weak)); int *start = __start_my_table;");
+        Assert.Equal(Address(program, "entry"), Value(program, "__start_my_table"));
+    }
+
+    [Fact]
+    public void NamesTheBoundsOfAnOutputSectionOfAScript()
+    {
+        const string Source =
+            """
+            char before = 1;
+            long one __attribute__((section(".entries.b"), aligned(16))) = 1;
+            long two __attribute__((section(".entries.a"))) = 2;
+            extern char __start_entries[], __stop_entries[], __start_named[], __stop_named[];
+            char *bounds[] = { __start_entries, __stop_entries, __start_named, __stop_named };
+            int named __attribute__((section("named"))) = 3;
+            """;
+        const string Script =
+            """
+            SECTIONS
+            {
+              . = 0x20000;
+              .data : { *(.data .data.*) }
+              entries : { *(SORT(.entries.*)) }
+              named : { __start_named = . - 4; *(named) }
+            }
+            """;
+        var program = Link(new LinkOptions { Script = ScriptParser.Parse(Script) }, Source);
+        Assert.Equal(Address(program, "two"), Address(program, "__start_entries"));
+        Assert.Equal(Address(program, "one") + 8, Address(program, "__stop_entries"));
+
+        // (a name that the script itself defines is the script's)
+        Assert.Equal(Address(program, "named") - 4, Address(program, "__start_named"));
+        Assert.Equal(Address(program, "named") + 4, Address(program, "__stop_named"));
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void NumbersTheFunctionsOfASectionWhoseBoundsAreNamedOneAfterAnother(AddressModel model)
+    {
+        // What libc++ does to find out whether operator new is its own
+        const string Library =
+            """
+            #define DEFAULT __attribute__((section("defaults"), weak))
+            DEFAULT int make(void) { return 1; }
+            DEFAULT int make_many(void) { return 2; }
+            DEFAULT int never_named(void) { return 3; }
+            extern char __start_defaults[], __stop_defaults[];
+            static int plain(void) { return 4; }
+            int (*const all[])(void) = { make, plain, make_many };
+            char *const bounds[] = { __start_defaults, __stop_defaults };
+            """;
+        const string Program = "int make(void) { return 10; } int late(void) { return 11; } int (*const more[])(void) = { late };";
+        var options = new LinkOptions { AddressModel = model };
+
+        var alone = Link(options, Library, "int late(void) { return 11; } int (*const more[])(void) = { late };");
+        long start = Value(alone, "__start_defaults"), stop = Value(alone, "__stop_defaults");
+        Assert.Equal(["make", "make_many"], Enumerable.Range((int)start, (int)(stop - start)).Select(i => alone.Table[i]!.Name));
+        Assert.Equal(["plain", "late"], alone.Table.Skip(1).Take((int)start - 1).Select(static t => t!.Name));
+
+        // Numbers, not places in the memory: nothing is to be relocated but the addresses of data
+        Assert.Empty(alone.Relocations);
+        Assert.False(alone.TryGetSymbolAddress("__start_defaults", out _));
+
+        // The program's own function in the place of one of them is not among them
+        var replaced = Link(options, Library, Program);
+        start = Value(replaced, "__start_defaults");
+        stop = Value(replaced, "__stop_defaults");
+        Assert.Equal(["make_many"], Enumerable.Range((int)start, (int)(stop - start)).Select(i => replaced.Table[i]!.Name));
+        Assert.DoesNotContain(null, replaced.Table.Skip(1));
+
+        // A section none of whose functions has a number has bounds all the same
+        var unnamed = Link(options, Library.Replace("make, plain, make_many", "plain"));
+        Assert.Equal(Value(unnamed, "__start_defaults"), Value(unnamed, "__stop_defaults"));
+        Assert.True(Value(unnamed, "__start_defaults") > 1);
+    }
+
     // ---- Addresses of the host ----
 
     private static LinkOptions WithHostAddresses => new() { AddressModel = AddressModel.Host };
