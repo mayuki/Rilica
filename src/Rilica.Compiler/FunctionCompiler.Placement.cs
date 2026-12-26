@@ -167,7 +167,8 @@ internal sealed partial class FunctionCompiler
 
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
-                            or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start";
+                            or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
+                            || IsChecksum(intrinsic.Name!);
 
                     default:
                         // What a call passes in memory is stored into this frame argument by argument: an argument
@@ -202,10 +203,11 @@ internal sealed partial class FunctionCompiler
                 switch (call.Callee)
                 {
                     case InlineAsm asm:
-                        return InlineAssembly.Parse(asm).Kind switch
+                        return InlineAssembly.Parse(asm) switch
                         {
-                            InlineAssemblyKind.Identity or InlineAssemblyKind.MultiplyAndAdd => Effects.None,
-                            InlineAssemblyKind.GlobalGet => Effects.Reads,
+                            { Kind: InlineAssemblyKind.Identity or InlineAssemblyKind.MultiplyAndAdd } => Effects.None,
+                            { Kind: InlineAssemblyKind.Checksum, IsBarrier: false } => Effects.None,
+                            { Kind: InlineAssemblyKind.GlobalGet } => Effects.Reads,
 
                             // A barrier is nothing in the code, and is there so that nothing moves across it
                             _ => Effects.Reads | Effects.Writes,
@@ -236,12 +238,9 @@ internal sealed partial class FunctionCompiler
 
     private static Effects IntrinsicEffects(string name)
     {
-        foreach (string ignored in s_ignoredIntrinsics)
+        if (IsIgnoredIntrinsic(name))
         {
-            if (name.StartsWith(ignored, StringComparison.Ordinal))
-            {
-                return Effects.None;
-            }
+            return Effects.None;
         }
 
         return BaseName(name) switch
@@ -255,6 +254,9 @@ internal sealed partial class FunctionCompiler
                 or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
+            ChecksumLoops.Turns => Effects.None,
+            ChecksumLoops.Words => Effects.Reads,
+            _ when IsChecksum(name) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
             "stacksave" => Effects.Reads,
             _ => Effects.Reads | Effects.Writes,

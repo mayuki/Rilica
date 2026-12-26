@@ -995,7 +995,8 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, but for `umaddl` (a product of 32 bits by 32 added to 64), which xxHash writes so.
+Assembly of AArch64 is not compiled, but for `umaddl` (a product of 32 bits by 32 added to 64), which xxHash writes so,
+and the instructions for a CRC (below), which zlib does.
 clang vectorizes for AArch64 by itself, also to vectors of more than 512 bits ([Vectors](#vectors)), and no option is
 needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
 that computes little by loops, while loops of arithmetic take several times as long without
@@ -1015,9 +1016,41 @@ nearest always, and the bit that says that something was out of range (`FPSR.QC`
 
 These are all functions of the header that plain ARMv8-A has, but for those with vectors of half precision
 (`float16x4_t`: `vcvt_f16_f32`), which are reported as not compiled. So is what ARMv8-A may have and clang has to be
-asked for (`-march=armv8-a+…`): AES, SHA, CRC32, dot products, the products of matrices, `vqrdmlah`, complex numbers,
-arithmetic of half precision, SVE. A library that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told
-of nothing, not of vectors either.
+asked for (`-march=armv8-a+…`), but for the CRC: AES, SHA, dot products, the products of matrices, `vqrdmlah`, complex
+numbers, arithmetic of half precision, SVE. A library that asks at run time what the machine has (`getauxval(AT_HWCAP)`)
+is told of nothing, not of vectors either.
+
+**The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
+polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them
+(`InlineAssembly.TryParse`). clang has them with `-march=armv8-a+crc` and not by itself, so whoever compiles the C asks
+for them, and a library that looks for `__ARM_FEATURE_CRC32` then uses them. They are methods of the runtime
+(`Ops.Crc32.cs`), which take what the processor has:
+
+| | AArch64 | x64 | Without either |
+|---|---|---|---|
+| `crc32w`, `crc32x` | the instruction | two products without carries (`Pclmulqdq`) | a table, a byte at a time |
+| `crc32b`, `crc32h` | the instruction | a table, which is faster for a byte than the products | a table |
+| `crc32cb` … `crc32cx` | the instruction | the instruction of SSE 4.2 | what .NET has (`BitOperations.Crc32C`) |
+
+On x64 a `crc32x` takes about twelve cycles, and in a loop each waits for the one before. C code that knows that the
+instruction is fast has nothing beside it, where C code without it looks several words up at a time. So a loop that is
+nothing but `crc32x` over the words of memory gets a call before it that does most of its turns at once
+(`ChecksumLoops`, `Ops.Crc32Words`): 16 bytes are taken by a product each to where they are 16 or 64 bytes further on
+(folding), and four such products run beside each other.
+
+- The loop stays. The call does an even number of the turns that are certain to be followed by another, and the loop
+  begins with what is left, at least one turn. So no other bytes are read than by the loop alone, and what is used after
+  the loop comes from its last turn.
+- Whether to is asked at run time (`Ops.Crc32Turns`): none on AArch64, none without `Pclmulqdq`, and none of fewer than
+  four turns, which the loop does in less time.
+- It is done to a loop of one block with one load of 8 bytes, 8 bytes further each turn, that is neither volatile nor
+  atomic, whose word goes into the sum and nowhere else, whose sum goes into the next turn alone, and whose end is a
+  comparison of something that each turn adds the same to with something that stays. A loop that stores, calls, reads
+  backwards or looks at the sum on the way is left as it is, and so is one of `crc32cx`, or one that clang unrolled.
+- It is done with `--address-model host` alone. In a memory of the program's own each address is masked, so that the
+  words of a loop need not be beside each other.
+
+zlib's times by the length of the data are in [programs-benchmark.md](programs-benchmark.md) (The CRC of zlib).
 
 ### Inlining
 

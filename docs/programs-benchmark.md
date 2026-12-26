@@ -643,6 +643,37 @@ zlib's paths, in turns, the least milliseconds of each and the ratio to native:
 For wasm32 the loop still subtracts from four entries at a time, so the differences between its two columns
 are mostly the machine's. Level 1 run alone gave 151.5 to 135.6 ms for the host on .NET 11.0.1, and 145.4
 to 131.9 ms on .NET 10.0.16. The assemblies of Zstandard, LZ4, bzip2 and SQLite are the same as before.
+
+### The CRC of zlib
+
+zlib's `crc32` has two ways, and the compiler chooses: tables, or AArch64's instructions for it where clang is given
+`-march=armv8-a+crc` (`"crc=musl -march=armv8-a+crc --address-model host"`). On a processor of AArch64 the second is what
+the native library has too. x64 has no such instruction, and what stands for it there ([design.md](design.md), The
+instructions for a CRC) is not slower than the tables but for a single byte. One call from an aligned address on a Xeon
+of 2.1 GHz with .NET 11.0.1, the least of 6 rounds in nanoseconds; native is the same C by clang for x64, with the
+tables:
+
+| Bytes | Native | Tables | `+crc` | `+crc` / tables |
+|---:|---:|---:|---:|---:|
+| 1 | 2.9 | 3.2 | 4.3 | 1.33 |
+| 4 | 10.1 | 10.3 | 10.3 | 1.00 |
+| 8 | 19.5 | 19.6 | 5.0 | 0.26 |
+| 16 | 38.5 | 38.2 | 9.1 | 0.24 |
+| 64 | 133 | 131 | 21.2 | 0.16 |
+| 256 | 146 | 148 | 30.6 | 0.21 |
+| 1,024 | 309 | 328 | 50.0 | 0.15 |
+| 4,096 | 873 | 965 | 154 | 0.16 |
+| 16,384 | 3,278 | 3,656 | 607 | 0.17 |
+| 65,536 | 12,553 | 14,042 | 12,386 | 0.88 |
+| 1,048,576 | 201,829 | 225,762 | 204,077 | 0.90 |
+
+- **From 19,200 bytes on zlib has three sums in one loop**, a third of the data each, so that a processor of AArch64 has
+  an instruction to begin while it waits for another. Such a loop is compiled as it is written: about 5 GB/s, where the
+  loop with one sum, which is folded, comes to 27.
+- **The single byte** takes a nanosecond more, for the count of the words that are not there.
+- From an address that is not aligned the bytes before the first word are looked up one by one (2.5 ns each), as they are
+  with the tables: 0.17 to 1.01 times the tables' time from 4 bytes on.
+
 ## What is not measured
 
 - **Compiled ahead with a profile.** Native AOT and ReadyToRun take a profile that was counted in an earlier run

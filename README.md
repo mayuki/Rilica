@@ -219,6 +219,12 @@ program. The locks it takes on files are the operating system's, so a database m
 on macOS with a processor of Intel's, where nobody else sees them). [samples/ZlibFromCSharp](samples/ZlibFromCSharp)
 calls zlib this way, behind a small class that takes spans.
 
+clang uses what every AArch64 processor has, and the instructions for a CRC are not of that: zlib's `crc32` looks up
+tables unless clang is given `-march=armv8-a+crc`. With it the same assembly uses the instructions on Arm64, and on x64,
+which has none, what takes a sixth to nine tenths of the tables' time for all but a few bytes. The option does as much
+for any library that has code for `__ARM_FEATURE_CRC32`, and nothing for one that asks the system at run time, which is
+told that there are none.
+
 Without the two options a library has a memory of its own, as the program above, and its host starts it
 (`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.
 

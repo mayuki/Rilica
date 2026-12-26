@@ -14,6 +14,7 @@
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 #   eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
 #   eng/bench/programs.sh native musl "nosimd=musl -march=armv8-a+nosimd"
+#   eng/bench/programs.sh native "musl --address-model host" "crc=musl -march=armv8-a+crc --address-model host"
 #   eng/bench/programs.sh native "musl --address-model host" "musl-malloc=musl --address-model host malloc-musl.o"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
@@ -39,9 +40,10 @@
 # After a subject there may be more words (so the subject is quoted). An option of clang that begins with -m is
 # for the clang that compiles the C for that subject: -msimd128 has it make the vectors of WebAssembly, which
 # rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. For AArch64 clang makes vectors by
-# itself, and none with -march=armv8-a+nosimd. After rilica, r2r, aot, musl or a directory there may also be an
-# option of `rilica compile` (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for
-# r2r and aot -p:PROPERTY=VALUE for the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects
+# itself, and none with -march=armv8-a+nosimd; with -march=armv8-a+crc zlib uses the instructions for a CRC, which clang
+# does not by itself. After rilica, r2r, aot, musl or a directory there may also be an option of `rilica compile`
+# (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for r2r and aot -p:PROPERTY=VALUE for
+# the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects
 # they are native, rilica, and wasmtime and node where those are installed.
 #
 # A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then

@@ -15,6 +15,8 @@ internal sealed partial class FunctionCompiler
         "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
     ];
 
+    internal static bool IsIgnoredIntrinsic(string name) => s_ignoredIntrinsics.Any(ignored => name.StartsWith(ignored, StringComparison.Ordinal));
+
     /// <summary>The size of the memory in bytes: asked of the memory, or the number a host keeps in the state.</summary>
     private void EmitMemorySize()
     {
@@ -32,12 +34,9 @@ internal sealed partial class FunctionCompiler
     private void EmitIntrinsic(CallInst call)
     {
         string name = call.IntrinsicName!;
-        foreach (string ignored in s_ignoredIntrinsics)
+        if (IsIgnoredIntrinsic(name))
         {
-            if (name.StartsWith(ignored, StringComparison.Ordinal))
-            {
-                return;
-            }
+            return;
         }
 
         if (IsVectorCall(call))
@@ -347,6 +346,22 @@ internal sealed partial class FunctionCompiler
                 EmitSineAndCosine(call);
                 return;
 
+            case var _ when IsChecksum(name):
+                EmitChecksum(name[ChecksumPrefix.Length..], arguments[0], arguments[1]);
+                break;
+
+            case ChecksumLoops.Turns:
+                EmitValue(arguments[0]);
+                Ops("Crc32Turns", CilType.I8, CilType.I8);
+                break;
+
+            case ChecksumLoops.Words:
+                EmitValue(arguments[0]);
+                EmitAddress(arguments[1]);
+                EmitValue(arguments[2]);
+                Ops("Crc32Words", CilType.I4, CilType.I4, CilType.Ptr, CilType.I8);
+                break;
+
             case "wasm.memory.size" or "wasm.memory.grow" when _module.UsesHostAddresses:
                 throw new CompileException(
                     $"the intrinsic '{name}' asks about a memory of the program's own, which one with addresses of the host does not have");
@@ -504,6 +519,38 @@ internal sealed partial class FunctionCompiler
     }
 
     private static CompileException Unsupported(string intrinsic) => new($"the intrinsic '{intrinsic}' is not supported");
+
+    // (the C of arm_acle.h, __crc32b, is this intrinsic, and zlib has the instruction as assembly)
+    private const string ChecksumPrefix = "llvm.aarch64.";
+
+    private static bool IsChecksum(string intrinsic) =>
+        intrinsic.StartsWith(ChecksumPrefix, StringComparison.Ordinal) && ChecksumMethod(intrinsic[ChecksumPrefix.Length..]) is not null;
+
+    /// <summary>The runtime's method for an instruction of AArch64 for a checksum, and null for another instruction.</summary>
+    internal static string? ChecksumMethod(string instruction) => instruction switch
+    {
+        "crc32b" => "Crc32B",
+        "crc32h" => "Crc32H",
+        "crc32w" => "Crc32W",
+        "crc32x" => "Crc32X",
+        "crc32cb" => "Crc32CB",
+        "crc32ch" => "Crc32CH",
+        "crc32cw" => "Crc32CW",
+        "crc32cx" => "Crc32CX",
+        _ => null,
+    };
+
+    /// <summary>Such an instruction, which leaves 32 bits on the stack.</summary>
+    private void EmitChecksum(string instruction, Value sum, Value data)
+    {
+        // Each source is a register, of which the instruction reads the low bits: the method, too
+        var width = instruction[^1] == 'x' ? CilType.I8 : CilType.I4;
+        EmitValue(sum);
+        EmitConvert(TypeOf(sum), CilType.I4, signed: false);
+        EmitValue(data, width == CilType.I8 ? Extension.Zero : Extension.Any);
+        EmitConvert(TypeOf(data), width, signed: false);
+        Ops(ChecksumMethod(instruction)!, CilType.I4, CilType.I4, width);
+    }
 
     /// <summary>"llvm.umin.i32" is "umin", "llvm.memcpy.p0.p0.i64" is "memcpy": the name without the types.</summary>
     internal static string BaseName(string name)
