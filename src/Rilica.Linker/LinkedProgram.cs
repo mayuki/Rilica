@@ -31,7 +31,12 @@ public sealed class ImportedFunction : FunctionTarget
     public required string ImportName { get; init; }
 
     public required Function Declaration { get; init; }
-    public override FunctionType Type => Declaration.FunctionType;
+
+    /// <summary>The declaration's type, but for a function that C declares without a prototype (<c>int f();</c>): then the one it is called with.</summary>
+    public override FunctionType Type => TypeOfCalls ?? Declaration.FunctionType;
+
+    /// <summary>The type of the calls where no declaration says one.</summary>
+    internal FunctionType? TypeOfCalls { get; init; }
 }
 
 /// <summary>A run of bytes of the program's initial memory.</summary>

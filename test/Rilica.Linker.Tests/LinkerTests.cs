@@ -176,6 +176,27 @@ public class LinkerTests
     }
 
     [Fact]
+    public void AnImportWithoutAPrototypeHasTheTypeThatItIsCalledWith()
+    {
+        // (as wasi-libc declares sched_yield; what is written so is no function that takes any number of arguments)
+        static FunctionType TypeOf(params string[] sources) => Assert.Single(Link(new LinkOptions { ExportAllFunctions = true }, sources).Imports).Type;
+
+        var none = TypeOf("int host(); int f(void) { return host(); }");
+        Assert.False(none.IsVarArg);
+        Assert.Empty(none.Params);
+
+        var two = TypeOf("int host(); int f(long v) { return host(v, 1.5); }");
+        Assert.False(two.IsVarArg);
+        Assert.Collection(two.Params, static p => Assert.Equal(64, Assert.IsType<IntType>(p).Bits), static p => Assert.IsType<FloatType>(p));
+
+        // Whose address is taken and which nobody calls has no arguments, and a module that knows the type says it
+        Assert.False(TypeOf("int host(); void *f(void) { return (void *)host; }").IsVarArg);
+        Assert.Single(TypeOf("int host(); int f(void) { return host(1, 2); }", "int host(int); int g(int v) { return host(v); }").Params);
+
+        Assert.True(TypeOf("int host(const char *, ...); int f(void) { return host(\"\"); }").IsVarArg);
+    }
+
+    [Fact]
     public void WritesPointersOf32BitsIntoTheImage()
     {
         // The target wasm32: a pointer in the data is 4 bytes, and the program says how wide its pointers are
