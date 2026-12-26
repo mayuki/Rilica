@@ -295,6 +295,11 @@ rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dl
   two libraries are to each other as those of two processes. Where two of them have the same type public, a C# project
   names them by aliases (`extern alias`). Many small libraries that are used together are better without the option: they
   share one runtime and one host then.
+- **A `longjmp`** of one library passes the functions of another as any exception does, and is taken by the function of
+  its own that called `setjmp` ([Going back to a place](#going-back-to-a-place-setjmp-and-longjmp)): the exception is of
+  each library's own type, and where several share a runtime the place is told by an address that one call alone has. A
+  method of the caller's between the two that catches whatever is thrown lets a jump pass by its type, which
+  `--public-type Rilica.Runtime.LongJumpException` shows.
 - **A correction in the runtime or in the host** reaches such a library when it is compiled again. The assembly says which
   versions it has in it, by an `AssemblyMetadata` attribute for each (`Rilica.Runtime` and its informational version).
 - **The versions have to be of one another.** A member that the program or the host names and the runtime does not have is
@@ -410,7 +415,7 @@ compiles the functions (`ModuleCompiler.CheckCalls`):
 ```text
 warn: rilica[0] start (program.c:8) calls fork: it cannot work, since a program is the only process there is
 rilica: error: 1 function has what is not supported (1 kind):
-  a call of setjmp: the library does not have it, since compiled code cannot jump to another place of its stack
+  a call of __bad_size: a buffer of this size cannot hold a record
       in parse (parser.c:120)
 ```
 
@@ -437,12 +442,11 @@ fails with every import that the type has no public static method of the name fo
 
 ```text
 rilica: error: Rilica.LinuxSyscalls.SyscallImports (Rilica.LinuxSyscalls) has no public static method for these imports of the module 'env':
-  setjmp (referenced by lua.bc)
+  deflate (referenced by archive.bc)
 ```
 
 Only names are compared, not signatures. It serves any host's type, and what no header marks: a function that was
-forgotten in the link is an import too. It also sees what a library refers to by itself: musl's `timer_create` calls
-`setjmp`, so that a program with a call of it is such an error.
+forgotten in the link is an import too, and so is one that a library refers to by itself and does not have.
 
 musl's sysroot has marks (below). A kernel uses the same attributes for its checks at compile time
 (`BUILD_BUG_ON`), whose calls are gone after the optimizations where the check holds.
@@ -457,6 +461,7 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
+| `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
 | `fp128` (a `long double` for WebAssembly and AArch64) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
 
@@ -556,8 +561,22 @@ remainder, the square root, `fma`, the roundings to an integer, comparisons, and
 number. wasi-libc itself converts and prints doubles without a long double, so a program meets the cost only where
 its own source has one. It is checked against libgcc's and glibc's (the conformance program
 `quad.c`), and the same code, given the format of a double, against the processor's own doubles. The target's back
-end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. `half` and the long
-doubles of other targets are not supported.
+end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. The long doubles of other
+targets and `bfloat` are not supported.
+
+**A number of 16 bits.** CIL has no `half` and .NET's `Half` is a structure whose operators convert to `float` and back,
+so Rilica does the same without it: a `half` is its 16 bits, and before a function is compiled every operation on one is
+made an operation on floats between two conversions (`FunctionLowering.Halves.cs`). For one operation that is exact: a
+float has more than twice the digits of a half, so a sum, a difference, a product, a quotient or a square root that is
+rounded to a float and then to a half is what one rounding gives. `fma` and AArch64's steps for a root and a quotient
+(`vrsqrts_f16`, `vrecps_f16`) need more digits than a float has and are computed as doubles. Each operation is rounded
+by itself, as C asks for `_Float16` where the processor computes with halves; LLVM does the same for a processor that does not.
+A conversion between a half and a float is .NET's for one number, which RyuJIT compiles without jumps. For vectors .NET
+has none (`Vector128<Half>` is not a type that it computes with), so the runtime computes one with integers for all elements
+at once (`Ops.Halves.cs`: some twenty instructions a vector); a NaN keeps its bits and becomes a quiet one, as AArch64's
+`fcvt` has it. A double becomes a half with one rounding: in vectors, by a float that is rounded to odd. A function of
+`<math.h>` is that for floats (`sinf` for `llvm.sin.f16`). For WebAssembly clang has halves in memory only (`__fp16`) and
+converts their bits by intrinsics (`llvm.convert.from.fp16`), which are compiled as the same conversions.
 
 **The functions of `<math.h>`.** What is exact is compiled to .NET's: `sqrt`, `fabs`, `fma`, the roundings,
 `copysign`, the lesser and greater, `ldexp`, `lrint`, the conversions that saturate (`llvm.fptosi.sat`), a number's
@@ -632,6 +651,11 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   kept (`VectorDivisions`, before the idioms), or a shift; a remainder is what is left of it. No processor divides vectors
   of integers. clang leaves that to its back ends, so its IR has the division: a mean of nine points is `udiv <8 x i16>`
   by 9.
+- **Intrinsics that are two or three operations** are written as those before the lowering takes wide vectors apart
+  (`VectorExpansions`), since the elements of one may be wider than those of the other. `lrint` and `lround` of vectors, which
+  clang makes of a loop that calls them, are the rounding and then the conversion that saturates: a number that is too
+  great for the integer gives the furthest one, and NaN gives 0, as AArch64's instructions do (C leaves it open). A
+  comparison of three outcomes (`llvm.scmp`, `llvm.ucmp`, of `(a > b) - (a < b)`) is the difference of the two masks.
 - **Elements cut to a half, a quarter or an eighth** out of a vector of more than 128 bits are a helper
   (`Ops.VectorCuts.cs`): one instruction with AVX-512, and the runtime's `Narrow` of the halves without.
 - **Elements that become four or eight times as wide** and are more than one vector then (`zext <16 x i8> to <16 x i32>`)
@@ -689,7 +713,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   | On Arm64 | 128, which is what that has |
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
-loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`, `<8 x half>`), those whose
+loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
 length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
 elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
 
@@ -877,9 +901,11 @@ thread pointer for each thread: an instance is one thread's at a time, which its
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
 the pointer's, since nothing is masked between the two. A vector constant with addresses in it is the constant, and
-the place added to the elements that are addresses. What a constant expression makes of an address otherwise is
-reported as not compiled, as for the image. Blocks are copied and filled without the limit of 4 GiB, which was the
-length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
+the place added to the elements that are addresses. A constant from which an address is subtracted is compiled as well,
+the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~first` of how often a loop from the symbol
+`first` to the symbol `last` runs. (The image has no such numbers, since there the place is only added.) What a constant
+expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled without the limit of
+4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
@@ -1187,6 +1213,76 @@ clang ignores the attribute for WebAssembly without `-mtail-call`.
 CPython 3.14 for AArch64 takes half the time with its interpreter of tail calls for a script of loops, calls and objects,
 against the interpreter that is one function (0.8 s for 1.7, with addresses of the host).
 
+#### Going back to a place: `setjmp` and `longjmp`
+
+A function of C notes where it is with `setjmp`, and a function that it calls, however deep, comes back there with
+`longjmp`: the errors of an interpreter are that (Lua, Duktape), and the way out of many a parser. Native code keeps
+the registers in the buffer and loads them again. A method of .NET cannot be entered in its middle, and nothing takes
+its frames off the stack but a return and an exception. So a jump is an exception, and the function that noted the
+place catches it and goes on from there.
+
+- **The linker makes the functions** (`Jumps`), in a module of their own, where a program refers to `setjmp`,
+  `_setjmp`, `sigsetjmp`, `__sigsetjmp`, `longjmp`, `_longjmp` or `siglongjmp` and nothing defines the name once the
+  libraries are searched. So no C library has to have them, and none is asked: a program's own function of such a name
+  is its own. They are made by the declaration, which gives a pointer and, for a jump, a number of 32 bits; what else
+  `sigsetjmp` is given is not looked at, since no signal comes to a program. A name that is declared another way stays
+  an import. `longjmp` is a call of the runtime that throws (`Ops.LongJump`). `setjmp` is nothing that could be
+  called: the place is where the call is.
+- **The header is the C library's**: musl's as it is, and wasi-libc's with `-mexception-handling`, which it asks
+  for. Nothing of exceptions is used then, and `libsetjmp.a`, which has that library's functions, is not linked.
+- **A function that calls `setjmp` by its name is rewritten** (`JumpTargets`), after every other pass over the IR,
+  which so see the function as LLVM made it. The call notes the place in the buffer (`Ops.SaveJump`: which call of the
+  function this is, which of its calls of `setjmp`, and how far the stack is taken) and goes on with 0. A new first
+  block asks which place is to be gone to: none when the function is called, and it goes to what was the first block;
+  else to a block of that place, which gives the stack back as far as it was taken and goes on after the call with the
+  value of the jump. The IR has every way then by which code is reached, and the rest of the compiler needs to know
+  nothing of jumps.
+- **The method is one `try` with a filter** around all its blocks (`FunctionCompiler.Jumps.cs`). The filter
+  (`Ops.IsJumpTo`) takes a jump to this call of the function; what handles it keeps the place, the value and the stack
+  in locals and leaves to the first block, since a `try` of CIL is entered at its first instruction and nowhere else. A
+  `ret` leaves to the one place after the `try` that returns.
+- **Which call of the function** is told by the address in the host of a variable of its frame, which no other call
+  has that is running, in this program or in one beside it. It is in the buffer, with the rest, in 20 bytes that are
+  the runtime's own business (every `jmp_buf` is longer): a program copies a buffer and jumps by the copy.
+- **A filter runs before anything is left.** A jump whose function has returned finds nobody, and is an exception
+  that nothing takes (`LongJumpException`, which says so), with the stack as it was where `longjmp` was called. C
+  leaves that jump undefined.
+- **Values.** A local of the method holds after a catch what it was last given, and a variable in memory was never
+  touched. What is used after a jump has to be in a local that nothing else was given meanwhile, and a jump may
+  come out of any call: so every value that the new first block is entered with (the values that are used on a
+  way from a place without being computed on it) has a local to itself for the whole function, and shares it with
+  no phi. That is as much as C says: a variable that was not changed between the two has its value, and one that
+  was changed and is not `volatile` has none that can be relied on. Native code does the same, where a compiler
+  keeps every value in memory across a call of a function that returns twice.
+- **Such a function is one method**, inlined nowhere, and has no [parts](#a-function-as-several-methods): its frame is
+  what a jump goes back to. A call that must be a tail call is reported as not supported there, and so is a call
+  of `setjmp` that gives it no pointer or takes from it anything but a number of 32 bits.
+- **The methods between the two are left as an exception leaves them.** Their `finally` blocks run, so an export
+  gives its lock back; the functions of C among them give nothing back, which is `longjmp`. A method of the host's
+  that is between and catches every exception takes the jump away: it lets a `LongJumpException` pass. A call by
+  reflection (`MethodInfo.Invoke`) wraps what is thrown, and a jump across it finds nobody.
+- **What it costs.** A function that notes a place stores three numbers, and entering a `try` costs nothing. A jump
+  is a throw and a catch of .NET: 2.7 µs through one method, 7 through ten and 43 through a hundred (.NET 10, x64),
+  where native code takes some nanoseconds. Lua 5.4 takes 4.5 µs for `pcall(error)` (0.2 natively), and 5 µs for a
+  coroutine's `yield` and `resume` (0.1), since it leaves a coroutine by `longjmp`; a call of `pcall` without an
+  error takes 0.2 µs for 0.05. A program that jumps in its inner loop is slow.
+
+Lua 5.4.7 passes its tests so (`all.lua` with `_U=true`, without the lines that ask musl for a locale with another
+decimal point), with a memory of its own and with addresses of the host. Duktape 2.7.0, whose every `throw` of
+JavaScript is a `longjmp`, prints for each of the 1,133 tests of its repository that are not marked slow
+(`tests/ecmascript`) what it prints natively; with a memory of its own, two of them need more than the stack of 1 MiB
+(`--stack-size`), which they recurse into as deep as Duktape lets them.
+
+What does not work:
+
+- **A jump to another stack.** Coroutines that are made of `setjmp`, `longjmp` and a stack of their own
+  (`sigaltstack`, `makecontext`) run on one stack natively as well, each on its part of it. Here the methods of .NET
+  are on one stack, and a jump only ever leaves methods.
+- **`setjmp` through a pointer** is a trap (`TrapException`): a place is noted by a call that names the function.
+- **`__builtin_setjmp` and `__builtin_longjmp`**: clang has neither for WebAssembly or for Linux on AArch64.
+- **In an object of WebAssembly** the names are imports as before. clang's back end makes of them either calls
+  that work nowhere, or the instructions of exceptions, which are not read.
+
 ### Aggregates, and the calling convention of AArch64
 
 What clang's IR for WebAssembly and for AArch64 have in common is nearly everything: a program for
@@ -1237,11 +1333,15 @@ the plain operations and not by the one instruction that AArch64 has. The estima
 gives on an AArch64 machine; that takes a division each, and is slower than to divide. Floating point is rounded to the
 nearest always, and the bit that says that something was out of range (`FPSR.QC`) is not kept.
 
-These are all functions of the header that plain ARMv8-A has, but for those with vectors of half precision
-(`float16x4_t`: `vcvt_f16_f32`), which are reported as not compiled. So is what ARMv8-A may have and clang has to be
-asked for (`-march=armv8-a+…`), but for the CRC: AES, SHA, dot products, the products of matrices, `vqrdmlah`, complex
-numbers, arithmetic of half precision, SVE. A library that asks at run time what the machine has (`getauxval(AT_HWCAP)`)
-is told of nothing, not of vectors either.
+These are all functions of the header that plain ARMv8-A has, those that move and convert vectors of half precision
+among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
+two are compiled, arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number) and
+the instructions for a CRC. The others are reported as not compiled: AES, SHA, dot products, the products of matrices,
+`vqrdmlah`, complex numbers, SVE. A library that asks at run time what the machine has
+(`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
+of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
+of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
+them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them
@@ -1474,8 +1574,9 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
   as the function with `$` and a number, and are not inlined.
 
-A function with a frame whose size is known only when it runs (a variable-length array) is not split, and neither
-is any function of an assembly for Rulidot's host, which says of itself that its functions are whole.
+A function with a frame whose size is known only when it runs (a variable-length array) is not split, nor is one that
+[calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp), and neither is any function of an assembly for Rulidot's
+host, which says of itself that its functions are whole.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
@@ -1654,6 +1755,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   program with addresses of the host.
 - `ProgramLock`: what an export of a program with addresses of the host holds while it runs, where one thread at a time
   is to run it.
+- `LongJumpException`: a `longjmp` on its way to the function that called `setjmp`
+  ([above](#going-back-to-a-place-setjmp-and-longjmp)). A caller sees it only where no such function is there any more.
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -1746,20 +1849,20 @@ the place of musl's files of the same name:
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
-`setjmp` and `longjmp`, which the library does not define, as errors, and as warnings what the host does not serve:
-processes, starting a thread, sockets, pipes, waiting for descriptors, timers, a file's owner. `build.sh` puts
+what the host does not serve, as warnings: processes, starting a thread, sockets, pipes, waiting for descriptors,
+timers, a file's owner (an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts
 the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
 conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
-that declares a listed function by itself before it includes the header is not compiled by clang, and `setjmp`,
-`longjmp` and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`)
-and a macro. What the host learns goes from the list: a test calls every function of it and says which works.
+that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`, which
+clang for C declares itself, is declared under another name with the symbol's (`__asm__`) and a macro. What the host learns goes from the list: a test calls every function of it and says which works.
 
 Where musl has a function in C as well as in assembly (`sqrt`, `fma`), it is the C that is compiled, but for `memcpy`,
 `memmove` and `memset`: those are .NET's, as clang makes them of a call in a program (Blocks, above). The library is
 compiled without clang knowing its functions, so `fwrite` and the others call its own; the C of `memcpy` takes about 38
 instructions for a few bytes, in jumps that a processor guesses wrong. All of the library is compiled without a report;
-what stays undefined in it is `setjmp` and `longjmp`. A `long double` has 128 bits, and musl's `printf` and `strtod`
+what stays undefined in it is `setjmp` and `longjmp`, which musl has in assembly and
+[the linker makes](#going-back-to-a-place-setjmp-and-longjmp). A `long double` has 128 bits, and musl's `printf` and `strtod`
 compute every number as one, in software (Values, above): converting a `double` takes about ten microseconds. Its
 `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
 wasi-libc.
@@ -2017,7 +2120,7 @@ also `SIG_IGN`.
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `setjmp`, `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
+  `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
   of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
   there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
@@ -2034,7 +2137,7 @@ also `SIG_IGN`.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have.
-- **Exceptions and `setjmp`, threads, `half`**: the kernel has none, and they are
+- **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where

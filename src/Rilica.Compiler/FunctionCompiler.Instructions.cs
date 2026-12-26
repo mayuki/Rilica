@@ -288,6 +288,8 @@ internal sealed partial class FunctionCompiler
     /// <summary>Whether a type is the floating point number of 128 bits, whose arithmetic is the runtime's.</summary>
     private static bool IsQuad(IRType type) => type is FloatType { Bits: 128 };
 
+    private static bool IsHalf(IRType type) => type is FloatType { Bits: 16 };
+
     private void EmitFloatCompare(FCmpInst compare)
     {
         // CIL's comparisons are the ordered ones, and their ".un" forms are true for an unordered pair as well
@@ -483,6 +485,12 @@ internal sealed partial class FunctionCompiler
         var source = cast.Operands[0];
         var to = CilTypes.Of(cast.Type);
         var from = CilTypes.Of(source.Type);
+        if (IsHalf(source.Type) || IsHalf(cast.Type))
+        {
+            EmitHalfCast(cast, from, to);
+            return;
+        }
+
         if (IsQuad(source.Type) || IsQuad(cast.Type) || to == CilType.I128 || from == CilType.I128)
         {
             EmitWideFloatCast(cast, from, to);
@@ -516,6 +524,36 @@ internal sealed partial class FunctionCompiler
                 EmitValue(source);
                 _il.Emit(to == CilType.I8 ? ILOpCode.Conv_u8 : ILOpCode.Conv_u4);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// A number of 16 bits as a float, or the one nearest to another number. The other conversions are made of these
+    /// before (<c>FunctionLowering.HalfPromotion</c>).
+    /// </summary>
+    private void EmitHalfCast(Instruction cast, CilType from, CilType to)
+    {
+        EmitValue(cast.Operands[0]);
+        switch (cast.Op, from, to)
+        {
+            case (Opcode.FPExt, _, CilType.R4):
+                Ops("HalfToSingle", CilType.R4, CilType.I4);
+                break;
+
+            case (Opcode.FPTrunc, CilType.R4, _):
+                Ops("SingleToHalf", CilType.I4, CilType.R4);
+                break;
+
+            case (Opcode.FPTrunc, CilType.R8, _):
+                Ops("DoubleToHalf", CilType.I4, CilType.R8);
+                break;
+
+            case (Opcode.FPTrunc, CilType.I128, _):
+                Ops("F128ToHalf", CilType.I4, CilType.I128);
+                break;
+
+            default:
+                throw new CompileException($"the instruction '{cast.Op}' from {cast.Operands[0].Type} to {cast.Type} is not supported");
         }
     }
 

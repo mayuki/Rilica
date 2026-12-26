@@ -74,6 +74,11 @@ internal abstract class FunctionRewriting(Function function)
             }
         }
 
+        foreach (var block in function.Blocks)
+        {
+            block.Instructions.RemoveAll(_replaced.ContainsKey);
+        }
+
         DropUnused();
     }
 
@@ -116,7 +121,7 @@ internal abstract class FunctionRewriting(Function function)
         Elements = [.. Enumerable.Repeat(new ConstantInt { Type = type.Element, Value = number }, type.Count)],
     };
 
-    /// <summary>A call of an intrinsic on vectors that only the function compiler knows (<see cref="VectorIdioms"/>).</summary>
+    /// <summary>A call of an intrinsic on vectors, LLVM's or one that only the function compiler knows (<see cref="VectorIdioms"/>).</summary>
     protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands)
     {
         operands = Array.ConvertAll(operands, Now);
@@ -129,7 +134,7 @@ internal abstract class FunctionRewriting(Function function)
             Callee = new Function
             {
                 Type = function.Parent.PointerType,
-                Name = $"llvm.{name}.v{type.Count}i{FunctionCompiler.ElementBits(type.Element)}",
+                Name = $"llvm.{name}.v{type.Count}{(type.Element is FloatType ? 'f' : 'i')}{FunctionCompiler.ElementBits(type.Element)}",
                 FunctionType = signature,
                 Linkage = Linkage.External,
             },

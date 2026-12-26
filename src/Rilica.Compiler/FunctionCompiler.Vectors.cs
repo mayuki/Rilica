@@ -1014,7 +1014,41 @@ internal sealed partial class FunctionCompiler
 
         var have = CilTypes.Of(from);
         EmitVector(source, have);
+        if (IsHalf(from.Element) || IsHalf(to.Element))
+        {
+            EmitHalvesCast(cast.Op, to.Count, have, target);
+            return;
+        }
+
         EmitResize(to.Count, have, CilTypes.LaneOf(target), signed: cast.Op == Opcode.SExt);
+    }
+
+    /// <summary>
+    /// Makes of the numbers of 16 bits on the stack floats, or the nearest of them of floats: the runtime does, which has a
+    /// number of 16 bits in each element of 32.
+    /// </summary>
+    private void EmitHalvesCast(Opcode op, int count, CilType have, CilType target)
+    {
+        switch (op, CilTypes.LaneOf(have), CilTypes.LaneOf(target))
+        {
+            case (Opcode.FPExt, Lane.U16, Lane.F32):
+            {
+                int width = CilTypes.WidthOf(EmitResize(count, have, Lane.U32, signed: false));
+                _il.EmitToken(ILOpCode.Call, _module.Ops("HalvesToSingles", VSig(width, Elem(Lane.F32)), VSig(width, Elem(Lane.U32))), 1, 1);
+                break;
+            }
+
+            case (Opcode.FPTrunc, Lane.F32, Lane.U16):
+            {
+                int width = CilTypes.WidthOf(have);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("SinglesToHalves", VSig(width, Elem(Lane.U32)), VSig(width, Elem(Lane.F32))), 1, 1);
+                EmitResize(count, CilTypes.Vector(width, Lane.U32), Lane.U16, signed: false);
+                break;
+            }
+
+            default:
+                throw new CompileException($"the instruction '{op}' from {CilTypes.LaneOf(have)} to {CilTypes.LaneOf(target)} for vectors of half is not supported");
+        }
     }
 
     /// <summary>

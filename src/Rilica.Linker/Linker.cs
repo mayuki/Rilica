@@ -223,6 +223,7 @@ public sealed class Linker
 
         ExtractArchiveMembers();
         var target = Target();
+        AddJumps();
         AddConstructors();
         var definitions = Resolve();
         var targets = ResolveFunctions(out var imports);
@@ -645,6 +646,44 @@ public sealed class Linker
         block.Instructions.Add(new Instruction { Type = nothing, Op = Opcode.Ret, Parent = block });
         made.Add(caller);
         Add(made);
+    }
+
+    // ---- Jumps ----
+
+    /// <summary>
+    /// Makes the functions that note a place of a function and go back to it (<see cref="Jumps"/>): those that the
+    /// program refers to and that nothing of it defines, its libraries included.
+    /// </summary>
+    private void AddJumps()
+    {
+        Module? made = null;
+        foreach (string name in Jumps.Names)
+        {
+            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsReferenced)
+            {
+                continue;
+            }
+
+            // (the type is that of the first module that declares it as C does. An object of WebAssembly has numbers
+            // where C has pointers, and is not what the functions are made for: where nothing else names one, it
+            // stays an import.)
+            var first = _modules[0];
+            var function = _modules
+                .SelectMany(static module => module.Functions)
+                .Where(function => function.Name == name && IsSymbol(function))
+                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType))
+                .FirstOrDefault(static made => made is not null);
+            if (function is not null)
+            {
+                made ??= new Module { Name = Jumps.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
+                made.Add(function);
+            }
+        }
+
+        if (made is not null)
+        {
+            Add(made);
+        }
     }
 
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>

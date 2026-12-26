@@ -803,5 +803,5 @@ What is left:
   under it the JIT gives up optimizing some methods and compiles them without (its listing has the method twice,
   the second time as `MinOpts`; `handle_compress` and `BZ2_compressBlock` were such), so an assembly ran twice the
   instructions of the module on Wasmtime there, which it does not on a processor.
-- **Other kinds of program**: C++, floating point, and an interpreter (Lua needs `longjmp`, which is not
-  compiled). Every path here is in memory: what a file costs through the host of WASI is not measured.
+- **Other kinds of program**: C++, floating point, and an interpreter (Lua runs, with `longjmp` as an exception
+  of .NET, and is not measured here). Every path here is in memory: what a file costs through the host of WASI is not measured.

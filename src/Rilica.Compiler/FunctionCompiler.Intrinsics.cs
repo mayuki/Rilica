@@ -157,6 +157,32 @@ internal sealed partial class FunctionCompiler
                 EmitRestoreRegion(arguments[0]);
                 return;
 
+            case JumpTargets.Label:
+                _il.LoadLocal(_jumpLabelLocal);
+                break;
+
+            case JumpTargets.Value:
+                _il.LoadLocal(_jumpValueLocal);
+                break;
+
+            case JumpTargets.Save:
+                EmitSaveJump(call);
+                return;
+
+            case JumpTargets.Restore:
+                EmitRestoreAfterJump();
+                return;
+
+            case JumpTargets.Jump:
+                EmitAddress(arguments[0]);
+                EmitValue(arguments[1]);
+                EmitThrow("LongJump", SigType.NativeInt, SigType.Int32);
+                return;
+
+            case JumpTargets.SetThroughPointer:
+                EmitThrow("SetJumpThroughPointer");
+                return;
+
             case "stackrestore":
                 EmitValue(arguments[0]);
                 EmitStoreState(_module.StackPointer.Field, _module.PointerType);
@@ -566,7 +592,7 @@ internal sealed partial class FunctionCompiler
                 var from = CilTypes.Of(arguments[0].Type);
                 EmitValue(arguments[0]);
                 EmitValue(arguments[1]);
-                Ops("IsClass" + FloatSuffix(from), CilType.I4, from, CilType.I4);
+                Ops("IsClass" + (IsHalf(arguments[0].Type) ? "F16" : FloatSuffix(from)), CilType.I4, from, CilType.I4);
                 break;
             }
 
