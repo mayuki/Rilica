@@ -154,10 +154,15 @@ below.)
   kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
-  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
-  data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
-  the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
+  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: a stack,
+  constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
+  the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
+  that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
+  which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
+  recursed in the stack trace.
+  Behind the data the stack would be written over that, and the program would go on with what it finds there.
 - **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
   `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
   program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
@@ -899,7 +904,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
-| Its stack | In the memory, after the data | That of the thread that runs it |
+| Its stack | In the memory, before the data | That of the thread that runs it |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
