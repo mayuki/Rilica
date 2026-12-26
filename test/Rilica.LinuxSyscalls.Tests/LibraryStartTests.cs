@@ -188,7 +188,7 @@ public sealed class LibraryStartTests : IDisposable
     [Fact]
     public void SharesAFileWithOtherProcesses()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Files are locked and mapped on Linux only.");
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         using var library = Build();
         string path = Path.Combine(_directory, "shared.txt");
         Assert.Equal(0, Save(library, path, "shared"));
@@ -294,7 +294,7 @@ public sealed class LibraryStartTests : IDisposable
                     Exports.sort(numbers, 4, Callbacks.Create(&Compare));
                     Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]}");
                     long length = Exports.copy_variable(name, to, value.Length);
-                    int saved = Exports.save(path, text), shared = OperatingSystem.IsLinux() ? Exports.share(path) : 0;
+                    int saved = Exports.save(path, text), shared = !OperatingSystem.IsWindows() ? Exports.share(path) : 0;
                     Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved} {shared}");
                 }
 
@@ -316,7 +316,7 @@ public sealed class LibraryStartTests : IDisposable
         string saved = OperatingSystem.IsWindows() ? "-2" : "0";
         Assert.Equal((0, $"-3 0 5 9\n0 1 a value {saved} 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
-        Assert.Equal(OperatingSystem.IsLinux() ? "Saved" : "saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
+        Assert.Equal("Saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }
 
     private (int Code, string Output) Run(string file, string[] arguments, params (string Name, string Value)[] environment)

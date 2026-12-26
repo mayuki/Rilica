@@ -447,9 +447,13 @@ public class ConformanceTests
                 void emit(long long value) { printf("%lld\n", value); }
                 int main(void) { run(); return 0; }
                 """);
+
             // (the mathematics of C are a library of its own but on Windows, where there is none of that name)
             string[] libraries = OperatingSystem.IsWindows() ? [] : ["-lm"];
-            Run(clang, ["-O1", "-w", "-o", executable, path, harness, .. libraries]);
+
+            // (macOS links pointers at any address only so: relocations.c has some that are not aligned)
+            string[] unaligned = OperatingSystem.IsMacOS() ? ["-Wl,-no_fixup_chains"] : [];
+            Run(clang, [.. Clang.NativeOptions, .. unaligned, "-O1", "-w", "-o", executable, path, harness, .. libraries]);
             return Parse(Run(executable, []));
         }
         finally

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Rilica.TestSupport;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -10,6 +11,13 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// </summary>
 internal sealed class OtherProcess : IDisposable
 {
+    /// <summary>Whether the host has the operating system lock and map files, and tell which file is which.</summary>
+    public static bool SharesFiles =>
+        OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+
+    /// <summary>What a test that asks another process says where it is skipped.</summary>
+    public const string SharesNoFiles = "Files are locked and mapped by the operating system on Linux, and on macOS on Arm64.";
+
     private const string Source =
         """
         #define _GNU_SOURCE
@@ -19,7 +27,14 @@ internal sealed class OtherProcess : IDisposable
         #include <string.h>
         #include <sys/mman.h>
         #include <sys/stat.h>
+        #include <sys/types.h>
         #include <unistd.h>
+        #ifdef __linux__
+        #include <sys/sysmacros.h>
+        #endif
+
+        /* An error as the program under test is told it: by its number on Linux */
+        static int answer(int failed) { return !failed ? 0 : errno == EAGAIN ? -11 : -errno; }
 
         /* A line is a word and up to three numbers: each is answered by a line */
         int main(int argc, char **argv)
@@ -35,8 +50,8 @@ internal sealed class OtherProcess : IDisposable
                 struct stat s;
                 if (sscanf(line, "%31s %c %ld %ld", word, &kind, &a, &b) < 1) continue;
                 struct flock lock = { .l_type = kind == 'r' ? F_RDLCK : kind == 'w' ? F_WRLCK : F_UNLCK, .l_whence = SEEK_SET, .l_start = a, .l_len = b };
-                if (!strcmp(word, "lock")) printf("%d\n", fcntl(fd, F_SETLK, &lock) ? -errno : 0);
-                else if (!strcmp(word, "wait")) printf("%d\n", fcntl(fd, F_SETLKW, &lock) ? -errno : 0);
+                if (!strcmp(word, "lock")) printf("%d\n", answer(fcntl(fd, F_SETLK, &lock)));
+                else if (!strcmp(word, "wait")) printf("%d\n", answer(fcntl(fd, F_SETLKW, &lock)));
                 else if (!strcmp(word, "who"))
                 {
                     int result = fcntl(fd, F_GETLK, &lock);
@@ -51,7 +66,7 @@ internal sealed class OtherProcess : IDisposable
                 }
                 else if (!strcmp(word, "put")) { mapped[a] = (char)b; printf("0\n"); }
                 else if (!strcmp(word, "get")) printf("%d\n", mapped[a]);
-                else if (!strcmp(word, "stat")) fstat(fd, &s), printf("%ld %ld %ld\n", (long)s.st_dev, (long)s.st_ino, (long)s.st_nlink);
+                else if (!strcmp(word, "stat")) fstat(fd, &s), printf("%ld %ld %ld %ld\n", (long)major(s.st_dev), (long)minor(s.st_dev), (long)s.st_ino, (long)s.st_nlink);
                 else printf("what?\n");
             }
 
@@ -111,7 +126,7 @@ internal sealed class OtherProcess : IDisposable
         File.WriteAllText(source, Source);
         using var clang = Process.Start(new ProcessStartInfo(
             Clang.Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)"),
-            ["-O1", "-w", "-o", program, source])
+            [.. Clang.NativeOptions, "-O1", "-w", "-o", program, source])
         {
             RedirectStandardError = true,
         })!;

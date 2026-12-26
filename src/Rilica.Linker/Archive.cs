@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace Rilica.Linker;
@@ -7,13 +8,17 @@ public sealed record ArchiveMember(string Name, ReadOnlyMemory<byte> Data);
 
 /// <summary>
 /// Reads <c>ar</c> archives of the GNU format as <c>llvm-ar</c> writes them, thin archives included: Kbuild makes thin
-/// ones, whose members are the names of files beside the archive.
+/// ones, whose members are the names of files beside the archive. Those of the BSD format are read too, which the
+/// <c>ar</c> of macOS writes whatever the members are.
 /// </summary>
 public static class Archive
 {
     private const string Magic = "!<arch>\n";
     private const string ThinMagic = "!<thin>\n";
     private const int HeaderSize = 60;
+
+    /// <summary>What a member's name is in the BSD format when the member begins with it: the prefix, and the name's length.</summary>
+    private const string BsdNamePrefix = "#1/";
 
     public static bool IsArchive(ReadOnlySpan<byte> data) =>
         data.Length >= 8 && (data[..8].SequenceEqual("!<arch>\n"u8) || data[..8].SequenceEqual("!<thin>\n"u8));
@@ -46,12 +51,21 @@ public static class Archive
 
             string name = Encoding.ASCII.GetString(header[..16]).TrimEnd(' ');
             long size = long.Parse(Encoding.ASCII.GetString(header.Slice(48, 10)).TrimEnd(' '));
+            int start = position;
             position += HeaderSize;
 
             // The symbol table and the table of long names are stored in a thin archive too
-            bool isSpecial = name is "/" or "//" or "/SYM64/" or "__.SYMDEF";
+            bool isSpecial = name is "/" or "//" or "/SYM64/" || IsBsdSymbolTable(name);
             bool hasData = !thin || isSpecial;
             ReadOnlyMemory<byte> content = hasData ? archive.Slice(position, checked((int)size)) : default;
+
+            bool isBsdName = !thin && name.StartsWith(BsdNamePrefix, StringComparison.Ordinal);
+            if (isBsdName)
+            {
+                (name, content) = TakeBsdName(name, content) ??
+                    throw new LinkException($"{path}: a member's name is damaged at offset {start}");
+                isSpecial = IsBsdSymbolTable(name);
+            }
 
             if (name == "//")
             {
@@ -59,7 +73,7 @@ public static class Archive
             }
             else if (!isSpecial)
             {
-                string memberName = ResolveName(name, longNames, path);
+                string memberName = isBsdName ? name : ResolveName(name, longNames, path);
                 if (thin)
                 {
                     string file = Path.IsPathRooted(memberName) ? memberName : Path.Combine(directory, memberName);
@@ -80,6 +94,22 @@ public static class Archive
         }
 
         return members;
+    }
+
+    /// <summary><c>__.SYMDEF</c>, <c>__.SYMDEF SORTED</c> and <c>__.SYMDEF_64</c>.</summary>
+    private static bool IsBsdSymbolTable(string name) => name.StartsWith("__.SYMDEF", StringComparison.Ordinal);
+
+    /// <summary>Takes the name from the beginning of a member: the name, and what the member is without it.</summary>
+    private static (string Name, ReadOnlyMemory<byte> Content)? TakeBsdName(string name, ReadOnlyMemory<byte> content)
+    {
+        if (!int.TryParse(name.AsSpan(BsdNamePrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int length) ||
+            length > content.Length)
+        {
+            return null;
+        }
+
+        // (filled up with zeros, for the content to be aligned)
+        return (Encoding.UTF8.GetString(content.Span[..length].TrimEnd((byte)0)), content[length..]);
     }
 
     private static string ResolveName(string name, ReadOnlySpan<byte> longNames, string path)

@@ -50,7 +50,7 @@ public abstract class FileLockTests : IDisposable
 
     protected FileLockTests(AddressModel model)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The locks of files are the operating system's on Linux only.");
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         File.WriteAllText(FilePath, "0123456789");
         _program = LinuxProgram.BuildFreestanding(Source, model);
         _program.Host.RootDirectory = _directory;
@@ -108,6 +108,18 @@ public abstract class FileLockTests : IDisposable
         // What is not in the way is as it was asked for, but for the kind
         Assert.Equal(0, Call("look", Read, 1073741900, 1));
         Assert.Equal((Unlock, 1073741900, 1), (Call("found_type"), Call("found_start"), Call("found_length")));
+    }
+
+    [Fact]
+    public void KeepNobodyFromOpeningTheFile()
+    {
+        // (.NET has a lock of its own on a file it opens, which some systems take for one of these)
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal("0", other.Ask("lock w 0 0"));
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal("nobody", other.Ask("who w 0 0"));
+        Assert.Equal(0, Call("close_second"));
+        Assert.Equal(Again, Call("take", Read, 0, 1));
     }
 
     [Fact]

@@ -253,6 +253,8 @@ dotnet test
 
 It needs the .NET 10 SDK or later. The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`),
 which must have the WebAssembly and AArch64 targets. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
+On macOS that libLLVM does not load and Apple's clang has no WebAssembly target: `brew install llvm@22` has both, and
+`RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` names its clang.
 The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and musl's, which
 `eng/musl/build.sh` builds, and are skipped without them.
 

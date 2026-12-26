@@ -40,6 +40,9 @@ Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numb
 The libraries are not in the repository. The script fetches each as its release and checks the archive's SHA-256,
 and what it fetched and what clang made of it stays in `artifacts/bench/programs`.
 
+The script runs on Linux and on macOS (with the bash that macOS has). There `--clang` or `CLANG` names a clang with a
+target for WebAssembly, which Apple's has not: `CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
+
 ## The subjects
 
 A subject is a way to compile the drivers and to run them:
@@ -444,8 +447,42 @@ the host's, as geometric means, and the paths that vectors change by more than a
   clang compiled to 128 for x86-64 (`vector.sum`, `count` and `max`: 0.48, 0.38 and 0.64).
 - **The libraries take the time that they took.** LZ4's decompression is slower with vectors, by its checksum (below).
 - Every subject made the same of every path. With `DOTNET_EnableAVX512=0` an assembly with vectors still takes 0.03 to
-  0.71 of its time without them in `vector`, and 0.85 to 1.21 in the libraries. Arm64 is not measured: .NET has 128 bits
-  there, and computes wider vectors by halves.
+  0.71 of its time without them in `vector`, and 0.85 to 1.21 in the libraries. On
+  Arm64 .NET has 128 bits, and computes wider vectors by halves: the next measurement.
+
+**On Apple silicon.** An Apple M4 (10 cores, macOS 27.2) with .NET 11.0.0 and Homebrew's clang 22.1.8, three runs, a
+warm-up of 500 ms, 300 ms and five passes timed. The code is an assembly's on Arm64 here, and the host's own is compiled
+for the same architecture. The least time of a pass against the host's, as geometric means. The columns are of two
+measurements, `native rilica "musl --address-model host"` and, after a merge that did not change the last of them by
+more than 0.02 in the libraries, `native "nosimd=musl --address-model host -march=armv8-a+nosimd" "musl --address-model
+host"`:
+
+| Paths | `rilica` (wasm32) | `musl`, addresses of the host | the same without vectors |
+|---|---:|---:|---:|
+| zlib without `crc32` (5) | 1.22 | 1.09 | 1.14 |
+| Zstandard (5) | 1.58 | 1.21 | 1.25 |
+| LZ4 (3) | 1.31 | 1.19 | 1.10 |
+| bzip2 (2) | 1.45 | 1.22 | 1.25 |
+| SQLite (7) | 1.43 | 1.20 | 1.18 |
+| The five libraries without `crc32` (22) | 1.40 | 1.18 | 1.18 |
+| `zlib.crc32` | 6.47 | 5.82 | 5.88 |
+| `vector` (10) | 9.20 | 1.79 | 8.71 |
+
+- **A program for AArch64 is nearer to the host's code than one for wasm32**, by a sixth over the libraries: it has 64
+  bits and vectors as the host has them.
+- **`crc32` is another program on the host.** clang compiles for Apple's processors as they are, which have an
+  instruction for the CRC, and zlib uses it where the compiler says so. Compiled for any Armv8 (`native
+  -march=armv8-a`) the host takes 3.3 times as long, and an assembly 1.8 times that.
+- **The JIT's vectors of 128 bits are enough for most loops of `vector`**: `count`, `upper` and `matrix` take the host's
+  time (1.00 to 1.06). `blend` (4.9 to 5.3), `sum` (3.3) and `mix` (2.9 to 3.4) are the furthest from it, for which no
+  reason was looked for. `length` has two times, 0.12 and 0.65 ms, in the runs of one subject.
+- **In the libraries vectors give and take**: Zstandard and zlib are a little faster with them, and LZ4's decompression is
+  slower here too (1.08 for 0.88), as is `sqlite.group` (1.30 for 1.14).
+- The first pass takes 3.6 times the host's, and a driver that measures nothing ends after 35 to 63 ms (5 to 11 ms
+  compiled for the host).
+- The programs of the table had musl's `malloc`, which now takes `malloc-musl.o` to have. With .NET's, measured in the
+  same turns, the libraries take the same time (1.26 for 1.26, `crc32` among them). What an allocation alone takes is in
+  [design.md](design.md) (A `malloc` that is .NET's).
 
 **LZ4's decompression with vectors is slower by its checksum.** The driver's frames have a checksum of what was
 compressed (XXH32), which compression and decompression compute over the whole input. Its loop has four independent

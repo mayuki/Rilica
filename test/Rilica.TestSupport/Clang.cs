@@ -18,8 +18,28 @@ public static class Clang
 
     private static readonly Lazy<string?> s_path = new(Find);
 
+    private static readonly Lazy<string[]> s_nativeOptions = new(FindNativeOptions);
+
     /// <summary>The path of clang, or null when the host has none.</summary>
     public static string? Path => s_path.Value;
+
+    /// <summary>What a program for the host itself is compiled and linked with, besides what it needs of its own.</summary>
+    public static string[] NativeOptions => s_nativeOptions.Value;
+
+    private static string[] FindNativeOptions()
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return [];
+        }
+
+        // Which SDK there is xcrun knows, and a clang that is not Apple's does not: Homebrew's looks for that of the
+        // system's version, which the tools of Xcode may be behind
+        using var process = Process.Start(new ProcessStartInfo("xcrun", ["--show-sdk-path"]) { RedirectStandardOutput = true })!;
+        string path = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return process.ExitCode == 0 ? ["-isysroot", path] : throw new InvalidOperationException($"xcrun failed ({process.ExitCode})");
+    }
 
     private static string? Find()
     {

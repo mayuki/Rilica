@@ -35,7 +35,9 @@ structure's elements).
   later has to know the data layout string.
 - **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
   pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
-  libxml2 that current LTS distributions lack.
+  libxml2 that current LTS distributions lack. On macOS the package's library does not load: it names Homebrew's z3 by
+  a version that Homebrew has no more. `LlvmLibrary` then takes the one of Homebrew's `llvm@22`, which is the same
+  release, and says what to install where that is not there either.
 
 ### Link-time optimization
 
@@ -117,6 +119,9 @@ because the compiler runs afterwards and has every address as a constant. (With 
 known but for one number, the place of the program's data, and the link says what that is to be added to: The image,
 below.)
 
+- **Archives** are read in the format of GNU's `ar` and LLVM's, thin ones included, and in that of the BSDs, which the
+  `ar` of macOS writes: a member's name is there before its content. The tables of symbols that they have are not used.
+  Every member is read, which says what it defines.
 - **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
   needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
   (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
@@ -1480,9 +1485,18 @@ is a crash as well.) With `sysroot/lib/malloc-musl.o` as one more object of the 
 | .NET's, aligned to 64 | 70 | 210 | 440 |
 | The same C compiled for the host (glibc) | 9 | 11 | 11 |
 
-(The least of three runs, on 4 processors of a virtual machine.) zstd's `ZSTD_compress` for 1 KB, which allocates a
-context in each call, takes 142 µs on each of four threads with musl's and 8 with .NET's; SQLite, which allocates less,
-takes the same with both.
+(The least of three runs, on 4 processors of a virtual machine.) On an Apple M4, macOS's `malloc` in the place of
+glibc's, by the least of five runs:
+
+| ns for the same on macOS | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| musl's | 101 | 512 | 1,347 |
+| .NET's | 17 | 19 | 19 |
+| .NET's, aligned to 64 | 46 | 168 | 347 |
+| The same C compiled for the host | 14 | 13 | 14 |
+
+On the virtual machine zstd's `ZSTD_compress` for 1 KB, which allocates a context in each call, takes 142 µs on each of
+four threads with musl's and 8 with .NET's; SQLite, which allocates less, takes the same with both.
 
 **Whose a block is.** A block that `malloc`, `calloc` or `realloc` gave, or a function that uses them (`strdup`), is one
 of `NativeMemory.Alloc`: .NET code may give it back with `NativeMemory.Free` or have it made larger with
@@ -1504,7 +1518,7 @@ block costs more, on several threads above all.
 makes an aligned block larger, and `_msize` of `ucrtbase.dll` on Windows. On Linux and macOS the name is looked up in the
 process as a whole, so an allocator that is preloaded in the place of the library's answers for its own blocks. Of an
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
-`NotSupportedException`. (Tried on Linux, with glibc and with musl.)
+`NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.)
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
@@ -1553,15 +1567,22 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   take it for its own. musl's allocator maps pages where it is refused. In both there are private pages, and none at an
   address the program names. `mprotect` of them says yes and changes nothing; `mremap` says that it has no memory, for
   which musl copies.
-- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux: the operating
-  system's own mapping, shared (`MAP_SHARED`) or private. What the program writes to a shared one is in the file and
-  in every process that maps it at once, as with a native program, which SQLite's write-ahead log is built on. It may
-  go beyond the file's end, and what is there can be used when the file has grown (`ftruncate`); an access before that
-  ends the process (`SIGBUS`), as it ends a native one. `msync`, `mprotect` and `madvise` of its pages are the
-  system's. A place in the file that is no multiple of 4 KiB is refused (`EINVAL`), as is one to be written of a file
-  that was opened to be read (`EACCES`). `mremap` stays refused: SQLite then goes on with reads and writes where
-  `PRAGMA mmap_size` is set and the file grows. A program with a memory of its own cannot have the pages of the system
-  in it, and is refused (`ENODEV`), and so is any program on another system than Linux.
+- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux and on macOS with
+  Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program writes to a
+  shared one is in the file and in every process that maps it at once, as with a native program, which SQLite's
+  write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file has grown
+  (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`, `mprotect` and
+  `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused (`EINVAL`), as
+  is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite then goes on
+  with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of its own cannot
+  have the pages of the system in it, and is refused (`ENODEV`), and so is any program on another system than those
+  two.
+- **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
+  of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
+  page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
+  the same place of it, or to write it from there, never returns there, and the process cannot be ended any more: a
+  transfer to or from mapped pages goes through a buffer. And `madvise` with `MADV_DONTNEED` does not drop what the
+  program changed in a private mapping, as it does on Linux, so it is refused there (`EINVAL`).
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
@@ -1583,19 +1604,24 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. On Linux `stat` says of a file what the system does (`statx`),
   but for its owner, who is the program's user: the device and the number of a file are its own, so that a program finds
-  that two paths are of one file, and `lstat` tells a link. Elsewhere, and with a glibc before 2.28, the number is made
-  of the path and a link is not told.
+  that two paths are of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`). Elsewhere, and
+  with a glibc before 2.28, the number is made of the path and a link is not told.
 - **Locks on files** (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK`, and the three of an open file, `F_OFD_SETLK` and
-  so on) are the operating system's on Linux (x64 and Arm64), against every other process that has the file open, in
-  both address models. A SQLite database can so be written at the same time by a program here, by another and by
-  native SQLite, with a rollback journal and with a write-ahead log. A thread that waits for a lock does not have the
-  others wait: one of them may have to give it up. The locks are as POSIX has them. All threads of the process have
-  them together, so that two copies of SQLite in one process (one of them native, or two libraries that each have
-  their own) do not keep each other from a file. And they end when any descriptor of the file is closed in the
-  process: SQLite knows that of its own, and the host opens no file besides, but C# code that opens and closes the
+  so on) are the operating system's on Linux (x64 and Arm64) and on macOS (Arm64), against every other process that has
+  the file open, in both address models. A SQLite database can so be written at the same time by a program here, by
+  another and by native SQLite, with a rollback journal and with a write-ahead log. A thread that waits for a lock does
+  not have the others wait: one of them may have to give it up. The locks are as POSIX has them. All threads of the
+  process have them together, so that two copies of SQLite in one process (one of them native, or two libraries that
+  each have their own) do not keep each other from a file. And they end when any descriptor of the file is closed in
+  the process: SQLite knows that of its own, and the host opens no file besides, but C# code that opens and closes the
   database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those of a native one. On
-  other systems every lock is given and none is found held, which is right only while no other process writes the
-  file. `flock` is not there.
+  other systems every lock is given and none is found held, which is right only while no other process writes the file.
+  `flock` is not there.
+- **.NET's own lock on a file.** .NET takes one with `flock` on each file that it opens. Linux keeps those apart from the
+  locks of `fcntl`, and macOS does not: there .NET cannot open a file that a process has locked to write it, and while
+  .NET has it open, with any `FileShare`, nobody can lock it so. The host opens files itself on macOS for that reason
+  (`HostKernel.Open`). C# code that opens a database's file while it is in use is in the way of it there, whichever
+  process it is in.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
@@ -1613,9 +1639,9 @@ also `SIG_IGN`.
 
 - **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
   variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. Files on
-  Windows for a library that starts itself. On macOS and Windows, locks on files that other processes see (the host
-  gives every lock that is asked for, which is right while no other process has the file open) and files in memory
-  (SQLite refuses `PRAGMA journal_mode=WAL` with an I/O error).
+  Windows for a library that starts itself. On Windows, and on macOS with a processor of Intel's, locks on files that
+  other processes see (the host gives every lock that is asked for, which is right while no other process has the file
+  open) and files in memory (SQLite refuses `PRAGMA journal_mode=WAL` with an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

@@ -86,6 +86,11 @@ The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`), 
 targets `wasm64-unknown-unknown`, `wasm32-unknown-unknown` and `aarch64-unknown-linux-musl`. On Linux the libLLVM of NuGet needs `libz3.so.4`
 (`apt-get install libz3-4`).
 
+On macOS that libLLVM does not load, and Apple's clang has no target for WebAssembly. Homebrew's LLVM is both
+(`brew install llvm@22`, the major version that `Directory.Packages.props` pins); it is not on PATH, so its clang is to
+be named: `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`. Xcode or its command line tools are needed as well, for
+the headers of the programs that the tests compile for the host.
+
 The tests of whole C programs (`Rilica.Wasi.Tests`) link wasi-libc as wasi-sdk ships it for LTO, which is no part
 of the repository: `eng/wasi/fetch-sysroot.sh` fetches the sysroot to `artifacts/wasi-sysroot` (or
 `RILICA_WASI_SYSROOT` names one). Without it those tests are skipped, so fetch it before a change that could
