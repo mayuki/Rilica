@@ -8,9 +8,6 @@
 # gives memory), nor what does no harm (a signal's handler is recorded, and never called). When the host learns a system
 # call, its functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
 
-error: the library does not have it, since compiled code cannot jump to another place of its stack
-    setjmp.h setjmp _setjmp sigsetjmp longjmp _longjmp siglongjmp
-
 warning: it cannot work, since a program is the only process there is
     unistd.h fork vfork _Fork daemon
     unistd.h execv execve execvp execvpe execl execle execlp fexecve

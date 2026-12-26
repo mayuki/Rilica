@@ -51,6 +51,15 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    /// <summary>Notes that the function being compiled is inlined nowhere: a jump goes back to its own method.</summary>
+    public void NoteNeverInlined()
+    {
+        if (_compiling is not null)
+        {
+            _compiling.IsNever = true;
+        }
+    }
+
     /// <summary>Notes the bytes that the function being compiled has on the stack of the thread.</summary>
     public void NoteFrame(long size)
     {
