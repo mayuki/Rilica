@@ -749,6 +749,35 @@ What is left:
 An address that several loads share (`table[i].bits`, `table[i].value`) was tried as an address of each, which is no
 instruction of its own on x64: 1 to 3% fewer instructions were run over seven programs, and no path took less time.
 
+### Images, on Arm64
+
+The same programs were looked at in what the JIT makes of them for Arm64. There is an emulator that counts each block of
+code (`qemu-aarch64` 9.2 with a plugin), which runs .NET for Arm64 as well as a program of the machine's own; the two are
+made of the same bitcode here, so their functions can be laid side by side. The instructions that one pass of the paths runs,
+with the driver's checks, each divided by those of the program in machine code. Before is Rilica `8193801`:
+
+| | Machine code | JIT before | JIT |
+|---|---:|---:|---:|
+| `webp.lossy.decode` | 660 million | 1.49 | 1.24 |
+| `webp.lossy.encode` | 1,632 million | 1.52 | 1.29 |
+| `webp.scale` | 455 million | 1.23 | 1.12 |
+| all paths of `image` | 832 million | 1.38 | 1.22 |
+| all paths of `vector` | 548 million | 1.22 | 1.12 |
+
+More than half of what libwebp ran more were NEON's operations that the assembly took two to six instructions for, and its
+shuffles. They are one each now, where .NET has the instruction ([design.md](design.md#vectors)). For x64 the code is the
+same but for the points of an image, which are taken apart in fewer steps: `vector.blend` takes 0.79 of the time under the
+JIT and `webp.lossy.decode` 0.89, and the compressors and SQLite run the same instructions as before.
+
+What is left there, by how much more it runs:
+
+- **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
+  finds the method in the program's table, asks whether there is one and whether its type is the right one: about seven
+  instructions more than a jump.
+- **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
+  assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
+- **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
+
 ### The compressors and SQLite
 
 Their code is of numbers one by one, and nothing above changed it. It was looked at in the same way afterwards. Times on
@@ -791,11 +820,27 @@ What is left:
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
 
+### Compiled ahead with a measured profile
+
+Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
+it arranges the code, chooses what to inline, and knows the blocks that matter to its register allocation. Without them it
+guesses all of that. No tool makes such a file out of a program that was compiled ahead, but the assembly is the same under
+the JIT, and that can count:
+
+1. The assembly that is to be compiled ahead (`--whole-functions`) is run by the JIT, with counters in every method from its
+   first call: `DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and no code that replaces the counting one, neither in a loop
+   (`DOTNET_TC_OnStackReplacement=0`) nor after so many calls (`DOTNET_TC_CallCountThreshold=1000000`).
+2. `dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5` writes the counts to a trace.
+3. `dotnet-pgo create-mibc --trace ... --output program.mibc -r ...` makes the profile of it. The tool is part of the
+   runtime's build and only on its feed (`dotnet11-transport` for .NET 11), not on nuget.org.
+
+With the profile of the paths that are measured, so at the best, zlib runs 2 to 13% fewer instructions, Zstandard 1 to 8%,
+SQLite 4 to 7%, LZ4 4%, `bzip2.compress` 3% more, and the paths of `image` as many as without. On x64 SQLite takes about 0.9
+of the time and zlib 0.97, and Zstandard is between 0.93 and 1.02. It is not a part of the script.
+
 ## What is not measured
 
-- **Compiled ahead with a profile.** Native AOT and ReadyToRun take a profile that was counted in an earlier run
-  (a `.mibc` file), which is not measured, and neither is a program precompiled as one image with the runtime's
-  libraries (composite).
+- **A program precompiled as one image with the runtime's libraries** (composite), and ReadyToRun with a profile.
 - **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
   well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
