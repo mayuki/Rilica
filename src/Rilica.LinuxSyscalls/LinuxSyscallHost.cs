@@ -418,7 +418,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         int clock = (int)number, owner = ~(clock >> 3);
         return (clock & 7) switch
         {
-            OfProcess when owner == 0 || owner == ProcessId => 2,
+            OfProcess when owner == 0 || owner == _processId => 2,
             OfThread when owner == 0 || owner == ThreadId => 3,
             _ => clock,
         };
