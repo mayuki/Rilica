@@ -764,8 +764,9 @@ by those of `native`. Before is Rilica `d486d6b`:
 | bzip2 | 1.34 | 1.21 | 1.11 | 1.09 | 1.47 | 1.45 |
 | SQLite (mean of its paths) | 1.53 | 1.48 | 1.40 | 1.38 | 1.87 | 1.77 |
 
-In time, by nine runs of both beside each other, Native AOT takes 0.97 of what it took on the mean of the 23 paths
-(`bzip2.compress` 0.93, `zlib.deflate.1` 0.94), and the JIT 0.99. What the instructions had been:
+In time, by seven to nine runs of both beside each other, Native AOT takes 0.97 of what it took on the mean of the 23 paths
+(`lz4.compress.9` 0.91, `bzip2.compress` and `zlib.deflate.1` 0.94), and the JIT as long as before. What the instructions
+had been:
 
 - **Values far from their uses** took a register from where they are computed to there, and the JIT puts others on the
   stack for them: a comparison, the lower half of a number, an address a few bytes from another. They are computed at each
@@ -786,7 +787,7 @@ What is left:
   and the best took 0.97 of the time, so none is there.
 - **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
   text, against glibc's.
-- **bzip2 under the JIT** takes as long as before to compress, with an eighth fewer instructions: how the JIT arranges the
+- **bzip2 under the JIT** takes as long as before to compress, with a ninth fewer instructions: how the JIT arranges the
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
 
