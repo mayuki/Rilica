@@ -471,6 +471,82 @@ public abstract unsafe class VectorIdiomTests(int widest)
         }
     }
 
+    // ---- Divisions by a constant ----
+
+    /// <summary>
+    /// What takes each of the ways: powers of two, factors that an element has and ones of a bit more, even numbers, and those at
+    /// the end of what an element has.
+    /// </summary>
+    public static TheoryData<int, int, int> Divisors
+    {
+        get
+        {
+            var data = new TheoryData<int, int, int>();
+            foreach (var (count, bits) in ((int, int)[])[(4, 8), (8, 8), (16, 8), (64, 8), (4, 16), (8, 16), (32, 16), (2, 32), (4, 32), (16, 32)])
+            {
+                foreach (int divisor in (int[])[1, 2, 3, 5, 7, 9, 10, 14, 25, 28, 64, 100, 125, 127, 128, 255, 641, 1000, 32767, 32768, 65535, 1_000_000_007, int.MaxValue])
+                {
+                    if (divisor >> bits == 0)
+                    {
+                        data.Add(count, bits, divisor);
+                    }
+                }
+            }
+
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Divisors))]
+    public void ADivisionByAConstantIsAProduct(int count, int bits, int divisor)
+    {
+        switch (bits)
+        {
+            case 8:
+                Check<byte, sbyte>();
+                break;
+            case 16:
+                Check<ushort, short>();
+                break;
+            default:
+                Check<uint, int>();
+                break;
+        }
+
+        void Check<TUnsigned, TSigned>()
+            where TUnsigned : unmanaged, IBinaryInteger<TUnsigned>
+            where TSigned : unmanaged, IBinaryInteger<TSigned>
+        {
+            TUnsigned by = TUnsigned.CreateTruncating(divisor), all = TUnsigned.AllBitsSet;
+            Of("udiv", by, x => x / by);
+            Of("urem", by, x => x % by);
+            Of("udiv", all, x => x / all);
+            Of("urem", all, x => x % all);
+
+            // (the least number divided by -1 is none)
+            var signed = TSigned.CreateTruncating(divisor);
+            foreach (var number in (TSigned[])[signed, unchecked(-signed)])
+            {
+                if (number != TSigned.AllBitsSet)
+                {
+                    Of("sdiv", number, x => x / number);
+                    Of("srem", number, x => x % number);
+                }
+            }
+        }
+
+        void Of<T>(string op, T by, Func<T, T> expected) where T : unmanaged, IBinaryInteger<T> => Assert.DoesNotContain(
+            "VectorBinary",
+            Run<T, T>(count, $"%r = {op} <{count} x i{bits}> %a, {Repeat(count, bits, long.CreateTruncating(by))}", (a, _) => expected(a)));
+    }
+
+    [Fact]
+    public void ADivisionByOtherNumbersIsDoneByElements()
+    {
+        Assert.Contains("VectorBinary", Run<ushort, ushort>(8, $"%one = or <8 x i16> %b, {Repeat(8, 16, 1)}\n%r = udiv <8 x i16> %a, %one", static (a, b) => (ushort)(a / (b | 1))));
+    }
+
     [Fact]
     public void TwoVectorsThatAreCutAndPutTogetherAreOneInstruction()
     {

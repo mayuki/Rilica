@@ -2237,6 +2237,17 @@ internal sealed partial class FunctionCompiler
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
         switch (name)
         {
+            // (by one number: only divisions have those of 32 bits)
+            case VectorIdioms.SignedHigh or VectorIdioms.UnsignedHigh when lane == Lane.U32:
+            {
+                SigType element = Elem(lane, name == VectorIdioms.SignedHigh), vector = VSig(width, element);
+                Push(arguments[0], name == VectorIdioms.SignedHigh);
+                _il.LoadConstant((int)SplatConstant(arguments[1])!.Value);
+                Helper("VectorMultiplyHigh", vector, vector, element);
+                EmitAs(width, lane, name == VectorIdioms.SignedHigh, lane, false);
+                break;
+            }
+
             case VectorIdioms.SignedHigh or VectorIdioms.UnsignedHigh or VectorIdioms.DoubledHigh or VectorIdioms.RoundedHigh
                 or VectorIdioms.RoundedHighOfOthers:
             {

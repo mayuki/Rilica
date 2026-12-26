@@ -188,6 +188,59 @@ public static unsafe partial class Ops
         Avx512F.IsSupported ? Avx512F.Multiply(Avx512F.ConvertToVector512Int64(left).AsUInt32(), Avx512F.ConvertToVector512Int64(right).AsUInt32())
         : Vector512.Create(VectorMultiplyWidened256(left.GetLower(), right.GetLower()), VectorMultiplyWidened256(left.GetUpper(), right.GetUpper()));
 
+    // ---- The higher halves of products of 32 bits by one number, which are made of every other element ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorMultiplyHigh(Vector128<uint> left, uint right) =>
+        Sse2.IsSupported ? HigherHalves(Sse2.Multiply(left, Vector128.Create(right)), Sse2.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector128.Create(right)))
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.UnzipOdd(
+            AdvSimd.MultiplyWideningLower(left.GetLower(), Vector64.Create(right)).AsUInt32(), AdvSimd.MultiplyWideningUpper(left, Vector128.Create(right)).AsUInt32())
+        : Vector128.Create(High(left[0], right), High(left[1], right), High(left[2], right), High(left[3], right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyHigh(Vector128<int> left, int right) =>
+        Sse41.IsSupported ? HigherHalves(
+            Sse41.Multiply(left, Vector128.Create(right)).AsUInt64(), Sse41.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector128.Create(right)).AsUInt64()).AsInt32()
+        : AdvSimd.Arm64.IsSupported ? AdvSimd.Arm64.UnzipOdd(
+            AdvSimd.MultiplyWideningLower(left.GetLower(), Vector64.Create(right)).AsInt32(), AdvSimd.MultiplyWideningUpper(left, Vector128.Create(right)).AsInt32())
+        : Vector128.Create(High(left[0], right), High(left[1], right), High(left[2], right), High(left[3], right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<uint> VectorMultiplyHigh(Vector256<uint> left, uint right) =>
+        Avx2.IsSupported ? HigherHalves(Avx2.Multiply(left, Vector256.Create(right)), Avx2.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector256.Create(right)))
+        : Vector256.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<int> VectorMultiplyHigh(Vector256<int> left, int right) =>
+        Avx2.IsSupported ? HigherHalves(
+            Avx2.Multiply(left, Vector256.Create(right)).AsUInt64(), Avx2.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector256.Create(right)).AsUInt64()).AsInt32()
+        : Vector256.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<uint> VectorMultiplyHigh(Vector512<uint> left, uint right) =>
+        Avx512F.IsSupported ? HigherHalves(Avx512F.Multiply(left, Vector512.Create(right)), Avx512F.Multiply((left.AsUInt64() >>> 32).AsUInt32(), Vector512.Create(right)))
+        : Vector512.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<int> VectorMultiplyHigh(Vector512<int> left, int right) =>
+        Avx512F.IsSupported ? HigherHalves(
+            Avx512F.Multiply(left, Vector512.Create(right)).AsUInt64(), Avx512F.Multiply((left.AsUInt64() >>> 32).AsInt32(), Vector512.Create(right)).AsUInt64()).AsInt32()
+        : Vector512.Create(VectorMultiplyHigh(left.GetLower(), right), VectorMultiplyHigh(left.GetUpper(), right));
+
+    private static uint High(uint left, uint right) => (uint)(((ulong)left * right) >> 32);
+
+    private static int High(int left, int right) => (int)(((long)left * right) >> 32);
+
+    /// <summary>The higher halves of the products of even elements and of odd ones, where the elements were.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> HigherHalves(Vector128<ulong> even, Vector128<ulong> odd) => ((even >>> 32) | (odd & Vector128.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<uint> HigherHalves(Vector256<ulong> even, Vector256<ulong> odd) => ((even >>> 32) | (odd & Vector256.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<uint> HigherHalves(Vector512<ulong> even, Vector512<ulong> odd) => ((even >>> 32) | (odd & Vector512.Create(0xFFFFFFFF_00000000))).AsUInt32();
+
     // ---- The products of the last halves, and of the first ones where those of the last are wanted too ----
 
     // x64 has the lower and the higher halves of eight products of 16 bits as two instructions, of which both are made

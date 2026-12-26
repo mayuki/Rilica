@@ -490,11 +490,5 @@ internal sealed class VectorIdioms : FunctionRewriting
         }
     }
 
-    private static ConstantAggregate Number(VectorType type, ulong number) => new()
-    {
-        Type = type,
-        Elements = [.. Enumerable.Repeat(new ConstantInt { Type = type.Element, Value = number }, type.Count)],
-    };
-
     private static bool IsCallOf(CallInst call, string name) => call.IntrinsicName is { } intrinsic && FunctionCompiler.BaseName(intrinsic) == name;
 }
