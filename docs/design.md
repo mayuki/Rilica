@@ -500,6 +500,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 - **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
+- **The first truth value that holds** (`llvm.experimental.cttz.elts`, which LLVM 22's vectorizer makes of a loop that
+  ends at an element it looks for, and `--lto` runs that one whichever clang compiled the program) is the number of
+  trailing zeros of the mask as an integer.
 
 - **A vector of more than 512 bits** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
   bits at a width of 16, and `<64 x i64>` where it takes 64 bytes at once) is taken apart before its function is

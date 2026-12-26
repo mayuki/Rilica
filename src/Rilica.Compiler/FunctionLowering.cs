@@ -19,7 +19,8 @@ namespace Rilica.Compiler;
 /// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
 /// <item>A load of an address from a table that holds how far each is from the table (<c>llvm.load.relative.*</c>,
 /// which clang makes of a table of strings for AArch64) becomes the load and the addition, and what
-/// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has.</item>
+/// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has. The first of some truth values
+/// that holds (<c>llvm.experimental.cttz.elts.*</c>) becomes the lowest bit of them as an integer.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
 /// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
@@ -31,7 +32,8 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed partial class FunctionLowering
 {
-    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.";
+    private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.",
+        FirstPrefix = "llvm.experimental.cttz.elts.";
 
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
@@ -113,13 +115,17 @@ internal sealed partial class FunctionLowering
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
-            IsNeon(name) || IsTakenApart(instruction) ||
+            IsNeon(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
         _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
     };
 
     private static bool IsStartOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_start", StringComparison.Ordinal);
+
+    private static bool IsFirstOfTruths(Instruction call, string intrinsic) =>
+        intrinsic.StartsWith(FirstPrefix, StringComparison.Ordinal) &&
+        call.Operands[0].Type is VectorType { Count: <= 64 } vector && FunctionCompiler.IsMask(vector);
 
     private static bool IsCopyOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_copy", StringComparison.Ordinal);
 
@@ -452,6 +458,26 @@ internal sealed partial class FunctionLowering
                 var table = Map(call.Operands[0]);
                 var distance = Load(code, call, _int32, Offset(code, call, table, Map(call.Operands[1])), 0, 4, isVolatile: false);
                 return [Offset(code, call, table, Append(code, call, new Instruction { Type = _int64, Op = Opcode.SExt, Operands = [distance] }))];
+            }
+
+            case CallInst { IntrinsicName: { } name } call when IsFirstOfTruths(call, name):
+            {
+                // (with a zero the count is that of the bits, which is the number of the truth values)
+                var bits = IntegerOf(((VectorType)call.Operands[0].Type).Count);
+                var cast = At(call, new Instruction { Type = bits, Op = Opcode.BitCast, Operands = [call.Operands[0]] });
+                Value truths;
+                if (IsTakenApart(cast))
+                {
+                    truths = ComputeApart(cast, code)[0];
+                }
+                else
+                {
+                    cast.Operands = MapAll(cast.Operands);
+                    truths = Append(code, call, cast);
+                }
+
+                var count = Append(code, call, IntrinsicOf("cttz", bits, [truths, new ConstantInt { Type = _int1, Value = UInt128.Zero }]));
+                return [Resize(code, call, count, (IntType)call.Type, isSigned: false)];
             }
 
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
