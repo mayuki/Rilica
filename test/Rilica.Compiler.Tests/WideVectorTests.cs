@@ -393,6 +393,92 @@ public unsafe class WideVectorTests
         Assert.Equal(5, program.Call<int>("f", 5));
     }
 
+    // ---- What the runtime has for a number, or for elements as wide as the result ----
+
+    [Fact]
+    public void FunctionsOfTheCLibraryAreComputedElementByElement()
+    {
+        using var program = Build(
+            """
+            declare <2 x double> @llvm.pow.v2f64(<2 x double>, <2 x double>)
+            declare <16 x float> @llvm.exp.v16f32(<16 x float>)
+            declare <4 x float> @llvm.log2.v4f32(<4 x float>)
+            declare <3 x double> @llvm.powi.v3f64.i32(<3 x double>, i32)
+            define void @powers(ptr %to, ptr %from) {
+              %x = load <2 x double>, ptr %from
+              %r = call <2 x double> @llvm.pow.v2f64(<2 x double> %x, <2 x double> <double 2.5, double -1.0>)
+              store <2 x double> %r, ptr %to
+              ret void
+            }
+            define void @exponentials(ptr %to, ptr %from) {
+              %x = load <16 x float>, ptr %from
+              %r = call <16 x float> @llvm.exp.v16f32(<16 x float> %x)
+              store <16 x float> %r, ptr %to
+              ret void
+            }
+            define void @logarithms(ptr %to, ptr %from) {
+              %x = load <4 x float>, ptr %from
+              %r = call <4 x float> @llvm.log2.v4f32(<4 x float> %x)
+              store <4 x float> %r, ptr %to
+              ret void
+            }
+            define void @cubes(ptr %to, ptr %from) {
+              %x = load <3 x double>, ptr %from
+              %r = call <3 x double> @llvm.powi.v3f64.i32(<3 x double> %x, i32 3)
+              store <3 x double> %r, ptr %to
+              ret void
+            }
+            """);
+
+        float[] small = [.. Enumerable.Range(0, 16).Select(static i => (i - 5) * 0.75f)];
+        Assert.Equal([Math.Pow(7, 2.5), 1 / 0.3], Made<double>(program, "powers", 2, BytesOf(7, 0.3)));
+        Assert.Equal(small.Select(MathF.Exp), Made<float>(program, "exponentials", 16, BytesOf(small)));
+        Assert.Equal([0f, 3f, -1f, MathF.Log2(10)], Made<float>(program, "logarithms", 4, BytesOf(1f, 8f, 0.5f, 10f)));
+        Assert.Equal([8.0, -27.0, 0.125], Made<double>(program, "cubes", 3, BytesOf(2, -3, 0.5)));
+    }
+
+    [Fact]
+    public void AConversionToIntegersHasTheFurthestNumberForOneThatIsFurther()
+    {
+        using var program = Build(
+            """
+            declare <4 x i32> @llvm.fptosi.sat.v4i32.v4f32(<4 x float>)
+            declare <4 x i32> @llvm.fptoui.sat.v4i32.v4f32(<4 x float>)
+            declare <4 x i64> @llvm.fptosi.sat.v4i64.v4f32(<4 x float>)
+            declare <4 x i8> @llvm.fptoui.sat.v4i8.v4f32(<4 x float>)
+            define void @signed(ptr %to, ptr %from) {
+              %x = load <4 x float>, ptr %from
+              %r = call <4 x i32> @llvm.fptosi.sat.v4i32.v4f32(<4 x float> %x)
+              store <4 x i32> %r, ptr %to
+              ret void
+            }
+            define void @unsigned(ptr %to, ptr %from) {
+              %x = load <4 x float>, ptr %from
+              %r = call <4 x i32> @llvm.fptoui.sat.v4i32.v4f32(<4 x float> %x)
+              store <4 x i32> %r, ptr %to
+              ret void
+            }
+            define void @wider(ptr %to, ptr %from) {
+              %x = load <4 x float>, ptr %from
+              %r = call <4 x i64> @llvm.fptosi.sat.v4i64.v4f32(<4 x float> %x)
+              store <4 x i64> %r, ptr %to
+              ret void
+            }
+            define void @narrower(ptr %to, ptr %from) {
+              %x = load <4 x float>, ptr %from
+              %r = call <4 x i8> @llvm.fptoui.sat.v4i8.v4f32(<4 x float> %x)
+              store <4 x i8> %r, ptr %to
+              ret void
+            }
+            """);
+
+        byte[] numbers = BytesOf(-3.9f, 1e30f, float.NaN, 300.5f);
+        Assert.Equal([-3, int.MaxValue, 0, 300], Made<int>(program, "signed", 4, numbers));
+        Assert.Equal([0u, uint.MaxValue, 0u, 300u], Made<uint>(program, "unsigned", 4, numbers));
+        Assert.Equal([-3L, long.MaxValue, 0L, 300L], Made<long>(program, "wider", 4, numbers));
+        Assert.Equal<byte>([0, 255, 0, 255], Made<byte>(program, "narrower", 4, numbers));
+    }
+
     // ---- What is not compiled ----
 
     [Fact]
@@ -462,11 +548,11 @@ public unsafe class WideVectorTests
                   %v = load <16 x i64>, ptr %p
                   call void asm sideeffect "", "r"(<16 x i64> %v)
                 """),
-            ("another_of_neon", "llvm.aarch64.neon.tbl1",
+            ("another_of_neon", "llvm.aarch64.neon.frecpe",
                 """
-                  %v = load <16 x i8>, ptr %p
-                  %t = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %v, <16 x i8> %v)
-                  store <16 x i8> %t, ptr %p
+                  %v = load <4 x float>, ptr %p
+                  %t = call <4 x float> @llvm.aarch64.neon.frecpe.v4f32(<4 x float> %v)
+                  store <4 x float> %t, ptr %p
                 """),
         ];
         var error = Assert.Throws<CompileException>(() => Build(
@@ -475,7 +561,7 @@ public unsafe class WideVectorTests
             declare void @llvm.masked.store.v16i64.p0(<16 x i64>, ptr, i32, <16 x i1>)
             declare <16 x i64> @llvm.vector.splice.v16i64(<16 x i64>, <16 x i64>, i32)
             declare { <16 x i64>, <16 x i1> } @llvm.sadd.with.overflow.v16i64(<16 x i64>, <16 x i64>)
-            declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>)
+            declare <4 x float> @llvm.aarch64.neon.frecpe.v4f32(<4 x float>)
 
             """ + string.Concat(cases.Select(static each => $"define void @{each.Function}(ptr %p) {{\n{each.Ir}\n  ret void\n}}\n"))));
         Assert.Equal(cases.Select(static each => each.Function).Order(), error.Problems.Select(static p => p.Function).Distinct().Order());

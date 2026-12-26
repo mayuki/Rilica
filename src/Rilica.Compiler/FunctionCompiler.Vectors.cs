@@ -428,7 +428,7 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>The element every element of a constant vector of integers is, or null where they differ.</summary>
-    private static ulong? SplatConstant(Value value)
+    internal static ulong? SplatConstant(Value value)
     {
         switch (value)
         {
@@ -482,7 +482,7 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>True for a vector that is known to have its first element in every element.</summary>
-    private static bool IsSplat(Value value) =>
+    internal static bool IsSplat(Value value) =>
         value is ShuffleVectorInst shuffle && Array.TrueForAll(shuffle.Mask, static index => index <= 0);
 
     // ---- Instructions ----
@@ -560,7 +560,7 @@ internal sealed partial class FunctionCompiler
                 break;
 
             case Opcode.SIToFP or Opcode.UIToFP or Opcode.FPToSI or Opcode.FPToUI:
-                EmitVectorFloatCast(instruction);
+                EmitVectorFloatCast(instruction, instruction.Op);
                 break;
 
             case Opcode.BitCast or Opcode.AddrSpaceCast:
@@ -900,12 +900,16 @@ internal sealed partial class FunctionCompiler
         EmitResize(to.Count, have, CilTypes.LaneOf(target), signed: cast.Op == Opcode.SExt);
     }
 
-    private void EmitVectorFloatCast(Instruction cast)
+    /// <summary>
+    /// A conversion between integers and floating point. To integers it is the runtime's, which gives the furthest number
+    /// there is for one that is further, and zero for what is no number.
+    /// </summary>
+    private void EmitVectorFloatCast(Instruction cast, Opcode op)
     {
         var source = cast.Operands[0];
         var from = (VectorType)source.Type;
         var to = (VectorType)cast.Type;
-        bool signed = cast.Op is Opcode.SIToFP or Opcode.FPToSI;
+        bool signed = op is Opcode.SIToFP or Opcode.FPToSI;
         if (IsMask(from) && !IsMask(to))
         {
             // The bits of the number that a truth is, which is -1 as a number with a sign, where it holds
@@ -928,7 +932,7 @@ internal sealed partial class FunctionCompiler
         var have = CilTypes.Of(from);
         var target = CilTypes.Of(to);
         int count = to.Count;
-        if (cast.Op is Opcode.SIToFP or Opcode.UIToFP)
+        if (op is Opcode.SIToFP or Opcode.UIToFP)
         {
             int bits = CilTypes.BitsOf(CilTypes.LaneOf(target));
             if (CilTypes.BitsOf(CilTypes.LaneOf(have)) > bits)
@@ -1739,6 +1743,22 @@ internal sealed partial class FunctionCompiler
             case "bitreverse":
                 EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.BitReverse);
                 break;
+
+            // (elements that a narrower one is made of are converted one by one: FunctionLowering)
+            case "fptosi.sat" or "fptoui.sat":
+                EmitVectorFloatCast(call, BaseName(name) == "fptosi.sat" ? Opcode.FPToSI : Opcode.FPToUI);
+                break;
+
+            // Bytes by their places, and zero for a place that there is not: what the runtime's method gives as well
+            case FunctionLowering.OneTable:
+            {
+                var type = TypeOf(call);
+                var bytes = VSig(CilTypes.WidthOf(type), Elem(CilTypes.LaneOf(type)));
+                EmitVector(arguments[0], type);
+                EmitVector(arguments[1], type);
+                VecMethod(CilTypes.WidthOf(type), "Shuffle", bytes, [bytes, bytes]);
+                break;
+            }
 
             case "vector.reduce.add" or "vector.reduce.mul" or "vector.reduce.and" or "vector.reduce.or" or "vector.reduce.xor"
                 or "vector.reduce.smax" or "vector.reduce.smin" or "vector.reduce.umax" or "vector.reduce.umin":

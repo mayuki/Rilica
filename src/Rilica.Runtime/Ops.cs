@@ -116,6 +116,17 @@ public static unsafe partial class Ops
 
     public static int Equals128(UInt128 left, UInt128 right) => left == right ? 1 : 0;
 
+    public static UInt128 UnsignedMin128(UInt128 left, UInt128 right) => UInt128.Min(left, right);
+
+    public static UInt128 UnsignedMax128(UInt128 left, UInt128 right) => UInt128.Max(left, right);
+
+    public static UInt128 SignedMin128(UInt128 left, UInt128 right) => (UInt128)Int128.Min((Int128)left, (Int128)right);
+
+    public static UInt128 SignedMax128(UInt128 left, UInt128 right) => (UInt128)Int128.Max((Int128)left, (Int128)right);
+
+    /// <summary>The number without its sign, of which the least there is stays as it is.</summary>
+    public static UInt128 Abs128(UInt128 value) => (Int128)value < 0 ? UInt128.Zero - value : value;
+
     // ---- Bits ----
 
     /// <summary><c>llvm.fshl</c> of a width up to 32: the high bits of <c>high:low</c> shifted left.</summary>
