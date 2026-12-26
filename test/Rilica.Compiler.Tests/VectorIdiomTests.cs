@@ -196,7 +196,8 @@ public abstract unsafe class VectorIdiomTests(int widest)
     {
         string wide = $"<{count} x i32>", narrow = $"<{count} x i16>", method = Widened(32 * count);
         string Code(string left, string right) => $"%x = {left} {narrow} %a to {wide}\n%y = {right} {narrow} %b to {wide}\n%r = mul {wide} %x, %y";
-        Assert.Contains(method, Run<short, int>(count, Code("sext", "sext"), static (a, b) => a * b));
+        var signed = Run<short, int>(count, Code("sext", "sext"), static (a, b) => a * b);
+        Assert.Contains(count > 4 && widest == 128 ? "VectorMultiplyWidenedUpper" : method, signed);
 
         // (without a sign it is less to do for 128 bits only, and one of each kind is none of both)
         var calls = Run<ushort, uint>(count, Code("zext", "zext"), static (a, b) => (uint)a * b);
@@ -345,6 +346,128 @@ public abstract unsafe class VectorIdiomTests(int widest)
             {
                 Assert.DoesNotContain("VectorNarrowSaturated", calls);
             }
+        }
+    }
+
+    // ---- Products of upper halves, sums of products, averages ----
+
+    private static string Half(string name, string of, int bits, bool isUpper) =>
+        $"%{name} = shufflevector <{128 / bits} x i{bits}> %{of}, <{128 / bits} x i{bits}> poison, " +
+        $"<{64 / bits} x i32> <{string.Join(", ", Enumerable.Range(isUpper ? 64 / bits : 0, 64 / bits).Select(static i => $"i32 {i}"))}>\n";
+
+    private static string Joined(int count, int bits) =>
+        $"%r = shufflevector <{count} x i{bits}> %low, <{count} x i{bits}> %high, " +
+        $"<{2 * count} x i32> <{string.Join(", ", Enumerable.Range(0, 2 * count).Select(static i => $"i32 {i}"))}>";
+
+    [Fact]
+    public void TheProductsOfBothHalvesShareWhatIsMultiplied()
+    {
+        static string Code(string op, int bits)
+        {
+            string half = $"<{64 / bits} x i{bits}>", wide = $"<{64 / bits} x i{2 * bits}>";
+            string Product(string name, string a, string b) =>
+                $"%w{a} = {op} {half} %{a} to {wide}\n%w{b} = {op} {half} %{b} to {wide}\n%{name} = mul {wide} %w{a}, %w{b}\n";
+            return Half("al", "a", bits, false) + Half("bl", "b", bits, false) + Half("au", "a", bits, true) + Half("bu", "b", bits, true) +
+                Product("low", "al", "bl") + Product("high", "au", "bu") + Joined(64 / bits, 2 * bits);
+        }
+
+        var calls = Run<short, int>(8, Code("sext", 16), static (a, b) => a * b);
+        Assert.Contains("VectorMultiplyWidenedLower", calls);
+        Assert.Contains("VectorMultiplyWidenedUpper", calls);
+        Assert.Contains("VectorMultiplyWidenedUpper", Run<ushort, uint>(8, Code("zext", 16), static (a, b) => (uint)a * b));
+        Assert.Contains("VectorMultiplyWidenedUpper", Run<int, long>(4, Code("sext", 32), static (a, b) => (long)a * b));
+        Assert.Contains("VectorMultiplyWidenedUpper", Run<uint, ulong>(4, Code("zext", 32), static (a, b) => (ulong)a * b));
+    }
+
+    /// <summary>What a transformation of an image's block is made of: two products with constants, added or not, and a rounding between.</summary>
+    [Theory]
+    [InlineData("add", 2217, 5352, 14500, true)]
+    [InlineData("sub", 2217, 5352, 7500, true)]
+    [InlineData("add", 32767, -32768, 0, true)]
+    [InlineData("add", -32768, -32768, 0, true)]
+    [InlineData("sub", -32768, 32767, 1, true)]
+    [InlineData("sub", 5, -32768, 0, false)]
+    public void TheSumOfTwoProductsIsOneOperation(string op, int first, int second, int between, bool isFound)
+    {
+        int Expected(short a, short b) => unchecked((a * first) + between + (op == "add" ? b * second : -(b * second)));
+        string Sum(string name, string a, string b) => $"""
+            %w{a} = sext <4 x i16> %{a} to <4 x i32>
+            %w{b} = sext <4 x i16> %{b} to <4 x i32>
+            %p{a} = mul <4 x i32> %w{a}, {Repeat(4, 32, first)}
+            %p{b} = mul <4 x i32> %w{b}, {Repeat(4, 32, second)}
+            {(between == 0 ? "" : $"%s{a} = add <4 x i32> %p{a}, {Repeat(4, 32, between)}")}
+            %{name} = {op} <4 x i32> {(between == 0 ? $"%p{a}" : $"%s{a}")}, %p{b}
+
+            """;
+        var calls = Run<short, int>(
+            8,
+            Half("al", "a", 16, false) + Half("bl", "b", 16, false) + Half("au", "a", 16, true) + Half("bu", "b", 16, true) +
+                Sum("low", "al", "bl") + Sum("high", "au", "bu") + Joined(4, 32),
+            Expected);
+        Assert.Equal(isFound, calls.Contains("VectorSumOfProducts"));
+        Assert.Equal(isFound, calls.Contains("VectorSumOfProductsUpper"));
+    }
+
+    [Fact]
+    public void TheSumOfTwoProductsOfVectorsIsOneOperation()
+    {
+        // (a product that something else takes too is made anyway)
+        static string Code(string last) => $"""
+            %wa = sext <4 x i16> %a to <4 x i32>
+            %wb = sext <4 x i16> %b to <4 x i32>
+            %ab = mul <4 x i32> %wa, %wb
+            %bb = mul <4 x i32> %wb, %wb
+            %s = add <4 x i32> %bb, %ab
+            {last}
+            """;
+        Assert.Contains("VectorSumOfProducts", Run<short, int>(4, Code("%r = xor <4 x i32> %s, zeroinitializer"), static (a, b) => unchecked((a * b) + (b * b))));
+        Assert.DoesNotContain("VectorSumOfProducts", Run<short, int>(4, Code("%r = xor <4 x i32> %s, %ab"), static (a, b) => unchecked((a * b) + (b * b)) ^ (a * b)));
+    }
+
+    [Theory]
+    [InlineData(8, 8)]
+    [InlineData(16, 8)]
+    [InlineData(32, 8)]
+    [InlineData(4, 16)]
+    [InlineData(8, 16)]
+    [InlineData(16, 16)]
+    public void HalfASumOfTwoNumbersIsOneOperation(int count, int bits)
+    {
+        string narrow = $"<{count} x i{bits}>", wide = $"<{count} x i{2 * bits}>";
+        string Code(int more) => $"""
+            %wa = zext {narrow} %a to {wide}
+            %wb = zext {narrow} %b to {wide}
+            %o = add {wide} %wa, {Repeat(count, 2 * bits, more)}
+            %s = add {wide} %o, %wb
+            %h = lshr {wide} %s, {Repeat(count, 2 * bits, 1)}
+            %r = trunc {wide} %h to {narrow}
+            """;
+        string Without() => Code(0).Replace($"%o = add {wide} %wa, {Repeat(count, 2 * bits, 0)}\n", "", StringComparison.Ordinal).Replace("%o, %wb", "%wa, %wb", StringComparison.Ordinal);
+        string Intrinsic(string name) => $"%r = call {narrow} @llvm.aarch64.neon.{name}.v{count}i{bits}({narrow} %a, {narrow} %b)";
+        string Declared(string name) => $"declare {narrow} @llvm.aarch64.neon.{name}.v{count}i{bits}({narrow}, {narrow})";
+
+        void Check(string code, int more, string? method, string declarations = "")
+        {
+            var calls = bits == 8
+                ? Run<byte, byte>(count, code, (a, b) => (byte)((a + b + more) >> 1), declarations)
+                : Run<ushort, ushort>(count, code, (a, b) => (ushort)((a + b + more) >> 1), declarations);
+            if (method is null)
+            {
+                Assert.DoesNotContain(calls, static name => name.StartsWith("VectorAverage", StringComparison.Ordinal));
+            }
+            else
+            {
+                Assert.Contains(method, calls);
+            }
+        }
+
+        Check(Code(1), 1, "VectorAverageRounded");
+        Check(Without(), 0, "VectorAverage");
+        Check(Code(2), 2, null);
+        if (count * bits <= 128)
+        {
+            Check(Intrinsic("urhadd"), 1, "VectorAverageRounded", Declared("urhadd"));
+            Check(Intrinsic("uhadd"), 0, "VectorAverage", Declared("uhadd"));
         }
     }
 
