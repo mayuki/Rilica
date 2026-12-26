@@ -1634,6 +1634,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
+  match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
+  multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
+  of the addition, but it computes the operand first that takes more registers, and swaps the two for it: `cur & mask` took
+  an instruction of its own, `ubfiz`, that every turn waited for. An index that is a local is not swapped. So it is stored
+  in the local that the load is about to write (`TryEmitElementAddress`), whose old value was what it is computed of. The JIT
+  would put it back in its place where the next statement is the only one that uses it, so there is one more between the two
+  that leaves no code: `conv.ovf.u8.un; pop`, a conversion from 32 to 64 bits, which cannot overflow. It is done with
+  addresses of the host, where the local that is read and the one that is written are the same. Elsewhere it saved an
+  instruction that nothing waited for, and took another on x64.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
