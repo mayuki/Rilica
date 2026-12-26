@@ -316,6 +316,55 @@ public abstract class HostTests(AddressModel model) : IDisposable
         Assert.Equal(0x2A2A2A2A2A2A2A2A, program.Call<long>("dice"));
     }
 
+    [Fact]
+    public void ReadsForHowLongProcessorsWorkedForIt()
+    {
+        const long Millisecond = 1_000_000;
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long now(int clock) { long t[2]; long error = CALL(113, clock, t, 0, 0, 0); return error ? error : t[0] * 1000000000 + t[1]; }
+            long step(int clock) { long t[2]; long error = CALL(114, clock, t, 0, 0, 0); return error || t[0] ? -1 : t[1]; }
+            int thread(void) { return CALL(178, 0, 0, 0, 0, 0); }
+            long work(long nanoseconds) { long begin = now(3), end; while ((end = now(3)) - begin < nanoseconds); return end; }
+            """, model);
+
+        // CLOCK_PROCESS_CPUTIME_ID: the process's, whose other threads work too while this one asks. (The system may
+        // count the time of those late, by a tick of its clock each)
+        long before = Environment.CpuUsage.TotalTime.Ticks * 100;
+        long told = program.Call<long>("now", 2);
+        long after = Environment.CpuUsage.TotalTime.Ticks * 100;
+        Assert.InRange(told, before - 100 * Millisecond, after + 100 * Millisecond);
+
+        // CLOCK_THREAD_CPUTIME_ID, which does not go on while the thread sleeps
+        long asleep = 0, awake = 0;
+        var thread = new Thread(() =>
+        {
+            awake = program.Call<long>("work", 40 * Millisecond);
+            Thread.Sleep(500);
+            asleep = program.Call<long>("now", 3) - awake;
+        });
+        thread.Start();
+        thread.Join();
+        Assert.InRange(awake, 40 * Millisecond, long.MaxValue);
+        Assert.InRange(asleep, 0, 250 * Millisecond);
+
+        Assert.InRange(program.Call<long>("step", 2), 1, 16 * Millisecond);
+        Assert.Equal(program.Call<long>("step", 2), program.Call<long>("step", 3));
+
+        // The numbers that clock_getcpuclockid(0) and pthread_getcpuclockid make for the same two, and one for a process
+        // and a thread that are not there
+        Assert.InRange(program.Call<long>("now", (~0 << 3) | 2), told, long.MaxValue);
+        Assert.InRange(program.Call<long>("now", (~program.Call<int>("thread") << 3) | 6), 0, program.Call<long>("now", 3));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("now", (~12345678 << 3) | 2));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("now", (~12345678 << 3) | 6));
+
+        // With a clock of the host's own there is no other time than that clock's
+        var clock = new Clock { Ticks = 5000 };
+        program.Host.TimeProvider = clock;
+        clock.Ticks += 1250;
+        Assert.Equal((1250 * Millisecond, 1250 * Millisecond, Millisecond), (program.Call<long>("now", 2), program.Call<long>("now", 3), program.Call<long>("step", 2)));
+    }
+
     [Theory]
     [InlineData(100_000)]
     [InlineData(1_900_000)]

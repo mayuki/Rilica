@@ -376,6 +376,47 @@ public sealed class ThreadTests : IDisposable
     }
 
     [Fact]
+    public void AThreadKnowsWhereItsOwnStackIs()
+    {
+        using var library = Build(
+            """
+            static pthread_t first;
+            void enter(void) { first = pthread_self(); }
+            int is_known(void) { pthread_attr_t attributes; return pthread_getattr_np(first, &attributes) == 0; }
+            long size(void)
+            {
+                pthread_attr_t attributes;
+                void *low;
+                size_t size;
+                if (pthread_getattr_np(pthread_self(), &attributes) || pthread_attr_getstack(&attributes, &low, &size)) return -1;
+                return (char *)&attributes > (char *)low && (char *)&attributes < (char *)low + size ? size : -2;
+            }
+            """,
+            "enter", "is_known", "size");
+
+        library.Call<object?>("enter");
+        Assert.Equal(1, library.Call<int>("is_known"));
+
+        // (a system may give a thread more than it is asked for, but not another size to one and to the other)
+        long small = SizeWith(1 << 20), large = SizeWith(1 << 24);
+        Assert.InRange(small, 900_000, 4_000_000);
+        Assert.InRange(large, 15_000_000, 20_000_000);
+
+        long SizeWith(int bytes)
+        {
+            long size = 0;
+            int isKnown = 1;
+            var thread = new Thread(() => (size, isKnown) = (library.Call<long>("size"), library.Call<int>("is_known")), bytes);
+            thread.Start();
+            thread.Join();
+
+            // Another thread's is an error, and nothing that is not so
+            Assert.Equal(0, isKnown);
+            return size;
+        }
+    }
+
+    [Fact]
     public void AThreadThatWaitsDoesNotKeepOthersFromTheHost()
     {
         using var library = Build(
