@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
 namespace Rilica.Compiler.Merging;
@@ -31,6 +32,12 @@ internal sealed class MergedAssembly : IDisposable
 
     /// <summary>Whether all of the assembly's code is CIL.</summary>
     public bool IsOnlyIL => (_file.PEHeaders.CorHeader!.Flags & CorFlags.ILOnly) != 0;
+
+    /// <summary>The method that the runtime starts, or a nil handle for a library.</summary>
+    public MethodDefinitionHandle EntryPoint =>
+        MetadataTokens.EntityHandle(_file.PEHeaders.CorHeader!.EntryPointTokenOrRelativeVirtualAddress) is { IsNil: false, Kind: HandleKind.MethodDefinition } method
+            ? (MethodDefinitionHandle)method
+            : default;
 
     /// <summary>A type of the assembly by its name, or a nil handle.</summary>
     /// <param name="enclosing">The type that it is inside of, or nil.</param>

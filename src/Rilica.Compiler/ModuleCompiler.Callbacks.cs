@@ -37,7 +37,7 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private void DefineFunctionPointers()
     {
-        int slots = Options.CallbackSlots ?? (UsesHostAddresses ? CompilerOptions.DefaultCallbackSlots : 0);
+        int slots = Options.CallbackSlots ?? (UsesHostAddresses && Options.Main is null ? CompilerOptions.DefaultCallbackSlots : 0);
         if (slots == 0 && !UsesHostAddresses)
         {
             return;
@@ -89,7 +89,7 @@ internal sealed partial class ModuleCompiler
         foreach (var (export, _) in _exportMethods)
         {
             var (target, signature) = (export.Target, Lower(export.Target.Type));
-            if (IsStart(export) || ReferenceEquals(signature, s_noSignature) || !called.Contains(signature))
+            if (IsStart(export) || IsMain(export) || ReferenceEquals(signature, s_noSignature) || !called.Contains(signature))
             {
                 continue;
             }

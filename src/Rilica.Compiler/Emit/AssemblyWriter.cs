@@ -479,8 +479,11 @@ internal sealed class AssemblyWriter
         }
 
         var debugDirectory = symbols is null ? null : WriteSymbols(symbols, localSignatures);
-        AssemblyImage.Write(_metadata, mvid, code, mappedData, resources, debugDirectory, output);
+        AssemblyImage.Write(_metadata, mvid, code, mappedData, resources, debugDirectory, EntryPoint?.Handle ?? default, output);
     }
+
+    /// <summary>The method that the runtime starts, or null for a library.</summary>
+    public MethodDef? EntryPoint { get; set; }
 
     // ---- The lines of the source (a Portable PDB) ----
 
