@@ -305,6 +305,70 @@ public sealed partial class ExecutableTests : IDisposable
             $"""exec {Dotnet} {At("program.dll")} "$(printf '\377')" "$(printf '\355\262\200')" é "$(printf '\364\220\200\200\357\277\275')" """));
     }
 
+    /// <summary>A program whose exit code has a bit for each of its standard streams that is closed to it.</summary>
+    private const string ClosedStreams =
+        """
+        #include <errno.h>
+        #include <unistd.h>
+        int main(void)
+        {
+            char c;
+            int closed = read(0, &c, 1) < 0 && errno == EBADF;
+            closed |= (write(1, "out", 3) < 0 && errno == EBADF) << 1;
+            return closed | (write(2, "error", 5) < 0 && errno == EBADF) << 2;
+        }
+        """;
+
+    private void CheckClosedStreams(string command)
+    {
+        foreach (var (streams, expected) in new (string, (int, string, string))[]
+        {
+            ("", (0, "out", "error")), ("<&-", (1, "out", "error")), (">&-", (2, "", "error")), ("2>&-", (4, "out", "")),
+            ("<&- >&-", (3, "", "error")), (">&- 2>&-", (6, "", "")), ("<&- >&- 2>&-", (7, "", "")),
+
+            // (open for the other direction only)
+            ("0>/dev/null", (1, "out", "error")), ("1</dev/null", (2, "", "error")), ("2</dev/null", (4, "out", "")),
+        })
+        {
+            Assert.Equal((streams, expected), (streams, RunCommand("/bin/sh", "", "-c", $"exec {command} {streams}")));
+        }
+    }
+
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Wasi)]
+    public void KnowsWhichOfItsStreamsAreClosed(Library library)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers that are taken again.");
+        Assert.Equal(0, Compile(library, ClosedStreams, "--executable"));
+        CheckClosedStreams($"{Dotnet} {At("program.dll")}");
+    }
+
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Wasi)]
+    public void OpensItsFilesAtTheNumbersOfClosedStreams(Library library)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers that are taken again.");
+        Assert.Equal(0, Compile(
+            library,
+            """
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int first = open("first.txt", O_CREAT | O_RDWR, 0600), second = open("second.txt", O_CREAT | O_RDWR, 0600);
+                printf("%d %d", first, second);
+                return write(2, "error", 5) != 5;
+            }
+            """,
+            "--executable"));
+
+        Assert.Equal((0, "0 2", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <&- 2>&-"));
+        Assert.Equal("error", File.ReadAllText(At("second.txt")));
+    }
+
     [Fact]
     public void IsOfTheUserAndHasTheNumberOfTheProcess()
     {

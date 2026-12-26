@@ -194,7 +194,7 @@ internal static unsafe partial class HostProcess
     /// </summary>
     public static int Run(Func<int> program)
     {
-        KeepClosedStreams();
+        FindClosedStreams();
         int exitCode = 0;
         var thread = new Thread(() => exitCode = program(), StackSize);
         thread.Start();
@@ -203,23 +203,33 @@ internal static unsafe partial class HostProcess
     }
 
     /// <summary>
-    /// Takes the numbers of the standard descriptors that whoever started the process closed. The next file that .NET opens
-    /// would have such a number, and get what the program writes. What takes it here is open for the other direction, so the
-    /// program is told what it would be natively (<c>EBADF</c>).
+    /// The standard streams that whoever started the process closed (<c>>&amp;-</c>), a bit for each. .NET would read and
+    /// write whatever has the number now, which may be a file of its own.
     /// </summary>
-    private static void KeepClosedStreams()
+    public static int ClosedStreams { get; private set; }
+
+    private static void FindClosedStreams()
     {
-        const int GetDescriptorFlags = 1, ReadOnly = 0, WriteOnly = 1;
+        const int GetDescriptorFlags = 1, CloseOnExec = 1, ReadWrite = 2;
         if (OperatingSystem.IsWindows())
         {
             return;
         }
 
-        for (int descriptor = 0; descriptor <= 2; descriptor++)
+        for (int stream = 0; stream <= 2; stream++)
         {
-            if (fcntl(descriptor, GetDescriptorFlags) == -1)
+            // (no descriptor that a process is started with has the flag: the runtime opened such a one itself, before this
+            // runs, and got the free number)
+            int flags = fcntl(stream, GetDescriptorFlags);
+            if (flags == -1 || (flags & CloseOnExec) != 0)
             {
-                _ = open("/dev/null", descriptor == 0 ? WriteOnly : ReadOnly);
+                ClosedStreams |= 1 << stream;
+            }
+
+            // The next file that .NET opens would have the number, and get what the runtime itself writes to the standard error
+            if (flags == -1)
+            {
+                _ = open("/dev/null", ReadWrite);
             }
         }
     }

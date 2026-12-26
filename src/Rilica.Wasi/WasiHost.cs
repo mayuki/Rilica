@@ -44,6 +44,13 @@ public sealed partial class WasiHost : IDisposable
             new StreamDescriptor(StandardStreams.OpenOutput(1), !Console.IsOutputRedirected),
             new StreamDescriptor(StandardStreams.OpenOutput(2), !Console.IsErrorRedirected),
         ];
+        for (int i = 0; HostProcess.ClosedStreams >> i != 0; i++)
+        {
+            if ((HostProcess.ClosedStreams & (1 << i)) != 0)
+            {
+                _descriptors[i] = null;
+            }
+        }
     }
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
@@ -63,23 +70,26 @@ public sealed partial class WasiHost : IDisposable
     /// <summary>What the program reads as its standard input: the process's, until it is set.</summary>
     public Stream StandardInput
     {
-        get => ((StreamDescriptor)_descriptors[0]!).Stream;
+        get => StandardStream(0);
         set => _descriptors[0] = new StreamDescriptor(value, isTerminal: false);
     }
 
     /// <summary>What the program writes as its standard output: the process's, until it is set.</summary>
     public Stream StandardOutput
     {
-        get => ((StreamDescriptor)_descriptors[1]!).Stream;
+        get => StandardStream(1);
         set => _descriptors[1] = new StreamDescriptor(value, isTerminal: false);
     }
 
     /// <summary>What the program writes as its standard error: the process's, until it is set.</summary>
     public Stream StandardError
     {
-        get => ((StreamDescriptor)_descriptors[2]!).Stream;
+        get => StandardStream(2);
         set => _descriptors[2] = new StreamDescriptor(value, isTerminal: false);
     }
+
+    private Stream StandardStream(int descriptor) =>
+        (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The stream is closed.");
 
     /// <summary>The clocks the program reads: the system's, until it is set.</summary>
     public TimeProvider TimeProvider
@@ -174,6 +184,8 @@ public sealed partial class WasiHost : IDisposable
     /// <summary>What an exception of the host's own work is to the program, or null for one that is not the program's to see.</summary>
     internal static WasiErrno? ErrnoOf(Exception exception) => exception switch
     {
+        // (EBADF, of the same number on Linux and macOS: a standard stream that is open for the other direction only)
+        UnauthorizedAccessException { InnerException.HResult: 9 } or IOException { HResult: 9 } => WasiErrno.BadDescriptor,
         FileNotFoundException or DirectoryNotFoundException => WasiErrno.NoEntry,
         UnauthorizedAccessException => WasiErrno.Access,
         PathTooLongException => WasiErrno.NameTooLong,

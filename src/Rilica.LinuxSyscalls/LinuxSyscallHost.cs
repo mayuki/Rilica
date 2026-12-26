@@ -108,6 +108,26 @@ public sealed partial class LinuxSyscallHost : IDisposable
             new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
             new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
+        if (HostProcess.ClosedStreams != 0)
+        {
+            CloseStreams(HostProcess.ClosedStreams);
+        }
+    }
+
+    private void CloseStreams(int streams)
+    {
+        for (int i = 0; i <= 2; i++)
+        {
+            if ((streams & (1 << i)) != 0)
+            {
+                _descriptors[i] = null;
+            }
+        }
+
+        if (_descriptors[2] is null)
+        {
+            Log = static _ => { };
+        }
     }
 
     /// <summary>
@@ -225,7 +245,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     private Stream StandardStream(int descriptor) =>
-        (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The program closed the stream.");
+        (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The stream is closed.");
 
     /// <summary>
     /// Runs the program's start (the exported <c>_start_c</c> of <c>crt1.o</c>) with this host as the thread's, and
@@ -319,6 +339,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
     internal static LinuxErrno? ErrnoOf(Exception exception) => exception switch
     {
         FileNotFoundException or DirectoryNotFoundException => LinuxErrno.NoEntry,
+
+        // (.NET has this one for EPERM and EBADF too: a standard input that is open for writing only)
+        UnauthorizedAccessException { InnerException: IOException error } => HostKernel.ErrnoOf(error.HResult) ?? LinuxErrno.Access,
         UnauthorizedAccessException => LinuxErrno.Access,
         PathTooLongException => LinuxErrno.NameTooLong,
 

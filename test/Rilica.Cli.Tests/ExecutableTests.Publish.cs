@@ -112,19 +112,13 @@ public sealed partial class ExecutableTests
     }
 
     [Fact]
-    public void IsToldThatItsOutputIsClosed()
+    public void KnowsWhichOfItsStreamsAreClosedWhenCompiledAhead()
     {
-        // (compiled ahead, a program has fewer files open than with `dotnet`, and the number of the output is free)
+        // (the runtime has other files open then than with `dotnet`, and other numbers are free)
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers that are taken again.");
-        const string Source =
-            """
-            #include <errno.h>
-            #include <stdio.h>
-            int main(void) { return puts("line") < 0 && errno == EBADF ? 3 : 4; }
-            """;
-        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal(0, Compile(Library.Musl, ClosedStreams, "--executable"));
         PublishProgram(AheadOfTime);
-        Assert.Equal((3, "", ""), RunCommand("/bin/sh", "", "-c", $"exec {At("out/program")} >&-"));
+        CheckClosedStreams(At("out/program"));
     }
 
     [Fact]
