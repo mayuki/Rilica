@@ -1450,7 +1450,17 @@ an alignment that is none, `errno`. They take no lock of the host's and no part 
 | .NET's, aligned to 64 | 70 | 210 | 440 |
 | The same C compiled for the host (glibc) | 9 | 11 | 11 |
 
-(The least of three runs, on 4 processors of a virtual machine.) zstd's `ZSTD_compress` for 1 KB, which allocates a
+(The least of three runs, on 4 processors of a virtual machine.) On an Apple M4, macOS's `malloc` in the place of
+glibc's, by the least of five runs:
+
+| ns for the same on macOS | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| musl's | 101 | 512 | 1,347 |
+| .NET's | 17 | 19 | 19 |
+| .NET's, aligned to 64 | 46 | 168 | 347 |
+| The same C compiled for the host | 14 | 13 | 14 |
+
+zstd's `ZSTD_compress` for 1 KB, which allocates a
 context in each call, takes 142 µs on each of four threads with musl's and 8 with .NET's; SQLite, which allocates less,
 takes the same with both.
 
