@@ -428,6 +428,9 @@ that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-
   [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
   before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
   whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
+- **On Windows** Native AOT needs the C++ tools of Visual Studio. Where the command that links ends with code 123 (MSB3073), a script
+  of Visual Studio's did not find `vswhere.exe`, which it calls by its name alone: `%ProgramFiles(x86)%\Microsoft Visual
+  Studio\Installer` has to be in `PATH`.
 - **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
   with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
 - **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and

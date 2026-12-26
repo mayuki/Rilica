@@ -59,6 +59,13 @@ public sealed partial class ExecutableTests
         // (a process that stays for the next build would keep the test waiting for the end of its output)
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         start.Environment["RILICA_TEST"] = "of the process";
+        if (OperatingSystem.IsWindows())
+        {
+            // (the script of Visual Studio that Native AOT finds the linker by calls vswhere.exe by its name alone)
+            start.Environment["PATH"] += Path.PathSeparator
+                + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer");
+        }
+
         using var process = Process.Start(start)!;
         var (output, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
         process.StandardInput.Write(input);
