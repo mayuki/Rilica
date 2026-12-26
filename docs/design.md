@@ -209,8 +209,10 @@ below.)
   `llvm.global_dtors` (C's `destructor` attribute) are not called, and the linker says so.
 - **Imports and exports.** A function that nothing defines is an import, of the module and name of its
   `"wasm-import-module"` and `"wasm-import-name"` attributes (`env` and the symbol without them). A variable that
-  nothing defines is an error. Exports are what the command line names and the functions with a
-  `"wasm-export-name"` attribute.
+  nothing defines is an error. A function that C declares without its parameters (`int sched_yield()`, as wasi-libc
+  does) is variadic in the IR for WebAssembly, with the mark `no-prototype`. As an import it has the type of a declaration
+  that says more, or else that of its first call, as wasm-ld's has, since the host has no variadic function for it.
+  Exports are what the command line names and the functions with a `"wasm-export-name"` attribute.
 
 ## The compiler (`Rilica.Compiler`)
 
@@ -221,8 +223,9 @@ below.)
 | `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, there is neither a memory object nor a mask, and the thread pointer of a C library is a field that each thread has for itself |
 | `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
 | `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
-| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program |
-| `Callbacks` | `Create`, which makes a method of .NET a pointer to a function for the program, once for each type that the program calls through a pointer, and `Free` ([Callbacks](#callbacks)). It is there with addresses of the host, and otherwise with `--callback-slots` |
+| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program. The start of a [program that starts by itself](#a-program-that-starts-by-itself) is not public |
+| `Program` | In a program that starts by itself: `Main` |
+| `Callbacks` | `Create`, which makes a method of .NET a pointer to a function for the program, once for each type that the program calls through a pointer, and `Free` ([Callbacks](#callbacks)). It is there with addresses of the host, unless the program starts by itself, and otherwise with `--callback-slots` |
 | `FunctionPointers` | For each exported function that the program could call through a pointer, a method of its name that returns the pointer ([Pointers to exported functions](#pointers-to-exported-functions)). It is there where `Callbacks` can be |
 | `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
 
@@ -275,7 +278,7 @@ rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dl
   | Public | |
   |---|---|
   | `Exports`, `Callbacks`, `FunctionPointers` | always |
-  | `Module` | where the caller initializes the program: with a memory of its own, or with its state in an object |
+  | `Module` | where the caller initializes the program: with a memory of its own, or with its state in an object, unless it starts by itself |
   | `State` | where it is an object |
   | `Imports` | where there are imports that no type is bound to |
 
@@ -313,6 +316,76 @@ rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dl
 that runs. But it takes whole assemblies, it is a tool besides `rilica` to install and to run, and which types stay public
 would be a file of patterns for it to read. The compiler knows what the program uses and what its caller needs. The
 IL Linker (`ILLink`) leaves out what is not used, but is made for the publishing of an application and merges nothing.
+
+### A program that starts by itself
+
+A program with `main` needs somebody to give it a memory, a host and its arguments, and to end the process with its exit
+code. `rilica compile --executable` makes an assembly that does: `dotnet program.dll` runs it, and nothing is written for
+the program in C#.
+
+```sh
+rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --executable -o program.dll
+dotnet program.dll ARGUMENTS
+```
+
+- **What is written.** `program.dll`, which is linked statically with what it uses of the runtime and of its host
+  ([above](#one-assembly-with-all-that-it-uses)) and is no DLL by its header, and `program.runtimeconfig.json`, without
+  which `dotnet` runs no assembly. That file names .NET 10 or any later one, and turns off the collector's thread and the data of
+  the languages, which a program of C has no use for and would wait for when it starts.
+- **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is a few instructions: it hands its arguments and pointers to
+  the program's functions to `ProgramStart.Run` of the host's assembly, and returns what that returns.
+
+  | Pointers | Host | `Run` |
+  |---|---|---|
+  | Addresses of the host | `Rilica.LinuxSyscalls` | `(string[] arguments, delegate*<void*, void> start)` |
+  | A memory of its own | `Rilica.LinuxSyscalls` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start)` |
+  | A memory of its own | `Rilica.Wasi` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<void> start)` |
+
+  So everything that a process is to a program is C# that can be read, tested and replaced, and none of it is generated.
+  The functions are given as pointers since nothing then looks for a type by its name, which is what a program that is
+  trimmed or compiled ahead of time loses.
+- **What the options would say** follows from what the modules are for, which is known when they are read and before they
+  are linked (`ExecutableRequest`): the start that is exported (`_start_c` of musl's `crt1.o`, `_start` of wasi-libc's
+  `crt1-command.o`), the type that the imports of the C library are bound to, the host, and the assemblies of both. These
+  are files beside the tool; those beside an assembly of `--reference` go before them. An `--import` for the same module
+  is taken as it is given.
+- **The program is the process** that it runs in. It has its arguments, its environment variables, its standard streams
+  and its exit code. A program of Linux has its files by its own paths and its current directory, as [a library that starts
+  itself](#the-host-of-linux-system-calls-rilicalinuxsyscalls) does. To one of WASI the current directory is `/`: wasi-libc
+  keeps no directory of the process's and cannot tell a relative path from one that begins at the root, so of the two only
+  one can be right, and programs are mostly given relative ones. Its name (`argv[0]`) is that of the assembly, or what
+  the process was started as where that is not `dotnet`: a program that is several commands (busybox) finds by that name
+  which one is meant.
+- **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](#addresses-of-the-host))
+  unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
+  program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
+- **The stack** is 8 MiB, which Linux gives a process and C programs are written for: the program runs on a thread of its
+  own, since the first one has what the system says, which on Windows is less; and in a memory of its own the linker gives
+  it as much (`--stack-size`), for 1 MiB otherwise.
+- **Another host.** `--main TYPE,ASSEMBLY` names the type whose `Run` is called instead. It has the parameters above and
+  can leave the work to `ProgramStart`, which takes what is to be changed as one more argument:
+
+  ```csharp
+  namespace Own;
+
+  public static unsafe class Host
+  {
+      public static int Run(string[] arguments, delegate*<void*, void> start) =>
+          Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start, static host => host.RootDirectory = "/srv/data");
+  }
+  ```
+
+  ```sh
+  rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --main Own.Host,Own --reference Own.dll -o program.dll
+  ```
+
+  That assembly becomes a part of the program's too.
+- **What is refused**: a program without the start of its C library, one that is started as a library (`--start`), one whose
+  state is an object, and one for Rulidot's host, which starts it itself.
+
+**Why a file for `dotnet` and not one that the system starts?** The assembly is the same on every system and processor. What
+makes one executable of it for one system (a launcher beside it, one file, Native AOT) is in the .NET SDK, which
+`rilica` does not need otherwise.
 
 ### An assembly for Rulidot's host
 
@@ -2021,6 +2094,10 @@ also `SIG_IGN`.
   of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
   there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
+
+- **For a program that starts by itself**: the end that a native program comes to when nobody reads what it writes any more
+  (`yes | head -1` goes on for ever, since .NET takes the error of a closed pipe for a success), the width of the
+  terminal, arguments that are not UTF-8, and the numbers of the process's own user.
 
 - **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
   macOS with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked

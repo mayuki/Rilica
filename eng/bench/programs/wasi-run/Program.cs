@@ -1,7 +1,8 @@
-// Runs a program that `rilica compile` made of a C program and its C library (wasi-libc), as a host of its own
-// would: it gives the program a memory that can grow and a host of WASI, and calls its start.
+// Runs a program that `rilica compile` made of a C program and its C library (wasi-libc): it gives the program a memory
+// that can grow and a host of WASI, and calls its start. It is for the benchmark, which has one host for the programs of
+// every subject and gives them a directory; a program that is to start by itself is compiled with `--executable`.
 //
-//   dotnet run --project samples/WasiRun -- [--dir NAME=DIRECTORY]... Program.dll [ARGUMENTS]...
+//   dotnet run --project eng/bench/programs/wasi-run -- [--dir NAME=DIRECTORY]... Program.dll [ARGUMENTS]...
 //
 // The program is compiled with its imports of WASI bound to the host's type:
 //

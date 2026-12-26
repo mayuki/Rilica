@@ -25,7 +25,7 @@ last compiler sees them.
   wasi-libc and generates CIL. [The AOT project](../eng/bench/programs/aot/Aot.csproj) publishes it with
   its host for Linux x64 with `OptimizationPreference=Speed`. The C code still uses 32-bit offsets into
   linear memory and a 32-bit `size_t`. There is no WebAssembly interpreter or JIT in this path.
-- **JIT** uses Rilica and the same bitcode, run by WasiRun under .NET with default tiering.
+- **JIT** uses Rilica and the same bitcode, run by [WasiRun](../eng/bench/programs/wasi-run) under .NET with default tiering.
 
 The machine was a Linux VM on an Intel Xeon Platinum 8573C with a two-CPU quota, .NET SDK 11.0.101 and
 runtime 11.0.1. The baseline is `88422c7`, including the

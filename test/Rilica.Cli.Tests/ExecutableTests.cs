@@ -157,7 +157,7 @@ public sealed class ExecutableTests : IDisposable
     [InlineData(Library.Wasi)]
     public void HasTheStackThatCProgramsAreWrittenFor(Library library, params string[] options)
     {
-        // (6 MiB, where a stack of the runtime's or of the linker's default would have 1 MiB or 1.5 MiB)
+        // (6 MiB: more than the linker gives a program by itself, and Windows the first thread of a process)
         const string Source =
             """
             #include <string.h>

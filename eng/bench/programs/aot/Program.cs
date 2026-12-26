@@ -1,4 +1,4 @@
-// Runs a program that `rilica compile --namespace Bench` made, as samples/WasiRun does, with the program a part of
+// Runs a program that `rilica compile --namespace Bench` made, as ../wasi-run does, with the program a part of
 // this executable and not an assembly that is loaded: what a Native AOT executable of a program is.
 //
 //   run [--dir NAME=DIRECTORY]... [ARGUMENTS]...
