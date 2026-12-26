@@ -125,6 +125,10 @@ below.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
+- **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
+  `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
+  for either: a member for another model is left out, and one for the program's is found before those for any. An object
+  for another model is an error that names it.
 - **The target.** The triple of the modules says which calling convention the program has (`ProgramTarget`):
   WebAssembly's (`wasm32-*`, `wasm64-*`) or that of Linux on AArch64 (`aarch64-*-linux-*`). A module of another
   triple, and modules of two targets, are errors that name the module; one without a triple takes the others'.
