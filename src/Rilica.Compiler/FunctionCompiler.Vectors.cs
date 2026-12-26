@@ -1301,13 +1301,43 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>The bytes of an element that is whole ones, as it is in memory, and 0 for one that is not.</summary>
+    private static int WholeBytesOf(VectorType type) => type.Element switch
+    {
+        IntType { Bits: 8 or 16 or 32 or 64 } or FloatType { Bits: 32 or 64 } or PointerType => ElementBits(type.Element) / 8,
+        _ => 0,
+    };
+
     private void EmitInsertElement(Instruction insert)
     {
         var type = TypeOf(insert);
         int width = CilTypes.WidthOf(type);
         var lane = CilTypes.LaneOf(type);
         Value vector = insert.Operands[0], element = insert.Operands[1], index = insert.Operands[2];
-        if (vector is ConstantUndef && index is ConstantInt { IsZero: true })
+        bool isFirst = vector is ConstantUndef && index is ConstantInt { IsZero: true };
+        if (element is LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } load && _inlined[load.Id] &&
+            WholeBytesOf((VectorType)insert.Type) is var size and not 0 && (isFirst ? size >= 4 : width == 128 && index is ConstantInt))
+        {
+            if (isFirst)
+            {
+                EmitAccessAddress(load);
+                EmitScalarLoad(size, width, isVolatile: false);
+                EmitAs(width, IntegerLaneOf(size), false, lane, false);
+                return;
+            }
+
+            var integer = CilTypes.IntegerOf(8 * size);
+            EmitVector(vector, type);
+            EmitAs(width, lane, false, integer, false);
+            EmitAccessAddress(load);
+            EmitElementIndex(index);
+            var whole = VSig(width, Elem(integer));
+            _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLoadElement", whole, whole, SigType.NativeInt, SigType.UInt8), 3, 1);
+            EmitAs(width, integer, false, lane, false);
+            return;
+        }
+
+        if (isFirst)
         {
             // The first element of a vector that has no other yet
             EmitLaneScalar(element, lane);
@@ -1853,6 +1883,44 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
+    /// Stores the first 1, 2, 4 or 8 bytes of the vector on the stack through the address under it: 4 or 8 as a floating
+    /// point number, which is from a register of vectors.
+    /// </summary>
+    private void EmitScalarStore(int size, int width, Lane lane, bool isVolatile)
+    {
+        var scalar = size switch { 4 => Lane.F32, 8 => Lane.F64, _ => Lane.U32 };
+        EmitAs(width, lane, false, scalar, false);
+        VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], Elem(scalar));
+        EmitAccessPrefixes(1, size, isVolatile);
+        _il.Emit(size switch { 4 => ILOpCode.Stind_r4, 8 => ILOpCode.Stind_r8, _ => StoreOf(size) });
+    }
+
+    /// <summary>Stores a constant element of a vector of 128 bits by itself, if that is all that a store does.</summary>
+    private bool TryEmitElementStore(StoreInst store)
+    {
+        if (store is not { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic, Operands: [Instruction { Op: Opcode.ExtractElement, Operands: [var vector, ConstantInt index] } extract, _] } ||
+            !_inlined[extract.Id] || TypeOf(vector) is var type && CilTypes.WidthOf(type) != 128 || WholeBytesOf((VectorType)vector.Type) is var size && size == 0)
+        {
+            return false;
+        }
+
+        var lane = CilTypes.LaneOf(type);
+        EmitAccessAddress(store);
+        EmitVector(vector, type);
+        if (index.IsZero && size >= 4)
+        {
+            EmitScalarStore(size, 128, lane, isVolatile: false);
+            return true;
+        }
+
+        var integer = CilTypes.IntegerOf(8 * size);
+        EmitAs(128, lane, false, integer, false);
+        EmitElementIndex(index);
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorStoreElement", SigType.Void, SigType.NativeInt, VSig(128, Elem(integer)), SigType.UInt8), 3, 0);
+        return true;
+    }
+
+    /// <summary>
     /// Makes the scalar on the stack the first element of a vector, of which the others are not defined. They are zeros where
     /// that is the same instruction: a processor of Arm64 puts an element into a register that it has to wait for, and
     /// moves a scalar to one of which nothing is left.
@@ -1891,11 +1959,7 @@ internal sealed partial class FunctionCompiler
 
         if (size is 1 or 2 or 4 or 8)
         {
-            var scalar = IntegerLaneOf(size);
-            EmitAs(width, lane, false, scalar, false);
-            VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], Elem(scalar));
-            EmitAccessPrefixes(1, size, isVolatile);
-            _il.Emit(StoreOf(size));
+            EmitScalarStore(size, width, lane, isVolatile);
             return;
         }
 

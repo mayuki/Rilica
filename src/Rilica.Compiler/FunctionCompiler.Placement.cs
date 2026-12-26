@@ -147,7 +147,7 @@ internal sealed partial class FunctionCompiler
                 or Opcode.ICmp or Opcode.Select or Opcode.GetElementPtr or Opcode.Load or Opcode.Store
                 or Opcode.Trunc or Opcode.ZExt or Opcode.SExt or Opcode.PtrToInt or Opcode.IntToPtr or Opcode.BitCast
                 or Opcode.AddrSpaceCast or Opcode.FPToUI or Opcode.FPToSI or Opcode.UIToFP or Opcode.SIToFP
-                or Opcode.FPTrunc or Opcode.FPExt
+                or Opcode.FPTrunc or Opcode.FPExt or Opcode.InsertElement or Opcode.ExtractElement
                 or Opcode.Br or Opcode.Switch or Opcode.IndirectBr or Opcode.Ret:
                 return true;
 

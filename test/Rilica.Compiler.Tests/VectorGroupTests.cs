@@ -209,6 +209,105 @@ public abstract unsafe class VectorGroupTests(int widest)
         }
     }
 
+    public static TheoryData<int, int, string> LaneShapes => new()
+    {
+        { 4, 8, "i8" }, { 4, 16, "i8" }, { 2, 8, "i8" }, { 2, 16, "i8" }, { 2, 4, "i16" }, { 2, 8, "i16" }, { 4, 8, "i16" }, { 4, 4, "i16" }, { 2, 4, "i32" }, { 2, 2, "float" },
+    };
+
+    /// <summary>
+    /// Points that are not next to each other, read one after the other into places of vectors (<c>ld4</c> of a lane), and
+    /// written from there: each in one move, whichever order the places are in.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(LaneShapes))]
+    public void PointsAreReadAndWrittenOneByOne(int ways, int count, string element)
+    {
+        int size = SizeOf(element), point = ways * size, each = count * size;
+        string vector = $"<{count} x {element}>", all = "{ " + string.Join(", ", Enumerable.Repeat(vector, ways)) + " }";
+        string name = $"v{count}{(element == "float" ? "f32" : element)}.p0";
+        int[] order = [.. Enumerable.Range(0, count).Select(i => i ^ 1)];
+
+        // (the second reads other points as well, whose vectors are put after those of the first)
+        string Loads(string to, int start)
+        {
+            var code = new StringBuilder();
+            for (int i = 0; i < count; i++)
+            {
+                code.Append($"  %{to}p{i} = getelementptr i8, ptr %from, i64 {start + (i * (point + 3))}\n");
+                code.Append($"  %{to}{i} = call {all} @llvm.aarch64.neon.ld{ways}lane.{name}(");
+                code.Append(string.Join(", ", Enumerable.Range(0, ways).Select(way => i == 0 ? $"{vector} zeroinitializer" : $"{vector} %{to}{i - 1}w{way}")));
+                code.Append($", i64 {order[i]}, ptr %{to}p{i})\n");
+                code.Append(string.Concat(Enumerable.Range(0, ways).Select(way => $"  %{to}{i}w{way} = extractvalue {all} %{to}{i}, {way}\n")));
+            }
+
+            return code.ToString();
+        }
+
+        string wide = $"<{2 * count} x {element}>", last = $"{count - 1}w";
+        string ir = $$"""
+            declare {{all}} @llvm.aarch64.neon.ld{{ways}}lane.{{name}}({{string.Join(", ", Enumerable.Repeat(vector, ways))}}, i64, ptr)
+            declare void @llvm.aarch64.neon.st{{ways}}lane.{{name}}({{string.Join(", ", Enumerable.Repeat(vector, ways))}}, i64, ptr)
+            define void @one(ptr %to, ptr %from) {
+            {{Loads("a", 0)}}
+            {{string.Join("\n", Enumerable.Range(0, ways).Select(way => $"  %t{way} = getelementptr i8, ptr %to, i64 {way * each}\n  store {vector} %a{last}{way}, ptr %t{way}, align 1"))}}
+              ret void
+            }
+            define void @both(ptr %to, ptr %from) {
+            {{Loads("a", 0)}}
+            {{Loads("b", 1)}}
+            {{string.Join("\n", Enumerable.Range(0, ways).Select(way => $"  %r{way} = shufflevector {vector} %a{last}{way}, {vector} %b{last}{way}, <{2 * count} x i32> {Mask(Enumerable.Range(0, 2 * count))}\n  %t{way} = getelementptr i8, ptr %to, i64 {2 * way * each}\n  store {wide} %r{way}, ptr %t{way}, align 1"))}}
+              ret void
+            }
+            define void @stored(ptr %to, ptr %from) {
+            {{string.Join("\n", Enumerable.Range(0, ways).Select(way => $"  %f{way} = getelementptr i8, ptr %from, i64 {way * each}\n  %v{way} = load {vector}, ptr %f{way}, align 1"))}}
+            {{string.Join("\n", order.Select(i => $"  %t{i} = getelementptr i8, ptr %to, i64 {i * point}\n  call void @llvm.aarch64.neon.st{ways}lane.{name}({string.Join(", ", Enumerable.Range(0, ways).Select(way => $"{vector} %v{way}"))}, i64 {i}, ptr %t{i})"))}}
+              ret void
+            }
+            """;
+        using var program = Build(ir);
+        byte[] from = Bytes(1 + (count * (point + 3)));
+        byte[] Read(int start) => [.. Enumerable.Range(0, ways).SelectMany(way => Enumerable.Range(0, count).SelectMany(place =>
+            from.Skip(start + (Array.IndexOf(order, place) * (point + 3)) + (way * size)).Take(size)))];
+        byte[] first = Read(0), second = Read(1);
+        Assert.Equal(first, Made(program, "one", ways * each, from));
+        Assert.Equal(first.Chunk(each).Zip(second.Chunk(each)).SelectMany(static pair => (byte[])[.. pair.First, .. pair.Second]), Made(program, "both", 2 * ways * each, from));
+        Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "stored", ways * each, from));
+
+        // (the first of a vector that has 32 or 64 bits is stored as a floating point number)
+        Assert.Equal(count, MethodCode.CallsOf(program, "one").Count(static call => call == "VectorLoadElement"));
+        Assert.Equal(point >= 4 ? count - Math.Max(1, ways * each / 16) : count, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStoreElement"));
+        Assert.DoesNotContain("GetElement", MethodCode.CallsOf(program, "stored"));
+        Assert.DoesNotContain("WithElement", MethodCode.CallsOf(program, "both"));
+    }
+
+    /// <summary>Loads that leave a place as it was, or whose vectors are used in between, are done one element at a time.</summary>
+    [Fact]
+    public void PlacesThatNoLoadFillsStay()
+    {
+        const string All = "{ <8 x i8>, <8 x i8>, <8 x i8>, <8 x i8> }";
+        using var program = Build($$"""
+            declare {{All}} @llvm.aarch64.neon.ld4lane.v8i8.p0(<8 x i8>, <8 x i8>, <8 x i8>, <8 x i8>, i64, ptr)
+            define void @f(ptr %to, ptr %from) {
+              %v = load <8 x i8>, ptr %from, align 1
+              %a = call {{All}} @llvm.aarch64.neon.ld4lane.v8i8.p0(<8 x i8> %v, <8 x i8> %v, <8 x i8> %v, <8 x i8> %v, i64 2, ptr %from)
+              %a0 = extractvalue {{All}} %a, 0
+              %a1 = extractvalue {{All}} %a, 1
+              %a2 = extractvalue {{All}} %a, 2
+              %a3 = extractvalue {{All}} %a, 3
+              %p = getelementptr i8, ptr %from, i64 9
+              %b = call {{All}} @llvm.aarch64.neon.ld4lane.v8i8.p0(<8 x i8> %a0, <8 x i8> %a1, <8 x i8> %a2, <8 x i8> %a3, i64 5, ptr %p)
+              %b3 = extractvalue {{All}} %b, 3
+              store <8 x i8> %b3, ptr %to, align 1
+              %q = getelementptr i8, ptr %to, i64 8
+              store <8 x i8> %a1, ptr %q, align 1
+              ret void
+            }
+            """);
+        byte[] from = Bytes(16), last = from[..8], first = from[..8];
+        (last[2], last[5], first[2]) = (from[3], from[12], from[1]);
+        Assert.Equal([.. last, .. first], Made(program, "f", 16, from));
+    }
+
     /// <summary>A load and a store that are volatile are one each, or as many as there are vectors of the widest type.</summary>
     [Fact]
     public void WhatIsVolatileStaysWhole()
