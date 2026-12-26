@@ -376,7 +376,8 @@ dotnet program.dll ARGUMENTS
     number. The runtime has often opened a file of its own there before any of this runs (a pipe, `/dev/urandom`), which
     the program must neither read nor write. `HostProcess.ClosedStreams` tells it by `FD_CLOEXEC`: no descriptor that a process
     is started with has that flag. A number that is still free is given to `/dev/null`, because what the runtime says of a
-    crash would go to whatever file .NET opens there next.
+    crash would go to whatever file .NET opens there next. (With its input closed no .NET program starts by `dotnet` of
+    .NET 11.0.0 on macOS: "Failed to create CoreCLR".)
   - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
     UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
     macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
