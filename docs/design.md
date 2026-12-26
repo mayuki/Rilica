@@ -421,6 +421,13 @@ that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-
   Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
   project compares the content.
 - **A path that is relative** is one from the current directory, though a project's are from its own.
+- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux, in every form: it is read
+  from the system. Elsewhere it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
+  [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
+  before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
+  whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
+- **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
+  with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
 - **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and
   neither the trimmer nor the compiler of Native AOT warns.
 

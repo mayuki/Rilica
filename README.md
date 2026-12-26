@@ -182,7 +182,8 @@ out/hello world
 ```
 
 That one is compiled ahead and needs no .NET. The SDK's other options make a file for an installed .NET, or one with
-the runtime in it ([Files that the system starts](docs/design.md#files-that-the-system-starts)).
+the runtime in it ([Files that the system starts](docs/design.md#files-that-the-system-starts)). For other people's Macs
+such a file has to be [signed and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos) first.
 
 A .NET program that is to run such a program inside of itself, more than once or with streams of its own, compiles it
 without that option and is its host:

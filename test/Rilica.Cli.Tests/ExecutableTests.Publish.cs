@@ -96,7 +96,8 @@ public sealed partial class ExecutableTests
     public void KnowsTheNameThatItIsStartedBy(params string[] options)
     {
         // (a program that is many commands finds by it which one is meant)
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Elsewhere .NET tells the name from version 11 on.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && options.Contains(AheadOfTime)),
+            "Elsewhere .NET tells the name of a program that is not compiled ahead from version 11 on, and on Windows a link needs a right.");
         Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable"));
         PublishProgram(options);
         File.CreateSymbolicLink(At("command"), At("out/program"));
