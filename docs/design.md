@@ -1071,9 +1071,12 @@ frame on the program's own stack is given back before it.
 - **The JIT keeps to the prefix**, also in a method that it does not optimize for its size and with
   `DOTNET_JITMinOpts=1`: it jumps where the callee's arguments take no more of the stack than the caller's, and those of
   a `musttail` call are of the caller's types. Where it cannot jump, the runtime makes the call once the method has
-  returned, which is slower: in a method with `localloc`, which is a function with a variable of a size known only at run
-  time and addresses of the host, and for a `return_call` of WebAssembly whose callee takes more of the stack. **Native
-  AOT makes an ordinary call there**, and a long chain of such functions overflows the stack.
+  returned, which is slower. **Native AOT makes an ordinary call there**, and a long chain of such functions overflows
+  the stack. That is so
+  - in a method with `localloc`: a function with a variable of a size known only at run time and addresses of the host;
+  - on Windows x64, for a call with a vector of 128 bits or more among its arguments: the calling convention passes the
+    address of a copy, which is in the caller's frame (measured there: 14 ns a call by the JIT, for 0.5 otherwise);
+  - for a `return_call` of WebAssembly whose callee takes more of the stack.
 - **A call that is only marked `tail` has no prefix.** The program does not depend on it, and the JIT inlines no method
   that has the prefix. The inlining plan counts a function with a `musttail` call as one that is never inlined.
 - **What a function was given goes on**: the address of its result in memory, and the list of its variable arguments,
