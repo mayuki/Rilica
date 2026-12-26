@@ -164,7 +164,16 @@ internal sealed partial class FunctionCompiler
                 switch (call.Callee)
                 {
                     case InlineAsm asm:
-                        return InlineAssembly.Parse(asm).Kind != InlineAssemblyKind.Nothing;
+                        return InlineAssembly.Parse(asm) switch
+                        {
+                            { Kind: InlineAssemblyKind.Nothing } => false,
+
+                            // (an input that no output is tied to is not taken at all, and may be a call)
+                            { Kind: InlineAssemblyKind.Identity } hidden => operand == hidden.Results[0].Source,
+                            { Kind: InlineAssemblyKind.StoreIdentity } hidden =>
+                                hidden is { Stores: [var stored], Results: [] } && (operand == stored.Address || operand == stored.Source),
+                            _ => true,
+                        };
 
                     case Function { IsRegisterAccessor: true }:
                         return true;

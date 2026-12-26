@@ -110,6 +110,18 @@ NOINLINE struct sixteen pair_of(struct sixteen by, ...)
 
 NOINLINE long long nothing(int a, ...) { return a; }
 
+// Reads its arguments before it knows whether they were passed, as a C library's fcntl and syscall do
+NOINLINE long long some_of_six(int count, ...)
+{
+    long long read[6], sum = 0;
+    va_list list;
+    va_start(list, count);
+    for (int i = 0; i < 6; i++) read[i] = va_arg(list, long long);
+    va_end(list);
+    for (int i = 0; i < count; i++) sum = sum * 3 + read[i];
+    return sum + count;
+}
+
 void run(void)
 {
     volatile int seven = 7;
@@ -154,11 +166,16 @@ void run(void)
     emit(x.b);
     emit(nothing(n));
     emit(nothing(n, 1, 2.0, 3LL));
+    emit(some_of_six(0));
+    emit(some_of_six(2, 5LL, 6LL));
+    emit(some_of_six(6, 1LL, 2LL, 3LL, 4LL, 5LL, (long long)n));
 
     long long (*volatile pointer)(const char *, ...) = take;
     emit(pointer("i2lX", n, f2, 3LL, x));
     struct sixteen (*volatile returns)(struct sixteen, ...) = pair_of;
     emit(returns(x, x).b);
+    long long (*volatile reads)(int, ...) = some_of_six;
+    emit(reads(0));
 
     // An argument that is a call with arguments of its own
     emit(take("lil", take("ii", 1, 2), n, take("fX", 1.5, x)));

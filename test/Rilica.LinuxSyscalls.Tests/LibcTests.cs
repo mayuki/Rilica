@@ -264,6 +264,30 @@ public abstract class LibcTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void ReadsArgumentsThatWereNotPassed()
+    {
+        // (musl's fcntl reads a third argument before it looks at the command, and syscall six after the number)
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <fcntl.h>
+            #include <sys/syscall.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int fd = open("/read", O_RDWR | O_CREAT, 0644);
+                if (fd < 0) return 1;
+                if ((fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDWR) return 2;
+                if (syscall(SYS_getpid) != getpid()) return 3;
+                return close(fd) || unlink("/read");
+            }
+            """, model, "-D_GNU_SOURCE");
+        program.Host.RootDirectory = _directory;
+
+        Assert.Equal(0, program.Run());
+        Assert.Empty(program.Logged);
+    }
+
+    [Fact]
     public void HasArgumentsAndAnEnvironment()
     {
         using var program = LinuxProgram.BuildWithLibc(

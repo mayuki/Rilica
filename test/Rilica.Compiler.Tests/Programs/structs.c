@@ -122,6 +122,13 @@ NOINLINE cf narrow(cd z) { return (cf)z; }
 
 static void emit16(struct sixteen s) { emit(s.a); emit(s.b); }
 
+// A function that the caller names, behind a structure and in one
+typedef long long visit(long long by, const long long *item);
+static NOINLINE long long visited(long long by, const long long *item) { return by * *item; }
+static NOINLINE long long visit_one(long long by, struct sixteen s, visit *function) { return s.b ? function(by, &s.a) : 0; }
+struct visitor { visit *function; long long by; };
+static NOINLINE long long visit_by(struct visitor visitor, const long long *item) { return visitor.function(visitor.by, item) + 1; }
+
 void run(void)
 {
     volatile int seven = 7;
@@ -181,4 +188,9 @@ void run(void)
     emit(scale(__imag__ z));
     cf w = narrow(conjugate(product(z, z)));
     emit(scale(__real__ w));
+
+    long long (*volatile one)(long long, struct sixteen, visit *) = visit_one;
+    emit(one(3, make_sixteen(n, 1), visited));
+    long long (*volatile by)(struct visitor, const long long *) = visit_by;
+    emit(by((struct visitor){ visited, 5 }, &a.a));
 }
