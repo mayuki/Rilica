@@ -78,7 +78,7 @@ internal static unsafe partial class HostKernel
     {
         if (OperatingSystem.IsWindows())
         {
-            return Windows.Link(path, newPath);
+            return Windows.Link(path, newPath, follows);
         }
 
         int directory = OperatingSystem.IsMacOS() ? MacOS.CurrentDirectory : CurrentDirectory;

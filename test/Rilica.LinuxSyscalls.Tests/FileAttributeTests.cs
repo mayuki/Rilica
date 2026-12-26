@@ -269,7 +269,7 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             long check(void)
             {
                 if (make_directory("inner", 0755) || link("file", "inner/other", 0) || CALL(79, HERE, "inner/other", &s, 0, 0)) return 1;
-                if (link("file", "inner/other", 0) != -17 || link("none", "new", 0) != -2 || link("file", "none/new", 0) != -2 || link("inner", "new", 0) >= 0) return 2;
+                if (link("file", "inner/other", 0) != -17 || link("none", "new", 0) != -2 || link("file", "none/new", 0) != -2 || link("inner", "new", 0) != -1) return 2;
                 if (link("file", "new", 1) != -22) return 3;
                 long fd = open_at("inner/other", 02001);
                 return write_to(fd, " and more") != 9 || close_it(fd) || unlink("file");
@@ -277,6 +277,30 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             """);
         Assert.Equal(0, program.Call<long>("check"));
         Assert.Equal("text and more", File.ReadAllText(PathOf("inner/other")));
+    }
+
+    [Fact]
+    public void GivesTheFileAnotherNameThatALinkLeadsTo()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        File.WriteAllText(PathOf("file"), "text");
+        using var program = Build(
+            """
+            long check(void)
+            {
+                if (symlink("file", "to file") || symlink("to file", "to link") || symlink("none", "to none")) return 1;
+
+                // (AT_SYMLINK_FOLLOW)
+                if (link("to link", "other", 0x400) || leads_to("other", "to file") || leads_to("other", "file")) return 2;
+                if (link("to none", "new", 0x400) != -2) return 3;
+
+                // Without it the link is meant, where the file system lets that have two names
+                if (link("to file", "same link", 0) == 0 && !leads_to("same link", "file")) return 4;
+                return unlink("file");
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal("text", File.ReadAllText(PathOf("other")));
     }
 
     [Fact]

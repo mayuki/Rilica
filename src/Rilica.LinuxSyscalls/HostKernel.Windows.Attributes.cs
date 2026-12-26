@@ -25,7 +25,19 @@ internal static unsafe partial class HostKernel
             return !file.IsInvalid && SetFileInformation(file, DispositionInformation, &information, sizeof(uint));
         }
 
-        public static long Link(string path, string newPath) => CreateHardLink(Extended(newPath), Extended(path), 0) ? 0 : LastError();
+        public static long Link(string path, string newPath, bool follows)
+        {
+            // (Windows gives a symbolic link itself the other name)
+            string file = (follows ? File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName : null) ?? path;
+            if (CreateHardLink(Extended(newPath), Extended(file), 0))
+            {
+                return 0;
+            }
+
+            // A directory has one name, and Linux does not say of it that the user may not do that
+            long error = LastError();
+            return error == -(long)LinuxErrno.Access && Directory.Exists(file) ? -(long)LinuxErrno.NotPermitted : error;
+        }
 
         public static void SetMode(string path, int mode)
         {

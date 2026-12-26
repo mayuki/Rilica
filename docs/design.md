@@ -1836,7 +1836,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`/etc`) or has a `..` is refused (`EPERM`, which programs know from file systems without links): the program could
   make itself a way out of the root by it, and no look at the text could tell. With `FileSystemRoot` there is nothing
   to leave, and every link is made. Windows lets only some users make symbolic links (`EACCES`), and has other ones for
-  directories than for files: what the link leads to when it is made decides.
+  directories than for files: what the link leads to when it is made decides. One that is made before the directory is
+  there is a file's for good, and does not lead into the directory: `stat` answers `EACCES`, and `opendir` and `chdir`
+  `ENOTDIR`.
 - **The mode of a file** is the system's on Linux and macOS: that of what is made (`open`, `mkdir`), and `chmod`. The
   mask of the program's `umask` is the program's own, since that of the process is every other thread's too, and
   .NET's: the process's holds until the program sets one, and then a new file gets what that takes from its mode by a
