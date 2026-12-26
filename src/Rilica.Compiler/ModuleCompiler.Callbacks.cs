@@ -173,7 +173,7 @@ internal sealed partial class ModuleCompiler
         {
             var il = BeginWithTable(initialize, arguments: 1);
             il.LoadArgument(0);
-            il.LoadConstant(TypeId(signature));
+            il.LoadConstant(TypeIdInTable(signature));
             il.EmitToken(
                 ILOpCode.Callvirt,
                 Writer.GetMemberReference(TableType, "AddCallback", Signature.Method(SigType.Int32, [SigType.NativeInt, SigType.Int32], hasThis: true)),

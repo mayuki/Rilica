@@ -122,6 +122,20 @@ public class UnsupportedCallTests
         attributes #0 = { "dontcall-warn"="no processes" }
         """;
 
+    [Theory]
+    [InlineData(AddressModel.Isolated, StateMode.Static, true)]
+    [InlineData(AddressModel.Host, StateMode.Instance, true)]
+    [InlineData(AddressModel.Host, StateMode.Static, false)]
+    public void AMarkCanBeOneForProgramsOfOneThread(AddressModel model, StateMode mode, bool warns)
+    {
+        var log = new WarningLog();
+        using var program = CompiledProgram.Build(
+            "__attribute__((warning(\"[one thread] it fails\"))) int start(void);\nint f(void) { return start(); }",
+            new CompiledProgram.Options { ClangOptions = [], Log = log, Triple = Clang.TripleAArch64, Link = o => o.AddressModel = model, Compile = o => o.StateMode = mode });
+
+        Assert.Equal(warns ? ["f (input.c) calls start: it fails"] : [], log.Messages);
+    }
+
     [Fact]
     public void TheDeclarationThatACallWasCompiledAgainstHasTheMark()
     {
