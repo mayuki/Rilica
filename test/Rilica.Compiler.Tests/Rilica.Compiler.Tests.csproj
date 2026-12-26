@@ -16,6 +16,7 @@
   <ItemGroup>
     <None Include="Programs\*.c" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Programs\AArch64\*.c" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Programs\*.expected" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The C that goes into a kernel for Rulidot's host, which the tests compile into a kernel of their own -->
