@@ -25,7 +25,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </para>
 /// <para>
 /// Other processes may have the files open that the program has. On Linux (x64 and Arm64) its locks on them
-/// (<c>fcntl</c>) are the operating system's, and so are the pages of a file that a program with addresses of the host
+/// (<c>fcntl</c>, <c>flock</c>) are the operating system's, and so are the pages of a file that a program with addresses of the host
 /// maps (<c>mmap</c>). Elsewhere a program gets every lock that it asks for, and is safe only with files that no other
 /// process writes; and no file is mapped.
 /// </para>
@@ -38,7 +38,7 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
 /// of the host's file system is followed wherever it leads: the directory given to a program should hold none that
-/// leave it.
+/// leave it. The program itself can make none that would.
 /// </para>
 /// </remarks>
 public sealed partial class LinuxSyscallHost : IDisposable
@@ -93,9 +93,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _started = _time.GetTimestamp();
         _descriptors =
         [
-            new StreamDescriptor(Console.OpenStandardInput(), !Console.IsInputRedirected),
-            new StreamDescriptor(Console.OpenStandardOutput(), !Console.IsOutputRedirected),
-            new StreamDescriptor(Console.OpenStandardError(), !Console.IsErrorRedirected),
+            new StreamDescriptor(0, Console.OpenStandardInput(), !Console.IsInputRedirected),
+            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected),
+            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected),
         ];
     }
 
@@ -120,21 +120,21 @@ public sealed partial class LinuxSyscallHost : IDisposable
     public Stream StandardInput
     {
         get => StandardStream(0);
-        set => _descriptors[0] = new StreamDescriptor(value, isTerminal: false);
+        set => _descriptors[0] = new StreamDescriptor(0, value, isTerminal: false);
     }
 
     /// <summary>What the program writes as its standard output: the process's, until it is set.</summary>
     public Stream StandardOutput
     {
         get => StandardStream(1);
-        set => _descriptors[1] = new StreamDescriptor(value, isTerminal: false);
+        set => _descriptors[1] = new StreamDescriptor(1, value, isTerminal: false);
     }
 
     /// <summary>What the program writes as its standard error: the process's, until it is set.</summary>
     public Stream StandardError
     {
         get => StandardStream(2);
-        set => _descriptors[2] = new StreamDescriptor(value, isTerminal: false);
+        set => _descriptors[2] = new StreamDescriptor(2, value, isTerminal: false);
     }
 
     /// <summary>The clocks the program reads: the system's, until it is set.</summary>
@@ -235,14 +235,17 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     public void Dispose()
     {
+        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is not StreamDescriptor).Distinct())
+        {
+            descriptor?.Dispose();
+        }
+
+        // (the standard streams are the caller's to go on with)
         for (int i = 0; i < _descriptors.Count; i++)
         {
-            if (_descriptors[i] is not StreamDescriptor)
-            {
-                _descriptors[i]?.Dispose();
-                _descriptors[i] = null;
-            }
+            _descriptors[i] = _descriptors[i] as StreamDescriptor;
         }
+
 
         _memory.Dispose();
     }

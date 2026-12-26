@@ -40,6 +40,9 @@ public abstract class FileLockTests : IDisposable
         long from_the_end(long type) { lock = (struct flock){ (short)type, 2, -4, 4, 0 }; return CALL(25, file, 6, &lock, 0, 0); }
         long wrong(long fd, long type) { return ask(fd, 6, type, 0, 1); }
         long nowhere(void) { return CALL(25, file, 6, -8, 0, 0); }
+        long duplicate(void) { return second = CALL(23, file, 0, 0, 0, 0); }
+        long take_whole(long is_second, long operation) { return CALL(32, is_second ? second : file, operation, 0, 0, 0); }
+        long whole_of(long fd) { return CALL(32, fd, 1, 0, 0, 0); }
         long touch(void) { char c; return CALL(67, file, &c, 1, 0, 0); }
         """;
 
@@ -162,6 +165,95 @@ public abstract class FileLockTests : IDisposable
     }
 
     [Fact]
+    public void EndWhereADescriptorOfTheSameOpenFileIsClosed()
+    {
+        // (the file stays open, and the operating system knows of one descriptor only)
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal(0, Call("take", Write, 0, 1));
+        Assert.Equal(0, Call("take_own", 0, Write, 5, 1));
+        Assert.InRange(Call("duplicate"), 3, 100);
+        Assert.Equal(0, Call("take_own", 1, Write, 5, 1));
+        Assert.Equal($"{Again}", other.Ask("lock r 0 1"));
+        Assert.Equal(0, Call("close_second"));
+        Assert.Equal("0", other.Ask("lock r 0 1"));
+
+        // Those of the open file are there as long as it is
+        Assert.Equal($"{Again}", other.Ask("lock r 5 1"));
+        Assert.Equal(0, Call("close_file"));
+        Assert.Equal("0", other.Ask("lock r 5 1"));
+    }
+
+    private const long Shared = 1, Exclusive = 2, AtOnce = 4, Free = 8;
+
+    [Fact]
+    public void OfAWholeFileAreThoseOfItsOpenFile()
+    {
+        // (flock: what opened the file has the lock, and all descriptors of that together)
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal(0, Call("take_whole", 0, Shared));
+        Assert.Equal(0, Call("take_whole", 1, Shared));
+        Assert.Equal(Again, Call("take_whole", 0, Exclusive | AtOnce));
+        Assert.Equal(0, Call("take_whole", 1, Free));
+        Assert.Equal(0, Call("take_whole", 0, Exclusive | AtOnce));
+        Assert.Equal(Again, Call("take_whole", 1, Shared | AtOnce));
+
+        // They have nothing to do with reading and writing, nor with the locks of ranges, but on macOS: there the one kind
+        // is in the way of the other, also for the process and the open file that have it
+        long range = OperatingSystem.IsMacOS() ? Again : 0;
+        Assert.Equal(range, Call("take_own", 1, Write, 0, 0));
+        Assert.Equal(0, Call("take_own", 1, Unlock, 0, 0));
+        Assert.Equal(range, Call("take", Write, 0, 0));
+        Assert.Equal(0, Call("take", Unlock, 0, 0));
+        Assert.Equal(1, Call("touch"));
+        Assert.Equal(0, Call("close_second"));
+
+        // Another descriptor of the same open file gives it back, and closing one of the two does not
+        Assert.InRange(Call("duplicate"), 3, 100);
+        Assert.Equal(0, Call("close_second"));
+        using var program = LinuxProgram.BuildFreestanding(Source, _program.Program.Linked.AddressModel);
+        program.Host.RootDirectory = _directory;
+        program.Call<long>("open_file", 2L);
+        Assert.Equal(Again, program.Call<long>("take_whole", 0L, Exclusive | AtOnce));
+        Call("duplicate");
+        Assert.Equal(0, Call("take_whole", 1, Free));
+        Assert.Equal(0, program.Call<long>("take_whole", 0L, Exclusive | AtOnce));
+        Assert.Equal(0, program.Call<long>("close_file"));
+        Assert.Equal(0, Call("take_whole", 0, Exclusive | AtOnce));
+
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("take_whole", 0, 3));
+        Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("whole_of", 77));
+    }
+
+    [Fact]
+    public void OfAWholeFileAreSeenByAnotherProcess()
+    {
+        // (a file that is open is not locked by that: .NET would have one that is read shared by all who read it)
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no such locks: programs that Rilica compiled have them among each other.");
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal("0", other.Ask($"whole x {Exclusive | AtOnce}"));
+        Assert.Equal(Again, Call("take_whole", 0, Shared | AtOnce));
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal("0", other.Ask($"whole x {Free}"));
+        Assert.Equal(0, Call("take_whole", 1, Exclusive));
+        Assert.Equal($"{Again}", other.Ask($"whole x {Shared | AtOnce}"));
+        Assert.Equal(0, Call("close_second"));
+        Assert.Equal("0", other.Ask($"whole x {Shared | AtOnce}"));
+    }
+
+    [Fact]
+    public async Task OfAWholeFileAreWaitedFor()
+    {
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal(0, Call("take_whole", 0, Exclusive));
+        var waiting = Task.Run(() => Call("take_whole", 1, Exclusive), TestContext.Current.CancellationToken);
+        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(200, TestContext.Current.CancellationToken)));
+        Assert.Equal(1, Call("touch"));
+        Assert.Equal(0, Call("take_whole", 0, Free));
+        Assert.Equal(0, await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(Again, Call("take_whole", 0, Shared | AtOnce));
+    }
+
+    [Fact]
     public void AreNotLostByWhatElseIsDoneWithTheFile()
     {
         // Nothing that the host does for a program opens the file once more and closes it, which would end its locks
@@ -179,7 +271,9 @@ public abstract class FileLockTests : IDisposable
                 if (write_to(fd, "text") != 4 || CALL(46, fd, 2, 0, 0, 0) || CALL(82, fd, 0, 0, 0, 0)) return 5;
                 if (CALL(62, fd, 0, 0, 0, 0) || read_from(fd, buffer, 9) != 2) return 6;
                 if (CALL(78, HERE, "used", buffer, 9, 0) != -22) return 7;
-                if (CALL(276, HERE, "used", HERE, "renamed", 0)) return 8;
+                if (CALL(45, "used", 3, 0, 0, 0) || CALL(53, HERE, "used", 0600, 0, 0) || CALL(88, HERE, "used", 0, 0, 0)) return 8;
+                if (CALL(52, fd, 0644, 0, 0, 0) || CALL(88, fd, 0, 0, 0, 0) || CALL(37, HERE, "used", HERE, "second", 0)) return 9;
+                if (CALL(276, HERE, "used", HERE, "renamed", 0)) return 10;
                 return CALL(25, fd, 4, 02000, 0, 0);
             }
             """, _program.Program.Linked.AddressModel);

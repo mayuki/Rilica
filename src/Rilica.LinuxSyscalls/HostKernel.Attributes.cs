@@ -1,0 +1,220 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Rilica.LinuxSyscalls;
+
+// What is changed of a file but what is in it: its names, its mode, its times.
+internal static unsafe partial class HostKernel
+{
+    /// <summary><c>struct timespec</c>, as a time that a file is to have.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NewTime
+    {
+        /// <summary>In place of the nanoseconds: the time that it is, and the one that the file has.</summary>
+        public const int Now = 0x3fffffff, Unchanged = 0x3ffffffe;
+
+        public nint Seconds, Nanoseconds;
+    }
+
+    /// <summary>
+    /// What this process's new files are not given of the mode they are made with. (Windows, which has no such mask, has
+    /// the usual one.)
+    /// </summary>
+    public static int CreationMask
+    {
+        get
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return 0x12;
+            }
+
+            // Other threads may make files meanwhile: where the mask can be read, it is not set for that
+            const string Name = "Umask:";
+            if (OperatingSystem.IsLinux() &&
+                File.ReadLines("/proc/self/status").FirstOrDefault(static line => line.StartsWith(Name, StringComparison.Ordinal)) is { } line)
+            {
+                return Convert.ToInt32(line[Name.Length..].Trim(), 8);
+            }
+
+            int mask = umask(0x3f);
+            _ = umask(mask);
+            return mask;
+        }
+    }
+
+    /// <summary>
+    /// Gives a file or a directory another name, in place of what has it: 0, or an error. On Windows that is for files and
+    /// links alone.
+    /// </summary>
+    public static long Rename(string from, string to)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return Answer(rename(from, to));
+        }
+
+        // (the file that has the name may be open, which takes more than .NET asks for)
+        if (!s_isWindows || !Windows.Rename(from, to))
+        {
+            File.Move(from, to, overwrite: true);
+        }
+
+        return 0;
+    }
+
+    /// <summary>Takes away the name of a file or of a link, and not of what the link leads to.</summary>
+    public static void Delete(string path)
+    {
+        if (!s_isWindows || !Windows.Delete(path))
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>Gives a file one more name: 0, or an error.</summary>
+    /// <param name="follows">Whether the file is meant that a symbolic link leads to, and not the link.</param>
+    public static long Link(string path, string newPath, bool follows)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Windows.Link(path, newPath, follows);
+        }
+
+        int directory = OperatingSystem.IsMacOS() ? MacOS.CurrentDirectory : CurrentDirectory;
+        int flags = !follows ? 0 : OperatingSystem.IsMacOS() ? MacOS.FollowSymbolicLink : FollowSymbolicLink;
+        return Answer(linkat(directory, path, directory, newPath, flags));
+    }
+
+    /// <summary>Whether this process may do something with a file (<c>access</c>): 0, or an error. Not for Windows.</summary>
+    public static long Access(string path, int mode) => Answer(access(path, mode));
+
+    /// <summary>Changes the mode of a file or a directory, of which Windows has whether a file may be written.</summary>
+    public static void SetMode(string path, int mode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Windows.SetMode(path, mode);
+        }
+        else
+        {
+            File.SetUnixFileMode(path, (UnixFileMode)mode);
+        }
+    }
+
+    public static void SetMode(SafeFileHandle file, int mode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Windows.SetMode(file, mode);
+        }
+        else
+        {
+            File.SetUnixFileMode(file, (UnixFileMode)mode);
+        }
+    }
+
+    /// <summary>
+    /// Gives what was just made the part of its mode that <see cref="CreationMask"/> has taken from it. (A directory may
+    /// have more than it was made with, by the one that it is in.) Nothing on Windows.
+    /// </summary>
+    public static void CompleteMode(string path, int mode)
+    {
+        if (!OperatingSystem.IsWindows() && (int)File.GetUnixFileMode(path) is var made && (made | mode) != made)
+        {
+            SetMode(path, made | mode);
+        }
+    }
+
+    public static void CompleteMode(SafeFileHandle file, int mode)
+    {
+        if (!OperatingSystem.IsWindows() && (int)File.GetUnixFileMode(file) is var made && (made | mode) != made)
+        {
+            SetMode(file, made | mode);
+        }
+    }
+
+    /// <summary>Has a file be of a length: 0, or an error.</summary>
+    public static long Truncate(string path, long length)
+    {
+        if (s_isLinux || s_isMacOS)
+        {
+            // (to open the file besides, and to close it, would end the locks that the process has on it)
+            int result;
+            do
+            {
+                result = truncate(path, length);
+            }
+            while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+
+            return Answer(result);
+        }
+
+        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        RandomAccess.SetLength(file, length);
+        FollowGrowth(file);
+        return 0;
+    }
+
+    /// <summary>Changes when a file was read and written last: 0, or an error.</summary>
+    /// <param name="follows">Whether the file is meant that a symbolic link leads to, and not the link.</param>
+    public static long SetTimes(string path, NewTime accessed, NewTime modified, bool follows)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Windows.SetTimes(path, accessed, modified, follows);
+        }
+
+        const int TheLinkItself = 0x100;
+        var times = stackalloc[] { OfTheSystem(accessed), OfTheSystem(modified) };
+        return Answer(OperatingSystem.IsMacOS()
+            ? utimensat(MacOS.CurrentDirectory, path, times, follows ? 0 : MacOS.TheLinkItself)
+            : utimensat(CurrentDirectory, path, times, follows ? 0 : TheLinkItself));
+    }
+
+    public static long SetTimes(SafeFileHandle file, NewTime accessed, NewTime modified)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Windows.SetTimes(file, accessed, modified);
+        }
+
+        var times = stackalloc[] { OfTheSystem(accessed), OfTheSystem(modified) };
+        return Answer(futimens(file, times));
+    }
+
+    private static NewTime OfTheSystem(NewTime time) => !OperatingSystem.IsMacOS() ? time : time.Nanoseconds switch
+    {
+        NewTime.Now => time with { Nanoseconds = -1 },
+        NewTime.Unchanged => time with { Nanoseconds = -2 },
+        _ => time,
+    };
+
+    private const int FollowSymbolicLink = 0x400;
+
+    private static partial class MacOS
+    {
+        public const int CurrentDirectory = -2, TheLinkItself = 0x20, FollowSymbolicLink = 0x40;
+    }
+
+    [LibraryImport("libc")]
+    private static partial int umask(int mask);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int rename(string from, string to);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int linkat(int directory, string path, int newDirectory, string newPath, int flags);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int access(string path, int mode);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int truncate(string path, long length);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int utimensat(int directory, string path, NewTime* times, int flags);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int futimens(SafeFileHandle file, NewTime* times);
+}

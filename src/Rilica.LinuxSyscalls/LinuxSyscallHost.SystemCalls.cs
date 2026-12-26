@@ -17,6 +17,8 @@ public sealed partial class LinuxSyscallHost
         {
             case 25 when b is GetLock or SetLock or SetLockAndWait or GetOpenFileLock or SetOpenFileLock or SetOpenFileLockAndWait: // fcntl
                 return LockRange(a, b, c);
+            case 32: // flock
+                return LockWhole(a, b);
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
@@ -39,24 +41,42 @@ public sealed partial class LinuxSyscallHost
         switch (number)
         {
             // Files
+            case >= 5 and <= 16: // setxattr, getxattr, listxattr, removexattr, and those of a link and of a descriptor
+                // (what a file system answers that has no such attributes, and not that there is no such call: a program
+                // that copies a file goes on without them)
+                return Error(LinuxErrno.NotSupported);
             case 17: // getcwd
                 return GetCurrentDirectory(a, b);
+            case 23: // dup
+                return Duplicate(a, 0, closeOnExecute: false);
+            case 24: // dup3
+                return DuplicateTo(a, b, c);
             case 25: // fcntl
                 return ControlDescriptor(a, b, c);
             case 29: // ioctl
                 return Control(a, b, c);
             case 34: // mkdirat
-                return MakeDirectory(a, b);
+                return MakeDirectory(a, b, c);
             case 35: // unlinkat
                 return Unlink(a, b, c);
+            case 36: // symlinkat
+                return MakeSymbolicLink(a, b, c);
+            case 37: // linkat
+                return Link(a, b, c, d, e);
             case 38: // renameat
                 return Rename(a, b, c, d, 0);
-            case 46: // ftruncate
+            case 45: // truncate
                 return Truncate(a, b);
+            case 46: // ftruncate
+                return TruncateDescriptor(a, b);
             case 48: // faccessat
-                return AccessAt(a, b);
+                return AccessAt(a, b, c);
             case 49: // chdir
                 return ChangeDirectory(a);
+            case 52: // fchmod
+                return ChangeMode(a, b);
+            case 53: // fchmodat
+                return ChangeMode(a, b, c, 0);
             case 56: // openat
                 return Open(a, b, c, d);
             case 57: // close
@@ -86,8 +106,14 @@ public sealed partial class LinuxSyscallHost
             case 82: // fsync
             case 83: // fdatasync
                 return Synchronize(a);
+            case 88: // utimensat
+                return ChangeTimes(a, b, c, d);
+            case 166: // umask
+                return SetCreationMask(a);
             case 276: // renameat2
                 return Rename(a, b, c, d, e);
+            case 452: // fchmodat2
+                return ChangeMode(a, b, c, d);
 
             // Memory
             case 214: // brk

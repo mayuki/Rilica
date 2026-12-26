@@ -56,36 +56,7 @@ internal static unsafe partial class HostKernel
             public uint BlockSize;
         }
 
-        public static long Open(string path, FileMode mode, FileAccess access, int permissions, out SafeFileHandle file)
-        {
-            const int Create = 0x200, Truncate = 0x400, Exclusive = 0x800, CloseOnExecute = 0x1000000;
-            int flags = CloseOnExecute
-                | access switch
-                {
-                    FileAccess.Read => 0,
-                    FileAccess.Write => 1,
-                    _ => 2,
-                }
-                | mode switch
-                {
-                    FileMode.CreateNew => Create | Exclusive,
-                    FileMode.Create => Create | Truncate,
-                    FileMode.OpenOrCreate => Create,
-                    FileMode.Truncate => Truncate,
-                    _ => 0,
-                };
-
-            int result;
-            do
-            {
-                result = open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
-            }
-            while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
-
-            long answer = HostKernel.Answer(result);
-            file = new SafeFileHandle(result, ownsHandle: true);
-            return Math.Min(answer, 0);
-        }
+        public static int Open(string path, int flags, int permissions) => open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
 
         // The kinds of a lock, by Linux's numbers: F_RDLCK, F_WRLCK and F_UNLCK
         private static ReadOnlySpan<short> Types => [1, 3, 2];

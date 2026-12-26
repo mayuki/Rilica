@@ -25,6 +25,7 @@ internal sealed class OtherProcess : IDisposable
         #include <fcntl.h>
         #include <stdio.h>
         #include <string.h>
+        #include <sys/file.h>
         #include <sys/mman.h>
         #include <sys/stat.h>
         #include <sys/types.h>
@@ -52,6 +53,7 @@ internal sealed class OtherProcess : IDisposable
                 struct flock lock = { .l_type = kind == 'r' ? F_RDLCK : kind == 'w' ? F_WRLCK : F_UNLCK, .l_whence = SEEK_SET, .l_start = a, .l_len = b };
                 if (!strcmp(word, "lock")) printf("%d\n", answer(fcntl(fd, F_SETLK, &lock)));
                 else if (!strcmp(word, "wait")) printf("%d\n", answer(fcntl(fd, F_SETLKW, &lock)));
+                else if (!strcmp(word, "whole")) printf("%d\n", answer(flock(fd, (int)a)));
                 else if (!strcmp(word, "who"))
                 {
                     int result = fcntl(fd, F_GETLK, &lock);

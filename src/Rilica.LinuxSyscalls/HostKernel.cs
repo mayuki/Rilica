@@ -6,8 +6,9 @@ namespace Rilica.LinuxSyscalls;
 
 /// <summary>
 /// What the host asks of the operating system's own kernel, for what .NET has nothing for: the locks of files, which
-/// file a path or a descriptor is of, and files mapped into memory. Each answers what the kernel does, or an error's
-/// number as its negative. Structures and numbers are Linux's, as the program's are, whatever the system is.
+/// file a path or a descriptor is of, files mapped into memory, and some of what is changed of a file. Each answers what
+/// the kernel does, or an error's number as its negative. Structures and numbers are Linux's, as the program's are,
+/// whatever the system is.
 /// </summary>
 /// <remarks>
 /// On Linux (x64 and Arm64) they are the system's own as well, and a C function that takes more arguments than it names
@@ -114,16 +115,43 @@ internal static unsafe partial class HostKernel
 
     /// <summary>
     /// Whether files are to be opened here (<see cref="Open"/>) and not by .NET, which has a lock of its own on every file
-    /// it has open (<c>flock</c>). That is another kind than the program's, and Linux keeps the two apart. macOS does not:
-    /// .NET could not open a file that another process has locked for writing, and with the file open nobody could lock
-    /// it so.
+    /// it has open. That is one of <c>flock</c>'s, which the program may ask for itself and other processes too: with it
+    /// a file that is only open to be read would be locked. On macOS it is in the way of the locks of ranges as well.
     /// </summary>
-    public static bool OpensFiles => s_isMacOS;
+    public static bool OpensFiles => s_isLinux || s_isMacOS;
 
     /// <summary>Opens a file: 0, or an error.</summary>
     /// <param name="permissions">Those of a file that is made.</param>
-    public static long Open(string path, FileMode mode, FileAccess access, int permissions, out SafeFileHandle file) =>
-        MacOS.Open(path, mode, access, permissions, out file);
+    public static long Open(string path, FileMode mode, FileAccess access, int permissions, out SafeFileHandle file)
+    {
+        var (create, exclusive, truncate, closeOnExecute) = s_isMacOS ? (0x200, 0x800, 0x400, 0x1000000) : (0x40, 0x80, 0x200, 0x80000);
+        int flags = closeOnExecute
+            | access switch
+            {
+                FileAccess.Read => 0,
+                FileAccess.Write => 1,
+                _ => 2,
+            }
+            | mode switch
+            {
+                FileMode.CreateNew => create | exclusive,
+                FileMode.Create => create | truncate,
+                FileMode.OpenOrCreate => create,
+                FileMode.Truncate => truncate,
+                _ => 0,
+            };
+
+        int result;
+        do
+        {
+            result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
+        }
+        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+
+        long answer = Answer(result);
+        file = new SafeFileHandle(result, ownsHandle: true);
+        return Math.Min(answer, 0);
+    }
 
     /// <summary>
     /// Asks for a lock on a range of a file, or of the one that is in its way (<c>fcntl</c>). A command that waits does so
@@ -153,14 +181,43 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>
-    /// Ends the locks that go with a descriptor which is to be closed. Linux and macOS do that where it is closed; on
-    /// Windows a handle has locks of its own alone.
+    /// Locks a whole file for its open file, or gives it back (<c>flock</c>, whose operations are the same everywhere).
     /// </summary>
-    public static void EndLocks(SafeFileHandle file)
+    public static long LockWhole(SafeFileHandle file, int operation)
     {
         if (s_isWindows)
         {
-            Windows.EndLocks(file);
+            return Windows.LockWhole(file, operation);
+        }
+
+        int result;
+        do
+        {
+            result = flock(file, operation);
+        }
+        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+
+        return Answer(result);
+    }
+
+    /// <summary>
+    /// Ends the locks that go with a descriptor which the program closes: those that the process has on the file, and
+    /// those of the open file with its last descriptor. Linux and macOS do that where it is closed; on Windows a handle
+    /// has locks of its own alone.
+    /// </summary>
+    /// <param name="staysOpen">Whether the program has other descriptors of the open file, so that the system's stays.</param>
+    public static void EndLocks(SafeFileHandle file, bool staysOpen)
+    {
+        if (s_isWindows)
+        {
+            Windows.EndLocks(file, staysOpen);
+        }
+        else if (staysOpen && HasLocks)
+        {
+            const int SetLock = 6;
+            const short Unlocked = 2;
+            var all = new FileLock { Type = Unlocked };
+            Lock(file, SetLock, ref all);
         }
     }
 
@@ -173,18 +230,6 @@ internal static unsafe partial class HostKernel
         if (s_isWindows)
         {
             Windows.FollowGrowth(file);
-        }
-    }
-
-    /// <summary>
-    /// Gives a file another name, in place of a file that has it. That one may be open, which on Windows takes more than
-    /// .NET asks for.
-    /// </summary>
-    public static void Rename(string from, string to)
-    {
-        if (!s_isWindows || !Windows.Rename(from, to))
-        {
-            File.Move(from, to, overwrite: true);
         }
     }
 
@@ -258,13 +303,19 @@ internal static unsafe partial class HostKernel
     }
 
     private static long Answer(int result) =>
-        result != -1 ? result : s_isMacOS ? -(long)MacOS.ErrnoOf(Marshal.GetLastPInvokeError()) : -Marshal.GetLastPInvokeError();
+        result != -1 ? result : OperatingSystem.IsMacOS() ? -(long)MacOS.ErrnoOf(Marshal.GetLastPInvokeError()) : -Marshal.GetLastPInvokeError();
 
     /// <summary>Linux's number for an error that .NET tells by the system's (<c>HResult</c>), or null where that cannot be told.</summary>
     public static LinuxErrno? ErrnoOf(int number) =>
         OperatingSystem.IsLinux() && number is > 0 and < 134 ? (LinuxErrno)number :
         OperatingSystem.IsMacOS() && number is > 0 and < 107 ? MacOS.ErrnoOf(number) :
         OperatingSystem.IsWindows() ? Windows.ErrnoOf(number) : null;
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int open(string path, int flags, int permissions);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int flock(SafeFileHandle file, int operation);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int fcntl(SafeFileHandle file, int command, ref FileLock argument);
