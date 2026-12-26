@@ -128,7 +128,7 @@ below.)
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object
-  for another model is an error that names it.
+  for another model is an error that names it. [The `malloc` of musl's sysroot](#a-malloc-that-is-nets) is made so.
 - **The target.** The triple of the modules says which calling convention the program has (`ProgramTarget`):
   WebAssembly's (`wasm32-*`, `wasm64-*`) or that of Linux on AArch64 (`aarch64-*-linux-*`). A module of another
   triple, and modules of two targets, are errors that name the module; one without a triple takes the others'.
@@ -1376,7 +1376,8 @@ the place of musl's files of the same name:
   no size of a page, and `errno` would be a word somewhere at the end of the memory. So where a thread has no thread
   pointer and the library expects no other thread, the host is asked with another such number (`RILICA_NOT_STARTED`),
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
-  that needs neither (`strlen`) works without the start, and so what a constructor would have set is not missed there.
+  that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
+  what a constructor would have set is not missed there.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -1399,21 +1400,35 @@ are the functions of a `double`, as in wasi-libc.
 
 ### A `malloc` that is .NET's
 
-A library whose pointers are addresses of the host can have its memory from .NET's `NativeMemory`, which is the
-allocator of the process's own C library, in place of musl's. It is linked with one more object of the sysroot:
+A program whose pointers are addresses of the host (`--address-model host`) has its memory from .NET's `NativeMemory`,
+which is the allocator of the process's own C library, in place of musl's. Nothing is said for it but the model:
 
 ```sh
-rilica compile library.bc sysroot/lib/crt1-reactor.o sysroot/lib/malloc-host.o sysroot/lib/libc.a \
+rilica compile library.bc sysroot/lib/crt1-reactor.o sysroot/lib/libc.a \
   --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls ...
 ```
 
-Nothing else changes, and without it musl's is what there is. `malloc-host.o` (`eng/musl/src/crt/malloc-host.c`)
-defines `malloc`, `calloc`, `realloc`, `reallocarray`, `free`, `aligned_alloc`, `memalign` and `posix_memalign`. musl is
-made for a program that does so: what the library allocates for the program (`strdup`, `getline`, `fopen`) comes from
-these, and the members of `libc.a` with its own are not linked. What musl allocates for itself alone (`atexit`, a time
-zone) it takes by names of its own, `__libc_malloc` among them, and a program that needs those has musl's allocator
-beside. The functions are calls of `Rilica.LinuxSyscalls` but for the rules that are C's: a product that is too large,
-an alignment that is none, `errno`. They take no lock of the host's and no part in its system calls.
+`libc.a` has these functions twice: musl's, and in `eng/musl/src/host` those that are the host's (`malloc`, `calloc`,
+`realloc`, `free`, `aligned_alloc`, `malloc_usable_size`; musl's `reallocarray`, `memalign` and `posix_memalign` call
+them). The second ones say that they are for programs with addresses of the host ([The
+linker](#the-linker-rilicalinker)), so the linker finds them first in such a program, and knows no function's name for
+that. They also take the place of what musl defines weakly: its `malloc` is such, in a file that its other functions
+need. In a program with a memory of its own nothing of them is there, and musl's `malloc` is what it was: a block of
+the process's would have no address in that memory.
+
+musl is made for a program that brings a `malloc`: what the library allocates for the program (`strdup`, `getline`,
+`fopen`) comes from the same functions, and the members of `libc.a` with its own are not linked. What musl allocates
+for itself alone (`atexit`, a time zone) it takes by names of its own, `__libc_malloc` among them, and a program that
+needs those has musl's allocator beside. The functions are calls of `Rilica.LinuxSyscalls` but for the rules that are
+C's: a product that is too large, an alignment that is none, `errno`. They take no lock of the host's and no part in
+its system calls.
+
+**Another `malloc` than that.** A program with functions of its own of these names has those, each by itself, and the
+library allocates with them. One that has `malloc` and `free` and not the others keeps its blocks to itself, as with
+musl's: `calloc` clears a block of its `malloc`, `aligned_alloc` for more than 16 bytes finds no memory, and `realloc`
+of a block ends the program, since how large the block is only the program knows. (A program with a `malloc` and
+without a `free` of its own, which gives its blocks back all the same, gives them to the host's `free`, which natively
+is a crash as well.) With `sysroot/lib/malloc-musl.o` as one more object of the link, the functions are musl's own.
 
 | ns for a `malloc` of 100 bytes and its `free`, on each thread | 1 thread | 2 threads | 4 threads |
 |---|---|---|---|
@@ -1448,10 +1463,12 @@ process as a whole, so an allocator that is preloaded in the place of the librar
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
 `NotSupportedException`. (Tried on Linux, with glibc and with musl.)
 
-**What it cannot do.** In the model with a memory of the program's own a block of the process's has no address, so a
-program that is linked with the object there does not start: an `InvalidOperationException` says which of the two is to
-change. A block that is freed twice, or that nobody allocated, is what it is natively, the end of the process or worse;
-musl's checks more.
+**One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
+with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
+allocates from, as with a native library: the process ends at once, or goes wrong later and elsewhere. musl's own
+checks more of its blocks at each `free` and ends the program there, and in a memory of the program's own (without
+`--address-model host`) such an error stays in that memory: a library that is not trusted with the process belongs
+there.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 

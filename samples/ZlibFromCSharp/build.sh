@@ -66,7 +66,9 @@ for file in "$source/zlib-$version"/*.c; do
 done
 
 # crt1-reactor.o is the start of a library, which has no main. With pointers that are addresses of the process the
-# caller passes its own, and --start has the assembly start the library when its first function is called.
+# caller passes its own, and --start has the assembly start the library when its first function is called. The malloc of
+# such a library is the process's (.NET's NativeMemory). With "$sysroot/lib/malloc-musl.o" beside crt1-reactor.o it is
+# musl's, in memory that is the library's alone.
 dotnet "$output/tools/Rilica.Cli/rilica.dll" compile "$bitcode"/*.bc "$sysroot/lib/crt1-reactor.o" "$sysroot/lib/libc.a" \
     --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls \
     --export compress2 --export uncompress --export compressBound --export crc32 --export zlibVersion \

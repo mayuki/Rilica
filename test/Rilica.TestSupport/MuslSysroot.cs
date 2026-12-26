@@ -71,7 +71,7 @@ public static class MuslSysroot
 
     /// <summary>
     /// Reads an object that is beside the library: the start of a program (<c>crt1.o</c>) or of a library, which has no
-    /// <c>main</c> (<c>crt1-reactor.o</c>), or what takes the place of its <c>malloc</c> (<c>malloc-host.o</c>).
+    /// <c>main</c> (<c>crt1-reactor.o</c>), or musl's <c>malloc</c> where the host's would be (<c>malloc-musl.o</c>).
     /// </summary>
     public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(System.IO.Path.Combine(Path!, "lib", name)), name);
 
