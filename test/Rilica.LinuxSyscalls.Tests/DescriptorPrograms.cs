@@ -13,6 +13,7 @@ internal static class DescriptorPrograms
         """
         #define _GNU_SOURCE
         #include <arpa/inet.h>
+        #include <dirent.h>
         #include <errno.h>
         #include <fcntl.h>
         #include <net/if.h>
@@ -282,6 +283,10 @@ internal static class DescriptorPrograms
                 CHECK(recvmmsg(b, several, 3, 0, NULL) == 2 && several[0].msg_len == 1 && several[1].msg_len == 2 && buffer[0] == '1' && !memcmp(other, "22", 2));
                 CHECK(sendmmsg(a, (struct mmsghdr[2]){ { { .msg_iov = &out[0], .msg_iovlen = 1 } }, { { .msg_iov = &out[1], .msg_iovlen = 1 } } }, 2, 0) == 2);
                 CHECK(recv(b, buffer, 64, 0) == 3 && recv(b, buffer, 64, 0) == 5);
+
+                /* That nobody is there is told to who sends to one alone, where the network tells it */
+                CHECK(close(b) == 0 && send(a, "lost", 4, 0) == 4);
+                if (polled(a, POLLIN, 300)) FAILS(recv(a, buffer, 64, MSG_DONTWAIT), ECONNREFUSED);
                 return 0;
             }
             """,
@@ -310,7 +315,6 @@ internal static class DescriptorPrograms
             int main(void)
             {
                 struct sockaddr_un at = { AF_UNIX, "directory/socket" }, name;
-                struct sockaddr_un gone = { AF_UNIX, "none" };
                 socklen_t length = sizeof name;
                 struct stat status;
                 char buffer[64];
@@ -338,26 +342,13 @@ internal static class DescriptorPrograms
                 int again = socket(AF_UNIX, SOCK_STREAM, 0);
                 FAILS(bind(again, (struct sockaddr *)&at, sizeof at), EADDRINUSE);
                 CHECK(unlink("socket") == 0 && umask(077) >= 0 && bind(again, (struct sockaddr *)&at, sizeof at) == 0);
-                CHECK(stat("socket", &status) == 0 && (status.st_mode & 0777) == 0700);
+                CHECK(stat("socket", &status) == 0 && S_ISSOCK(status.st_mode));
+                #ifndef WINDOWS
+                CHECK((status.st_mode & 0777) == 0700);
+                #endif
                 FAILS(open("socket", O_RDWR), ENXIO);
-
-                /* Messages, whose sender has a name */
-                int one = socket(AF_UNIX, SOCK_DGRAM, 0), two = socket(AF_UNIX, SOCK_DGRAM, 0);
-                strcpy(at.sun_path, "/tmp-one"), strcpy(gone.sun_path, "/tmp-two");
-                CHECK(chdir("..") == 0);
-                strcpy(at.sun_path, "one"), strcpy(gone.sun_path, "two");
-                CHECK(bind(one, (struct sockaddr *)&at, sizeof at) == 0 && bind(two, (struct sockaddr *)&gone, sizeof gone) == 0);
-                CHECK(sendto(one, "message", 7, 0, (struct sockaddr *)&gone, sizeof gone) == 7);
-                length = sizeof name;
-                CHECK(recvfrom(two, buffer, 64, 0, (struct sockaddr *)&name, &length) == 7 && !memcmp(buffer, "message", 7));
-                char *last = strrchr(name.sun_path, '/');
-                CHECK(name.sun_family == AF_UNIX && !strcmp(last ? last + 1 : name.sun_path, "one"));
-
-                /* A name of Linux's choice, which no file has */
-                int chosen = socket(AF_UNIX, SOCK_DGRAM, 0);
-                length = sizeof name;
-                CHECK(bind(chosen, (struct sockaddr *)&at, sizeof(sa_family_t)) == 0 && getsockname(chosen, (struct sockaddr *)&name, &length) == 0);
-                CHECK(length == 2 + 6 && name.sun_path[0] == 0 && sendto(one, "to it", 5, 0, (struct sockaddr *)&name, length) == 5 && recv(chosen, buffer, 64, 0) == 5);
+                DIR *entries = opendir(".");
+                for (struct dirent *entry; (entry = readdir(entries));) CHECK(entry->d_type == (entry->d_name[0] == '.' ? DT_DIR : DT_SOCK));
 
                 /* Ends without a name */
                 int pair[2];
@@ -367,6 +358,43 @@ internal static class DescriptorPrograms
                 CHECK(getpeername(pair[0], (struct sockaddr *)&name, &length) == 0 && length == 2 && close(pair[0]) == 0);
                 SOON(polled(pair[1], POLLIN, 0) == (POLLIN | POLLHUP));
                 CHECK(read(pair[1], buffer, 64) == 0);
+                return 0;
+            }
+            """,
+        ["unix-messages"] =
+            """
+            int main(void)
+            {
+                struct sockaddr_un at = { AF_UNIX, "one" }, to = { AF_UNIX, "two" }, name, hidden = { AF_UNIX, "\0rilica-nobody" };
+                socklen_t length = sizeof name;
+                static char large[100000], buffer[100000];
+                int one = socket(AF_UNIX, SOCK_DGRAM, 0), two = socket(AF_UNIX, SOCK_DGRAM, 0);
+                #ifdef WINDOWS
+                CHECK(one == -1 && two == -1);
+                FAILS(socket(AF_UNIX, SOCK_DGRAM, 0), ESOCKTNOSUPPORT);
+                #else
+                /* Messages, whose sender has a name */
+                CHECK(bind(one, (struct sockaddr *)&at, sizeof at) == 0);
+                FAILS(sendto(one, "message", 7, 0, (struct sockaddr *)&to, sizeof to), ENOENT);
+                CHECK(bind(two, (struct sockaddr *)&to, sizeof to) == 0 && sendto(one, "message", 7, 0, (struct sockaddr *)&to, sizeof to) == 7);
+                CHECK(recvfrom(two, buffer, 64, 0, (struct sockaddr *)&name, &length) == 7 && !memcmp(buffer, "message", 7));
+                char *last = strrchr(name.sun_path, '/');
+                CHECK(name.sun_family == AF_UNIX && !strcmp(last ? last + 1 : name.sun_path, "one"));
+                CHECK(sendto(one, large, sizeof large, 0, (struct sockaddr *)&to, sizeof to) == sizeof large && recv(two, buffer, sizeof buffer, 0) == sizeof buffer);
+                #endif
+
+                /* A name that no file has, which Linux may choose, and other systems have not */
+                int chosen = socket(AF_UNIX, SOCK_STREAM, 0);
+                FAILS(connect(chosen, (struct sockaddr *)&hidden, sizeof hidden), ECONNREFUSED);
+                #ifdef NOT_LINUX
+                FAILS(bind(chosen, (struct sockaddr *)&hidden, sizeof hidden), EADDRNOTAVAIL);
+                FAILS(bind(chosen, (struct sockaddr *)&hidden, sizeof(sa_family_t)), EADDRNOTAVAIL);
+                #else
+                chosen = socket(AF_UNIX, SOCK_DGRAM, 0);
+                length = sizeof name;
+                CHECK(bind(chosen, (struct sockaddr *)&at, sizeof(sa_family_t)) == 0 && getsockname(chosen, (struct sockaddr *)&name, &length) == 0);
+                CHECK(length == 2 + 6 && name.sun_path[0] == 0 && sendto(one, "to it", 5, 0, (struct sockaddr *)&name, length) == 5 && recv(chosen, buffer, 64, 0) == 5);
+                #endif
                 return 0;
             }
             """,
@@ -658,7 +686,11 @@ internal static class DescriptorPrograms
                 FAILS(ioctl(d, TIOCGWINSZ, c), ENOTTY);
                 CHECK(!isatty(d) && errno == ENOTTY);
                 struct ifreq interface = { .ifr_name = "lo" };
+                #ifndef EMULATED
                 CHECK(ioctl(d, SIOCGIFINDEX, &interface) == 0 && interface.ifr_ifindex > 0 && ioctl(d, SIOCGIFFLAGS, &interface) == 0 && (interface.ifr_flags & IFF_LOOPBACK));
+                #else
+                FAILS(ioctl(d, SIOCGIFINDEX, &interface), ENODEV);
+                #endif
 
                 /* In place of another one, which is closed for it */
                 CHECK(dup2(ends[1], d) == d && read(ends[1], c, 8) == 0);
@@ -770,7 +802,13 @@ internal static class DescriptorPrograms
             """,
     };
 
-    public static string SourceOf(string name) => Heading + Sources[name];
+    /// <param name="emulated">
+    /// Whether the descriptors are made by the host, and not by Linux: what is not so then is between <c>#ifdef EMULATED</c>.
+    /// What the sockets of another system do not have is between <c>#ifdef NOT_LINUX</c> and <c>#ifdef WINDOWS</c>.
+    /// </param>
+    public static string SourceOf(string name, bool emulated = false) =>
+        (emulated ? "#define EMULATED\n" : "") + (OperatingSystem.IsLinux() ? "" : "#define NOT_LINUX\n") + (OperatingSystem.IsWindows() ? "#define WINDOWS\n" : "")
+        + Heading + Sources[name];
 
     /// <summary>Compiles a program for the system that the tests run on, runs it in a directory, and returns what it says and how it ends.</summary>
     public static (int Code, string Output) RunNatively(string name, string directory)

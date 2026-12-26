@@ -1,0 +1,137 @@
+using System.Diagnostics;
+
+namespace Rilica.LinuxSyscalls;
+
+/// <summary>What a descriptor of a program's is of that is no file.</summary>
+internal enum SystemKind
+{
+    Socket,
+    Pipe,
+    Counter,
+    Epoll,
+}
+
+/// <summary>
+/// A socket, a pipe, a counter (<c>eventfd</c>) or an epoll of a program's. Each call answers what Linux does, or an
+/// error's number as its negative, by Linux's numbers and structures. Several threads may call one at a time, and one
+/// that waits does not keep the others from it.
+/// </summary>
+/// <remarks>
+/// On Linux it is the system's (<see cref="KernelDescriptors"/>); on other systems, which do not have all of them, this
+/// library makes them (<see cref="EmulatedDescriptors"/>). It is asked for nothing that its <see cref="Kind"/> has not.
+/// </remarks>
+internal abstract unsafe class HostDescriptor(SystemKind kind)
+{
+    public SystemKind Kind { get; } = kind;
+
+    /// <summary>Takes one of the program's descriptors away from it, with which it ends when there is no other.</summary>
+    public abstract void Close();
+
+    /// <summary>One more descriptor of the same, which may be this object.</summary>
+    public abstract long Duplicate(out HostDescriptor another);
+
+    public abstract long Read(ReadOnlySpan<HostKernel.Buffer> buffers);
+
+    /// <summary>Writes, and has another side that is closed be an error (<c>EPIPE</c>) and no signal.</summary>
+    public abstract long Write(ReadOnlySpan<HostKernel.Buffer> buffers);
+
+    /// <summary>Which way it can be used (<c>O_ACCMODE</c>), and whether it waits (<c>O_NONBLOCK</c>).</summary>
+    public abstract long GetFlags();
+
+    /// <summary>Has all descriptors of the same wait, or not.</summary>
+    public abstract long SetNonBlocking(bool nonBlocking);
+
+    /// <param name="argument">What the pointer of the request (<c>ioctl</c>) points at.</param>
+    public abstract long Control(uint request, void* argument);
+
+    public abstract long GetStatus(out HostKernel.FileStatus status);
+
+    /// <summary>What Linux says of one: what it is, and that it is the process's own.</summary>
+    /// <param name="number">What no other has.</param>
+    protected static HostKernel.FileStatus StatusOf(SystemKind kind, long number)
+    {
+        const ushort Socket = 0xc1ff, Pipe = 0x1180, NoFile = 0x180;
+        return new()
+        {
+            Number = number,
+            Mode = kind switch { SystemKind.Socket => Socket, SystemKind.Pipe => Pipe, _ => NoFile },
+            Links = 1,
+            BlockSize = 4096,
+        };
+    }
+
+    // ---- A socket ----
+
+    public virtual long Bind(ReadOnlySpan<byte> address) => throw new UnreachableException();
+
+    public virtual long Listen(int backlog) => throw new UnreachableException();
+
+    /// <inheritdoc cref="HostKernel.Accept"/>
+    public virtual long Accept(Span<byte> address, out int length, bool nonBlocking, out HostDescriptor? accepted) => throw new UnreachableException();
+
+    public virtual long Connect(ReadOnlySpan<byte> address) => throw new UnreachableException();
+
+    public virtual long Shutdown(int how) => throw new UnreachableException();
+
+    /// <inheritdoc cref="HostKernel.GetName"/>
+    public virtual long GetName(bool ofPeer, Span<byte> address, out int length) => throw new UnreachableException();
+
+    public virtual long Send(ref HostKernel.Message message, int flags) => throw new UnreachableException();
+
+    public virtual long Receive(ref HostKernel.Message message, int flags) => throw new UnreachableException();
+
+    public virtual long GetOption(int level, int name, void* value, ref int length) => throw new UnreachableException();
+
+    public virtual long SetOption(int level, int name, void* value, int length) => throw new UnreachableException();
+
+    // ---- An epoll ----
+
+    /// <summary>Has the epoll watch a descriptor, or watch it otherwise, or no more (<c>epoll_ctl</c>).</summary>
+    /// <param name="key">What is one for each of the program's descriptors: two of the same socket are two to watch.</param>
+    /// <param name="watched">What it is of, or null for a standard stream of the process's.</param>
+    /// <param name="standard">The number of that stream.</param>
+    /// <param name="data">What the epoll tells of the descriptor.</param>
+    public virtual long ChangeWatched(int operation, object key, HostDescriptor? watched, int standard, uint events, long data) =>
+        throw new UnreachableException();
+
+    /// <summary>Waits for what the epoll watches, and writes it as AArch64 has it: 16 bytes for each event, with the data at 8.</summary>
+    /// <param name="milliseconds">How long, or less than 0 for a wait without an end.</param>
+    public virtual long WaitForEvents(byte* events, int maximum, int milliseconds) => throw new UnreachableException();
+}
+
+/// <summary>Makes what a program has besides files, and waits for several at once.</summary>
+internal abstract class HostDescriptors
+{
+    /// <param name="flags">Those of the call without <c>O_CLOEXEC</c>, which is of the program's number alone.</param>
+    public abstract long CreateCounter(uint value, int flags, out HostDescriptor? counter);
+
+    public abstract long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write);
+
+    public abstract long CreateEpoll(out HostDescriptor? epoll);
+
+    /// <param name="type">The kind of socket, and whether it is one that does not wait.</param>
+    public abstract long OpenSocket(int family, int type, int protocol, out HostDescriptor? socket);
+
+    public abstract long OpenSocketPair(int family, int type, int protocol, out HostDescriptor? first, out HostDescriptor? second);
+
+    /// <summary>
+    /// Waits until something is so that one of the descriptors is asked for: how many have it, 0 when the time is over.
+    /// </summary>
+    /// <param name="entries">
+    /// What each is asked for, and is found to have. Where there is no descriptor for one, its number is that of a
+    /// standard stream of the process's, or less than 0 for none.
+    /// </param>
+    /// <param name="descriptors">The descriptors, in the same order.</param>
+    /// <param name="time">How long, or null for a wait without an end.</param>
+    public abstract long Poll(Span<HostKernel.PollEntry> entries, ReadOnlySpan<HostDescriptor?> descriptors, TimeSpan? time);
+}
+
+/// <summary>What is left of a time to wait for, which what ends a wait early does not begin anew: null for one without an end.</summary>
+internal readonly struct Deadline(TimeSpan? time)
+{
+    private readonly long _start = Stopwatch.GetTimestamp();
+
+    public TimeSpan? Left => time is { } limit ? Max(limit - Stopwatch.GetElapsedTime(_start), TimeSpan.Zero) : null;
+
+    private static TimeSpan Max(TimeSpan one, TimeSpan other) => one > other ? one : other;
+}

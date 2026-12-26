@@ -71,9 +71,9 @@ public sealed partial class LinuxSyscallHost
 
         /// <summary>
         /// Whether the program may ask for that: what the process itself reads is asked first whether it has something, which
-        /// is known how on Linux. Elsewhere a program that was told that it does not wait would wait.
+        /// Windows cannot be. There a program that was told that it does not wait would wait.
         /// </summary>
-        public bool CanBeNonBlocking => HostKernel.HasDescriptors || !IsOfTheSystem || !Stream.CanRead;
+        public bool CanBeNonBlocking => HostKernel.WaitsForStandardInput || !IsOfTheSystem || !Stream.CanRead;
     }
 
     /// <param name="hostPath">What the file was called when it was opened.</param>
@@ -438,8 +438,8 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        long result = HostKernel.Duplicate(system.Handle, out var handle);
-        another = new SystemDescriptor(handle, system.Kind, system.Name);
+        long result = system.Underlying.Duplicate(out var made);
+        another = new SystemDescriptor(made, system.Name);
         return result;
     }
 
@@ -645,7 +645,7 @@ public sealed partial class LinuxSyscallHost
                     break;
                 }
 
-                long done = system is null ? WriteTo(to, piece) : WriteTo(system, piece);
+                long done = system is null ? WriteTo(to, piece) : WriteTo(system.Underlying, piece);
                 if (done < 0)
                 {
                     error = done;
@@ -841,7 +841,7 @@ public sealed partial class LinuxSyscallHost
                 return 0;
 
             case GetStatusFlags when open is SystemDescriptor system:
-                return HostKernel.GetFlags(system.Handle);
+                return system.Underlying.GetFlags();
 
             case GetStatusFlags:
                 var (read, write) = open switch
@@ -865,7 +865,7 @@ public sealed partial class LinuxSyscallHost
                     case StreamDescriptor:
                         return Error(LinuxErrno.Invalid);
                     case SystemDescriptor system:
-                        return HostKernel.SetNonBlocking(system.Handle, (argument & OpenNonBlocking) != 0);
+                        return system.Underlying.SetNonBlocking((argument & OpenNonBlocking) != 0);
                 }
 
                 return 0;
@@ -1164,8 +1164,9 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
-    /// <summary>The number of what a directory's entry is, which <see cref="StatPath"/> tells of it too.</summary>
-    private long EntryNumber(string[] directory, string name)
+    /// <summary>The number and the kind of what a directory's entry is, which <see cref="StatPath"/> tells of it too.</summary>
+    /// <param name="type">The kind as .NET tells it, which knows no sockets and no pipes.</param>
+    private (long Number, byte Type) EntryOf(string[] directory, string name, byte type)
     {
         // (the root is its own parent)
         string hostPath = HostPathOf(name switch
@@ -1175,8 +1176,8 @@ public sealed partial class LinuxSyscallHost
             _ => [.. directory, name],
         });
         return HostKernel.HasStatus && HostKernel.GetStatus(hostPath, (int)AtSymbolicLinkNoFollow, out var status) == 0
-            ? status.Number
-            : FileNumber(hostPath);
+            ? (status.Number, (byte)((status.Mode & ModeKind) >> 12))
+            : (FileNumber(hostPath), type);
     }
 
     /// <summary>Writes entries (<c>struct linux_dirent64</c>) as long as whole ones fit: none is the directory's end.</summary>
@@ -1215,7 +1216,8 @@ public sealed partial class LinuxSyscallHost
 
             var entry = output.Slice(written, size);
             entry.Clear();
-            BinaryPrimitives.WriteInt64LittleEndian(entry, EntryNumber(directory.Parts, name));
+            (long number, type) = EntryOf(directory.Parts, name, type);
+            BinaryPrimitives.WriteInt64LittleEndian(entry, number);
             BinaryPrimitives.WriteInt64LittleEndian(entry[8..], directory.Position + 1);
             BinaryPrimitives.WriteUInt16LittleEndian(entry[16..], (ushort)size);
             entry[18] = type;

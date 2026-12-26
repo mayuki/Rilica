@@ -1,0 +1,157 @@
+using Microsoft.Win32.SafeHandles;
+
+namespace Rilica.LinuxSyscalls;
+
+/// <summary>
+/// The sockets, the pipes, the counters and the epolls of a program on Linux, which are the system's as they are. Each
+/// descriptor of the program's has one of the system's of its own, also where several are of one thing (<c>dup</c>):
+/// what the system knows by descriptors, as an epoll does what it watches, is so the program's.
+/// </summary>
+/// <remarks>One that is closed while a call works on it is closed for the system when the call is done.</remarks>
+internal sealed class KernelDescriptors : HostDescriptors
+{
+    public override long CreateCounter(uint value, int flags, out HostDescriptor? counter) =>
+        Take(HostKernel.CreateCounter(value, flags, out var handle), handle, SystemKind.Counter, out counter);
+
+    public override long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write) =>
+        TakePair(HostKernel.CreatePipe(nonBlocking, out var one, out var other), one, other, SystemKind.Pipe, out read, out write);
+
+    public override long CreateEpoll(out HostDescriptor? epoll) =>
+        Take(HostKernel.CreateEpoll(out var handle), handle, SystemKind.Epoll, out epoll);
+
+    public override long OpenSocket(int family, int type, int protocol, out HostDescriptor? socket) =>
+        Take(HostKernel.OpenSocket(family, type, protocol, out var handle), handle, SystemKind.Socket, out socket);
+
+    public override long OpenSocketPair(int family, int type, int protocol, out HostDescriptor? first, out HostDescriptor? second) =>
+        TakePair(HostKernel.OpenSocketPair(family, type, protocol, out var one, out var other), one, other, SystemKind.Socket, out first, out second);
+
+    private static long Take(long result, SafeFileHandle handle, SystemKind kind, out HostDescriptor? made)
+    {
+        made = result < 0 ? null : new KernelDescriptor(handle, kind);
+        return result;
+    }
+
+    private static long TakePair(long result, SafeFileHandle one, SafeFileHandle other, SystemKind kind, out HostDescriptor? first, out HostDescriptor? second)
+    {
+        (first, second) = result < 0 ? (null, null) : (new KernelDescriptor(one, kind), new KernelDescriptor(other, kind));
+        return result;
+    }
+
+    public override long Poll(Span<HostKernel.PollEntry> entries, ReadOnlySpan<HostDescriptor?> descriptors, TimeSpan? time)
+    {
+        int held = 0;
+        try
+        {
+            for (; held < entries.Length; held++)
+            {
+                if (descriptors[held] is KernelDescriptor { Handle: var handle })
+                {
+                    bool added = false;
+                    handle.DangerousAddRef(ref added);
+                    entries[held].Descriptor = (int)handle.DangerousGetHandle();
+                }
+            }
+
+            return HostKernel.Poll(entries, time);
+        }
+        finally
+        {
+            foreach (var descriptor in descriptors[..held])
+            {
+                (descriptor as KernelDescriptor)?.Handle.DangerousRelease();
+            }
+        }
+    }
+
+    private sealed unsafe class KernelDescriptor(SafeFileHandle handle, SystemKind kind) : HostDescriptor(kind)
+    {
+        public SafeFileHandle Handle { get; } = handle;
+
+        public override void Close() => Handle.Dispose();
+
+        public override long Duplicate(out HostDescriptor another)
+        {
+            long result = HostKernel.Duplicate(Handle, out var made);
+            another = new KernelDescriptor(made, Kind);
+            return result;
+        }
+
+        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => HostKernel.Read(Handle, buffers);
+
+        public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers)
+        {
+            if (Kind != SystemKind.Socket)
+            {
+                return HostKernel.Write(Handle, buffers);
+            }
+
+            fixed (HostKernel.Buffer* first = buffers)
+            {
+                var message = new HostKernel.Message { Buffers = first, BufferCount = (nuint)buffers.Length };
+                return HostKernel.Send(Handle, ref message, 0);
+            }
+        }
+
+        public override long GetFlags() => HostKernel.GetFlags(Handle);
+
+        public override long SetNonBlocking(bool nonBlocking) => HostKernel.SetNonBlocking(Handle, nonBlocking);
+
+        public override long Control(uint request, void* argument) => HostKernel.Control(Handle, request, argument);
+
+        public override long GetStatus(out HostKernel.FileStatus status)
+        {
+            if (HostKernel.HasStatus)
+            {
+                return HostKernel.GetStatus(Handle, out status);
+            }
+
+            status = StatusOf(Kind, Handle.DangerousGetHandle());
+            return 0;
+        }
+
+        public override long Bind(ReadOnlySpan<byte> address) => HostKernel.Bind(Handle, address);
+
+        public override long Listen(int backlog) => HostKernel.Listen(Handle, backlog);
+
+        public override long Accept(Span<byte> address, out int length, bool nonBlocking, out HostDescriptor? accepted) =>
+            Take(HostKernel.Accept(Handle, address, out length, nonBlocking, out var made), made, SystemKind.Socket, out accepted);
+
+        public override long Connect(ReadOnlySpan<byte> address) => HostKernel.Connect(Handle, address);
+
+        public override long Shutdown(int how) => HostKernel.Shutdown(Handle, how);
+
+        public override long GetName(bool ofPeer, Span<byte> address, out int length) => HostKernel.GetName(Handle, ofPeer, address, out length);
+
+        public override long Send(ref HostKernel.Message message, int flags) => HostKernel.Send(Handle, ref message, flags);
+
+        public override long Receive(ref HostKernel.Message message, int flags) => HostKernel.Receive(Handle, ref message, flags);
+
+        public override long GetOption(int level, int name, void* value, ref int length) => HostKernel.GetOption(Handle, level, name, value, ref length);
+
+        public override long SetOption(int level, int name, void* value, int length) => HostKernel.SetOption(Handle, level, name, value, length);
+
+        public override long ChangeWatched(int operation, object key, HostDescriptor? watched, int standard, uint events, long data)
+        {
+            if (watched is not KernelDescriptor { Handle: var handle })
+            {
+                return HostKernel.ChangeEpoll(Handle, operation, standard, events, data);
+            }
+
+            bool added = false;
+            try
+            {
+                handle.DangerousAddRef(ref added);
+                return HostKernel.ChangeEpoll(Handle, operation, (int)handle.DangerousGetHandle(), events, data);
+            }
+            finally
+            {
+                if (added)
+                {
+                    handle.DangerousRelease();
+                }
+            }
+        }
+
+        public override long WaitForEvents(byte* events, int maximum, int milliseconds) => HostKernel.WaitForEpoll(Handle, events, maximum, milliseconds);
+    }
+}
