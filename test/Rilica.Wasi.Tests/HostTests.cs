@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 
 namespace Rilica.Wasi.Tests;
@@ -135,11 +136,18 @@ public class HostTests
             }
             """);
         var slept = new List<TimeSpan>();
+        var threadSleep = program.Host.Sleep;
         program.Host.Sleep = slept.Add;
 
         // The shorter of the two times passes, and is the one that is told
         Assert.Equal(22, program.Call<long>("nap", 30_000_000L));
         Assert.Equal([TimeSpan.FromMilliseconds(30)], slept);
+
+        // (the thread's sleep, which is of whole milliseconds, is no shorter than the time)
+        program.Host.Sleep = threadSleep;
+        long begin = Stopwatch.GetTimestamp();
+        Assert.Equal(22, program.Call<long>("nap", 1_900_000L));
+        Assert.True(Stopwatch.GetElapsedTime(begin) >= TimeSpan.FromMicroseconds(1900));
     }
 
     [Fact]

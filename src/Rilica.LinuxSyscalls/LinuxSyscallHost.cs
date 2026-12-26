@@ -149,7 +149,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// How the program waits for a time to pass: the thread sleeps, until it is set. Threads that wait at the same time
     /// call it at the same time.
     /// </summary>
-    public Action<TimeSpan> Sleep { get; set; } = Thread.Sleep;
+    /// <remarks>(A thread sleeps for whole milliseconds and leaves a fraction out, where a program is not to go on before its time.)</remarks>
+    public Action<TimeSpan> Sleep { get; set; } = static time => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds)));
 
     /// <summary>What is told of the system calls that are not here, once for each: a line of the process's standard error, until it is set.</summary>
     public Action<string> Log { get; set; } = Console.Error.WriteLine;
