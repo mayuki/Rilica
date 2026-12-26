@@ -247,6 +247,8 @@ splitting large functions for the JIT, and `--widest-vector 128`, since the SDK 
 unless it is told of more ([Vectors](docs/design.md#vectors)). The [program benchmark](docs/programs-benchmark.md) does
 this for `aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
 On Arm64, whose vectors have 128 bits, `--widest-vector 128` is for the JIT as well.
+For Apple's processors `-mtune=apple-m1` is worth giving to clang: its loops of vectors are longer then, and the code runs
+everywhere as before ([what it gives](docs/programs-benchmark.md#images-on-arm64)).
 
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).
