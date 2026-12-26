@@ -69,7 +69,7 @@ static void finish(void *result)
 		void (*f)(void *) = self->cancelbuf->__f;
 		void *x = self->cancelbuf->__x;
 		self->cancelbuf = self->cancelbuf->__next;
-		f(x);
+		__rilica_call_by_registers(f, x);
 	}
 
 	__pthread_tsd_run_dtors();
@@ -160,10 +160,6 @@ void __do_cleanup_pop(struct __ptcb *cb)
  * a function is a number of its own. It gives 0 where only one thread can run the program, as in a memory of its own. */
 long __rilica_method_address(void (*)(void *)) __asm__("rilica.method.address");
 
-/* Calls a function as a machine does, whatever its type is. Programs give a thread functions that return nothing, that
- * take nothing, or that return an int (as C11 has it), and an ordinary call through a pointer of another type traps. */
-void *__rilica_call_by_registers(void *(*)(void *), void *) __asm__("rilica.call.by.registers");
-
 struct start_args {
 	struct pthread *self;
 	void *(*start_func)(void *);
@@ -186,7 +182,7 @@ static void start(void *p)
 	a_barrier();
 	self->stack = (void *)bounds[1];
 
-	finish(__rilica_call_by_registers(args->start_func, args->start_arg));
+	finish(__rilica_call_by_registers((void (*)(void *))args->start_func, args->start_arg));
 }
 
 #define ROUND(x) (((x)+PAGE_SIZE-1)&-PAGE_SIZE)

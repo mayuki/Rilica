@@ -1124,21 +1124,23 @@ and the compiler [warns of the call](#calls-that-cannot-work).
 
 **How one starts.** `pthread_create` is musl's, but for what it asks of a kernel
 (`eng/musl/src/thread/pthread_create.c`): it allocates what the library has for a thread, puts the thread on its list,
-and asks the host for a new thread with another number that is no system call's (`RILICA_START_THREAD`). Two names in
-that file are the compiler's:
+and asks the host for a new thread with another number that is no system call's (`RILICA_START_THREAD`). Two names
+in musl's files here are the compiler's:
 
 - `rilica.method.address` takes a function by its name and gives the address of its method (`ldftn`), which the host
   can call. A pointer to a function is a number in the program's table, which means nothing to the host. Where one
   thread at a time runs the program it gives 0, by which `pthread_create` knows that it cannot work.
 - `rilica.call.by.registers` calls what a pointer points to with the arguments after it, whatever the function's type
   is. Programs start threads with functions that return nothing or take nothing, with a cast or without a prototype
-  (libuv does with all of its), and a call through a pointer of another type [is a trap](#calls). A machine has the
-  arguments in registers, and the callee takes what it has parameters for: this does the same, integers and numbers of
-  floating point each counted for themselves, zero where the caller has no more, a result only where the caller looks
-  for it. It is a method for each type of such a call with a case for each type of the functions in the table
-  (`ModuleCompiler.ByRegisters.cs`); a function with more than eight parameters of a kind or one of 128 bits is the
-  trap that it was. An ordinary call is not made so. Tried for all calls, it cost each of them time (`qsort` 10 to 20%
-  more), since the way for another type is then one that the JIT has to keep registers for, and not a throw.
+  (libuv does with all of its), and leave functions that return something to be run when a thread ends
+  (`pthread_cleanup_push` with `pthread_mutex_unlock`, a key's destructor); a call through a pointer of another type
+  [is a trap](#calls). A machine has the arguments in registers, and the callee takes what it has parameters for: this
+  does the same, integers and numbers of floating point each counted for themselves, zero where the caller has no
+  more, a result only where the caller looks for it. It is a method for each type of such a call with a case for each
+  type of the functions in the table (`ModuleCompiler.ByRegisters.cs`); a function with more than eight parameters of
+  a kind or one of 128 bits is the trap that it was. An ordinary call is not made so. Tried for all calls, it cost
+  each of them time (`qsort` 10 to 20% more), since the way for another type is then one that the JIT has to keep
+  registers for, and not a throw.
 
 **The stack** has at least 8 MiB, or what the program asks for if that is more. musl gives a thread 128 KiB, and
 programs ask for as little as 16, by what machine code needs; the frames of methods are larger, above all before the

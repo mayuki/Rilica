@@ -245,6 +245,65 @@ public sealed class StartedThreadTests : IDisposable
         }
         """);
 
+    /// <summary>
+    /// What is run for a thread when it ends is of any type too: above all a function of the library that gives back
+    /// something, whose result nobody looks at.
+    /// </summary>
+    [Fact]
+    public void WhatIsRunAtTheEndOfAThreadIsOfAnyType() => Check(
+        """
+        typedef void handler(void *);
+        static pthread_mutex_t left = PTHREAD_MUTEX_INITIALIZER, cancelled = PTHREAD_MUTEX_INITIALIZER, popped = PTHREAD_MUTEX_INITIALIZER;
+        static sem_t destroyed, waits;
+        static pthread_key_t posted, numbered;
+        static tss_t of_c11;
+        static int nothing, numbers;
+        static void neither(void) { nothing++; }
+        static int number(int *value) { numbers += *value; return 1; }
+        static void *leaves(void *argument)
+        {
+            pthread_setspecific(posted, &destroyed);
+            pthread_setspecific(numbered, argument);
+            tss_set(of_c11, argument);
+            pthread_mutex_lock(&left);
+            pthread_cleanup_push((handler *)pthread_mutex_unlock, &left);
+            pthread_cleanup_push((handler *)neither, NULL);
+            pthread_exit(argument);
+            pthread_cleanup_pop(0);
+            pthread_cleanup_pop(0);
+            return NULL;
+        }
+        static void *is_cancelled(void *argument)
+        {
+            pthread_mutex_lock(&cancelled);
+            pthread_cleanup_push((handler *)pthread_mutex_unlock, &cancelled);
+            sem_post(&waits);
+            for (;;) sleep(100);
+            pthread_cleanup_pop(0);
+            return NULL;
+        }
+        int main(void)
+        {
+            pthread_t thread;
+            void *result;
+            int five = 5;
+            CHECK(!sem_init(&destroyed, 0, 0) && !sem_init(&waits, 0, 0));
+            CHECK(!pthread_key_create(&posted, (handler *)sem_post) && !pthread_key_create(&numbered, (handler *)number));
+            CHECK(tss_create(&of_c11, (tss_dtor_t)number) == thrd_success);
+            CHECK(!pthread_create(&thread, NULL, leaves, &five) && !pthread_join(thread, &result) && result == &five);
+            CHECK(!pthread_mutex_trylock(&left) && !sem_trywait(&destroyed) && nothing == 1 && numbers == 10);
+            CHECK(!pthread_create(&thread, NULL, is_cancelled, NULL) && !sem_wait(&waits) && !pthread_cancel(thread));
+            CHECK(!pthread_join(thread, &result) && result == PTHREAD_CANCELED && !pthread_mutex_trylock(&cancelled));
+
+            // (without an end of the thread, where the program says that it is to be run)
+            pthread_mutex_lock(&popped);
+            pthread_cleanup_push((handler *)pthread_mutex_unlock, &popped);
+            pthread_cleanup_pop(1);
+            CHECK(!pthread_mutex_trylock(&popped));
+            return 0;
+        }
+        """);
+
     // ---- The end of the program ----
 
     [Fact]
