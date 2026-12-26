@@ -194,12 +194,43 @@ internal static unsafe partial class HostProcess
     /// </summary>
     public static int Run(Func<int> program)
     {
+        KeepClosedStreams();
         int exitCode = 0;
         var thread = new Thread(() => exitCode = program(), StackSize);
         thread.Start();
         thread.Join();
         return exitCode;
     }
+
+    /// <summary>
+    /// Takes the numbers of the standard descriptors that whoever started the process closed. The next file that .NET opens
+    /// would have such a number, and get what the program writes. What takes it here is open for the other direction, so the
+    /// program is told what it would be natively (<c>EBADF</c>).
+    /// </summary>
+    private static void KeepClosedStreams()
+    {
+        const int GetDescriptorFlags = 1, ReadOnly = 0, WriteOnly = 1;
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        for (int descriptor = 0; descriptor <= 2; descriptor++)
+        {
+            if (fcntl(descriptor, GetDescriptorFlags) == -1)
+            {
+                _ = open("/dev/null", descriptor == 0 ? WriteOnly : ReadOnly);
+            }
+        }
+    }
+
+#pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc")]
+    private static partial int fcntl(int descriptor, int command);
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int open(string path, int flags);
+#pragma warning restore IDE1006
 
     // (crt_externs.h: where `main` has its arguments from)
     [LibraryImport("libc", EntryPoint = "_NSGetArgc")]

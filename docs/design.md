@@ -372,6 +372,8 @@ dotnet program.dll ARGUMENTS
     hosts write the descriptor themselves (`StandardOutputStream`). A program that ignores the signal, or blocks it,
     gets the error (`EPIPE`), as natively; and so does one that has a handler, which is never called. WASI has no
     signals, and a program for it ends the same.
+  - A standard stream that is closed when it starts (`>&-`) is closed to it (`EBADF`). .NET would give the number to the
+    next file that it opens, so the host takes it first (`HostProcess.KeepClosedStreams`).
   - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
     UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
     macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
