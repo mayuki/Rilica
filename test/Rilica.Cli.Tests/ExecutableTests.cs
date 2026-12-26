@@ -9,7 +9,7 @@ using Rilica.TestSupport;
 namespace Rilica.Cli.Tests;
 
 /// <summary>Programs with a C library that start by themselves (<c>compile --executable</c>), each run as a process.</summary>
-public sealed class ExecutableTests : IDisposable
+public sealed partial class ExecutableTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-executable-").FullName;
 

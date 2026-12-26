@@ -9,6 +9,7 @@ The projects are in `src` and `test` under the repository root.
 		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns; and the script that times programs other than a kernel
 			- rulidot: what Rulidot needs changed for that, as patches
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
+		- executable: the project that has the .NET SDK make a file that the system starts of a program that `rilica compile --executable` wrote. It is not in Rilica.slnx, since it builds only with such a program named
 		- kbuild: the tools a kernel's build runs for Rilica
 		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
 		- kernel: the script that builds a kernel
