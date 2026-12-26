@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -14,6 +13,12 @@ internal static unsafe partial class HostKernel
     /// they are.
     /// </summary>
     public static bool HasDescriptors => s_isLinux;
+
+    /// <summary>
+    /// Whether the system can be asked whether there is something to read of the process's standard input: Windows would have
+    /// to be asked otherwise for a terminal, a pipe and a file.
+    /// </summary>
+    public static bool WaitsForStandardInput => s_isLinux || s_isMacOS;
 
     /// <summary><c>struct iovec</c>.</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -143,14 +148,35 @@ internal static unsafe partial class HostKernel
 
     // ---- Sockets ----
 
-    /// <summary>The directory where the system has a file for each descriptor of the process.</summary>
-    public const string DescriptorPaths = "/proc/self/fd/";
+    /// <summary>The longest path that an address of a socket has room for, with the zero that ends it (<c>struct sockaddr_un</c>).</summary>
+    public static int MaximumSocketPath => OperatingSystem.IsMacOS() ? 104 : 108;
 
-    /// <summary>Opens a directory to name what is in it by <see cref="DescriptorPaths"/>, and for nothing else.</summary>
-    public static long OpenDirectory(string path, out SafeFileHandle directory)
+    /// <summary>
+    /// Has what is in a directory have a short name for this thread, for a socket whose path would be too long: the
+    /// name of the file after <paramref name="prefix"/>, until <paramref name="directory"/> is disposed.
+    /// </summary>
+    public static long EnterDirectory(string path, out string prefix, out IDisposable? directory)
     {
+        (prefix, directory) = ("", null);
+        if (s_isMacOS)
+        {
+            return MacOS.EnterDirectory(path, out directory);
+        }
+
+        if (!s_isLinux)
+        {
+            return -(long)LinuxErrno.NameTooLong;
+        }
+
+        // (opened to name what is in it, and for nothing else)
         const int PathOnly = 0x200000;
-        return Take(open(path, PathOnly | CloseOnExecute, 0), out directory);
+        long result = Take(open(path, PathOnly | CloseOnExecute, 0), out var opened);
+        if (result >= 0)
+        {
+            (prefix, directory) = ($"/proc/self/fd/{opened.DangerousGetHandle()}/", opened);
+        }
+
+        return result;
     }
 
     /// <param name="type">The kind of socket, and whether it is one that does not wait.</param>
@@ -276,16 +302,6 @@ internal static unsafe partial class HostKernel
     /// <summary>What there is to wait for with <see cref="Poll"/>, and what is found besides (<c>POLLIN</c> and so on).</summary>
     public const short PollInput = 1, PollPriority = 2, PollOutput = 4, PollError = 8, PollHangUp = 0x10, PollInvalid = 0x20,
         PollNormalInput = 0x40, PollBandInput = 0x80, PollNormalOutput = 0x100, PollBandOutput = 0x200;
-
-    /// <summary>What is left of a time to wait for, which a signal does not begin anew: null for one without an end.</summary>
-    private readonly struct Deadline(TimeSpan? time)
-    {
-        private readonly long _start = Stopwatch.GetTimestamp();
-
-        public TimeSpan? Left => time is { } limit ? Max(limit - Stopwatch.GetElapsedTime(_start), TimeSpan.Zero) : null;
-
-        private static TimeSpan Max(TimeSpan one, TimeSpan other) => one > other ? one : other;
-    }
 
     /// <summary>Waits until something is so that one of the descriptors is asked for: how many have it, 0 when the time is over.</summary>
     /// <param name="time">How long, or null for a wait without an end.</param>

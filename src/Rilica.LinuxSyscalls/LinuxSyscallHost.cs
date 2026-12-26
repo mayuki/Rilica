@@ -40,8 +40,8 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </para>
 /// <para>
 /// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
-/// operating system's on Linux (x64 and Arm64), and are not there elsewhere (<c>ENOSYS</c>). The network is a program's
-/// where <see cref="HasNetwork"/> says so.
+/// operating system's on Linux (x64 and Arm64). On Windows and on macOS (Arm64) the host makes them of the system's
+/// sockets, with some limits (docs/design.md). The network is a program's where <see cref="HasNetwork"/> says so.
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
@@ -114,7 +114,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// The process's standard input. Of a terminal .NET reads a line and keeps what it was not asked for: a program that
     /// reads one character and waits for the next (<c>poll</c>) would not be told of it.
     /// </summary>
-    private static Stream OpenStandardInput() => HostKernel.HasDescriptors && !Console.IsInputRedirected
+    private static Stream OpenStandardInput() => HostKernel.WaitsForStandardInput && !Console.IsInputRedirected
         ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, bufferSize: 0)
         : StandardStreams.OpenInput();
 
@@ -309,7 +309,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             _descriptors[i] = _descriptors[i] as StreamDescriptor;
         }
 
-
+        SystemDescriptors.Dispose();
         _memory.Dispose();
     }
 

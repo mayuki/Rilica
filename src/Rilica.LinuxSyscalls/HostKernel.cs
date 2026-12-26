@@ -154,9 +154,10 @@ internal static unsafe partial class HostKernel
         }
         while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
 
+        // (a socket cannot be opened, which macOS says otherwise)
         long answer = Answer(result);
         file = new SafeFileHandle(result, ownsHandle: true);
-        return Math.Min(answer, 0);
+        return answer == -(long)LinuxErrno.NotSupported ? -(long)LinuxErrno.NoDeviceOrAddress : Math.Min(answer, 0);
     }
 
     /// <summary>

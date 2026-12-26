@@ -62,6 +62,26 @@ internal static unsafe partial class HostKernel
             public uint BlockSize;
         }
 
+        /// <summary>The current directory of this thread, which goes before the process's until it is disposed.</summary>
+        private sealed partial class ThreadDirectory : IDisposable
+        {
+            public void Dispose() => _ = pthread_fchdir_np(-1);
+
+            [LibraryImport("libc")]
+            private static partial int pthread_fchdir_np(int directory);
+        }
+
+        /// <inheritdoc cref="HostKernel.EnterDirectory"/>
+        public static long EnterDirectory(string path, out IDisposable? directory)
+        {
+            long result = Answer(pthread_chdir_np(path));
+            directory = result < 0 ? null : new ThreadDirectory();
+            return result;
+        }
+
+        [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+        private static partial int pthread_chdir_np(string path);
+
         public static int Open(string path, int flags, int permissions) => open(path, flags, 0, 0, 0, 0, 0, 0, permissions);
 
         // The kinds of a lock, by Linux's numbers: F_RDLCK, F_WRLCK and F_UNLCK
@@ -159,11 +179,7 @@ internal static unsafe partial class HostKernel
         {
             11 => LinuxErrno.Deadlock,
             <= 34 => (LinuxErrno)number,
-            35 => LinuxErrno.Again,
-            45 or 102 => LinuxErrno.NotSupported,
-            60 => LinuxErrno.TimedOut,
-            62 => LinuxErrno.TooManyLinks,
-            63 => LinuxErrno.NameTooLong,
+            <= 65 => BsdSockets.ErrnoOf(number),
             66 => LinuxErrno.NotEmpty,
             69 => LinuxErrno.Quota,
             70 => LinuxErrno.Stale,
@@ -171,6 +187,7 @@ internal static unsafe partial class HostKernel
             78 => LinuxErrno.NotImplemented,
             84 => LinuxErrno.Overflow,
             92 => LinuxErrno.IllegalSequence,
+            102 => LinuxErrno.NotSupported,
             _ => LinuxErrno.IO,
         };
 

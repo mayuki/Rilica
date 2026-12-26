@@ -129,7 +129,6 @@ public sealed partial class ExecutableTests : IDisposable
     [InlineData("isolated")]
     public void HasTheNetworkOfTheProcess(string model)
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The host has sockets on Linux.");
         const string Source =
             """
             #include <arpa/inet.h>
@@ -259,7 +258,6 @@ public sealed partial class ExecutableTests : IDisposable
     [Fact]
     public void EndsWithASocketOfItsOwnUnlessItAsksForNoSignal()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "A program has sockets on Linux.");
         const string Source =
             """
             #include <errno.h>

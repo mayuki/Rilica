@@ -2285,27 +2285,28 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   that nobody reads any more is refused (`EPIPE`), or ends a program that [starts by
   itself](#a-program-that-starts-by-itself). The standard input is read as the program asks for it, without .NET's
   `Console` between, which would wait for a whole line and keep what the program did not take: one that waits for the
-  next character (`poll`) would not be told of it. The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on
-  which `clock` is built, and that of a thread) is the system's count for the process, with all that .NET and other code
-  in it did. Where a `TimeProvider` is set, it is the time of that one instead, so that a run can be repeated.
+  next character (`poll`) would not be told of it. How much there is to read of it is not told (`FIONREAD`: `ENOTTY`).
+  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
+  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
+  the time of that one instead, so that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
 
 ### Sockets, and what waits for them
 
-Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there **on Linux** (x64 and Arm64), in both address
-models. Elsewhere a program that asks for one is told that there is no such call (`ENOSYS`), and that its
-standard input cannot be read without waiting (`O_NONBLOCK` is refused with `EINVAL`).
+Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there on Linux, on Windows and on macOS (Arm64),
+in both address models. On Linux they are the system's own; on the other two the host makes Linux's out of what the
+system has ([Where the system is not Linux](#where-the-system-is-not-linux)).
 
-They are the system's own. Where the host has one object of .NET's for all numbers of an open file, each number that the
-program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also after a `dup`, and a call is
-passed on with that in its place. What a program relies on is so what the kernel does: which descriptors share
-`O_NONBLOCK`, what an epoll still watches when one of two descriptors is closed, when an edge is told again
-(`EPOLLET`), what a half-closed connection says. An implementation over .NET's `Socket` would have to make all of that
-again, and it does not show what `epoll` needs to know. AArch64 and x64 have nearly all numbers and structures of these
-calls in common. `struct epoll_event` they do not (12 bytes on x64, with the data at 4), nor the numbers of some flags of
-`open`.
+**On Linux** (x64 and Arm64) a call is passed on. Where the host has one object of .NET's for all numbers of an open
+file, each number that the program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also
+after a `dup`, and a call is passed on with that in its place. What a program relies on is so what the kernel does:
+which descriptors share `O_NONBLOCK`, what an epoll still watches when one of two descriptors is closed, when an edge is
+told again (`EPOLLET`), what a half-closed connection says. An implementation over .NET's `Socket` would have to make
+all of that again, and it does not show what `epoll` needs to know. AArch64 and x64 have nearly all numbers and
+structures of these calls in common. `struct epoll_event` they do not (12 bytes on x64, with the data at 4), nor the
+numbers of some flags of `open`.
 
 What is not simply passed on:
 
@@ -2351,13 +2352,58 @@ on it. What fails of libuv's tests that passes on Linux starts a thread or a pro
 directory (`inotify`) or sends a descriptor. A server that needs a thread or `fork` to run is to be set not to (nginx:
 `master_process off`).
 
+### Where the system is not Linux
+
+Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
+waited for beside its sockets at all. There the host has objects of its own for the descriptors (`EmulatedDescriptors`),
+and they do what Linux does:
+
+- **Pipes, counters and both ends of a `socketpair` are objects of .NET alone.** The system knows nothing of them, since
+  no other process ever has one.
+- **Any other socket is one of the system's**, by Winsock or the C library of macOS and not by .NET's `Socket`, which
+  hides what is needed here (why a connection is over, urgent bytes, the numbers of the options). None of them ever
+  waits: a call of a program that is to wait does so with `poll`, as an epoll does. `SystemSockets` is what the two
+  systems have in common, and puts addresses, options, flags and errors in Linux's numbers.
+- **An epoll asks the system with `poll`** (`WSAPoll` on Windows) for all the sockets that it watches, looks at the
+  objects of .NET itself, and keeps what Linux keeps: what a program was told of and has not used yet (`EPOLLET`), what
+  is told once (`EPOLLONESHOT`), epolls in epolls, and that what is watched is the open file and not the number. A
+  thread that waits is woken by a byte to a socket of its own when another thread changes something that it waits for.
+- **How a connection has ended is found out.** `poll` says less than Linux where the other side sends no more: Windows
+  says `POLLHUP` for that and for a connection that is over, macOS says it for each half of the connection that is asked
+  for. The host then asks again, for each half or by a look at the next byte, until it knows which of `POLLIN`,
+  `POLLRDHUP`, `POLLHUP` and `POLLERR` Linux would say.
+
+The tests are the same C programs for all, which are compared with what Linux says when they are compiled for it. On
+Linux they run a second time with the objects of the host over Linux's sockets, which are made to answer as `WSAPoll`
+and as the `poll` of macOS do.
+
+What is not as on Linux there:
+
+- **Many connections that do nothing cost time.** A wait with `poll` looks at each of them: 4 µs with one connection,
+  15 µs with a hundred and 0.3 ms with a thousand (measured on Linux with the objects of the host; `epoll` takes 2.5
+  µs with any number of them).
+- **Sockets under a path** (`AF_UNIX`) have no names that are no files', and take no credentials (`SO_PASSCRED`).
+  Windows has connections alone (`SOCK_STREAM`), where macOS has messages too, and a path that is longer than an address
+  has room for with the program's root before it is refused (`ENAMETOOLONG`). `SOCK_SEQPACKET` is there for `socketpair`
+  only.
+- **The interfaces of the network** cannot be asked for (`SIOCGIFADDR` and so on: `ENODEV`), and neither `AF_NETLINK`
+  nor `AF_PACKET` is there.
+- **What is beside a message** (`cmsg`: `IP_PKTINFO`, timestamps) is refused where it is sent and not there where it is
+  received.
+- **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do
+  nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
+- **The standard input on Windows** is always ready to be read, as a file is, and cannot be read without waiting:
+  `O_NONBLOCK` is refused with `EINVAL`. Windows would have to be asked otherwise for a console, a pipe and a file.
+- **Windows before version 2004** (Windows Server 2019 is one) does not say that a connection was refused to who waits
+  for it with `poll`: such a wait ends when its time does.
+
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `fork` and `exec`, sockets and pipes elsewhere than on Linux, `timerfd`, `signalfd` and `inotify`, dynamic loading,
-  `mmap` of a file for a program with a memory of its own, exceptions of C++ and a libc++ that comes with the sysroot.
-  The compiler tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)).
-  Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
+  `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
+  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not there
+  ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
+  which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.
