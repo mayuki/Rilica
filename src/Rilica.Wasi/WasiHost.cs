@@ -96,7 +96,8 @@ public sealed partial class WasiHost : IDisposable
     public WasiRandomSource Random { get; set; } = RandomNumberGenerator.Fill;
 
     /// <summary>How the program waits for a time to pass: the thread sleeps, until it is set.</summary>
-    public Action<TimeSpan> Sleep { get; set; } = Thread.Sleep;
+    /// <remarks>(A thread sleeps for whole milliseconds and leaves a fraction out, where a program is not to go on before its time.)</remarks>
+    public Action<TimeSpan> Sleep { get; set; } = static time => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds)));
 
     /// <summary>
     /// Runs the program's start (the exported <c>_start</c>) with this host as the thread's, and returns the code

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Rilica.Linker;
 
@@ -287,6 +288,27 @@ public abstract class HostTests(AddressModel model) : IDisposable
         Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("nap", 0L, 1_000_000_000L));
         Assert.Equal([TimeSpan.FromSeconds(2.5), TimeSpan.FromSeconds(1.75)], slept);
         Assert.Equal(0x2A2A2A2A2A2A2A2A, program.Call<long>("dice"));
+    }
+
+    [Theory]
+    [InlineData(100_000)]
+    [InlineData(1_900_000)]
+    public void SleepsForNoLessThanTheTime(long nanoseconds)
+    {
+        // (many times over, since a first call takes long as it is, with all that is compiled for it)
+        const int Times = 200;
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long nap(int times, long nanoseconds)
+            {
+                long t[2] = { 0, nanoseconds }, error = 0;
+                while (times--) error |= CALL(101, t, 0, 0, 0, 0);
+                return error;
+            }
+            """, model);
+        long begin = Stopwatch.GetTimestamp();
+        Assert.Equal(0, program.Call<long>("nap", Times, nanoseconds));
+        Assert.True(Stopwatch.GetElapsedTime(begin) >= TimeSpan.FromMicroseconds(Times * nanoseconds / 1000));
     }
 
     [Fact]
