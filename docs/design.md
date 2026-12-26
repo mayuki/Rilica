@@ -389,8 +389,11 @@ other way to a conditional move. So the code is what the JIT made of the helper 
 locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
 functions of a program. All three operands are computed first, in the order they were, since one that is computed
 in place may be a call; the local is one that the instructions of a method share (`RentScratch`), and a method that
-is a part of a function hands none of them on. `llvm.umin`, `umax`, `smin` and `smax` are compiled the same way,
-and a shift of two words joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an `or`.
+is a part of a function hands none of them on. `llvm.umin`, `umax`, `smin` and `smax` of 32 and 64 bits are compiled
+the same way, and a shift of two words joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an
+`or`. Those of 8 and 16 bits have no jump: the difference as a number of 32 bits is cleared by its sign
+(`d = a - b; min = b + (d & (d >> 31))`). They are the points of an image and the samples of a sound, of which the
+greater cannot be foretold: a filter that sorts nine points takes 0.35 of its time.
 A select without a jump at all (`f ^ ((t ^ f) & -c)`) was measured and gained nothing over the programs of
 [programs-benchmark.md](programs-benchmark.md): the selects that a processor predicts well cost more that way than
 the others gain.
@@ -525,7 +528,15 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   multiplications of 32 bits, ten cycles each. Such a product is found and made of those of 16 bits (`pmullw` and
   `pmulhw`, or `pmaddwd`; `smull` on Arm64), and so are the higher halves of products (`pmulhw`), the rounded ones of
   AArch64 (`vqdmulh`, `vqrdmulh`), and elements cut in half with saturation, which are a least, a greatest and a
-  truncation in the IR (`packsswb`, `packuswb`, `sqxtun`).
+  truncation in the IR (`packsswb`, `packuswb`, `sqxtun`). The products of the upper halves of two vectors take those
+  halves where they are (`punpckh` of the same two products as for the lower ones; `smull2`). Two products that are added
+  are one operation (`pmaddwd` of the operands in turns; `smull` and `smlal`), also with a number for rounding between
+  them, or where the second is subtracted and has a constant whose sign can be changed. Half a sum, with one added before
+  or not, is `pavgb` or `pavgw` (`urhadd`, `uhadd`).
+- **A division by a constant**, the same for all elements of 8, 16 or 32 bits, is a product of which the higher half is
+  kept (`VectorDivisions`, before the idioms), or a shift; a remainder is what is left of it. No processor divides vectors
+  of integers. clang leaves that to its back ends, so its IR has the division: a mean of nine points is `udiv <8 x i16>`
+  by 9.
 - **Elements cut to a half, a quarter or an eighth** out of a vector of more than 128 bits are a helper
   (`Ops.VectorCuts.cs`): one instruction with AVX-512, and the runtime's `Narrow` of the halves without.
 - **Elements that become four or eight times as wide** and are more than one vector then (`zext <16 x i8> to <16 x i32>`)
@@ -540,10 +551,12 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
   and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
-  the same by operations on the whole vector where it has not. A shift by the width or more gives 0, or the sign (LLVM's
-  result is then poison, and an operator of .NET's takes the count modulo).
-- **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder,
-  `bitreverse`, `round`, and the sums of floating point in order. The C library's functions on vectors
+  the same by operations on the whole vector where it has not. An x64 processor without AVX2, which is what Native AOT
+  compiles for unless it is told, shifts all elements by one count: 32 and 64 bits are shifted by the count of each
+  element in turn, and the elements put together. A shift by the width or more gives 0, or the sign (LLVM's result is then
+  poison, and an operator of .NET's takes the count modulo).
+- **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder by what is
+  not such a constant, `bitreverse`, `round`, and the sums of floating point in order. The C library's functions on vectors
   (`llvm.pow.v2f64`), which clang makes of a loop that calls them, are a call for each element. None of them is in a
   loop of the programs that are measured.
 - **A reduction of integers** (`llvm.vector.reduce.*`) of as many elements as are a power of two folds the vector's
