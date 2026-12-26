@@ -418,16 +418,16 @@ out/program ARGUMENTS
 ```
 
 The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
-with 34 commands, whose `program.dll` is 431 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+with 34 commands, whose `program.dll` is 534 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
 
 | Options | What is in `out` | Needs .NET | `echo` |
 |---|---|---|---|
 | none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
-| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 50 ms |
-| the same and `-p:PublishReadyToRun=true` | 1.4 MB | yes | 38 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.6 MB | yes | 50 ms |
+| the same and `-p:PublishReadyToRun=true` | 1.7 MB | yes | 38 ms |
 | `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
 | the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
-| `-p:PublishAot=true` | 2.8 MB | no | 6 ms |
+| `-p:PublishAot=true` | 3.0 MB | no | 6 ms |
 
 `-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
 that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.

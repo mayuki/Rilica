@@ -8,6 +8,10 @@ namespace Rilica.Runtime;
 /// What the hosts of programs take from the process that they are in, for a program that is this process
 /// (<c>rilica compile --executable</c>).
 /// </summary>
+/// <remarks>
+/// This runs once, when a program starts, and the JIT compiles it then. So what a program seldom needs is in methods of its
+/// own, and <see cref="HasBytes"/> is a loop: to compile .NET's search for a range of characters takes 1.5 ms.
+/// </remarks>
 internal static unsafe partial class HostProcess
 {
     /// <summary>The size of a program's stack: what Linux gives the first thread of a process.</summary>
@@ -48,17 +52,29 @@ internal static unsafe partial class HostProcess
 
     /// <summary>
     /// The arguments of the process with every byte that they have. .NET has a character for what is not UTF-8 that does not
-    /// say what it was, and on Linux and macOS an argument may be any bytes, as a file's name may. Such a byte is a character from
-    /// U+DC80 on here, which no text has, and <see cref="BytesOf"/> makes it the byte again.
+    /// say what it was, and on Linux and macOS an argument may be any bytes. Such a byte is a character from U+DC80 on
+    /// here, which no text has, and <see cref="BytesOf"/> makes it the byte again.
     /// </summary>
     /// <param name="arguments">Those that .NET gave, which are the last of the command line.</param>
     public static string[] ArgumentsOf(string[] arguments)
     {
-        if (!TellsCommandLine || !arguments.Any(static argument => argument.Contains('\uFFFD')))
+        if (TellsCommandLine)
         {
-            return arguments;
+            foreach (string argument in arguments)
+            {
+                if (argument.Contains('\uFFFD'))
+                {
+                    return LastOfCommandLine(arguments);
+                }
+            }
         }
 
+        return arguments;
+    }
+
+    /// <summary>The last items of the command line, if they are these arguments.</summary>
+    private static string[] LastOfCommandLine(string[] arguments)
+    {
         try
         {
             byte[][] line = CommandLine();
@@ -98,6 +114,12 @@ internal static unsafe partial class HostProcess
 
     private static string TextOf(byte[] bytes)
     {
+        string text = Encoding.UTF8.GetString(bytes);
+        return text.Contains('\uFFFD') ? MixedTextOf(bytes) : text;
+    }
+
+    private static string MixedTextOf(byte[] bytes)
+    {
         var text = new StringBuilder(bytes.Length);
         for (var rest = (ReadOnlySpan<byte>)bytes; !rest.IsEmpty;)
         {
@@ -119,14 +141,25 @@ internal static unsafe partial class HostProcess
         return text.ToString();
     }
 
-    /// <summary>A text as C has it: UTF-8 and a zero, with the bytes that <see cref="ArgumentsOf"/> found to be none.</summary>
-    public static byte[] BytesOf(string text)
+    /// <summary>Whether <see cref="ArgumentsOf"/> found a byte in it that is no text.</summary>
+    private static bool HasBytes(string text)
     {
-        if (!text.AsSpan().ContainsAnyInRange('\udc80', '\udcff'))
+        foreach (char c in text)
         {
-            return Encoding.UTF8.GetBytes(text + '\0');
+            if (c is >= '\udc80' and <= '\udcff')
+            {
+                return true;
+            }
         }
 
+        return false;
+    }
+
+    /// <summary>A text as C has it: UTF-8 and a zero, with the bytes that <see cref="ArgumentsOf"/> found to be none.</summary>
+    public static byte[] BytesOf(string text) => HasBytes(text) ? MixedBytesOf(text) : Encoding.UTF8.GetBytes(text + '\0');
+
+    private static byte[] MixedBytesOf(string text)
+    {
         var bytes = new List<byte>(text.Length + 1);
         Span<byte> encoded = stackalloc byte[4];
         for (var rest = text.AsSpan(); !rest.IsEmpty;)

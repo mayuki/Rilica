@@ -37,11 +37,12 @@ internal sealed unsafe partial class StandardOutputStream(nint descriptor) : Str
         }
 
         nint result = write((int)descriptor, bytes, count);
-        if (result >= 0)
-        {
-            return (int)result;
-        }
+        return result >= 0 ? (int)result : AnswerError();
+    }
 
+    /// <summary>What to do about the error of a <c>write</c>: nothing, where it is to be tried again.</summary>
+    private int AnswerError()
+    {
         int error = Marshal.GetLastPInvokeError();
         if (error == (OperatingSystem.IsMacOS() ? 35 : 11))
         {
@@ -53,9 +54,9 @@ internal sealed unsafe partial class StandardOutputStream(nint descriptor) : Str
         }
 
         return error == Interrupted ? 0 : throw ErrorOf(error, error);
-
-        static IOException ErrorOf(int number, int result) => new(Marshal.GetPInvokeErrorMessage(number), result);
     }
+
+    private static IOException ErrorOf(int number, int result) => new(Marshal.GetPInvokeErrorMessage(number), result);
 
     public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
 
