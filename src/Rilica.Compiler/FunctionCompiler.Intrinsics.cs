@@ -49,7 +49,7 @@ internal sealed partial class FunctionCompiler
         // A function of a C library: the program's own, as a target without an instruction for it would call it
         if (Libcalls.NameOf(name) is { } function)
         {
-            if (LibraryFunction(function, call) is { } target)
+            if (LibraryFunction(function, call.FunctionType) is { } target)
             {
                 EmitDirectCall(call, target);
                 return;
@@ -337,6 +337,14 @@ internal sealed partial class FunctionCompiler
             case "uadd.with.overflow" or "usub.with.overflow" or "umul.with.overflow"
                 or "sadd.with.overflow" or "ssub.with.overflow" or "smul.with.overflow":
                 EmitWithOverflow(call, BaseName(name));
+                return;
+
+            case "modf":
+                EmitParts(call);
+                return;
+
+            case "sincos":
+                EmitSineAndCosine(call);
                 return;
 
             case "wasm.memory.size" or "wasm.memory.grow" when _module.UsesHostAddresses:
@@ -789,7 +797,7 @@ internal sealed partial class FunctionCompiler
     /// The function of the program that an intrinsic is a call of, where the program has one that takes what the
     /// intrinsic passes: a C library's. Null where it has none, or has something else by that name.
     /// </summary>
-    private FunctionTarget? LibraryFunction(string name, CallInst call)
+    private FunctionTarget? LibraryFunction(string name, FunctionType type)
     {
         if (!_program.Definitions.TryGetValue(name, out var definition))
         {
@@ -802,7 +810,60 @@ internal sealed partial class FunctionCompiler
             GlobalAlias alias => _program.ResolveFunction(alias),
             _ => null,
         };
-        return target is DefinedFunction && _module.LowerStrictly(target.Type).Equals(_module.LowerStrictly(call.FunctionType)) ? target : null;
+        return target is DefinedFunction && _module.LowerStrictly(target.Type).Equals(_module.LowerStrictly(type)) ? target : null;
+    }
+
+    /// <summary>The fraction and the integer that a number is made of (<c>modf</c>).</summary>
+    private void EmitParts(CallInst call)
+    {
+        var type = CilTypes.Of(call.Operands[0].Type);
+        string suffix = FloatSuffix(type);
+        var slots = SlotsOf(call);
+        EmitValue(call.Operands[0]);
+        Ops("Fraction" + suffix, type, type);
+        _il.StoreLocal(slots[0]);
+        EmitValue(call.Operands[0]);
+        Ops("Truncate" + suffix, type, type);
+        _il.StoreLocal(slots[1]);
+    }
+
+    /// <summary>
+    /// The sine and the cosine of a number: two calls, of what a call of each by itself is. A C library has a function
+    /// for both at once, which is no other than these two.
+    /// </summary>
+    private void EmitSineAndCosine(CallInst call)
+    {
+        string name = call.IntrinsicName!;
+        var argument = call.Operands[0];
+        var type = CilTypes.Of(argument.Type);
+        var slots = SlotsOf(call);
+        string[] functions = Libcalls.NamesOf(name);
+        if (functions.Length != 2)
+        {
+            throw Unsupported(name);
+        }
+
+        var functionType = new FunctionType { Return = argument.Type, Params = [argument.Type] };
+        for (int i = 0; i < functions.Length; i++)
+        {
+            EmitValue(argument);
+            if (LibraryFunction(functions[i], functionType) is DefinedFunction target)
+            {
+                EmitStateArgument();
+                _il.EmitToken(ILOpCode.Call, _module.MethodToken(target), _module.ArgumentCount(_module.LowerStrictly(target.Type)), 1);
+            }
+            else if (type == CilType.I128)
+            {
+                throw new CompileException(
+                    $"the intrinsic '{name}' is a call of '{functions[i]}' of a C library, and the program has no such function");
+            }
+            else
+            {
+                Ops((i == 0 ? "Sin" : "Cos") + FloatSuffix(type), type, type);
+            }
+
+            _il.StoreLocal(slots[i]);
+        }
     }
 
     /// <summary>What the runtime's helpers for a floating point type are named with.</summary>
