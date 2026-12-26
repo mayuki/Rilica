@@ -1437,11 +1437,17 @@ read. An aligned block is allocated at a multiple of 64 at least, so three of fo
 address, and until a program has asked for a first aligned block, no block is looked up. The table is why an aligned
 block costs more, on several threads above all.
 
-**What it cannot do.** `malloc_usable_size` throws a `NotSupportedException`: `NativeMemory` does not tell how large a
-block is, and musl's function, if it were linked, would read the words before the block as its own. In the model with a
-memory of the program's own a block of the process's has no address, so a program that is linked with the object there
-does not start: an `InvalidOperationException` says which of the two is to change. A block that is freed twice, or that
-nobody allocated, is what it is natively, the end of the process or worse; musl's checks more.
+**How large a block is** (`malloc_usable_size`) is what the allocator below .NET says: `NativeMemory` is the C library's
+`malloc`. The function to ask is `malloc_usable_size` on Linux and `malloc_size` on macOS, which .NET asks itself where it
+makes an aligned block larger, and `_msize` of `ucrtbase.dll` on Windows. On Linux and macOS the name is looked up in the
+process as a whole, so an allocator that is preloaded in the place of the library's answers for its own blocks. Of an
+aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
+`NotSupportedException`. (Tried on Linux, with glibc and with musl.)
+
+**What it cannot do.** In the model with a memory of the program's own a block of the process's has no address, so a
+program that is linked with the object there does not start: an `InvalidOperationException` says which of the two is to
+change. A block that is freed twice, or that nobody allocated, is what it is natively, the end of the process or worse;
+musl's checks more.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
