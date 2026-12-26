@@ -1283,6 +1283,17 @@ reads or writes there. The local is not cleared (`InitLocals` is off), as a vari
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
+- A call through a variable that has only one function to hold is a call of that function (`KnownPointers`). A library with a
+  version in C and others for the instructions of a processor calls them through pointers, which it sets at its start:
+  compiled for one processor most have one function to be set to (67 of the 75 of libwebp). The variable, what sets it and the
+  calls are in three files, and a compiler of one file sees no more than the pointer. Here the whole program is looked at
+  before anything is compiled. A word of a variable is known where all that names the variable loads from it or stores to it,
+  and what is stored to that word are functions of the program; a variable whose address goes anywhere else, which is
+  exported, or which has a section of its own is not, unless it is a constant. Where the word may be two functions the call compares the pointer
+  with one of them and calls the one or the other. The JIT can then put the callee in the place of the call. Before the
+  variable is set, when a call through it is undefined in C, such a call is no trap but calls the function. LLVM does the
+  same within a file (`GlobalOpt`). For Rulidot's host nothing is changed: the modules of a kernel, which are programs of
+  their own, may set its pointers.
 
 #### Calls that must be tail calls
 

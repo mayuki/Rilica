@@ -595,6 +595,26 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>
+    /// Has the program call by name what it calls through variables that hold no other function (<see cref="KnownPointers"/>).
+    /// (Not for Rulidot's host: a kernel's modules, which are other programs, may store to its variables)
+    /// </summary>
+    private void CallKnownPointers()
+    {
+        (int calls, _twoCallees) = KnownPointers.Run(Program, DefinedFunctions(), (function, type) =>
+            function.Type.IsVarArg == type.IsVarArg && Lower(function.Type).Equals(Lower(type)));
+        if (calls + _twoCallees.Count > 0)
+        {
+            _logger.LogInformation(
+                "{Calls} calls through pointers that hold one function call it by its name, and {Others} call one of two", calls, _twoCallees.Count);
+        }
+    }
+
+    private Dictionary<CallInst, DefinedFunction[]>? _twoCallees;
+
+    /// <summary>The two functions of which a call through a pointer calls one, where that is known.</summary>
+    public DefinedFunction[]? CalleesOf(CallInst call) => _twoCallees?.GetValueOrDefault(call);
+
+    /// <summary>
     /// Declares a method for every function, so many to a class. Two modules may each have a function of one name
     /// that is local to them: the first has the name, and one after it the name with its number.
     /// </summary>
@@ -721,6 +741,7 @@ internal sealed partial class ModuleCompiler
         CheckSignatures();
         CheckCalls();
         CheckImports();
+        CallKnownPointers();
         var stateConstructor = DefineState();
 
         MemoryField = AddStateField("Memory", SigType.NativeInt);
