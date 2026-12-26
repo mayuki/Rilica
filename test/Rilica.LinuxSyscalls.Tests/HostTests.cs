@@ -399,7 +399,7 @@ public abstract class HostTests(AddressModel model) : IDisposable
             long is_terminal(void) { long size; return CALL(29, 1, 0x5413, &size, 0, 0); }
             long machine(void) { char name[390]; CALL(160, name, 0, 0, 0, 0); return name[0] == 'L' && name[260] == 'a' && name[266] == '4'; }
             long limit(void) { long l[2] = { 0, 0 }; return CALL(261, 0, 7, 0, l, 0) ? 0 : l[0]; }
-            long unknown(void) { return CALL(198, 0, 0, 0, 0, 0); }
+            long unknown(void) { return CALL(41, 0, 0, 0, 0, 0); }
             """, model);
         var slept = new List<TimeSpan>();
         program.Host.Sleep = slept.Add;
@@ -423,7 +423,7 @@ public abstract class HostTests(AddressModel model) : IDisposable
         // A system call that is not here is told once
         Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
         Assert.Equal(-(long)LinuxErrno.NotImplemented, program.Call<long>("unknown"));
-        Assert.Contains("198", Assert.Single(program.Logged));
+        Assert.Contains("41", Assert.Single(program.Logged));
     }
 
     [Fact]

@@ -120,6 +120,29 @@ public sealed partial class ExecutableTests : IDisposable
     }
 
     [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void HasTheNetworkOfTheProcess(string model)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The host has sockets on Linux.");
+        const string Source =
+            """
+            #include <arpa/inet.h>
+            #include <sys/socket.h>
+            int main(void)
+            {
+                struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+                socklen_t length = sizeof at;
+                int s = socket(AF_INET, SOCK_STREAM, 0), c = socket(AF_INET, SOCK_STREAM, 0);
+                if (bind(s, (struct sockaddr *)&at, sizeof at) || listen(s, 1) || getsockname(s, (struct sockaddr *)&at, &length)) return 1;
+                return connect(c, (struct sockaddr *)&at, sizeof at) || accept(s, 0, 0) < 0 ? 2 : 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable", "--address-model", model));
+        Assert.Equal((0, "", ""), Run());
+    }
+
+    [Theory]
     [InlineData(Library.Musl)]
     [InlineData(Library.Wasi)]
     public void IsOneAssemblyAndWhatTheRuntimeReadsForIt(Library library)
