@@ -15,13 +15,15 @@ public static class WasiSnapshotPreview1
     /// </summary>
     private static int Call<T>(T arguments, Func<WasiHost, T, WasiErrno> function)
     {
+        var host = WasiHost.Current;
         try
         {
-            return (int)function(WasiHost.Current, arguments);
+            return (int)function(host, arguments);
         }
         catch (Exception e) when (WasiHost.ErrnoOf(e) is { } errno)
         {
-            return (int)errno;
+            // (128 and the number of SIGPIPE, which is what a shell has of a process that it ended)
+            return errno == WasiErrno.BrokenPipe && host.EndsWithItsPipe ? throw new WasiExitException(128 + 13) : (int)errno;
         }
     }
 

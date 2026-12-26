@@ -31,9 +31,6 @@ warning: it always fails, since the host does not make descriptors for these eve
     sys/signalfd.h signalfd
     sys/inotify.h inotify_init inotify_init1
 
-warning: it always fails, since the host does not change the owner of files
-    unistd.h chown fchown lchown
-
 warning: it always fails, since the host does not have the system call
     unistd.h fchdir copy_file_range
     fcntl.h posix_fallocate fallocate
@@ -58,8 +55,8 @@ warning: it always fails, since the host does not tell or change what a process 
     sched.h sched_getaffinity sched_setaffinity sched_getcpu
     unistd.h nice
 
-warning: it always fails, since the host does not change the user and has no groups and sessions
-    unistd.h setuid setgid seteuid setegid setreuid setregid getgroups
+warning: it always fails, since the host does not change the user and has no sessions
+    unistd.h setuid setgid seteuid setegid setreuid setregid
     unistd.h setsid getsid setpgid getpgid getpgrp
 
 warning: it always fails, since the program does not set the host's clock

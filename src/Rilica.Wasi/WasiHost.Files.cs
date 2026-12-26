@@ -73,7 +73,8 @@ public sealed partial class WasiHost
             throw new DirectoryNotFoundException($"The directory '{hostDirectory}' to open for the program as '{name}' does not exist.");
         }
 
-        Allocate(new DirectoryDescriptor(root, [], isReadOnly, name));
+        // (never at the number of a standard stream that is closed: the program looks for these from 3 on)
+        _descriptors.Add(new DirectoryDescriptor(root, [], isReadOnly, name));
     }
 
     private Descriptor? Get(int descriptor) => (uint)descriptor < (uint)_descriptors.Count ? _descriptors[descriptor] : null;
