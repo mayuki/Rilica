@@ -127,6 +127,43 @@ public class HalfTests
         Assert.Equal(15 + (10 * 57), program.Call<int>("sines", 5, 2));
     }
 
+    /// <summary>
+    /// What clang makes of <c>vcvth_n_s64_f16</c> and <c>vcvth_n_f16_s64</c>, whose instructions have an integer of 16 bits
+    /// (<c>Programs/AArch64/neon.c</c>): a longer one is negative, too, if that is.
+    /// </summary>
+    [Fact]
+    public void AnIntegerWithDigitsAfterThePointHas16Bits()
+    {
+        using var program = Build(
+            """
+            declare i64 @llvm.aarch64.neon.vcvtfp2fxs.i64.f16(half, i32)
+            declare i32 @llvm.aarch64.neon.vcvtfp2fxu.i32.f16(half, i32)
+            declare half @llvm.aarch64.neon.vcvtfxs2fp.f16.i64(i64, i32)
+            define i64 @signed(i32 %a) {
+              %x = trunc i32 %a to i16
+              %f = bitcast i16 %x to half
+              %r = call i64 @llvm.aarch64.neon.vcvtfp2fxs.i64.f16(half %f, i32 1)
+              ret i64 %r
+            }
+            define i32 @unsigned(i32 %a) {
+              %x = trunc i32 %a to i16
+              %f = bitcast i16 %x to half
+              %r = call i32 @llvm.aarch64.neon.vcvtfp2fxu.i32.f16(half %f, i32 1)
+              ret i32 %r
+            }
+            define i32 @back(i64 %a) {
+              %f = call half @llvm.aarch64.neon.vcvtfxs2fp.f16.i64(i64 %a, i32 1)
+              %x = bitcast half %f to i16
+              %r = zext i16 %x to i32
+              ret i32 %r
+            }
+            """);
+
+        Assert.Equal([-5L, 32767L, -32768L], new[] { -2.5, 20000, -20000 }.Select(x => program.Call<long>("signed", Bits(x))));
+        Assert.Equal([0, 40000, 65535], new[] { -2.5, 20000, 60000 }.Select(x => program.Call<int>("unsigned", Bits(x))));
+        Assert.Equal([Bits(-2.5), Bits(3), Bits(-0.5)], new[] { -5L, 65542, 65535 }.Select(x => program.Call<int>("back", x)));
+    }
+
     [Fact]
     public void OperationsWithARoundingModeAreCompiled()
     {

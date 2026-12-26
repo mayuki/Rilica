@@ -227,14 +227,22 @@ internal sealed partial class FunctionLowering
                 case "facge" or "facgt":
                     return ByWayOf(on, operation, 32, type, operands);
 
-                case "fcvtzs" or "fcvtns" or "fcvtas" or "fcvtms" or "fcvtps" or "vcvtfp2fxs":
+                case "fcvtzs" or "fcvtns" or "fcvtas" or "fcvtms" or "fcvtps":
                     return ToIntegers(on, operation, isSigned: true, type, operands);
-                case "fcvtzu" or "fcvtnu" or "fcvtau" or "fcvtmu" or "fcvtpu" or "vcvtfp2fxu":
+                case "fcvtzu" or "fcvtnu" or "fcvtau" or "fcvtmu" or "fcvtpu":
                     return ToIntegers(on, operation, isSigned: false, type, operands);
 
-                // (a double has every integer of 32 bits, and of those of 64 every one that is no more than a half can be)
+                // One half and an integer with digits after the point: Arm describes the functions of <arm_neon.h> by the
+                // instructions for 16 bits, also those with a longer integer, and clang uses them for this. Of such an integer
+                // the lower 16 bits are taken, and one that is given has the limits of 16
                 case "vcvtfxs2fp" or "vcvtfxu2fp":
-                    return ByWayOf(on, operation, BitsOf(operands[0].Type) == 16 ? 32 : 64, type, operands);
+                    return ByWayOf(on, operation, 32, type, [Resized(operands[0], WithBits(operands[0].Type, 16), Opcode.Trunc), operands[1]]);
+                case "vcvtfp2fxs" or "vcvtfp2fxu":
+                {
+                    bool isSigned = instruction[^1] == 's';
+                    var made = ToIntegers(on, operation, isSigned, WithBits(type, 16), operands);
+                    return Resized(made, type, isSigned ? Opcode.SExt : Opcode.ZExt);
+                }
 
                 // What moves them does not compute
                 case var _ when instruction.StartsWith("ld", StringComparison.Ordinal) || instruction.StartsWith("st", StringComparison.Ordinal):
@@ -243,6 +251,8 @@ internal sealed partial class FunctionLowering
                 default:
                     throw new CompileException($"the intrinsic '{name}' is not supported");
             }
+
+            Value Resized(Value value, IRType to, Opcode cast) => BitsOf(value.Type) == BitsOf(to) ? value : on.Cast(cast, value, to);
         }
 
         // ---- What it is computed with ----

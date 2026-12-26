@@ -1256,9 +1256,11 @@ These are all functions of the header that plain ARMv8-A has, those that move an
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
 two are compiled, arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number) and
 the instructions for a CRC. The others are reported as not compiled: AES, SHA, dot products, the products of matrices,
-`vqrdmlah`, complex numbers, SVE. (`vcvth_n_s16_f16` and `vcvth_n_u16_f16` give the lower 16 bits of a number that is out
-of the range of 16 bits, not the limit: clang makes the conversion to 32 bits of them.) A library that asks at run time
-what the machine has (`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either.
+`vqrdmlah`, complex numbers, SVE. A library that asks at run time what the machine has
+(`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
+of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
+of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
+them, and clang uses those.)
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them

@@ -623,25 +623,19 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     TESTE(vcvts_n_u32_f32_##n, uint32_t, uint32_t, float, float, vcvts_n_u32_f32(va, n), CONVERTED(uint32_t, a[i] * power(n))) \
     TESTE(vcvtd_n_s64_f64_##m, int64_t, int64_t, double, double, vcvtd_n_s64_f64(va, m), CONVERTED(int64_t, a[i] * power(m)))
 
+// (Arm's description of vcvth_n_* names the instructions for an integer of 16 bits, also where the function has one of 32 or 64.
+// It does not say what is above the 16 bits of a negative number then, so that is not compared)
 #define FIXED_HALVES(n) \
     TESTE(vcvt_n_f16_s16_##n, float16x4_t, float16_t, int16x4_t, int16_t, vcvt_n_f16_s16(va, n), a[i] * power(-n)) \
     TESTE(vcvtq_n_f16_u16_##n, float16x8_t, float16_t, uint16x8_t, uint16_t, vcvtq_n_f16_u16(va, n), a[i] * power(-n)) \
     TESTE(vcvth_n_f16_s16_##n, float16_t, float16_t, int16_t, int16_t, vcvth_n_f16_s16(va, n), a[i] * power(-n)) \
     TESTE(vcvtq_n_s16_f16_##n, int16x8_t, int16_t, float16x8_t, float16_t, vcvtq_n_s16_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
     TESTE(vcvt_n_u16_f16_##n, uint16x4_t, uint16_t, float16x4_t, float16_t, vcvt_n_u16_f16(va, n), CONVERTED(uint16_t, a[i] * power(n))) \
-    FIXED_HALVES_OF_LONG(n)
-
-// (with integers of 32 and 64 bits LLVM's back end uses the instructions for those of 16, so that a machine is of no use here.
-// vcvth_n_s16_f16 is left out: clang asks for 32 bits and drops 16 of them, so that the limits of 16 are not in the IR.)
-#ifdef MAIN
-#define FIXED_HALVES_OF_LONG(n)
-#else
-#define FIXED_HALVES_OF_LONG(n) \
-    TESTE(vcvth_n_f16_s32_##n, float16_t, float16_t, int32_t, int32_t, vcvth_n_f16_s32(va, n), a[i] * power(-n)) \
-    TESTE(vcvth_n_f16_u64_##n, float16_t, float16_t, uint64_t, uint64_t, vcvth_n_f16_u64(va, n), a[i] * power(-n)) \
-    TESTE(vcvth_n_s32_f16_##n, int32_t, int32_t, float16_t, float16_t, vcvth_n_s32_f16(va, n), CONVERTED(int32_t, a[i] * power(n))) \
-    TESTE(vcvth_n_u64_f16_##n, uint64_t, uint64_t, float16_t, float16_t, vcvth_n_u64_f16(va, n), CONVERTED(uint64_t, a[i] * power(n)))
-#endif
+    TESTE(vcvth_n_f16_s32_##n, float16_t, float16_t, int32_t, int32_t, vcvth_n_f16_s32(va, n), (int16_t)a[i] * power(-n)) \
+    TESTE(vcvth_n_f16_u64_##n, float16_t, float16_t, uint64_t, uint64_t, vcvth_n_f16_u64(va, n), (uint16_t)a[i] * power(-n)) \
+    TESTE(vcvth_n_s16_f16_##n, int16_t, int16_t, float16_t, float16_t, vcvth_n_s16_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
+    TESTE(vcvth_n_s32_f16_##n, int16_t, int16_t, float16_t, float16_t, vcvth_n_s32_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
+    TESTE(vcvth_n_u64_f16_##n, uint64_t, uint64_t, float16_t, float16_t, vcvth_n_u64_f16(va, n), CONVERTED(uint16_t, a[i] * power(n)))
 
 // Halves as floats and back, which every processor has, and a product and a sum of them rounded once
 #define TESTS_OF_HALF_PRECISION \
