@@ -187,6 +187,21 @@ public sealed class WindowsPathTests : IDisposable
     }
 
     [Fact]
+    public void ADirectoryForARootMayBeWrittenToBeTakenAsItIs()
+    {
+        // (what begins the root of all drives begins this path too)
+        SkipUnlessWindows();
+        Directory.CreateDirectory(Path.Combine(_directory, "inner"));
+        LinuxSyscallHost.Default = new LinuxSyscallHost { RootDirectory = @"\\?\" + _directory };
+        Assert.Equal((0, "content"), Call("load", "/file.txt"));
+        Assert.Equal((1, 1, 2), (Call("kind", "/").Result, Call("kind", "/inner").Result, Call("kind", "/file.txt").Result));
+        Assert.Equal(-(int)LinuxErrno.NoEntry, Call("kind", "/none").Result);
+        Assert.Equal((0, ". .. file.txt inner "), Call("list", "/"));
+        Assert.Equal((0, ". .. "), Call("list", "/inner"));
+        Assert.Equal((7, "content"), Call("replace", "/file.txt"));
+    }
+
+    [Fact]
     public void AFileTakesThePlaceOfOneThatIsOpen()
     {
         // (how a program writes a file anew: who has the old one open keeps that)

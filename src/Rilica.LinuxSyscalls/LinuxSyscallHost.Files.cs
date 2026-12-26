@@ -128,7 +128,13 @@ public sealed partial class LinuxSyscallHost
         parts.Length == 0 ? _root! : Path.Join(_root, string.Join(Path.DirectorySeparatorChar, parts));
 
     /// <summary>Whether a path is a directory's, one of Windows' or one that only the program has.</summary>
-    private static bool IsDirectory(string hostPath) => WindowsPaths.IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
+    private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
+
+    /// <summary>
+    /// Whether a host's path is that of a directory which only the program has. (A root that is one directory may be given
+    /// with the same beginning, <c>\\?\C:\data</c>, and all in it are files of Windows'.)
+    /// </summary>
+    private bool IsOfTheProgramAlone(string hostPath) => HasDrives && WindowsPaths.IsOfTheProgramAlone(hostPath);
 
     /// <summary>
     /// Follows a path name by name from a directory of the program's. One that would leave the root is refused, also
@@ -727,7 +733,7 @@ public sealed partial class LinuxSyscallHost
     /// <param name="path">The path as the program gave it.</param>
     private long StatPath(string path, string hostPath, long buffer, long flags = 0)
     {
-        if (WindowsPaths.IsOfTheProgramAlone(hostPath))
+        if (IsOfTheProgramAlone(hostPath))
         {
             WriteStat(buffer, StatusOf(FileNumber(hostPath), 0x16d | ModeDirectory, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
             return 0;
@@ -875,7 +881,7 @@ public sealed partial class LinuxSyscallHost
         {
             // In an order that is the same wherever the program runs
             var entries = new List<(string, byte)> { (".", EntryDirectory), ("..", EntryDirectory) };
-            entries.AddRange(WindowsPaths.IsOfTheProgramAlone(hostPath)
+            entries.AddRange(IsOfTheProgramAlone(hostPath)
                 ? WindowsPaths.EntriesOf(hostPath).Select(static name => (name, EntryDirectory))
                 : new DirectoryInfo(hostPath).EnumerateFileSystemInfos().OrderBy(static i => i.Name, StringComparer.Ordinal).Select(
                     static i => (i.Name, i.LinkTarget is not null ? EntrySymbolicLink : i is DirectoryInfo ? EntryDirectory : EntryRegularFile)));
@@ -916,7 +922,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (Path.Exists(hostPath) || WindowsPaths.IsOfTheProgramAlone(hostPath))
+        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath))
         {
             return Error(LinuxErrno.Exists);
         }
@@ -961,7 +967,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (the root is not the program's to remove)
-        if (parts.Length == 0 || WindowsPaths.IsOfTheProgramAlone(hostPath))
+        if (parts.Length == 0 || IsOfTheProgramAlone(hostPath))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -1000,7 +1006,7 @@ public sealed partial class LinuxSyscallHost
             return Error(MissingEntry(from));
         }
 
-        if (fromParts.Length == 0 || toParts.Length == 0 || WindowsPaths.IsOfTheProgramAlone(from) || WindowsPaths.IsOfTheProgramAlone(to))
+        if (fromParts.Length == 0 || toParts.Length == 0 || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -1067,7 +1073,7 @@ public sealed partial class LinuxSyscallHost
             return Follow(_currentDirectory, path, out string[] names) == LinuxErrno.None ? "/" + string.Join('/', names) : null;
         }
 
-        if (WindowsPaths.IsOfTheProgramAlone(hostPath))
+        if (IsOfTheProgramAlone(hostPath))
         {
             return null;
         }
