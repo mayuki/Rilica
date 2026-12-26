@@ -375,6 +375,61 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>
+    /// Computes a vector of more than 128 bits in one way where the processor has vectors as wide, and in another where the
+    /// runtime would take them apart element by element. The JIT knows which, and compiles that one alone.
+    /// </summary>
+    private void EmitByWidth(CilType type, Action whole, Action inParts)
+    {
+        int result = RentScratch(type);
+        var otherwise = _il.DefineLabel();
+        var end = _il.DefineLabel();
+        VecMethod(CilTypes.WidthOf(type), "get_IsHardwareAccelerated", SigType.Boolean, []);
+        _il.Branch(ILOpCode.Brfalse, otherwise);
+        whole();
+        _il.StoreLocal(result);
+        _il.Branch(ILOpCode.Br, end);
+        _il.MarkLabel(otherwise);
+        inParts();
+        _il.StoreLocal(result);
+        _il.MarkLabel(end);
+        _il.LoadLocal(result);
+        ReturnScratch(type, result);
+    }
+
+    /// <summary>Makes a vector of each 128 bits of one in a local, as what is done to those on the stack gives them.</summary>
+    private void EmitInParts(int local, CilType type, Action each)
+    {
+        var lane = CilTypes.LaneOf(type);
+        Parts(0, CilTypes.WidthOf(type));
+
+        void Parts(int at, int wide)
+        {
+            if (wide == 128)
+            {
+                EmitPart(local, type, at, 128);
+                each();
+                return;
+            }
+
+            Parts(at, wide / 2);
+            Parts(at + (wide / 2), wide / 2);
+            VecMethod(wide, "Create", VSig(wide, s_t0), [VSig(wide / 2, s_t0), VSig(wide / 2, s_t0)], Elem(lane));
+        }
+    }
+
+    /// <summary>Pushes so many bits of a vector in a local, from a bit on that is a multiple of them.</summary>
+    private void EmitPart(int local, CilType type, int at, int wide)
+    {
+        var lane = CilTypes.LaneOf(type);
+        _il.LoadLocal(local);
+        for (int have = CilTypes.WidthOf(type); have > wide; have /= 2)
+        {
+            VecMethod(have, at >= have / 2 ? "GetUpper" : "GetLower", VSig(have / 2, s_t0), [VSig(have, s_t0)], Elem(lane));
+            at %= have / 2;
+        }
+    }
+
     /// <summary>Evaluates a vector into a local of its own for the code of one instruction.</summary>
     private int Hold(Value value, CilType type, bool exposed = false)
     {
@@ -1180,7 +1235,7 @@ internal sealed partial class FunctionCompiler
             }
 
             var lane = size == 64 ? Lane.U64 : Lane.U32;
-            VecMethod(128, "CreateScalarUnsafe", VSig(128, s_t0), [s_t0], Elem(lane));
+            EmitScalarVector(128, lane);
             EmitAs(128, lane, false, CilTypes.LaneOf(target), false);
         }
     }
@@ -1256,7 +1311,7 @@ internal sealed partial class FunctionCompiler
         {
             // The first element of a vector that has no other yet
             EmitLaneScalar(element, lane);
-            VecMethod(width, "CreateScalarUnsafe", VSig(width, s_t0), [s_t0], Elem(lane));
+            EmitScalarVector(width, lane);
             return;
         }
 
@@ -1277,7 +1332,7 @@ internal sealed partial class FunctionCompiler
         }
 
         int bits = ElementBits(type.Element), width = CilTypes.WidthFor(type.Count * bits), sourceWidth = CilTypes.WidthFor(from.Count * bits);
-        return sourceWidth == width || (width <= 128 && sourceWidth <= 128);
+        return width <= 128 && sourceWidth <= 128;
     }
 
     private void EmitShuffle(ShuffleVectorInst shuffle)
@@ -1358,9 +1413,20 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        // Each 128 bits of the result of those of the operands that they have elements of. That is what every processor
+        // permutes in one instruction, and no matter which they are
         if (sourceWidth == width && width > 128)
         {
-            // The elements of each operand put where the mask has them, with zeros where it has the other's
+            EmitByWidth(type, Whole, () => Pieces(0, width));
+        }
+        else
+        {
+            Pieces(0, width);
+        }
+
+        // The elements of each operand put where the mask has them, with zeros where it has the other's
+        void Whole()
+        {
             if (usesFirst)
             {
                 EmitVector(first, sourceType);
@@ -1376,13 +1442,7 @@ internal sealed partial class FunctionCompiler
                     VecCall(type, "BitwiseOr", 2);
                 }
             }
-
-            return;
         }
-
-        // Each 128 bits of the result of those of the operands that they have elements of. That is what every processor
-        // permutes in one instruction, and no matter which they are
-        Pieces(0, width);
 
         void Pieces(int at, int wide)
         {
@@ -1771,13 +1831,26 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    /// <summary>What a scalar of 1, 2, 4 or 8 bytes loads from the address on the stack, as the lowest element of a vector.</summary>
+    /// <summary>
+    /// What a scalar of 1, 2, 4 or 8 bytes loads from the address on the stack, as the lowest element of a vector. One of 4 or
+    /// 8 is loaded as a floating point number, which is into a register of vectors.
+    /// </summary>
     private void EmitScalarLoad(int size, int width, bool isVolatile)
     {
         EmitAccessPrefixes(1, size, isVolatile);
-        _il.Emit(LoadOf(size));
-        VecMethod(width, "CreateScalarUnsafe", VSig(width, s_t0), [s_t0], Elem(IntegerLaneOf(size)));
+        var lane = size switch { 4 => Lane.F32, 8 => Lane.F64, _ => Lane.U32 };
+        _il.Emit(size switch { 4 => ILOpCode.Ldind_r4, 8 => ILOpCode.Ldind_r8, _ => LoadOf(size) });
+        EmitScalarVector(width, lane);
+        EmitAs(width, lane, false, IntegerLaneOf(size), false);
     }
+
+    /// <summary>
+    /// Makes the scalar on the stack the first element of a vector, of which the others are not defined. They are zeros where
+    /// that is the same instruction: a processor of Arm64 puts an element into a register that it has to wait for, and
+    /// moves a scalar to one of which nothing is left.
+    /// </summary>
+    private void EmitScalarVector(int width, Lane lane) =>
+        VecMethod(width, lane is Lane.U32 or Lane.U64 ? "CreateScalar" : "CreateScalarUnsafe", VSig(width, s_t0), [s_t0], Elem(lane));
 
     /// <summary>The element that a scalar of so many bytes is moved to a vector as: of 32 bits, or of 64.</summary>
     private static Lane IntegerLaneOf(int size) => size == 8 ? Lane.U64 : Lane.U32;
@@ -1870,15 +1943,7 @@ internal sealed partial class FunctionCompiler
         }
 
         // Pushes the part of a width that the value has from a byte on
-        void Part(int at, int wide)
-        {
-            _il.LoadLocal(value);
-            for (int have = width; have > wide; have /= 2)
-            {
-                VecMethod(have, at >= have / 16 ? "GetUpper" : "GetLower", VSig(have / 2, s_t0), [VSig(have, s_t0)], Elem(lane));
-                at %= have / 16;
-            }
-        }
+        void Part(int at, int wide) => EmitPart(value, type, 8 * at, wide);
     }
 
     private static ILOpCode StoreOf(int size) =>
@@ -2092,11 +2157,33 @@ internal sealed partial class FunctionCompiler
             {
                 var type = TypeOf(call);
                 int width = CilTypes.WidthOf(type), size = CilTypes.BitsOf(CilTypes.LaneOf(type)) / 8;
-                EmitVector(arguments[0], type);
-                EmitAs(width, CilTypes.LaneOf(type), false, Lane.U8, false);
-                EmitPermute(CilTypes.Vector(width, Lane.U8), [.. Enumerable.Range(0, width / 8).Select(i => i ^ (size - 1))], 0, width / 8);
-                EmitAs(width, Lane.U8, false, CilTypes.LaneOf(type), false);
+                if (width == 128)
+                {
+                    EmitVector(arguments[0], type);
+                    Swap(128);
+                }
+                else
+                {
+                    int value = Hold(arguments[0], type);
+                    EmitByWidth(
+                        type,
+                        () =>
+                        {
+                            _il.LoadLocal(value);
+                            Swap(width);
+                        },
+                        () => EmitInParts(value, type, () => Swap(128)));
+                    ReturnScratch(type, value);
+                }
+
                 break;
+
+                void Swap(int wide)
+                {
+                    EmitAs(wide, CilTypes.LaneOf(type), false, Lane.U8, false);
+                    EmitPermute(CilTypes.Vector(wide, Lane.U8), [.. Enumerable.Range(0, wide / 8).Select(i => i ^ (size - 1))], 0, wide / 8);
+                    EmitAs(wide, Lane.U8, false, CilTypes.LaneOf(type), false);
+                }
             }
 
             case "bitreverse":
@@ -2204,6 +2291,15 @@ internal sealed partial class FunctionCompiler
                 break;
             }
 
+            case VectorIdioms.SignedUpper or VectorIdioms.UnsignedUpper:
+            {
+                bool isSigned = name == VectorIdioms.SignedUpper;
+                Push(arguments[0], isSigned);
+                Helper("VectorWidenUpper", VSig(width, Elem(lane, isSigned)), VSig(sourceWidth, Elem(source, isSigned)));
+                EmitAs(width, lane, isSigned, lane, false);
+                break;
+            }
+
             default:
             {
                 bool isSigned = name != VectorIdioms.UnsignedNarrow, givesSigned = name == VectorIdioms.SignedNarrow;
@@ -2250,13 +2346,7 @@ internal sealed partial class FunctionCompiler
 
                 void Part(int value, int wide, int at)
                 {
-                    _il.LoadLocal(value);
-                    for (; wide > 128; wide /= 2)
-                    {
-                        VecMethod(wide, at >= wide / 2 ? "GetUpper" : "GetLower", VSig(wide / 2, s_t0), [VSig(wide, s_t0)], Elem(source));
-                        at %= wide / 2;
-                    }
-
+                    EmitPart(value, CilTypes.Vector(wide, source), at, 128);
                     EmitAs(128, source, false, source, isSigned);
                 }
             }

@@ -516,7 +516,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   other. An intrinsic of `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with
   bitcasts between them, and a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles
   behind each other for the bytes that they take, of two vectors at most, and leaves them where the one is no fewer
-  instructions.
+  instructions. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
+  with `Vector256.IsHardwareAccelerated` between them (`EmitByWidth`): the JIT knows the answer and compiles one of them.
+  Where the processor has no such vectors, as Arm64 has none, the runtime's `Vector256.Shuffle` is a loop over the
+  elements.
 - **What the IR says with wider elements** (`VectorIdioms`, `Ops.VectorProducts.cs`). The IR has no operation for the
   product of two vectors of 16 bits as one of 32: it is a `mul` of two that were widened, for which x64 takes two
   multiplications of 32 bits, ten cycles each. Such a product is found and made of those of 16 bits (`pmullw` and
@@ -525,6 +528,15 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   truncation in the IR (`packsswb`, `packuswb`, `sqxtun`).
 - **Elements cut to a half, a quarter or an eighth** out of a vector of more than 128 bits are a helper
   (`Ops.VectorCuts.cs`): one instruction with AVX-512, and the runtime's `Narrow` of the halves without.
+- **Elements that become four or eight times as wide** and are more than one vector then (`zext <16 x i8> to <16 x i32>`)
+  are widened in steps for all of them (`FunctionLowering.ComputeInSteps`): 16 bytes to two vectors of 16 bits, and each
+  of those to two of 32. Each quarter by itself would take its bytes out of the vector and widen them twice. The upper half
+  of 128 bits is widened where it is (`uxtl2`, `punpckhbw` with zeros), and no step makes a vector of more than 128 bits
+  that the next would take apart, since x64 moves the upper half of 256 bits by an instruction of three cycles. Cutting
+  goes in steps as well where 128 bits are the widest, and so does what a comparison of narrower elements gives.
+- **A scalar as the first element** (a load of 4 or 8 bytes, `insertelement` into nothing) leaves zeros in the others
+  (`CreateScalar`). They have no meaning, but Arm64 puts an element into a register by an instruction that waits for what
+  the register had before.
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
   and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
@@ -564,7 +576,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 
   | The assembly runs | |
   |---|---|
-  | Under the JIT on x64 | 256, the default. A processor without AVX-512 calls methods for 512 bits: 256 take 0.87 times as long there, over the paths of `image` and over those of `vector` ([programs-benchmark.md](programs-benchmark.md)). One with AVX-512 gains by 512 in sums of bytes and loses in products, and over all paths there is no difference (0.99 and 1.04 times). 128 take 1.2 to 1.3 times as long |
+  | Under the JIT on x64 | 256, the default. A processor without AVX-512 calls methods for 512 bits: 256 take 0.89 times as long there over the paths of `image`, and 0.96 over those of `vector` ([programs-benchmark.md](programs-benchmark.md)). One with AVX-512 gains by 512 in sums of bytes and loses in shuffles and products: 512 take 0.98 and 1.09 times as long over those paths. 128 take 1.05 to 1.16 times as long |
   | Compiled ahead (Native AOT) on x64 | 128, since there are no more unless the SDK is told so (`IlcInstructionSet`): 0.76 times as long as 512 over the paths of `image`, 0.92 over those of libwebp |
   | On Arm64 | 128, which is what that has |
 

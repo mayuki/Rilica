@@ -252,4 +252,27 @@ public static unsafe partial class Ops
         : Vector128.Narrow(
             Vector128.Min(Vector128.Max(first, Vector128<int>.Zero), Vector128.Create((int)ushort.MaxValue)).AsUInt32(),
             Vector128.Min(Vector128.Max(second, Vector128<int>.Zero), Vector128.Create((int)ushort.MaxValue)).AsUInt32());
+
+    // ---- The elements of the upper half, twice as wide ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorWidenUpper(Vector128<byte> value) =>
+        Sse2.IsSupported ? Sse2.UnpackHigh(value, Vector128<byte>.Zero).AsUInt16() : Vector128.WidenUpper(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorWidenUpper(Vector128<ushort> value) =>
+        Sse2.IsSupported ? Sse2.UnpackHigh(value, Vector128<ushort>.Zero).AsUInt32() : Vector128.WidenUpper(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ulong> VectorWidenUpper(Vector128<uint> value) =>
+        Sse2.IsSupported ? Sse2.UnpackHigh(value, Vector128<uint>.Zero).AsUInt64() : Vector128.WidenUpper(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorWidenUpper(Vector128<sbyte> value) => Vector128.WidenUpper(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorWidenUpper(Vector128<short> value) => Vector128.WidenUpper(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<long> VectorWidenUpper(Vector128<int> value) => Vector128.WidenUpper(value);
 }

@@ -25,13 +25,10 @@ public abstract unsafe class VectorIdiomTests(int widest)
         0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFF8000, 0x12345678, 0x9ABCDEF0, 98765,
     ];
 
-    /// <summary>
-    /// Compiles a function of two vectors that are read from memory (<c>%a</c>, <c>%b</c>) and one that is stored
-    /// (<c>%r</c>), runs it with every pair of numbers in some place, and gives the methods that it calls.
-    /// </summary>
-    private string[] Run<TFrom, TTo>(int count, string code, Func<TFrom, TFrom, TTo> expected, string declarations = "")
-        where TFrom : unmanaged, IBinaryInteger<TFrom>
-        where TTo : unmanaged, IBinaryInteger<TTo>
+    /// <summary>A function <c>run</c> of two vectors that are read from memory (<c>%a</c>, <c>%b</c>) and one that is stored (<c>%r</c>).</summary>
+    private CompiledProgram Build<TFrom, TTo>(int count, string code, string declarations = "")
+        where TFrom : unmanaged
+        where TTo : unmanaged
     {
         string from = $"<{count} x i{8 * sizeof(TFrom)}>", to = $"<{count} x i{8 * sizeof(TTo)}>";
         string ir = $$"""
@@ -44,12 +41,22 @@ public abstract unsafe class VectorIdiomTests(int widest)
               ret void
             }
             """;
-        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(ir), "idiom.ll")], new CompiledProgram.Options
+        return CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(ir), "idiom.ll")], new CompiledProgram.Options
         {
             Link = static options => options.AddressModel = AddressModel.Host,
             Compile = options => options.WidestVector = widest,
         });
+    }
 
+    /// <summary>
+    /// Compiles a function (<see cref="Build"/>), runs it with every pair of numbers in some place, and gives the methods
+    /// that it calls.
+    /// </summary>
+    private string[] Run<TFrom, TTo>(int count, string code, Func<TFrom, TFrom, TTo> expected, string declarations = "")
+        where TFrom : unmanaged, IBinaryInteger<TFrom>
+        where TTo : unmanaged, IBinaryInteger<TTo>
+    {
+        using var program = Build<TFrom, TTo>(count, code, declarations);
         TFrom[] first = new TFrom[count], second = new TFrom[count];
         var result = new TTo[count];
         for (int start = 0; start < s_numbers.Length * s_numbers.Length; start += count)
@@ -76,6 +83,105 @@ public abstract unsafe class VectorIdiomTests(int widest)
     }
 
     private static string Repeat(int count, int bits, long number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
+
+    // ---- Elements that become wider ----
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(12)]
+    [InlineData(16)]
+    [InlineData(32)]
+    public void ElementsBecomeSeveralTimesAsWide(int count)
+    {
+        string Code(string op, int from, int to) => $"%r = {op} <{count} x i{from}> %a to <{count} x i{to}>";
+        Run<byte, uint>(count, Code("zext", 8, 32), static (a, _) => a);
+        Run<sbyte, int>(count, Code("sext", 8, 32), static (a, _) => a);
+        Run<byte, ulong>(count, Code("zext", 8, 64), static (a, _) => a);
+        Run<sbyte, long>(count, Code("sext", 8, 64), static (a, _) => a);
+        Run<ushort, ulong>(count, Code("zext", 16, 64), static (a, _) => a);
+        Run<short, long>(count, Code("sext", 16, 64), static (a, _) => a);
+        Run<uint, ulong>(count, Code("zext", 32, 64), static (a, _) => a);
+        Run<int, long>(count, Code("sext", 32, 64), static (a, _) => a);
+    }
+
+    /// <summary>Four quarters of 16 bytes in 32 bits each: of two halves in 16, not each from the bytes on.</summary>
+    [Theory]
+    [InlineData("zext")]
+    [InlineData("sext")]
+    public void TheQuartersOfAVectorShareWhatIsWidenedFirst(string op)
+    {
+        string code = $"%r = {op} <16 x i8> %a to <16 x i32>";
+        var calls = op == "zext" ? Run<byte, uint>(16, code, static (a, _) => a) : Run<sbyte, int>(16, code, static (a, _) => a);
+        if (widest == 128)
+        {
+            Assert.Equal(3, calls.Count(static name => name == "WidenLower"));
+            Assert.Equal(3, calls.Count(static name => name == "VectorWidenUpper"));
+        }
+        else if (widest == 256)
+        {
+            Assert.Equal(3, calls.Count(static name => name == "WidenLower"));
+        }
+    }
+
+    [Theory]
+    [InlineData("zext")]
+    [InlineData("sext")]
+    public void TheUpperHalfIsWidenedInPlace(string op)
+    {
+        // (the function reads 16 bytes and gives as many numbers: those of the half, twice)
+        string all = string.Join(", ", Enumerable.Range(0, 16).Select(static i => $"i32 {i % 8}"));
+        string Code(int start) => $$"""
+            %u = shufflevector <16 x i8> %a, <16 x i8> poison, <8 x i32> <{{string.Join(", ", Enumerable.Range(start, 8).Select(static i => $"i32 {i}"))}}>
+            %w = {{op}} <8 x i8> %u to <8 x i16>
+            %r = shufflevector <8 x i16> %w, <8 x i16> poison, <16 x i32> <{{all}}>
+            """;
+        Assert.Contains("VectorWidenUpper", CallsOf(Code(8)));
+        Assert.DoesNotContain("VectorWidenUpper", CallsOf(Code(7)));
+
+        string[] CallsOf(string code)
+        {
+            using var program = Build<sbyte, short>(16, code);
+            sbyte[] from = [.. Enumerable.Range(0, 16).Select(static i => (sbyte)((i * 37) - 128))];
+            var result = new short[16];
+            fixed (sbyte* a = from)
+            fixed (short* r = result)
+            {
+                program.Call("run", (nint)a, (nint)a, (nint)r);
+            }
+
+            int start = code.Contains("<i32 8,", StringComparison.Ordinal) ? 8 : 7;
+            for (int i = 0; i < 16; i++)
+            {
+                sbyte value = from[start + (i % 8)];
+                Assert.Equal(op == "sext" ? value : (byte)value, result[i]);
+            }
+
+            return MethodCode.CallsOf(program, "run");
+        }
+    }
+
+    /// <summary>Truth values of a comparison as numbers of another width than those that were compared.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(20)]
+    [InlineData(32)]
+    public void TruthValuesBecomeNumbersOfAnyWidth(int count)
+    {
+        string Code(string op, int from, int to) => $"%c = icmp ult <{count} x i{from}> %a, %b\n%r = {op} <{count} x i1> %c to <{count} x i{to}>";
+        Run<byte, byte>(count, Code("zext", 8, 8), static (a, b) => (byte)(a < b ? 1 : 0));
+        Run<byte, ushort>(count, Code("sext", 8, 16), static (a, b) => (ushort)(a < b ? 0xFFFF : 0));
+        Run<byte, uint>(count, Code("zext", 8, 32), static (a, b) => a < b ? 1u : 0);
+        Run<byte, int>(count, Code("sext", 8, 32), static (a, b) => a < b ? -1 : 0);
+        Run<byte, ulong>(count, Code("zext", 8, 64), static (a, b) => a < b ? 1u : 0);
+        Run<ushort, long>(count, Code("sext", 16, 64), static (a, b) => a < b ? -1 : 0);
+        Run<uint, byte>(count, Code("zext", 32, 8), static (a, b) => (byte)(a < b ? 1 : 0));
+        Run<uint, sbyte>(count, Code("sext", 32, 8), static (a, b) => (sbyte)(a < b ? -1 : 0));
+        Run<ulong, byte>(count, Code("zext", 64, 8), static (a, b) => (byte)(a < b ? 1 : 0));
+        Run<ulong, short>(count, Code("sext", 64, 16), static (a, b) => (short)(a < b ? -1 : 0));
+    }
 
     // ---- Products ----
 

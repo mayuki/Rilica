@@ -41,7 +41,7 @@ internal sealed class ShuffleCombining : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static i => IsCut(i) || (i is ShuffleVectorInst && Array.Exists(i.Operands, IsMade)))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static i => IsCut(i) || (i is ShuffleVectorInst or { Op: Opcode.ZExt or Opcode.SExt } && Array.Exists(i.Operands, IsMade)))))
         {
             var combining = new ShuffleCombining(function);
             combining.ReplaceEach(combining.Replace);
@@ -52,6 +52,11 @@ internal sealed class ShuffleCombining : FunctionRewriting
 
     private Value? Replace(Instruction instruction, List<Instruction> code)
     {
+        if (instruction.Op is Opcode.ZExt or Opcode.SExt)
+        {
+            return OfUpperHalf(instruction, code);
+        }
+
         if (!IsShuffle(instruction) || SizeOf(instruction.Type) is not (> 0 and <= MostBytes) ||
             !Array.TrueForAll(instruction.Operands, static operand => SizeOf(operand.Type) > 0) || Simplify(instruction) is not { } origins)
         {
@@ -61,6 +66,31 @@ internal sealed class ShuffleCombining : FunctionRewriting
         var made = Make(code, (VectorType)instruction.Type, origins);
         _uses[made] = _uses.GetValueOrDefault(made) + _uses.GetValueOrDefault(instruction);
         return made;
+    }
+
+    /// <summary>
+    /// Elements that are widened of the upper half of 128 bits: a processor of Arm64 has an instruction for that, and one
+    /// of x64 one that puts zeros between them.
+    /// </summary>
+    private Instruction? OfUpperHalf(Instruction widening, List<Instruction> code)
+    {
+        if (Now(widening.Operands[0]) is not ShuffleVectorInst { Operands: [var vector, _], Mask: var mask } shuffle || SizeOf(vector.Type) != MostBytes ||
+            SizeOf(shuffle.Type) != MostBytes / 2 || !Array.TrueForAll([.. mask.Index()], each => each.Item == mask.Length + each.Index))
+        {
+            return null;
+        }
+
+        int bits = 8 * ElementSizeOf(shuffle.Type);
+        if (bits == 0 || ((VectorType)shuffle.Type).Element is not IntType)
+        {
+            return null;
+        }
+
+        var twice = Aggregates.VectorOf(FunctionLowering.IntegerOf(2 * bits), mask.Length);
+        var upper = Call(code, widening.Op == Opcode.SExt ? VectorIdioms.SignedUpper : VectorIdioms.UnsignedUpper, twice, vector);
+        return FunctionCompiler.ElementBits(((VectorType)widening.Type).Element) == 2 * bits
+            ? upper
+            : Append(code, new Instruction { Type = widening.Type, Op = widening.Op, Operands = [upper] });
     }
 
     /// <summary>Whether an instruction only puts bytes of vectors in other places.</summary>

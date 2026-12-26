@@ -33,9 +33,15 @@ internal sealed class VectorIdioms : FunctionRewriting
     /// </summary>
     internal const string DoubledHigh = Prefix + "sqdmulh", RoundedHigh = Prefix + "sqrdmulh", RoundedHighOfOthers = Prefix + "pmulhrsw";
 
-    private readonly PointerType _pointer;
+    /// <summary>
+    /// The elements of the upper half of 128 bits, twice as wide. <see cref="ShuffleCombining"/> finds these, when it is
+    /// known which shuffles are left.
+    /// </summary>
+    internal const string SignedUpper = Prefix + "sxtl2", UnsignedUpper = Prefix + "uxtl2";
 
-    private VectorIdioms(Function function) : base(function) => _pointer = function.Parent.PointerType;
+    private VectorIdioms(Function function) : base(function)
+    {
+    }
 
     public static bool IsIdiom(string intrinsic) => intrinsic.StartsWith(Prefix, StringComparison.Ordinal);
 
@@ -215,8 +221,17 @@ internal sealed class VectorIdioms : FunctionRewriting
                 isSigned ? (long)(number << (64 - size)) >> (64 - size) is var signed && signed == (signed << (64 - bits)) >> (64 - bits) : number >> bits == 0);
         }
 
-        return value is Instruction { Op: Opcode.SExt or Opcode.ZExt, Operands: [{ Type: VectorType { Element: IntType { Bits: > 1 and var from } } }] } widened &&
-            (widened.Op == Opcode.SExt ? isSigned && from <= bits : from < bits || (from == bits && !isSigned));
+        // (what is widened in steps comes from the first of them, and the elements of the next may be some of its)
+        int from = int.MaxValue;
+        var kind = value is Instruction { Op: (Opcode.SExt or Opcode.ZExt) and var op } ? op : default;
+        while (value is Instruction { Operands: [{ Type: VectorType { Element: IntType { Bits: > 1 and var narrower } } } operand, ..] } step &&
+            (step.Op == kind || step is ShuffleVectorInst { Operands: [_, ConstantUndef] }))
+        {
+            from = Math.Min(from, narrower);
+            value = operand;
+        }
+
+        return kind == Opcode.SExt ? isSigned && from <= bits : kind == Opcode.ZExt && (from < bits || (from == bits && !isSigned));
     }
 
     /// <summary>The operands of a product as numbers of so many bits, which they are within.</summary>
@@ -280,24 +295,4 @@ internal sealed class VectorIdioms : FunctionRewriting
     };
 
     private static bool IsCallOf(CallInst call, string name) => call.IntrinsicName is { } intrinsic && FunctionCompiler.BaseName(intrinsic) == name;
-
-    private CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands)
-    {
-        operands = Array.ConvertAll(operands, Now);
-        var signature = new FunctionType { Return = type, Params = Array.ConvertAll(operands, static operand => operand.Type) };
-        return Append(code, new CallInst
-        {
-            Type = type,
-            Op = Opcode.Call,
-            FunctionType = signature,
-            Callee = new Function
-            {
-                Type = _pointer,
-                Name = $"llvm.{name}.v{type.Count}i{FunctionCompiler.ElementBits(type.Element)}",
-                FunctionType = signature,
-                Linkage = Linkage.External,
-            },
-            Operands = operands,
-        });
-    }
 }

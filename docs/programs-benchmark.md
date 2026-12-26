@@ -688,31 +688,31 @@ divided by one of `native` beside it, on a Xeon with AVX-512 (Emerald Rapids), c
 
 | Path | `native` | JIT before | JIT | AOT before | AOT |
 |---|---:|---:|---:|---:|---:|
-| `image.blur` | 0.91 ms | 0.71 | 0.61 | 3.44 | 0.85 |
-| `image.edges` | 1.46 ms | 0.62 | 0.58 | 1.78 | 1.12 |
-| `image.median` | 0.48 ms | 2.59 | 2.59 | 2.49 | 2.38 |
-| `image.resize` | 3.91 ms | 1.20 | 1.28 | 1.23 | 1.16 |
-| `image.equalize` | 0.76 ms | 1.33 | 1.24 | 1.33 | 1.23 |
-| `image.ycc` | 5.28 ms | 1.43 | 0.41 | 1.29 | 0.69 |
-| `image.turn` | 1.81 ms | 1.09 | 1.04 | 1.09 | 1.04 |
-| Geometric mean of `image` | | 1.16 | 0.94 | 1.66 | 1.13 |
+| `image.blur` | 0.90 ms | 0.70 | 0.62 | 3.47 | 0.83 |
+| `image.edges` | 1.46 ms | 0.63 | 0.53 | 1.75 | 0.84 |
+| `image.median` | 0.51 ms | 2.63 | 2.53 | 2.45 | 2.41 |
+| `image.resize` | 4.04 ms | 1.20 | 1.20 | 1.18 | 1.16 |
+| `image.equalize` | 0.77 ms | 1.32 | 1.34 | 1.30 | 1.26 |
+| `image.ycc` | 5.31 ms | 1.44 | 0.42 | 1.35 | 0.66 |
+| `image.turn` | 1.80 ms | 1.04 | 1.07 | 1.07 | 1.07 |
+| Geometric mean of `image` | | 1.16 | 0.93 | 1.65 | 1.08 |
 | `webp.lossy.encode` | 50.31 ms | 1.78 | 1.36 | 1.80 | 1.33 |
 | `webp.lossy.decode` | 2.86 ms | 1.80 | 1.52 | 7.33 | 1.57 |
 | `webp.lossless.encode` | 71.19 ms | 1.49 | 1.49 | 1.57 | 1.60 |
 | `webp.lossless.decode` | 3.15 ms | 1.34 | 1.26 | 1.36 | 1.34 |
 | `webp.scale` | 2.73 ms | 1.84 | 1.64 | 4.14 | 2.12 |
 | Geometric mean of `webp` | | 1.64 | 1.45 | 2.59 | 1.57 |
-| `vector.sum` | 1.22 ms | 0.48 | 0.74 | 1.44 | 1.68 |
-| `vector.count` | 2.71 ms | 0.28 | 0.38 | 0.94 | 1.00 |
-| `vector.upper` | 1.02 ms | 0.94 | 0.89 | 0.98 | 0.95 |
-| `vector.max` | 0.56 ms | 0.68 | 0.68 | 0.68 | 0.66 |
-| `vector.mix` | 0.49 ms | 1.21 | 1.01 | 1.51 | 1.06 |
-| `vector.blend` | 2.01 ms | 0.86 | 0.35 | 0.55 | 0.44 |
-| `vector.gray` | 0.71 ms | 0.74 | 0.51 | 0.58 | 0.45 |
-| `vector.saxpy` | 0.63 ms | 0.98 | 1.04 | 1.00 | 0.97 |
-| `vector.length` | 0.47 ms | 0.99 | 0.96 | 0.96 | 0.98 |
-| `vector.matrix` | 0.83 ms | 1.31 | 1.34 | 1.26 | 1.27 |
-| Geometric mean of `vector` | | 0.78 | 0.73 | 0.94 | 0.88 |
+| `vector.sum` | 1.33 ms | 0.52 | 0.61 | 1.42 | 0.79 |
+| `vector.count` | 2.74 ms | 0.29 | 0.32 | 0.90 | 0.42 |
+| `vector.upper` | 1.04 ms | 0.88 | 0.87 | 0.88 | 0.90 |
+| `vector.max` | 0.59 ms | 0.62 | 0.62 | 0.60 | 0.60 |
+| `vector.mix` | 0.50 ms | 1.20 | 0.99 | 1.54 | 1.07 |
+| `vector.blend` | 2.02 ms | 0.86 | 0.33 | 0.55 | 0.43 |
+| `vector.gray` | 0.71 ms | 0.77 | 0.42 | 0.63 | 0.46 |
+| `vector.saxpy` | 0.67 ms | 0.97 | 1.01 | 0.97 | 0.97 |
+| `vector.length` | 0.47 ms | 0.99 | 0.98 | 0.99 | 1.03 |
+| `vector.matrix` | 0.83 ms | 1.31 | 1.33 | 1.28 | 1.30 |
+| Geometric mean of `vector` | | 0.78 | 0.68 | 0.92 | 0.74 |
 
 What the time had been spent on, by samples of both programs' machine code:
 
@@ -724,6 +724,9 @@ What the time had been spent on, by samples of both programs' machine code:
 - **Vectors of 256 and 512 bits under Native AOT**, which are calls of methods there: 7.3 times the host's time for a
   decompressed image, most of it in the conversion of its colours. `--widest-vector 128` has none
   ([design.md](design.md#vectors)).
+- **Bytes that become numbers of 32 bits**, four vectors of one: each quarter was taken out of the 16 bytes and widened
+  twice. The halves are widened once now, and those again. This was found on an Apple M4, whose loops of sums had become
+  slower than before by vectors of 128 bits.
 - **Vectors of 48 bytes**, which is 16 points of three colours, went through memory in pieces of other sizes than they
   were read in.
 
@@ -734,7 +737,7 @@ What is left:
 - **`image.median`** is a loop of least and greatest over 16 points at a time, and 14 points of each row by themselves.
   Those are numbers of 8 bits compared one by one with a jump each, which a processor cannot foretell: 73% of the time.
   The host has conditional moves for them, which the JIT does not make in a loop.
-- **`vector.sum` and `vector.count`** gained by 512 bits, which `--widest-vector 512` still gives where there is AVX-512.
+- **`vector.sum` and `vector.count`** take 0.76 and 0.85 times as long with `--widest-vector 512`, where there is AVX-512.
 - **The compressors and SQLite** are as before (JIT 0.96 to 1.29 on the mean of each, by the same runs): their code is of
   numbers one by one.
 

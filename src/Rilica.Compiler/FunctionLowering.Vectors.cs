@@ -285,6 +285,11 @@ internal sealed partial class FunctionLowering
 
         if (ElementsAtOnce(instruction) is > 0 and var length)
         {
+            if (IsInSteps(instruction))
+            {
+                return AsLeaves(ComputeInSteps(instruction, code));
+            }
+
             return AsLeaves(LeavesOfStretches(code, instruction, ComputeEach(instruction, length, code), length, (VectorType)instruction.Type));
         }
 
@@ -313,6 +318,82 @@ internal sealed partial class FunctionLowering
         }
 
         return made;
+    }
+
+    /// <summary>
+    /// Whether integers become four times as wide or more, or as narrow. A wider vector than 128 bits that is cut has an
+    /// instruction for all of it, and what is limited before it is cut stays with its cut (<see cref="VectorIdioms"/>).
+    /// </summary>
+    private bool IsInSteps(Instruction instruction)
+    {
+        if (instruction is not { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Type: VectorType { Element: IntType { Bits: (8 or 16 or 32 or 64) and var to } } } ||
+            BitsBeforeSteps(instruction.Operands[0]) is not ((8 or 16 or 32 or 64) and var from))
+        {
+            return false;
+        }
+
+        return to >= 4 * from ||
+            (from >= 4 * to && _aggregates.WidestVector == 128 &&
+                !(instruction.Operands[0] is CallInst { IntrinsicName: { } limit } && FunctionCompiler.BaseName(limit) is "smin" or "smax" or "umin"));
+    }
+
+    /// <summary>The bits of the elements of a vector, and of truth values those of the elements that they were compared of.</summary>
+    private static int BitsBeforeSteps(Value value) => value switch
+    {
+        ICmpInst { Operands: [{ Type: VectorType { Element: IntType { Bits: var compared } } }, _] } => compared,
+        { Type: VectorType { Element: IntType { Bits: var bits } } } => bits,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// The leaves of integers that become four times as wide or more, or as narrow (<see cref="IsInSteps"/>), by one step
+    /// after the other for the whole vector. A processor widens the halves of 128 bits and joins two of narrower elements, and
+    /// what each quarter of the result needs first is the same for two of them.
+    /// </summary>
+    private Value[] ComputeInSteps(Instruction cast, List<Instruction> code)
+    {
+        var from = (VectorType)cast.Operands[0].Type;
+        int count = from.Count, bits = BitsBeforeSteps(cast.Operands[0]), wanted = ((VectorType)cast.Type).Element.IntegerBits;
+        int length = _aggregates.MostElements(IntegerOf(bits)), leaf = _aggregates.MostElements(IntegerOf(wanted));
+        var values = StretchesOf(code, cast, cast.Operands[0], length);
+        if (FunctionCompiler.IsMask(from))
+        {
+            // Truth values as numbers that are as wide as what was compared, which they are there as
+            values = OfEach(cast.Op, bits);
+        }
+
+        while (bits != wanted)
+        {
+            int next = bits < wanted ? bits * 2 : bits / 2;
+            if (next > bits)
+            {
+                // As many as one vector of the result takes: a wider one would be taken apart again. (128 bits are, of
+                // which each half is one instruction.)
+                Take(Math.Max(leaf, 128 / next));
+            }
+
+            values = OfEach(next > bits ? cast.Op : Opcode.Trunc, next);
+            bits = next;
+            if (length < 128 / bits)
+            {
+                Take(128 / bits);
+            }
+        }
+
+        return values;
+
+        Value[] OfEach(Opcode op, int to) => Array.ConvertAll(values, value => Append(code, cast, new Instruction
+        {
+            Type = Aggregates.VectorOf(IntegerOf(to), CountOf(value)),
+            Op = op,
+            Operands = [value],
+        }));
+
+        void Take(int atOnce)
+        {
+            values = Regroup(code, cast, values, length, atOnce, Aggregates.VectorOf(IntegerOf(bits), count));
+            length = atOnce;
+        }
     }
 
     /// <summary>An instruction as another is, of another type and other operands.</summary>
