@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Compiler;
 using Rilica.Linker;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -15,6 +16,9 @@ internal sealed class LinuxProgram : IDisposable
     private static readonly ImportBinding s_binding = new(typeof(SyscallImports).Assembly.GetName().Name!, typeof(SyscallImports).FullName!);
     private static readonly ReferenceAssembly s_reference = ReferenceAssembly.Read(
         File.ReadAllBytes(typeof(SyscallImports).Assembly.Location), typeof(SyscallImports).Assembly.Location);
+
+    private static readonly ReferenceAssembly s_runtime = ReferenceAssembly.Read(
+        File.ReadAllBytes(typeof(LinearMemory).Assembly.Location), typeof(LinearMemory).Assembly.Location);
 
     /// <summary>Binds the system calls to the host, and has the compiler look whether the host has all that is imported.</summary>
     private static void Bind(CompilerOptions options)
@@ -112,11 +116,28 @@ internal sealed class LinuxProgram : IDisposable
 
     /// <inheritdoc cref="BuildSelfStarting(string, string[])"/>
     /// <param name="muslMalloc">Whether its <c>malloc</c> is musl's (<c>malloc-musl.o</c>), and not the host's.</param>
-    public static CompiledProgram BuildSelfStarting(string source, bool muslMalloc, string[] clangOptions, params string[] exports) => CompileWithLibc(
+    public static CompiledProgram BuildSelfStarting(string source, bool muslMalloc, string[] clangOptions, params string[] exports) =>
+        BuildSelfStarting(source, muslMalloc, clangOptions, exports, static _ => { });
+
+    private static CompiledProgram BuildSelfStarting(string source, bool muslMalloc, string[] clangOptions, string[] exports, Action<CompilerOptions> compile) => CompileWithLibc(
         source, muslMalloc ? ["crt1-reactor.o", "malloc-musl.o"] : ["crt1-reactor.o"], ["_initialize", .. exports], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, options =>
         {
             Bind(options);
             options.Start = new ImportBinding(typeof(LibraryStart).Assembly.GetName().Name!, typeof(LibraryStart).FullName!);
+            compile(options);
+        });
+
+    /// <summary>
+    /// A library that starts itself and has what it uses of the host and of the runtime in its own assembly
+    /// (<see cref="CompilerOptions.StaticLink"/>).
+    /// </summary>
+    /// <param name="publicTypes">The types of the host that whoever uses the library sees.</param>
+    public static CompiledProgram BuildInOneAssembly(string source, string[] exports, params string[] publicTypes) => BuildSelfStarting(
+        source, muslMalloc: false, [], exports, options =>
+        {
+            options.StaticLink = true;
+            options.References.Add(s_runtime);
+            options.PublicTypes.AddRange(publicTypes);
         });
 
     private static LinuxProgram BuildWithLibc(

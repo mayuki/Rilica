@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
-using System.Security.Cryptography;
 
 namespace Rilica.Compiler.Emit;
 
@@ -480,31 +479,7 @@ internal sealed class AssemblyWriter
         }
 
         var debugDirectory = symbols is null ? null : WriteSymbols(symbols, localSignatures);
-        var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll | Characteristics.LargeAddressAware);
-        var builder = new ManagedPEBuilder(
-            header,
-            new MetadataRootBuilder(_metadata),
-            code,
-            mappedFieldData: mappedData,
-            managedResources: resources,
-            debugDirectoryBuilder: debugDirectory,
-            flags: CorFlags.ILOnly,
-            deterministicIdProvider: static content =>
-            {
-                // The same program compiles to the same file: its identity is a hash of its content
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                foreach (var blob in content)
-                {
-                    hash.AppendData(blob.GetBytes());
-                }
-
-                return BlobContentId.FromHash(hash.GetHashAndReset());
-            });
-
-        var image = new BlobBuilder();
-        var id = builder.Serialize(image);
-        new BlobWriter(mvid.Content).WriteGuid(id.Guid);
-        image.WriteContentTo(output);
+        AssemblyImage.Write(_metadata, mvid, code, mappedData, resources, debugDirectory, output);
     }
 
     // ---- The lines of the source (a Portable PDB) ----
@@ -513,9 +488,8 @@ internal sealed class AssemblyWriter
     private static readonly Guid s_languageC = new("63A08714-FC37-11D2-904C-00C04FA302A1");
 
     /// <summary>
-    /// Writes the Portable PDB: the files of the source, and for each method the lines its code is from. It is
-    /// put into the assembly's file or written to a file of its own, which the assembly then names with the PDB's
-    /// identity and a checksum of it. The same program gives the same PDB: its identity is a hash of its content.
+    /// Writes the Portable PDB: the files of the source, and for each method the lines its code is from
+    /// (<see cref="AssemblyImage.WriteSymbols"/>).
     /// </summary>
     /// <param name="localSignatures">For each method, in the order of their rows, the row of the signature of its locals, or 0.</param>
     private DebugDirectoryBuilder WriteSymbols(SymbolsOutput symbols, List<int> localSignatures)
@@ -554,39 +528,8 @@ internal sealed class AssemblyWriter
             }
         }
 
-        // The PDB's identity is a hash of its content, taken while the place of the identity in it is still zero;
-        // the same hash is the checksum by which the assembly's file says which PDB is its own
-        byte[] checksum = [];
-        var builder = new PortablePdbBuilder(pdb, _metadata.GetRowCounts(), default, content =>
-        {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            foreach (var part in content)
-            {
-                hash.AppendData(part.GetBytes());
-            }
-
-            checksum = hash.GetHashAndReset();
-            return BlobContentId.FromHash(checksum);
-        });
-        var image = new BlobBuilder();
-        var id = builder.Serialize(image);
         symbols.Documents = documents.Count;
-        symbols.Bytes = image.Count;
-
-        var directory = new DebugDirectoryBuilder();
-        directory.AddCodeViewEntry(symbols.FileName, id, builder.FormatVersion);
-        if (symbols.Output is { } output)
-        {
-            directory.AddPdbChecksumEntry("SHA256", [.. checksum]);
-            image.WriteContentTo(output);
-        }
-        else
-        {
-            directory.AddEmbeddedPortablePdbEntry(image, builder.FormatVersion);
-        }
-
-        directory.AddReproducibleEntry();
-        return directory;
+        return AssemblyImage.WriteSymbols(pdb, _metadata, symbols);
     }
 
     /// <summary>
