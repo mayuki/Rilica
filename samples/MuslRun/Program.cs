@@ -1,7 +1,7 @@
 // Runs a program that `rilica compile` made of a C program for Linux on AArch64 and its C library (musl), as a host
 // of its own would: it gives the program a memory that can grow and a host of system calls, and calls its start.
 //
-//   dotnet run --project samples/MuslRun -- [--root DIRECTORY] Program.dll [ARGUMENTS]...
+//   dotnet run --project samples/MuslRun -- [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...
 //
 // The program is compiled with its system calls bound to the host's type:
 //
@@ -16,18 +16,29 @@ using System.Reflection;
 using Rilica.LinuxSyscalls;
 using Rilica.Runtime;
 
-// The directory that is the program's /: without one it has no files
+// The directory that is the program's /: without one it has no files. And whether it has the network
 string? root = null;
+bool network = false;
 int first = 0;
-if (args.Length > 1 && args[0] == "--root")
+for (; first < args.Length && args[first].StartsWith("--", StringComparison.Ordinal); first++)
 {
-    root = args[1];
-    first = 2;
+    if (args[first] == "--network")
+    {
+        network = true;
+    }
+    else if (args[first] == "--root" && first + 1 < args.Length)
+    {
+        root = args[++first];
+    }
+    else
+    {
+        first = args.Length;
+    }
 }
 
 if (first >= args.Length)
 {
-    Console.Error.WriteLine("usage: MuslRun [--root DIRECTORY] Program.dll [ARGUMENTS]...");
+    Console.Error.WriteLine("usage: MuslRun [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...");
     return 2;
 }
 
@@ -58,6 +69,7 @@ else
 
 using var linux = memory is null ? new LinuxSyscallHost() : new LinuxSyscallHost(memory);
 linux.RootDirectory = root;
+linux.HasNetwork = network;
 linux.Arguments.AddRange(args[first..]);
 foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
 {

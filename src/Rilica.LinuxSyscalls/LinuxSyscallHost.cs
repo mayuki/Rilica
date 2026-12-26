@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -93,11 +94,19 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _started = _time.GetTimestamp();
         _descriptors =
         [
-            new StreamDescriptor(0, Console.OpenStandardInput(), !Console.IsInputRedirected),
-            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected),
-            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected),
+            new StreamDescriptor(0, OpenStandardInput(), !Console.IsInputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
     }
+
+    /// <summary>
+    /// The process's standard input. Of a terminal .NET reads a line and keeps what it was not asked for: a program that
+    /// reads one character and waits for the next (<c>poll</c>) would not be told of it.
+    /// </summary>
+    private static Stream OpenStandardInput() => HostKernel.HasDescriptors && !Console.IsInputRedirected
+        ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, bufferSize: 0)
+        : Console.OpenStandardInput();
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
     public static LinuxSyscallHost? Default { get; set; }

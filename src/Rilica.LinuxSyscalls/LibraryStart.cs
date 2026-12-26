@@ -19,7 +19,7 @@ public static class LibraryStart
     /// <summary>
     /// Starts a library with <see cref="LinuxSyscallHost.Default"/>, which every library of the process that is started
     /// so has then. Where the caller has set none, it is made here, and is the process that the library is in: its
-    /// environment variables, its standard streams, its current directory (as it is now) and
+    /// environment variables, its standard streams, its network, its current directory (as it is now) and
     /// its files. A path is the process's own: the root of the library's files is the file system's
     /// (<see cref="LinuxSyscallHost.FileSystemRoot"/>).
     /// </summary>
@@ -51,6 +51,7 @@ public static class LibraryStart
             host.EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
+        host.HasNetwork = true;
         host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
         try
         {

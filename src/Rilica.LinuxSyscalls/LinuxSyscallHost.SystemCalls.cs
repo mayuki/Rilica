@@ -30,9 +30,85 @@ public sealed partial class LinuxSyscallHost
                 return 0;
         }
 
+        if (HostKernel.HasDescriptors && AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
+        {
+            return answer;
+        }
+
         lock (_lock)
         {
             return Answer(number, a, b, c, d, e, f);
+        }
+    }
+
+    /// <summary>
+    /// The calls that are for a descriptor of the system's own, or make one, or wait for some: null for any other. They
+    /// too may wait, for another thread or for the other end of a socket.
+    /// </summary>
+    private long? AnswerOfTheSystem(long number, long a, long b, long c, long d, long e, long f)
+    {
+        switch (number)
+        {
+            case 63 when GetSystemDescriptor(a) is { } open: // read
+                return Transfer(open, b, c, write: false);
+            case 64 when GetSystemDescriptor(a) is { } open: // write
+                return Transfer(open, b, c, write: true);
+            case 65 when GetSystemDescriptor(a) is { } open: // readv
+                return TransferVector(open, b, c, write: false);
+            case 66 when GetSystemDescriptor(a) is { } open: // writev
+                return TransferVector(open, b, c, write: true);
+
+            case 19: // eventfd2
+                return MakeCounter(a, b);
+            case 20: // epoll_create1
+                return MakeEpoll(a);
+            case 21: // epoll_ctl
+                return ChangeEpoll(a, b, c, d);
+            case 22: // epoll_pwait
+                return WaitForEpoll(a, b, c, d);
+            case 59: // pipe2
+                return MakePipe(a, b);
+            case 72: // pselect6
+                return Select((int)a, b, c, d, e);
+            case 73: // ppoll
+                return Poll(a, b, c);
+
+            case 198: // socket
+                return MakeSocket(a, b, c);
+            case 199: // socketpair
+                return MakeSocketPair(a, b, c, d);
+            case 200: // bind
+                return BindSocket(a, b, (int)c);
+            case 201: // listen
+                return ListenOnSocket(a, b);
+            case 202: // accept
+                return AcceptConnection(a, b, c, 0);
+            case 203: // connect
+                return ConnectSocket(a, b, (int)c);
+            case 204: // getsockname
+                return GetSocketName(a, b, c, ofPeer: false);
+            case 205: // getpeername
+                return GetSocketName(a, b, c, ofPeer: true);
+            case 206: // sendto
+                return SendTo(a, b, c, d, e, f);
+            case 207: // recvfrom
+                return ReceiveFrom(a, b, c, d, e, f);
+            case 208: // setsockopt
+                return SetSocketOption(a, b, c, d, e);
+            case 209: // getsockopt
+                return GetSocketOption(a, b, c, d, e);
+            case 210: // shutdown
+                return ShutSocketDown(a, b);
+            case 211: // sendmsg
+                return SendMessage(a, b, c);
+            case 212: // recvmsg
+                return ReceiveMessage(a, b, c);
+            case 242: // accept4
+                return AcceptConnection(a, b, c, d);
+            case 243: // recvmmsg
+                return ReceiveMessages(a, b, c, d, e);
+            default:
+                return null;
         }
     }
 

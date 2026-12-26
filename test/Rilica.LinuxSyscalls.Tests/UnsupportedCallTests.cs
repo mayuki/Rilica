@@ -188,7 +188,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <errno.h>
         #include <fcntl.h>
         #include <mqueue.h>
-        #include <poll.h>
         #include <pthread.h>
         #include <sched.h>
         #include <semaphore.h>
@@ -197,23 +196,18 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <stdarg.h>
         #include <stdio.h>
         #include <stdlib.h>
-        #include <syslog.h>
         #include <threads.h>
         #include <time.h>
         #include <unistd.h>
-        #include <sys/epoll.h>
-        #include <sys/eventfd.h>
         #include <sys/inotify.h>
         #include <sys/mman.h>
         #include <sys/msg.h>
         #include <sys/prctl.h>
         #include <sys/resource.h>
-        #include <sys/select.h>
         #include <sys/sem.h>
         #include <sys/sendfile.h>
         #include <sys/shm.h>
         #include <sys/signalfd.h>
-        #include <sys/socket.h>
         #include <sys/stat.h>
         #include <sys/statfs.h>
         #include <sys/statvfs.h>
@@ -235,25 +229,16 @@ public sealed class UnsupportedCallTests : IDisposable
         #define GIVES_NOTHING(name, ...) do { errno = 0; say(#name, !name(__VA_ARGS__)); } while (0)
         #define LEAVES_ERROR(name, ...) do { errno = 0; name(__VA_ARGS__); say(#name, errno == ENOSYS); } while (0)
 
-        static void log_list(const char *format, ...)
-        {
-            va_list list;
-            va_start(list, format);
-            LEAVES_ERROR(vsyslog, LOG_ERR, format, list);
-            va_end(list);
-        }
-
         int main(void)
         {
             static char *arguments[] = { "/program", NULL };
             static char buffer[4096];
-            int pair[2], status, file = open("/file", O_RDWR | O_CREAT, 0755), directory = open("/", O_RDONLY | O_DIRECTORY);
+            int status, file = open("/file", O_RDWR | O_CREAT, 0755), directory = open("/", O_RDONLY | O_DIRECTORY);
             pid_t process;
             pthread_t thread;
             thrd_t other_thread;
-            struct pollfd polled = { file, POLLIN, 0 };
             struct timespec moment = { 0, 1 }, now;
-            struct timeval short_time = { 0, 1 }, now_too;
+            struct timeval now_too;
             struct itimerval interval = { { 0, 0 }, { 0, 0 } };
             struct iovec vector = { buffer, 1 };
             struct statfs fs;
@@ -286,14 +271,9 @@ public sealed class UnsupportedCallTests : IDisposable
             errno = 0;
             say("pthread_create", pthread_create(&thread, NULL, of_thread, NULL) == EAGAIN);
             say("thrd_create", thrd_create(&other_thread, of_other_thread, NULL) == thrd_nomem);
-            FAILS(socket, AF_INET, SOCK_STREAM, 0); FAILS(socketpair, AF_UNIX, SOCK_STREAM, 0, pair);
-            LEAVES_ERROR(syslog, LOG_ERR, "text"); log_list("text");
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
-            FAILS(pipe, pair); FAILS(pipe2, pair, 0); FAILS(mkfifo, "/pipe", 0600);
-            FAILS(poll, &polled, 1, 0); FAILS(ppoll, &polled, 1, &moment, NULL);
-            FAILS(select, 0, NULL, NULL, NULL, &short_time); FAILS(pselect, 0, NULL, NULL, NULL, &moment, NULL);
-            FAILS(epoll_create, 1); FAILS(epoll_create1, 0); FAILS(eventfd, 0, 0); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
+            FAILS(mkfifo, "/pipe", 0600); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
             FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
 
             FAILS(chown, "/file", getuid(), getgid()); FAILS(fchown, file, getuid(), getgid()); FAILS(lchown, "/file", getuid(), getgid());

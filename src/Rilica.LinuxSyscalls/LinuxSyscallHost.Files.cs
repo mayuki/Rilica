@@ -39,6 +39,9 @@ public sealed partial class LinuxSyscallHost
     private string[] _currentDirectory = [];
     private string? _root;
 
+    /// <summary>A number that no lower one than is free.</summary>
+    private int _lowestFree;
+
     private abstract class Descriptor : IDisposable
     {
         public virtual void Dispose()
@@ -48,11 +51,16 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>A standard stream: bytes one after the other, with no place in them to go to.</summary>
     /// <param name="number">What the program knows it by, whichever descriptors it has of it.</param>
-    private sealed class StreamDescriptor(int number, Stream stream, bool isTerminal) : Descriptor
+    /// <param name="isOfTheSystem">Whether it is the process's own, which the system knows by the number as well.</param>
+    private sealed class StreamDescriptor(int number, Stream stream, bool isTerminal, bool isOfTheSystem = false) : Descriptor
     {
         public int Number { get; } = number;
         public Stream Stream { get; } = stream;
         public bool IsTerminal { get; } = isTerminal;
+        public bool IsOfTheSystem { get; } = isOfTheSystem;
+
+        /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
+        public bool IsNonBlocking { get; set; }
     }
 
     /// <param name="hostPath">What the file was called when it was opened.</param>
@@ -138,14 +146,19 @@ public sealed partial class LinuxSyscallHost
             _descriptors.Add(null);
         }
 
-        int free = _descriptors.IndexOf(null, from);
+        int free = _descriptors.IndexOf(null, Math.Min(Math.Max(from, _lowestFree), _descriptors.Count));
         if (free < 0)
         {
-            _descriptors.Add(descriptor);
-            return _descriptors.Count - 1;
+            free = _descriptors.Count;
+            _descriptors.Add(null);
         }
 
         _descriptors[free] = descriptor;
+        if (from <= _lowestFree)
+        {
+            _lowestFree = free + 1;
+        }
+
         return free;
     }
 
@@ -366,6 +379,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         _descriptors[(int)descriptor] = null;
+        _lowestFree = Math.Min(_lowestFree, (int)descriptor);
         _closedOnExecute.Remove((int)descriptor);
         if (open is StreamDescriptor standard && standard.Stream.CanWrite)
         {
@@ -373,7 +387,8 @@ public sealed partial class LinuxSyscallHost
             standard.Stream.Flush();
         }
 
-        if (!_descriptors.Contains(open))
+        // (one of the system's own is of one number alone, and a server has many)
+        if (open is SystemDescriptor || !_descriptors.Contains(open))
         {
             open.Dispose();
         }
@@ -389,7 +404,22 @@ public sealed partial class LinuxSyscallHost
     private long Duplicate(long descriptor, int from, bool closeOnExecute) =>
         Get(descriptor) is not { } open ? Error(LinuxErrno.BadDescriptor)
         : from is < 0 or >= MaximumDescriptors ? Error(LinuxErrno.Invalid)
-        : Allocate(open, closeOnExecute, from);
+        : Another(open, out var another) is < 0 and var error ? error
+        : Allocate(another, closeOnExecute, from);
+
+    /// <summary>What another descriptor of the same thing has: the same, or one of the system's of its own.</summary>
+    private static long Another(Descriptor open, out Descriptor another)
+    {
+        another = open;
+        if (open is not SystemDescriptor system)
+        {
+            return 0;
+        }
+
+        long result = HostKernel.Duplicate(system.Handle, out var handle);
+        another = new SystemDescriptor(handle, system.Kind, system.Name);
+        return result;
+    }
 
     /// <summary>The same with a number of the program's choice, which is closed first if it is open (<c>dup3</c>).</summary>
     private long DuplicateTo(long descriptor, long to, long flags)
@@ -404,12 +434,18 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
+        long result = Another(open, out var another);
+        if (result < 0)
+        {
+            return result;
+        }
+
         if (Get(to) is not null)
         {
             Close(to);
         }
 
-        return Allocate(open, (flags & OpenCloseOnExecute) != 0, (int)to);
+        return Allocate(another, (flags & OpenCloseOnExecute) != 0, (int)to);
     }
 
     // ---- Reading and writing ----
@@ -431,8 +467,13 @@ public sealed partial class LinuxSyscallHost
         {
             case StreamDescriptor standard when at is null:
                 stream = standard.Stream;
+                if (!write && standard is { IsNonBlocking: true, IsOfTheSystem: true } && !IsReadable(standard.Number))
+                {
+                    return Error(LinuxErrno.Again);
+                }
+
                 break;
-            case StreamDescriptor:
+            case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.NotSeekable);
             case FileDescriptor file:
                 (stream, handle) = (file.Stream, file.Handle);
@@ -542,7 +583,7 @@ public sealed partial class LinuxSyscallHost
         {
             case null:
                 return Error(LinuxErrno.BadDescriptor);
-            case StreamDescriptor:
+            case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.NotSeekable);
             case FileDescriptor file:
                 (position, length) = (file.Stream.Position, file.Stream.Length);
@@ -606,7 +647,7 @@ public sealed partial class LinuxSyscallHost
         {
             case null:
                 return Error(LinuxErrno.BadDescriptor);
-            case StreamDescriptor:
+            case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.Invalid);
             case FileDescriptor { Stream.CanWrite: true } file:
                 file.Stream.Flush(flushToDisk: true);
@@ -618,14 +659,25 @@ public sealed partial class LinuxSyscallHost
 
     // ---- What a descriptor is ----
 
-    /// <summary>The one question a C library asks of a device: whether it is a terminal, by its window's size, which is not known (0).</summary>
+    /// <summary>
+    /// What is asked of a descriptor whatever it is of; and the one question a C library asks of a device: whether it is
+    /// a terminal, by its window's size, which is not known (0).
+    /// </summary>
     private long Control(long descriptor, long request, long argument)
     {
-        const long GetWindowSize = 0x5413;
+        const uint GetWindowSize = 0x5413, DoNotCloseOnExecute = 0x5450, CloseOnExecute = 0x5451, NonBlocking = 0x5421;
+        const long SetDescriptorFlags = 2;
         switch (Get(descriptor))
         {
             case null:
                 return Error(LinuxErrno.BadDescriptor);
+            case not null when (uint)request is DoNotCloseOnExecute or CloseOnExecute:
+                return ControlDescriptor(descriptor, SetDescriptorFlags, (uint)request == CloseOnExecute ? 1 : 0);
+            case SystemDescriptor open:
+                return Control(open, request, argument);
+            case StreamDescriptor standard when (uint)request == NonBlocking:
+                standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
+                return 0;
             case StreamDescriptor { IsTerminal: true } when (uint)request == GetWindowSize:
                 _memory.GetSpan(argument, 8).Clear();
                 return 0;
@@ -657,6 +709,9 @@ public sealed partial class LinuxSyscallHost
                 _ = (argument & CloseOnExecute) != 0 ? _closedOnExecute.Add((int)descriptor) : _closedOnExecute.Remove((int)descriptor);
                 return 0;
 
+            case GetStatusFlags when open is SystemDescriptor system:
+                return HostKernel.GetFlags(system.Handle);
+
             case GetStatusFlags:
                 var (read, write) = open switch
                 {
@@ -664,12 +719,20 @@ public sealed partial class LinuxSyscallHost
                     FileDescriptor file => (file.Stream.CanRead, file.Stream.CanWrite),
                     _ => (true, false),
                 };
-                return (write ? (read ? OpenReadWrite : OpenWriteOnly) : 0) | (open is FileDescriptor { Append: true } ? OpenAppend : 0);
+                return (write ? (read ? OpenReadWrite : OpenWriteOnly) : 0)
+                    | (open is FileDescriptor { Append: true } ? OpenAppend : 0) | (open is StreamDescriptor { IsNonBlocking: true } ? OpenNonBlocking : 0);
 
             case SetStatusFlags:
-                if (open is FileDescriptor changed)
+                switch (open)
                 {
-                    changed.Append = (argument & OpenAppend) != 0;
+                    case FileDescriptor file:
+                        file.Append = (argument & OpenAppend) != 0;
+                        break;
+                    case StreamDescriptor standard:
+                        standard.IsNonBlocking = (argument & OpenNonBlocking) != 0;
+                        break;
+                    case SystemDescriptor system:
+                        return HostKernel.SetNonBlocking(system.Handle, (argument & OpenNonBlocking) != 0);
                 }
 
                 return 0;
@@ -892,6 +955,8 @@ public sealed partial class LinuxSyscallHost
 
             case DirectoryDescriptor directory:
                 return StatPath("/", HostPathOf(directory.Parts), buffer);
+            case SystemDescriptor system:
+                return StatSystemDescriptor(system, buffer);
             default:
                 return Error(LinuxErrno.BadDescriptor);
         }
