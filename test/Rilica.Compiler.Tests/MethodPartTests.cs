@@ -90,7 +90,7 @@ public class MethodPartTests
     [InlineData("dispatch.c", "-O0", 1000)]
     [InlineData("dispatch.c", "-O2", 800)]
     [InlineData("relocations.c", "-O0", 800)]
-    [InlineData("relocations.c", "-O2", 800)]
+    [InlineData("relocations.c", "-O2", 700)]
     public void RunsTheSameInPartsWithAddressesOfTheHost(string program, string level, int instructions)
     {
         using var whole = Build(program, level, Clang.Triple, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);

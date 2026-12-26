@@ -547,6 +547,69 @@ public abstract unsafe class VectorIdiomTests(int widest)
         Assert.Contains("VectorBinary", Run<ushort, ushort>(8, $"%one = or <8 x i16> %b, {Repeat(8, 16, 1)}\n%r = udiv <8 x i16> %a, %one", static (a, b) => (ushort)(a / (b | 1))));
     }
 
+    // ---- What a loop's vectors were given for how it was written (VectorNarrowing) ----
+
+    /// <summary>
+    /// Elements that are widened for a subtraction that stops at zero, and cut: what is subtracted is also more than the narrow
+    /// ones can be.
+    /// </summary>
+    [Theory]
+    [InlineData(8, 16)]
+    [InlineData(16, 16)]
+    [InlineData(32, 16)]
+    [InlineData(16, 8)]
+    public void ASubtractionThatStopsAtZeroIsOneOfTheNarrowNumbers(int count, int bits)
+    {
+        string wide = $"<{count} x i32>", narrow = $"<{count} x i{bits}>", declaration = $"declare {wide} @llvm.usub.sat.v{count}i32({wide}, {wide})";
+        string Code(string amount) => $"""
+            %x = zext {narrow} %a to {wide}
+            {amount}
+            %d = call {wide} @llvm.usub.sat.v{count}i32({wide} %x, {wide} %by)
+            %r = trunc {wide} %d to {narrow}
+            """;
+        string three = $"%y = zext {narrow} %b to {wide}\n%by = mul {wide} %y, {Repeat(count, 32, 3)}", number = $"%by = or {wide} zeroinitializer, {Repeat(count, 32, 300)}";
+        if (bits == 16)
+        {
+            Assert.Equal(1, Subtractions(Run<ushort, ushort>(count, Code(three), static (a, b) => (ushort)Math.Max(a - (3 * b), 0), declaration)));
+            Run<ushort, ushort>(count, Code(number), static (a, _) => (ushort)Math.Max(a - 300, 0), declaration);
+        }
+        else
+        {
+            Assert.Equal(1, Subtractions(Run<byte, byte>(count, Code(three), static (a, b) => (byte)Math.Max(a - (3 * b), 0), declaration)));
+            Run<byte, byte>(count, Code(number), static (_, _) => 0, declaration);
+        }
+
+        // (as many as there are vectors of the narrow numbers)
+        int Subtractions(string[] calls) => calls.Count(static name => name.Contains("Subtract", StringComparison.Ordinal)) / Math.Max(count * bits / widest, 1);
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    public void VectorsThatAreTurnedRoundTwiceAreNotTurned(int count)
+    {
+        string type = $"<{count} x i16>", declaration = $"declare {type} @llvm.umax.v{count}i16({type}, {type})";
+        string Turned(string to, string from) =>
+            $"{to} = shufflevector {type} {from}, {type} poison, <{count} x i32> <{string.Join(", ", Enumerable.Range(0, count).Reverse().Select(static i => $"i32 {i}"))}>\n";
+        string both = Turned("%x", "%a") + Turned("%y", "%b") + $"%s = add {type} %x, {Repeat(count, 16, 77)}\n";
+        Assert.DoesNotContain(
+            "Shuffle",
+            Run<ushort, ushort>(
+                count, both + $"%m = call {type} @llvm.umax.v{count}i16({type} %s, {type} %y)\n" + Turned("%r", "%m"), static (a, b) => Math.Max((ushort)(a + 77), b), declaration));
+
+        // One that is wanted as it is as well, and one that is not turned
+        Run<ushort, ushort>(count, both + $"%d = sub {type} %s, %y\n" + Turned("%t", "%d") + Turned("%u", "%d") + $"%r = or {type} %t, %u", static (a, b) => (ushort)(a + 77 - b));
+        using var program = Build<ushort, ushort>(count, Turned("%x", "%a") + $"%s = sub {type} %x, %b\n" + Turned("%r", "%s"));
+        ushort[] first = [.. Enumerable.Range(0, count).Select(static i => (ushort)(i * 1000))], second = [.. Enumerable.Range(0, count).Select(static i => (ushort)(i * i))];
+        var result = new ushort[count];
+        fixed (ushort* a = first, b = second, r = result)
+        {
+            program.Call("run", (nint)a, (nint)b, (nint)r);
+        }
+
+        Assert.Equal([.. Enumerable.Range(0, count).Select(i => (ushort)(first[i] - second[count - 1 - i]))], result);
+    }
+
     [Fact]
     public void TwoVectorsThatAreCutAndPutTogetherAreOneInstruction()
     {

@@ -157,6 +157,7 @@ internal sealed partial class FunctionCompiler
         PlanMaskLanes();
         PlanAddresses();
         Analyze();
+        FindZeroExtendedPhis();
         PlanKeptOffsets();
         PlanThreadLocals();
 
@@ -800,18 +801,15 @@ internal sealed partial class FunctionCompiler
     /// What is known of the bits above a value's width without looking at the program's run: a load and a
     /// comparison give zeros, an extension gives what it is named after.
     /// </summary>
-    private static Extension KnownExtension(Value value, int depth)
+    private Extension KnownExtension(Value value, int depth)
     {
         switch (value)
         {
             case Argument argument:
                 return argument.Attributes.ZeroExtend ? Extension.Zero : argument.Attributes.SignExtend ? Extension.Sign : Extension.Any;
 
-            case ConstantInt constant:
-                // Constants are loaded zero-extended; one whose sign bit is clear is sign-extended as well
-                return constant.SExtValue >= 0 ? Extension.Zero : Extension.Any;
-
-            case LoadInst or ICmpInst or FCmpInst:
+            // Constants are loaded zero-extended where an operation does not ask for the sign
+            case ConstantInt or ConstantZero or ConstantUndef or LoadInst or ICmpInst or FCmpInst:
                 return Extension.Zero;
 
             case Instruction { Op: Opcode.ZExt or Opcode.LShr or Opcode.UDiv or Opcode.URem }:
@@ -829,19 +827,16 @@ internal sealed partial class FunctionCompiler
                 when name.Contains(".with.overflow", StringComparison.Ordinal):
                 return Extension.Zero;
 
-            // One of several values has what all of them have (a phi's own value is none of its own)
-            case PhiInst phi when depth < 3:
-            {
-                foreach (var incoming in phi.Operands)
-                {
-                    if (incoming != phi && KnownExtension(incoming, depth + 1) != Extension.Zero)
-                    {
-                        return Extension.Any;
-                    }
-                }
+            case PhiInst phi:
+                return _zeroExtendedPhis.Contains(phi) ? Extension.Zero : Extension.Any;
 
+            // The upper bits of a number, taken by a shift: nothing is above them
+            case Instruction { Op: Opcode.Trunc, Operands: [Instruction { Op: Opcode.LShr, Operands: [_, ConstantInt by] } shift] } cut
+                when by.ZExtValue + (ulong)cut.Type.IntegerBits >= (ulong)shift.Type.IntegerBits:
                 return Extension.Zero;
-            }
+
+            case Instruction { Op: Opcode.Freeze } freeze when depth < 4:
+                return KnownExtension(freeze.Operands[0], depth + 1);
 
             case Instruction { Op: Opcode.Select } select when depth < 3:
                 return KnownExtension(select.Operands[1], depth + 1) == Extension.Zero &&
@@ -869,6 +864,29 @@ internal sealed partial class FunctionCompiler
 
             default:
                 return Extension.Any;
+        }
+    }
+
+    /// <summary>
+    /// Finds the phis of narrow numbers of which every value, whichever way it comes, has zeros above its width: a loop that
+    /// carries a byte it has loaded does not extend it again at each turn. All are taken to be such until one is found to take
+    /// a value that is not, which is then none itself, and so on.
+    /// </summary>
+    private void FindZeroExtendedPhis()
+    {
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var phi in block.Instructions.TakeWhile(static instruction => instruction is PhiInst))
+            {
+                if (phi.Type is IntType type && type.Bits < CilTypes.BitsOf(CilTypes.Of(type)))
+                {
+                    _zeroExtendedPhis.Add(phi);
+                }
+            }
+        }
+
+        while (_zeroExtendedPhis.RemoveWhere(phi => phi.Operands.Any(value => KnownExtension(value, 0) != Extension.Zero)) > 0)
+        {
         }
     }
 
@@ -981,6 +999,8 @@ internal sealed partial class FunctionCompiler
     }
 
     // ---- Addresses ----
+
+    private readonly HashSet<Instruction> _zeroExtendedPhis = new(ReferenceEqualityComparer.Instance);
 
     // By the number of an instruction. Of a load or a store: what its address is computed from in place of its
     // pointer operand (null: the operand), and the constant that is added to the masked address. Of a getelementptr:
@@ -1528,6 +1548,20 @@ internal sealed partial class FunctionCompiler
             // Zero is what the jump on a value tests
             EmitValue(left, extension);
             _il.Branch(predicate == IntPredicate.Eq ? ILOpCode.Brfalse : ILOpCode.Brtrue, target);
+            return true;
+        }
+
+        // Whether a number narrower than what holds it is less than zero is one bit of it, whatever is above: a processor tests
+        // that as it is, and need not extend it first
+        int bits = left.Type.IntegerBits;
+        bool isAgainstZero = predicate is IntPredicate.Slt or IntPredicate.Sge && right is ConstantInt { IsZero: true };
+        bool isAgainstMinusOne = predicate is IntPredicate.Sgt or IntPredicate.Sle && right is ConstantInt { SExtValue: -1 };
+        if ((isAgainstZero || isAgainstMinusOne) && bits < CilTypes.BitsOf(CilTypes.Of(left.Type)))
+        {
+            EmitValue(left);
+            EmitInteger(UInt128.One << (bits - 1), CilTypes.Of(left.Type));
+            _il.Emit(ILOpCode.And);
+            _il.Branch(predicate is IntPredicate.Slt or IntPredicate.Sle ? ILOpCode.Brtrue : ILOpCode.Brfalse, target);
             return true;
         }
 
