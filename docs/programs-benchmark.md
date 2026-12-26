@@ -809,7 +809,10 @@ one pass:
 | `webp.lossless.encode` | 0.98 | 0.96 | 0.99 |
 | `webp.lossless.decode` | 0.98 | 0.96 | 0.99 |
 
-In time that is 0.98 of what the program took there, which is hardly more than two runs differ by. None of the other
+In time that is 0.98 of what the program took there, which is hardly more than two runs differ by. On an Apple M4, as multiples
+of native code's time, `webp.lossy.encode` goes from 1.33 to 1.30 under the JIT and from 1.32 to 1.30 as Native AOT, where
+`webp.lossless.encode` goes from 1.19 to 1.16 and `webp.lossy.decode` from 1.22 to 1.20. Under the JIT `webp.lossless.encode` went
+from 1.18 to 1.20, about as much as its runs differ by; the others take as long as before. None of the other
 programs has such a pointer: SQLite's are in structures that are copied as a whole.
 
 What is left there, by how much more it runs:
