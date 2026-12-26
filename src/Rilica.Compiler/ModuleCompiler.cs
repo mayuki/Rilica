@@ -671,6 +671,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
+                    CalleesBeforeLoops.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 
                     // Again where the method is past what the JIT optimizes: as several methods then

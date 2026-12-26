@@ -452,6 +452,15 @@ internal sealed partial class FunctionCompiler
                 EmitChecksum(name[ChecksumPrefix.Length..], arguments[0], arguments[1]);
                 break;
 
+            case CalleesBeforeLoops.Callee:
+                EmitValue(arguments[0]);
+                EmitConvert(_module.PointerType, CilType.I8, signed: false);
+                EmitLoadState(_module.TableField);
+                _il.LoadConstant(_module.TableSize);
+                EmitValue(arguments[1]);
+                Ops("CalleeOf", CilType.I8, CilType.I8, CilType.Ptr, CilType.I4, CilType.I4);
+                break;
+
             case ChecksumLoops.Turns:
                 EmitValue(arguments[0]);
                 Ops("Crc32Turns", CilType.I8, CilType.I8);

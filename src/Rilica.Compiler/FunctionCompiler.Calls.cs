@@ -91,6 +91,12 @@ internal sealed partial class FunctionCompiler
     {
         var signature = _module.LowerStrictly(call.FunctionType);
         int typeId = _module.TypeId(signature);
+        if (call.Callee is CallInst { Callee: Function { Name: "llvm." + CalleesBeforeLoops.Callee } })
+        {
+            EmitCallOfFound(call, signature, typeId);
+            return;
+        }
+
         EmitArguments(call, _module.Lowered(call.FunctionType));
 
         // The pointer is a number in the function table: the entry it names must hold a function of the type called
@@ -147,6 +153,34 @@ internal sealed partial class FunctionCompiler
         }
 
         _il.EmitToken(ILOpCode.Calli, calli, pops, pushes);
+        EmitCallResult(call, signature.Return);
+    }
+
+    /// <summary>Calls a function that was looked up before (<see cref="CalleesBeforeLoops"/>), by its address.</summary>
+    private void EmitCallOfFound(CallInst call, FunctionSignature signature, int typeId)
+    {
+        // A number below 0 says that the pointer is of no such function, and in its lower 63 bits which it is
+        var ok = _il.DefineLabel();
+        EmitValue(call.Callee);
+        _il.LoadConstant(0L);
+        _il.Branch(ILOpCode.Bge, ok);
+        EmitValue(call.Callee);
+        _il.LoadConstant(1);
+        _il.Emit(ILOpCode.Shl);
+        _il.LoadConstant(1);
+        _il.Emit(ILOpCode.Shr);
+        EmitLoadState(_module.TableField);
+        _il.LoadConstant(_module.TableSize);
+        _il.LoadConstant(typeId);
+        _il.EmitToken(ILOpCode.Call, _module.IndirectCallTrapToken, 4, 1);
+        _il.Emit(ILOpCode.Throw);
+
+        _il.MarkLabel(ok);
+        EmitArguments(call, _module.Lowered(call.FunctionType));
+        EmitStateArgument();
+        EmitValue(call.Callee);
+        _il.Emit(ILOpCode.Conv_i);
+        _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), _module.ArgumentCount(signature) + 1, signature.Return == CilType.Void ? 0 : 1);
         EmitCallResult(call, signature.Return);
     }
 

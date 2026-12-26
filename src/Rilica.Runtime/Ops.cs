@@ -27,6 +27,25 @@ public static unsafe partial class Ops
 
     public static Exception SignatureMismatch(string name) => new TrapException($"'{name}' is called with arguments of types that its definition cannot take");
 
+    /// <summary>
+    /// The address of the function that a pointer of the program is of, for calls of a type that come after it. Where the pointer
+    /// is of no such function it is a number below 0: the pointer's own with the top bit set, from which the trap of the call
+    /// has it again (no address needs the two top bits to tell it).
+    /// </summary>
+    public static long CalleeOf(long index, nint table, int size, int type)
+    {
+        if ((ulong)index < (ulong)size)
+        {
+            byte* entry = (byte*)table + (index << FunctionTable.EntryShift);
+            if (*(int*)(entry + FunctionTable.TypeOffset) == type)
+            {
+                return *(nint*)entry;
+            }
+        }
+
+        return index | long.MinValue;
+    }
+
     public static Exception IndirectCallTrap(long index, nint table, int size, int expectedType)
     {
         if ((ulong)index >= (ulong)size)

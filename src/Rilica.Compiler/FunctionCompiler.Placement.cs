@@ -287,6 +287,7 @@ internal sealed partial class FunctionCompiler
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
+            CalleesBeforeLoops.Callee => Effects.Reads,
             ChecksumLoops.Words => Effects.Reads,
             FunctionLowering.OneTable => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,

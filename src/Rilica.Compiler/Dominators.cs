@@ -56,6 +56,7 @@ internal sealed class Dominators
 
         Order = order;
         var predecessors = new List<int>[count];
+        Predecessors = predecessors;
         for (int b = 0; b < count; b++)
         {
             predecessors[b] = [];
@@ -100,6 +101,9 @@ internal sealed class Dominators
 
     /// <summary>By the block: those that it leads to, each once.</summary>
     public int[][] Successors { get; }
+
+    /// <summary>By the block: those that lead to it and are reached, each once.</summary>
+    public IReadOnlyList<int>[] Predecessors { get; }
 
     /// <summary>The blocks that are reached, each after a block that leads to it, and after all that dominate it.</summary>
     public IReadOnlyList<int> Order { get; }

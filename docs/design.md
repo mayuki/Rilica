@@ -1110,8 +1110,9 @@ at the call, as a function of the program's own is.
   `Create` takes an entry, also for a method that has one already: a method is static, so its callback is made once, in
   a static field, and there are as many as there are such methods in the caller's source. `Free` is for a caller that
   makes them for a time. An entry that was freed is used again after all that never were, and the longest free first;
-  until then a call of the old number is a trap. Whether the program still has the number somewhere is the caller's to
-  know, as with a native library. Several threads may call both at once.
+  until then a call of the old number is a trap, but in a loop that has been running since before (it calls the method,
+  since it looked the number up before its first turn). Whether the program still has the number somewhere is the caller's
+  to know, as with a native library. Several threads may call both at once.
 - **What belongs to one call is passed as C passes it**, by the `void *` that a function with a callback nearly always
   has for it. A delegate or a lambda has no address that a method has, and none is taken: `GCHandle` makes an object
   such a pointer, as with P/Invoke, and the method gets it back.
@@ -1339,6 +1340,12 @@ reads or writes there. The local is not cleared (`InitLocals` is off), as a vari
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
+- With addresses of the host, a loop that calls through a pointer that stays the same in it (`qsort` and what it compares
+  by) looks the number up once, before the loop (`CalleesBeforeLoops`), and each turn calls the address found. The JIT
+  moves none of it out of the loop by itself: the table is memory, which the function called could write to. The loop may
+  have no turn or none that calls, so the lookup throws nothing: for a pointer that no such call may be of it gives a
+  number below 0, and the call asks for that and traps as any other. For Rulidot's host it is not done, whose table
+  changes with the kernel's modules.
 
 #### Calls that must be tail calls
 
