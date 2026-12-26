@@ -942,6 +942,16 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (linked.IsLessAddress)
+        {
+            long start = EmitBase(linked with { Number = UInt128.Zero });
+            _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
+            _il.Emit(ILOpCode.Neg);
+            EmitInteger(linked.Number - (UInt128)(Int128)start, type);
+            _il.Emit(ILOpCode.Add);
+            return;
+        }
+
         var value = linked.Number;
         int bits = constant.Type.IntegerBits;
         if (signExtend && bits is > 0 and < 128 && (value >> (bits - 1) & 1) != 0)

@@ -807,9 +807,11 @@ thread pointer for each thread: an instance is one thread's at a time, which its
 **The code.** An address of the layout as a value is the place of the data and a constant, one addition; a function
 reads the place once, where it has such an address. A constant offset of any size and sign is the access's and not
 the pointer's, since nothing is masked between the two. A vector constant with addresses in it is the constant, and
-the place added to the elements that are addresses. What a constant expression makes of an address otherwise is
-reported as not compiled, as for the image. Blocks are copied and filled without the limit of 4 GiB, which was the
-length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
+the place added to the elements that are addresses. A constant from which an address is subtracted is compiled as well,
+the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~first` of how often a loop from the symbol
+`first` to the symbol `last` runs. (The image has no such numbers, since there the place is only added.) What a constant
+expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled without the limit of
+4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
