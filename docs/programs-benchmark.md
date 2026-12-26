@@ -745,11 +745,50 @@ What is left:
 - **Other algorithms.** The host's `native` is not always the same C: `webp.scale` and `webp.lossless.encode` have loops
   with SSE2 in libwebp where the version for AArch64 has only C.
 - **`vector.sum` and `vector.count`** take 0.76 and 0.85 times as long with `--widest-vector 512`, where there is AVX-512.
-- **The compressors and SQLite** are as before (JIT 0.96 to 1.29 on the mean of each, by the same runs): their code is of
-  numbers one by one.
 
 An address that several loads share (`table[i].bits`, `table[i].value`) was tried as an address of each, which is no
 instruction of its own on x64: 1 to 3% fewer instructions were run over seven programs, and no path took less time.
+
+### The compressors and SQLite
+
+Their code is of numbers one by one, and nothing above changed it. It was looked at in the same way afterwards. Times on
+this machine differ by more from one run to the next than there was to gain, so the table has what Valgrind's `cachegrind`
+counts: the instructions of all paths of each program as Native AOT, and how often they read and write memory, each divided
+by those of `native`. Before is Rilica `d486d6b`:
+
+| Program | Instructions before | Instructions | Reads before | Reads | Writes before | Writes |
+|---|---:|---:|---:|---:|---:|---:|
+| zlib | 1.44 | 1.33 | 1.28 | 1.29 | 1.10 | 1.10 |
+| Zstandard | 1.40 | 1.36 | 1.47 | 1.39 | 2.06 | 1.93 |
+| LZ4 | 1.32 | 1.25 | 1.62 | 1.44 | 3.01 | 2.60 |
+| bzip2 | 1.34 | 1.20 | 1.11 | 1.08 | 1.47 | 1.40 |
+| SQLite (mean of its paths) | 1.53 | 1.48 | 1.40 | 1.38 | 1.87 | 1.77 |
+
+In time, by nine runs of both beside each other, Native AOT takes 0.97 of what it took on the mean of the 23 paths
+(`bzip2.compress` 0.93, `zlib.deflate.1` 0.94), and the JIT 0.99. What the instructions had been:
+
+- **Values far from their uses** took a register from where they are computed to there, and the JIT puts others on the
+  stack for them: a comparison, the lower half of a number, an address a few bytes from another. They are computed at each
+  use now ([design.md](design.md#where-values-are-held)).
+- **Bytes that a loop carries** were extended to 32 bits at every turn, though nothing else could be in them: zlib's search
+  for a match spent one of its 20 instructions on that.
+- **zlib's `slide_hash`** subtracted its shorts in 32 bits, and turned each vector round and back: 48 instructions for 16
+  shorts, where `native` has 12, and so has Rilica now.
+- **musl's `memcpy`** is C for a processor that it has no assembly for. `sqlite.insert` guesses 8% fewer jumps wrongly
+  with the one of .NET.
+- **The sign of a byte**, which SQLite asks for with each byte of a number in a row, took two instructions.
+
+What is left:
+
+- **Values on the stack.** Where a loop has more values than there are registers, the JIT writes more of them to the stack
+  than clang does, and copies more between registers. Three ways of helping it were tried on LZ4: a local for each value,
+  the inner loop as a method of its own, and values that a loop does not use kept in memory while it runs. None wrote less,
+  and the best took 0.97 of the time, so none is there.
+- **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
+  text, against glibc's.
+- **bzip2 under the JIT** takes as long as before to compress, with an eighth fewer instructions: how the JIT arranges the
+  code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
+  and now.
 
 ## What is not measured
 

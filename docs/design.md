@@ -378,7 +378,10 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 
 A narrow integer is extended where an operation needs it and not before (`Extension`): a comparison, a division, a
 right shift, a widening conversion, an argument or result that the IR marks `zeroext` or `signext`. What is known
-without looking (a load, a comparison, an extension) is not extended again.
+without looking (a load, a comparison, an extension) is not extended again, and neither is a phi whose values are all
+known to have zeros above their width (`FindZeroExtendedPhis`). A loop's phi takes its own value back over others, so all
+are taken to be such first, and those that take a value that is not are struck out until none is left that does. A loop
+that carries a byte it has loaded, as zlib's search for a match has two, extended it at every turn before.
 
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
@@ -433,6 +436,14 @@ load <4 x i16>, llvm.usub.sat.v4i16, store <4 x i16>
 
 The times are in [the benchmark](programs-benchmark.md#packed-subtraction-and-jit-timing). (An assembly compiled before
 this was done so calls `Ops.SubtractSaturate16x4`.)
+
+Where the target has vectors, clang makes the loop one of them itself, with what the C says left in it: the shorts are
+widened to 32 bits, subtracted there and cut, and since the loop goes down the table, each vector is turned round when it
+is loaded and again before it is stored. LLVM's back ends find that neither is needed, and so does `VectorNarrowing`,
+before the lowering splits the vectors that are too wide: a subtraction that stops at zero, from numbers that were widened
+for it, is one of the narrow ones (of an amount that is cut to the most they can be), and what is computed element by
+element between two turns of a vector is computed without them. zlib's loop takes 12 instructions for 16 shorts, as the
+host's own does, where it took 48.
 
 **A rotation.** C has no rotation, and LLVM makes `llvm.fshl` (a shift of two words joined) with one value for
 both words of `(x << n) | (x >> (32 - n))`. For that the helper is `BitOperations.RotateLeft` or `RotateRight`
@@ -1275,6 +1286,14 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
   write, a barrier lets nothing across.
+- **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
+  of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
+  number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
+  register is there with the whole, and the last is one `lea`. Between its place and its uses each took a register, or went
+  to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate registers
+  (CodeGenPrepare). A value that is called stays, and what several phis take from one block is computed there once. bzip2
+  runs an eighth fewer instructions to compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's
+  own it is not done: an address that several accesses are near of is masked once for all of them there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
@@ -1406,6 +1425,9 @@ limits go by. So a conditional branch whose condition is a comparison computed w
 - **compares and jumps in one instruction**, with the comparison turned around where the jump is taken when it
   does not hold (`bge` for not `slt`), and with `brtrue` or `brfalse` on the value itself for a comparison with
   zero or a null pointer;
+- **tests one bit for the sign of a narrow number**: whether a byte is less than zero is its highest bit, whatever is
+  above it (`x & 128`, `test` or `tbnz`), and it is not extended to 32 bits for that. SQLite's numbers of variable length
+  ask that of each byte;
 - **is one jump where its true target is the block that follows**: to the false target where the condition does
   not hold, in place of a jump over a jump (`brtrue next; br other`). (Where the false target follows, that was so
   already; where the other target has phis, their copies sit between the two jumps as before.)
