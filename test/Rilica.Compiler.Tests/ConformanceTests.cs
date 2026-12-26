@@ -33,12 +33,10 @@ public class ConformanceTests
 
     /// <summary>
     /// The options of a program for a triple. The programs take a <c>char</c> to be signed, as it is on the host and
-    /// for WebAssembly, and as it is not on AArch64; and the vectorizer makes vectors of 1,024 bits of a loop of
-    /// <c>stack.c</c> for the registers of that processor, which are more than are compiled.
+    /// for WebAssembly, and as it is not on AArch64.
     /// </summary>
-    private static string[] OptionsFor(string program, string triple, string optimization) => triple != Clang.TripleAArch64
-        ? [optimization]
-        : program == "stack.c" ? [optimization, "-fsigned-char", "-fno-vectorize"] : [optimization, "-fsigned-char"];
+    private static string[] OptionsFor(string triple, string optimization) =>
+        triple != Clang.TripleAArch64 ? [optimization] : [optimization, "-fsigned-char"];
 
     public static TheoryData<string, string, string> Programs()
     {
@@ -68,7 +66,7 @@ public class ConformanceTests
 
         using var compiled = CompiledProgram.Build(source, new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(program, triple, optimization),
+            ClangOptions = OptionsFor(triple, optimization),
             Triple = triple,
             Compile = options => options.ImportBindings["env"] =
                 new ImportBinding(typeof(ConformanceHost).Assembly.GetName().Name!, typeof(ConformanceHost).FullName!),
@@ -92,7 +90,7 @@ public class ConformanceTests
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(program, triple, "-O1"),
+            ClangOptions = OptionsFor(triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {
@@ -145,7 +143,7 @@ public class ConformanceTests
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(program, triple, optimization),
+            ClangOptions = OptionsFor(triple, optimization),
             Triple = triple,
             Link = options => options.AddressModel = Linker.AddressModel.Host,
             Compile = options =>
@@ -223,7 +221,7 @@ public class ConformanceTests
         foreach (string program in ProgramNames())
         {
             // (the description of a module for Rulidot's host has no type for a vector in a function's signature)
-            if (program == "vectors.c")
+            if (program is "vectors.c" or "wide_vectors.c")
             {
                 continue;
             }
@@ -353,7 +351,7 @@ public class ConformanceTests
         long[] expected = s_native.GetOrAdd(path, static p => new Lazy<long[]>(() => RunNative(p))).Value;
         using var compiled = CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = OptionsFor(program, triple, "-O1"),
+            ClangOptions = OptionsFor(triple, "-O1"),
             Triple = triple,
             Compile = options =>
             {

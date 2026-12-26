@@ -11,12 +11,15 @@ namespace Rilica.Compiler;
 /// <item>An aggregate that is a value becomes its leaves (<see cref="Aggregates"/>): a parameter, a load, a phi for
 /// each, and nothing for an <c>insertvalue</c> or an <c>extractvalue</c>. An aggregate that a function returns is
 /// stored where the caller says.</item>
+/// <item>A vector of more bits than the runtime has a type for becomes several, and so does what is computed of
+/// it.</item>
 /// <item>The variable arguments of a call for AArch64 are stored as its procedure call standard (AAPCS64) lays them
 /// out on the stack, and <c>va_start</c> makes its <c>va_list</c>.</item>
 /// <item>An operation that says which rounding and which exceptions it is made with
 /// (<c>llvm.experimental.constrained.*</c>) becomes the plain one.</item>
 /// <item>A load of an address from a table that holds how far each is from the table (<c>llvm.load.relative.*</c>,
-/// which clang makes of a table of strings for AArch64) becomes the load and the addition.</item>
+/// which clang makes of a table of strings for AArch64) becomes the load and the addition, and what
+/// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
 /// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
@@ -26,7 +29,7 @@ namespace Rilica.Compiler;
 /// The function is rewritten in place, once (<see cref="Function.IsLowered"/>). Its type stays the one it was
 /// declared with, by which its callers are lowered; <see cref="Aggregates.Lower"/> gives the one it is compiled with.
 /// </remarks>
-internal sealed class FunctionLowering
+internal sealed partial class FunctionLowering
 {
     private const string ConstrainedPrefix = "llvm.experimental.constrained.", LoadRelativePrefix = "llvm.load.relative.";
 
@@ -34,6 +37,7 @@ internal sealed class FunctionLowering
     private readonly LinkedProgram _program;
     private readonly Function _function;
     private readonly PointerType _pointer;
+    private readonly IntType _int1 = new() { Bits = 1, Size = 1, StoreSize = 1, Align = 1 };
     private readonly IntType _int8 = new() { Bits = 8, Size = 1, StoreSize = 1, Align = 1 };
     private readonly IntType _int32 = new() { Bits = 32, Size = 4, StoreSize = 4, Align = 4 };
     private readonly IntType _int64 = new() { Bits = 64, Size = 8, StoreSize = 8, Align = 8 };
@@ -102,17 +106,17 @@ internal sealed class FunctionLowering
 
     private bool IsNeededBy(Instruction instruction) => instruction switch
     {
-        LoadInst => instruction.Type.IsAggregate,
-        StoreInst => instruction.Operands[0].Type.IsAggregate,
+        LoadInst or PhiInst => Aggregates.IsSplit(instruction.Type),
+        StoreInst => Aggregates.IsSplit(instruction.Operands[0].Type),
         InsertValueInst => true,
-        ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || extract.Type.IsAggregate,
-        PhiInst => instruction.Type.IsAggregate,
+        ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || Aggregates.IsSplit(extract.Type),
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
+            IsNeon(name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
-        _ => instruction.Op == Opcode.Select && instruction.Type.IsAggregate,
+        _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
     };
 
     private static bool IsStartOfList(string intrinsic) => intrinsic.StartsWith("llvm.va_start", StringComparison.Ordinal);
@@ -127,7 +131,7 @@ internal sealed class FunctionLowering
         }
 
         var type = CalleeTypeOf(call);
-        return call.Type.IsAggregate || Array.Exists(call.Operands, static o => o.Type.IsAggregate) ||
+        return Aggregates.IsSplit(call.Type) || Array.Exists(call.Operands, static o => Aggregates.IsSplit(o.Type)) ||
             !ReferenceEquals(_module.Lowered(type), type);
     }
 
@@ -192,6 +196,15 @@ internal sealed class FunctionLowering
             }
         }
 
+        // (what stands for an operand may still be made here, where the operand is computed)
+        foreach (var instruction in _function.Blocks.SelectMany(static block => block.Instructions))
+        {
+            if (!_code.ContainsKey(instruction))
+            {
+                Keep(instruction);
+            }
+        }
+
         foreach (var block in _function.Blocks)
         {
             var instructions = new List<Instruction>(block.Instructions.Count);
@@ -203,7 +216,6 @@ internal sealed class FunctionLowering
                 }
                 else
                 {
-                    instruction.Operands = MapAll(instruction.Operands);
                     instructions.Add(instruction);
                 }
             }
@@ -240,7 +252,7 @@ internal sealed class FunctionLowering
                     Type = leaves[i].Type,
                     Index = index++,
                     Name = argument.Name is { Length: > 0 } name && leaves.Count > 1 ? $"{name}.{i}" : argument.Name,
-                    Attributes = argument.Type.IsAggregate ? default : argument.Attributes,
+                    Attributes = Aggregates.IsSplit(argument.Type) ? default : argument.Attributes,
                 };
                 arguments.Add(leaf);
                 values[i] = leaf;
@@ -262,21 +274,21 @@ internal sealed class FunctionLowering
     {
         switch (instruction)
         {
-            case StoreInst store when store.Operands[0].Type.IsAggregate:
+            case StoreInst store when Aggregates.IsSplit(store.Operands[0].Type):
             {
                 var code = _code[instruction] = [];
                 StoreLeaves(code, store, store.Operands[0].Type, LeavesOf(store.Operands[0]), Map(store.Operands[1]), 0, store.Align, store.IsVolatile);
                 break;
             }
 
-            case { Op: Opcode.Ret, Operands: [{ Type.IsAggregate: true } value] }:
+            case { Op: Opcode.Ret, Operands: [var value] } when Aggregates.IsSplit(value.Type):
             {
                 var code = _code[instruction] = [];
                 var leaves = LeavesOf(value);
                 bool isInMemory = Aggregates.ReturnsInMemory(_function.FunctionType);
                 if (isInMemory)
                 {
-                    StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, value.Type.Align, isVolatile: false);
+                    StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, AlignOfResult(value.Type), isVolatile: false);
                 }
 
                 Append(code, instruction, new Instruction { Type = _void, Op = Opcode.Ret, Operands = isInMemory ? [] : leaves });
@@ -312,7 +324,12 @@ internal sealed class FunctionLowering
             }
 
             default:
-                if (instruction.Type.IsAggregate || IsReplaced(instruction))
+                if (IsMaskInStretches(instruction))
+                {
+                    // (one value is made of it where something asks for that)
+                    MaskOf(instruction);
+                }
+                else if (Aggregates.IsSplit(instruction.Type) || IsReplaced(instruction))
                 {
                     LeavesOf(instruction);
                 }
@@ -334,17 +351,17 @@ internal sealed class FunctionLowering
         return mapped;
     }
 
-    /// <summary>What stands for a value that is no aggregate.</summary>
+    /// <summary>What stands for a value that is not split.</summary>
     private Value Map(Value value) => value switch
     {
-        _ when value.Type.IsAggregate => value,
+        _ when Aggregates.IsSplit(value.Type) => value,
         Argument argument => _arguments[argument][0],
         Instruction instruction when IsReplaced(instruction) => LeavesOf(instruction)[0],
         _ => value,
     };
 
     private bool IsReplaced(Instruction instruction) =>
-        instruction is ExtractValueInst || (instruction is CallInst && IsNeededBy(instruction));
+        instruction is ExtractValueInst || (instruction is CallInst ? IsNeededBy(instruction) : IsTakenApart(instruction));
 
     /// <summary>The values that stand for a value, one for each leaf of its type.</summary>
     private Value[] LeavesOf(Value value)
@@ -360,6 +377,13 @@ internal sealed class FunctionLowering
                 {
                     // (Code that is not reached may have a value that is made of itself: it has no value then)
                     _leaves[instruction] = Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
+                    if (IsMaskInStretches(instruction))
+                    {
+                        var stretches = MaskOf(instruction);
+                        return _leaves[instruction] = LeavesOfStretches(
+                            _code[instruction], instruction, stretches, ElementsAtOnce(instruction), (VectorType)instruction.Type);
+                    }
+
                     var code = _code[instruction] = [];
                     _leaves[instruction] = leaves = Compute(instruction, code);
                 }
@@ -394,7 +418,7 @@ internal sealed class FunctionLowering
             {
                 Value[] leaves = [.. LeavesOf(insert.Operands[0])];
                 var (first, _, _) = Aggregates.Element(insert.Type, insert.Indices);
-                (insert.Operands[1].Type.IsAggregate ? LeavesOf(insert.Operands[1]) : [Map(insert.Operands[1])]).CopyTo(leaves, first);
+                (Aggregates.IsSplit(insert.Operands[1].Type) ? LeavesOf(insert.Operands[1]) : [Map(insert.Operands[1])]).CopyTo(leaves, first);
                 return leaves;
             }
 
@@ -405,7 +429,16 @@ internal sealed class FunctionLowering
             }
 
             case CallInst { IntrinsicName: { } name } call when name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal):
-                return [LowerConstrained(call, name[ConstrainedPrefix.Length..], code)];
+            {
+                var plain = LowerConstrained(call, name[ConstrainedPrefix.Length..]);
+                if (IsTakenApart(plain))
+                {
+                    return ComputeApart(plain, code);
+                }
+
+                plain.Operands = MapAll(plain.Operands);
+                return [Append(code, call, plain)];
+            }
 
             case CallInst { IntrinsicName: { } name } call when name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal):
             {
@@ -414,11 +447,19 @@ internal sealed class FunctionLowering
                 return [Offset(code, call, table, Append(code, call, new Instruction { Type = _int64, Op = Opcode.SExt, Operands = [distance] }))];
             }
 
+            case CallInst { IntrinsicName: { } name } call when IsNeon(name):
+                return LowerNeon(call, name, code);
+
             case CallInst { Callee: not InlineAsm } call when IsLoweredCall(call):
                 return LowerCall(call, code);
 
             default:
                 break;
+        }
+
+        if (IsTakenApart(instruction))
+        {
+            return ComputeApart(instruction, code);
         }
 
         if (instruction.Op == Opcode.Select)
@@ -436,11 +477,11 @@ internal sealed class FunctionLowering
 
         // What the function compiler makes a pair of (or reports, if it does not know the instruction): the elements
         // are taken out of it where it is
-        instruction.Operands = MapAll(instruction.Operands);
+        Keep(instruction);
         code.Add(instruction);
-        if (instruction.Type is not StructType structure || Array.Exists(structure.Elements, static e => e.IsAggregate))
+        if (instruction.Type is not StructType structure || Array.Exists(structure.Elements, Aggregates.IsSplit))
         {
-            _module.Report(_function, $"the instruction '{instruction.Op}' of type {instruction.Type} is not supported", instruction.Line);
+            _module.Report(_function, $"{NameOf(instruction)} of type {instruction.Type} is not supported", instruction.Line);
             return Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
         }
 
@@ -457,6 +498,19 @@ internal sealed class FunctionLowering
             return made;
         }
     }
+
+    /// <summary>Has an instruction that stays as it is take what stands for its operands.</summary>
+    private void Keep(Instruction instruction)
+    {
+        instruction.Operands = MapAll(instruction.Operands);
+        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType && Aggregates.IsSplit(operand.Type)) is { } wide)
+        {
+            _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
+        }
+    }
+
+    private static string NameOf(Instruction instruction) =>
+        instruction is CallInst { IntrinsicName: { } name } ? $"the intrinsic '{name}'" : $"the instruction '{instruction.Op}'";
 
     // ---- Calls ----
 
@@ -480,14 +534,14 @@ internal sealed class FunctionLowering
         long result = Aggregates.ReturnsInMemory(type) ? type.Return.Size : 0;
 
         // (a call of another type than the function's reads its own result there)
-        return (offset, result == 0 ? offset : offset + Math.Max(result, call.Type.IsAggregate ? call.Type.Size : 0));
+        return (offset, result == 0 ? offset : offset + Math.Max(result, Aggregates.IsSplit(call.Type) ? call.Type.Size : 0));
     }
 
     /// <summary>What the room of a call is aligned to: 16 where something in it is, and otherwise 8 as every slot.</summary>
     private int AlignOfRoom(CallInst call)
     {
         var type = CalleeTypeOf(call);
-        bool isWide = (Aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (call.Type.IsAggregate && call.Type.Align >= 16);
+        bool isWide = (Aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (Aggregates.IsSplit(call.Type) && call.Type.Align >= 16);
         for (int i = type.Params.Length; !isWide && i < call.Operands.Length; i++)
         {
             isWide = call.Operands[i].Type.Align >= 16;
@@ -495,6 +549,9 @@ internal sealed class FunctionLowering
 
         return isWide ? 16 : 8;
     }
+
+    /// <summary>What the address of a result is a multiple of: of 16 at most, as the room of its caller is.</summary>
+    private static int AlignOfResult(IRType type) => Math.Min(type.Align, 16);
 
     /// <summary>
     /// Where AAPCS64 puts a variable argument on the stack after those before it: in slots of 8 bytes, from an
@@ -548,13 +605,13 @@ internal sealed class FunctionLowering
         {
             var parameter = type.Params[i];
             var value = i < call.Operands.Length ? call.Operands[i] : null;
-            if (!parameter.IsAggregate && value is { Type.IsAggregate: false })
+            if (!Aggregates.IsSplit(parameter) && value is not null && !Aggregates.IsSplit(value.Type))
             {
                 Pass(Map(value), AttributesOf(i));
                 continue;
             }
 
-            var leaves = value is null ? [] : value.Type.IsAggregate ? LeavesOf(value) : [Map(value)];
+            var leaves = value is null ? [] : Aggregates.IsSplit(value.Type) ? LeavesOf(value) : [Map(value)];
             var wanted = Aggregates.LeavesOf(parameter);
             for (int leaf = 0; leaf < wanted.Count; leaf++)
             {
@@ -569,10 +626,10 @@ internal sealed class FunctionLowering
         else
         {
             // (what the callee does not take is dropped by the call, and WebAssembly's own variable arguments are
-            // stored there; an aggregate is among neither, and is reported if it is all the same)
+            // stored there; a value that is split is among neither, and is reported if it is all the same)
             for (int i = type.Params.Length; i < call.Operands.Length; i++)
             {
-                if (type.IsVarArg || !call.Operands[i].Type.IsAggregate)
+                if (type.IsVarArg || !Aggregates.IsSplit(call.Operands[i].Type))
                 {
                     Pass(Map(call.Operands[i]), AttributesOf(i));
                 }
@@ -582,8 +639,8 @@ internal sealed class FunctionLowering
         bool returnsScalar = !lowered.Return.IsVoid;
         var made = Append(code, call, new CallInst
         {
-            // The value is of the callee's own type where the call's is an aggregate, and the call's otherwise
-            Type = isInMemory ? _void : call.Type.IsAggregate ? lowered.Return : call.Type,
+            // The value is of the callee's own type where the call's is split, and the call's otherwise
+            Type = isInMemory ? _void : Aggregates.IsSplit(call.Type) ? lowered.Return : call.Type,
             Op = Opcode.Call,
             Callee = Map(call.Callee),
             FunctionType = lowered,
@@ -602,7 +659,7 @@ internal sealed class FunctionLowering
             return LoadLeaves(code, call, call.Type, _room!, resultOffset, 16, isVolatile: false);
         }
 
-        if (!call.Type.IsAggregate)
+        if (!Aggregates.IsSplit(call.Type))
         {
             return [made];
         }
@@ -629,7 +686,7 @@ internal sealed class FunctionLowering
             return;
         }
 
-        if (value.Type.IsAggregate)
+        if (Aggregates.IsSplit(value.Type))
         {
             StoreLeaves(code, call, value.Type, LeavesOf(value), _room!, offset, 8, isVolatile: false);
             return;
@@ -653,9 +710,9 @@ internal sealed class FunctionLowering
 
     /// <summary>
     /// The operation that a constrained one is with the rounding that is always here, to the nearest: which
-    /// exceptions it raises nobody can ask, so there is nothing to keep of them.
+    /// exceptions it raises nobody can ask, so there is nothing to keep of them. Its operands are the call's own.
     /// </summary>
-    private Instruction LowerConstrained(CallInst call, string name, List<Instruction> code)
+    private Instruction LowerConstrained(CallInst call, string name)
     {
         string operation = name[..name.IndexOf('.')];
         var opcode = operation switch
@@ -675,28 +732,33 @@ internal sealed class FunctionLowering
         };
 
         // (what says the rounding, the exceptions and the predicate is metadata)
-        Value[] operands = [.. call.Operands.Where(static o => o is not MetadataValue).Select(Map)];
+        Value[] operands = [.. call.Operands.Where(static o => o is not MetadataValue)];
         if (opcode != Opcode.Unsupported)
         {
-            return Append(code, call, new Instruction { Type = call.Type, Op = opcode, Operands = operands });
+            return At(call, new Instruction { Type = call.Type, Op = opcode, Operands = operands });
         }
 
         if (operation is "fcmp" or "fcmps")
         {
             string? predicate = call.Operands.OfType<MetadataValue>().FirstOrDefault()?.Text;
-            return Append(code, call, new FCmpInst { Type = call.Type, Op = Opcode.FCmp, Predicate = PredicateOf(predicate), Operands = operands });
+            return At(call, new FCmpInst { Type = call.Type, Op = Opcode.FCmp, Predicate = PredicateOf(predicate), Operands = operands });
         }
 
         // The rest are intrinsics without the constraint as well: "sqrt.f64" is llvm.sqrt.f64
-        var type = new FunctionType { Return = call.Type, Params = [.. operands.Select(static o => o.Type)] };
-        return Append(code, call, new CallInst
+        return At(call, Intrinsic("llvm." + name, call.Type, operands));
+    }
+
+    private CallInst Intrinsic(string name, IRType type, Value[] operands)
+    {
+        var signature = new FunctionType { Return = type, Params = [.. operands.Select(static o => o.Type)] };
+        return new CallInst
         {
-            Type = call.Type,
+            Type = type,
             Op = Opcode.Call,
-            FunctionType = type,
-            Callee = new Function { Type = _pointer, Name = "llvm." + name, FunctionType = type, Linkage = Linkage.External },
+            FunctionType = signature,
+            Callee = new Function { Type = _pointer, Name = name, FunctionType = signature, Linkage = Linkage.External },
             Operands = operands,
-        });
+        };
     }
 
     private static FloatPredicate PredicateOf(string? name) => name switch
@@ -775,9 +837,16 @@ internal sealed class FunctionLowering
     [return: NotNull]
     private static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
     {
+        code.Add(At(at, instruction));
+        return instruction;
+    }
+
+    /// <summary>Gives an instruction the block and the line of another.</summary>
+    [return: NotNull]
+    private static T At<T>(Instruction at, [NotNull] T instruction) where T : Instruction
+    {
         instruction.Parent = at.Parent;
         instruction.Location = at.Location;
-        code.Add(instruction);
         return instruction;
     }
 }

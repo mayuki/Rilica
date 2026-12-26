@@ -369,6 +369,41 @@ public abstract class LibcTests(AddressModel model) : IDisposable
             }
             """));
 
+    /// <summary>
+    /// What clang makes vectors of in the library itself, some of more than 512 bits: the rounds of SHA-512 behind
+    /// <c>crypt</c>, and products of complex numbers that have an infinity in them. (The library may be built without
+    /// them, and is the same then.)
+    /// </summary>
+    [Fact]
+    public void TheLibraryComputesWithVectors() => Assert.Equal(
+        "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1\n" +
+        "$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5\n" +
+        "$1$abcdefgh$ZTWdrWKsDtEgwgYjCqrM50\n" +
+        "inf inf | -inf inf | 1.0 7.0\n" +
+        "123456789 JowK5\n",
+        Run(
+            """
+            #define _GNU_SOURCE
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <math.h>
+            #include <complex.h>
+            #include <crypt.h>
+            int main(void)
+            {
+                volatile double complex a = CMPLX(INFINITY, NAN), b = CMPLX(1, 1), c = CMPLX(3, 1), d = CMPLX(1, 2);
+                volatile float complex e = CMPLXF(-INFINITY, 1), f = CMPLXF(1, -0.5f);
+                puts(crypt("Hello world!", "$6$saltstring"));
+                puts(crypt("Hello world!", "$5$saltstring"));
+                puts(crypt("0.s0.l33t", "$1$abcdefgh$"));
+                double complex p = a * b, r = c * d;
+                float complex q = e * f;
+                printf("%.0f %.0f | %.0f %.0f | %.1f %.1f\n", fabs(creal(p)), fabs(cimag(p)), crealf(q), cimagf(q), creal(r), cimag(r));
+                printf("%ld %s\n", a64l(l64a(123456789)), l64a(123456789));
+                return 0;
+            }
+            """));
+
     [Fact]
     public void PassesStructuresAndVariableArgumentsWithTheLibrary() => Assert.Equal(
         "div 6 2, 6000000000 1\n[7 eight 9.5 10 11 12 13 14 15 16.25]\nsum 15 of 5, 1+2 3.5 abc 4 5\n",

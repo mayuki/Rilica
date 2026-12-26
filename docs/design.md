@@ -175,8 +175,8 @@ below.)
   once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
   32 bits (the tables of distances that clang makes for AArch64); null and the number of a function never had it.
   What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
-  written as a relocation, and the link says in which variable it is. A word may be at any address: that of a packed
-  structure is not aligned.
+  written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
+  one cut to 32 bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
@@ -459,6 +459,8 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | `float`, `double` | The same of `float` or `double` |
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
+| More than 512 bits | Several, of 512 bits but for the last |
+| `i128`, `fp128` | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -475,7 +477,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   conversions between widths and between integers and floating point, the least and greatest, the saturating
   sums, `abs`, `sqrt`, the roundings, `fma`, the sums and the other reductions, the elements taken and put, and
   a `shufflevector` that is a splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of
-  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like.
+  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like. A shuffle to a vector of another
+  width (every fourth byte of `<64 x i8>`) is made for each 128 bits of the result, by a `Vector128.Shuffle` of each 128
+  bits of the operands that it has elements of: every processor has that as an instruction.
 - **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder,
   shifts whose counts differ by element or may be past the width (LLVM's result is then poison, .NET's shift
   takes the count modulo), the counts of bits, `bswap`, `bitreverse`, `round`, and the sums of floating point in
@@ -484,10 +488,23 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
 
-Not compiled, and reported as such: a vector of more than 512 bits (`<16 x i64>`, which the vectorizer makes of
-a loop over bytes with indices of 64 bits at a width of 16), the masked loads, stores and gathers
-(`llvm.masked.*`), a vector of `i1` that is loaded, stored or made of an integer, and a structure with such a
-vector in it.
+- **A vector of more than 512 bits** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
+  bits at a width of 16, and `<64 x i64>` where it takes 64 bytes at once) is taken apart before its function is
+  compiled (`FunctionLowering`), so that nothing after knows of it. It is there as the leaves of an aggregate are: for
+  a parameter, a result, a load, a store, a phi and a `select` as a whole there is one for each 512 bits. What computes
+  each element from the same element of its operands is done in stretches of as many elements as the widest of them has
+  in 512 bits: `zext <64 x i8> to <64 x i64>` is eight times one of 8 elements, each of a part of the one vector that
+  the bytes are, and the `trunc` back puts eight parts together. A comparison of wide vectors makes its truth values in
+  the same stretches, and they stay so for a `select` of vectors as wide, for `and`, `or` and `xor` of them, for their
+  bits as an integer and for a reduction; one vector is made of them only where something else wants it. A shuffle
+  takes, for each 512 bits of its result, what it names of two operands' parts at a time. A reduction combines the parts
+  element by element and then reduces one, but for sums of floating point in order. An element at an index that is no
+  constant is looked up in each part and chosen. A function without such a vector is not touched.
+
+Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
+loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`, `<8 x half>`), those whose
+length is the processor's (`<vscale x 4 x i32>`), and of more than 512 bits what the intrinsics do that are not by
+elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
 
 What is known and not done:
 
@@ -941,9 +958,13 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, nor are its own intrinsics (`llvm.aarch64.*`). With NEON clang vectorizes some
-loops to vectors of more than 512 bits (`<16 x i64>`), which are not compiled: such a program is compiled with
-`-march=armv8-a+nosimd`, or with `-fno-vectorize`. A plain `char` is unsigned, as everywhere on AArch64.
+Assembly of AArch64 is not compiled. Of its own intrinsics (`llvm.aarch64.*`) those are that programs were seen to use:
+clang makes plain instructions of most of `arm_neon.h`, and `FunctionLowering` makes the same of the loads of structures
+(`ld2`, `ld3`, `ld4`: a load and shuffles) and of the shifts that insert (`vsli`, `vsri`). The others are reported. No
+option is needed for a program without them: clang vectorizes for AArch64 by itself, also to vectors of more than 512
+bits ([Vectors](#vectors)). `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a
+library that computes little by loops, while loops of arithmetic take several times as long without
+([programs-benchmark.md](programs-benchmark.md)). A plain `char` is unsigned, as everywhere on AArch64.
 
 ### Inlining
 

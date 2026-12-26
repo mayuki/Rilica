@@ -299,6 +299,35 @@ public unsafe class HostAddressTests
     }
 
     [Fact]
+    public void AnAddressCutTo32BitsIsAValueOfCode()
+    {
+        // (clang computes a distance in 32 bits so, of which only one of the two is a constant)
+        using var program = BuildIr(
+            """
+            @a = global [4 x i32] zeroinitializer
+            define i32 @cut() {
+              ret i32 ptrtoint (ptr getelementptr (i8, ptr @a, i64 8) to i32)
+            }
+            define i32 @distance(ptr %p) {
+              %n = ptrtoint ptr %p to i32
+              %d = sub i32 %n, ptrtoint (ptr @a to i32)
+              ret i32 %d
+            }
+            define i64 @widened() {
+              %w = zext i32 ptrtoint (ptr @a to i32) to i64
+              ret i64 %w
+            }
+            define ptr @place() {
+              ret ptr @a
+            }
+            """);
+        long a = program.Call<nint>("place");
+        Assert.Equal((int)(a + 8), program.Call<int>("cut"));
+        Assert.Equal(12, program.Call<int>("distance", (nint)(a + 12)));
+        Assert.Equal((uint)a, program.Call<long>("widened"));
+    }
+
+    [Fact]
     public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
     {
         // Each is a number that only the place of the program's data says, and that no sum with it gives
@@ -306,8 +335,8 @@ public unsafe class HostAddressTests
             """
             @a = global i32 1
             @b = global i32 2
-            define i32 @cut() {
-              ret i32 trunc (i64 ptrtoint (ptr @a to i64) to i32)
+            define i16 @cut() {
+              ret i16 trunc (i64 ptrtoint (ptr @a to i64) to i16)
             }
             define i64 @flipped() {
               ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 1)

@@ -9,11 +9,49 @@ internal readonly record struct AggregateLeaf(IRType Type, long Offset);
 /// <summary>
 /// Arrays and structures as values. The IR has them where a calling convention passes a structure in registers
 /// (<c>[2 x i64]</c>, <c>[4 x float]</c>, <c>{ double, double }</c>); here such a value is its leaves, each a value
-/// of its own.
+/// of its own. So is a vector of more bits than the runtime has a type for (<c>&lt;16 x i64></c>), whose leaves are
+/// vectors of 512 bits, and one of elements that no vector of the runtime has (<c>&lt;4 x fp128></c>), whose leaves
+/// are its elements.
 /// </summary>
 internal static class Aggregates
 {
-    /// <summary>The leaves of a type in the order of their addresses: the type itself where it is no aggregate.</summary>
+    /// <summary>The number of bits of the widest vector that is one value.</summary>
+    private const int WidestVector = 512;
+
+    /// <summary>True for a type whose values are leaves: an aggregate, or a vector that is no type of the runtime.</summary>
+    public static bool IsSplit(IRType type) => type.IsAggregate || type is VectorType vector && IsSplit(vector);
+
+    private static bool IsSplit(VectorType vector) => MostElements(vector.Element) is var most && (most == 1 || vector.Count > most);
+
+    /// <summary>
+    /// The number of elements of each leaf of a vector that is split, but for the last, which has the rest: what 512
+    /// bits hold, a truth value being a byte. It is a power of two. With 1, a leaf is the element and no vector.
+    /// </summary>
+    public static int MostElements(IRType element) => element switch
+    {
+        _ when CilTypes.LaneOf(element) is { } lane => WidestVector / CilTypes.BitsOf(lane),
+        IntType { Bits: 128 } or FloatType { Bits: 128 } => 1,
+
+        // (one that is not compiled, as wide or as narrow as it may be)
+        _ => int.MaxValue,
+    };
+
+    public static VectorType VectorOf(IRType element, int count)
+    {
+        long size = (((long)count * FunctionCompiler.ElementBits(element)) + 7) / 8;
+        return new VectorType { Element = element, Count = count, Size = size, StoreSize = size, Align = element.Align };
+    }
+
+    /// <summary>
+    /// The type of so many elements of a vector that is taken apart in stretches of a length: a vector of them, or
+    /// with a length of 1 the element itself.
+    /// </summary>
+    public static IRType StretchOf(IRType element, int count, int length) => length == 1 ? element : VectorOf(element, count);
+
+    /// <summary>How many stretches of a length a vector is, where the last may be shorter.</summary>
+    public static int CountOfStretches(VectorType vector, int length) => (int)(((long)vector.Count + length - 1) / length);
+
+    /// <summary>The leaves of a type in the order of their addresses: the type itself where it is not split.</summary>
     public static List<AggregateLeaf> LeavesOf(IRType type)
     {
         var leaves = new List<AggregateLeaf>();
@@ -44,6 +82,18 @@ internal static class Aggregates
             case VoidType:
                 break;
 
+            case VectorType vector when IsSplit(vector):
+            {
+                int most = MostElements(vector.Element);
+                for (int first = 0; first < vector.Count; first += most)
+                {
+                    var leaf = StretchOf(vector.Element, Math.Min(most, vector.Count - first), most);
+                    leaves.Add(new AggregateLeaf(leaf, offset + ((long)first * FunctionCompiler.ElementBits(vector.Element) / 8)));
+                }
+
+                break;
+            }
+
             default:
                 leaves.Add(new AggregateLeaf(type, offset));
                 break;
@@ -55,6 +105,7 @@ internal static class Aggregates
     {
         StructType structure => structure.Elements.Sum(CountOf),
         ArrayType array => checked((int)(array.Count * CountOf(array.Element))),
+        VectorType vector when IsSplit(vector) => CountOfStretches(vector, MostElements(vector.Element)),
         VoidType => 0,
         _ => 1,
     };
@@ -90,16 +141,16 @@ internal static class Aggregates
     }
 
     /// <summary>
-    /// True for a function that returns an aggregate in memory: at an address that its caller passes before the other
-    /// arguments. One of a single leaf returns that.
+    /// True for a function whose result is in memory: at an address that its caller passes before the other arguments.
+    /// One whose result is a single leaf returns that.
     /// </summary>
-    public static bool ReturnsInMemory(FunctionType type) => type.Return.IsAggregate && CountOf(type.Return) > 1;
+    public static bool ReturnsInMemory(FunctionType type) => IsSplit(type.Return) && CountOf(type.Return) > 1;
 
     /// <summary>True for a function whose variable arguments are passed as a parameter more that is not in its type.</summary>
     public static bool HasListParameter(FunctionType type, ProgramTarget target) => type.IsVarArg && target == ProgramTarget.AArch64Linux;
 
     /// <summary>
-    /// The type a function has once its aggregates are leaves (<see cref="FunctionLowering"/>): a parameter for each
+    /// The type a function has once what is split of it is leaves (<see cref="FunctionLowering"/>): a parameter for each
     /// leaf, the address of the result before them where that is in memory, and, for a target whose variable
     /// arguments are lowered as well, their address after them. The type itself where nothing of it changes, so
     /// that the type of a function that is lowered already stays what it is.
@@ -107,14 +158,14 @@ internal static class Aggregates
     public static FunctionType Lower(FunctionType type, ProgramTarget target, IRType pointer)
     {
         bool hasList = HasListParameter(type, target);
-        if (!hasList && !type.Return.IsAggregate && !Array.Exists(type.Params, static p => p.IsAggregate))
+        if (!hasList && !IsSplit(type.Return) && !Array.Exists(type.Params, IsSplit))
         {
             return type;
         }
 
         var parameters = new List<IRType>();
         var returned = type.Return;
-        if (returned.IsAggregate)
+        if (IsSplit(returned))
         {
             var leaves = LeavesOf(returned);
             returned = leaves.Count == 1 ? leaves[0].Type : new VoidType();
@@ -137,7 +188,7 @@ internal static class Aggregates
         return new FunctionType { Return = returned, Params = [.. parameters], IsVarArg = type.IsVarArg && !hasList };
     }
 
-    /// <summary>The leaves of a constant aggregate, as constants of their own.</summary>
+    /// <summary>The leaves of a constant, as constants of their own.</summary>
     public static Constant[] LeavesOf(Constant constant)
     {
         var leaves = new List<Constant>();
@@ -147,9 +198,15 @@ internal static class Aggregates
 
     private static void Add(Constant constant, List<Constant> leaves)
     {
-        if (!constant.Type.IsAggregate)
+        if (!IsSplit(constant.Type))
         {
             leaves.Add(constant);
+            return;
+        }
+
+        if (constant.Type is VectorType vector)
+        {
+            leaves.AddRange(StretchesOf(constant, MostElements(vector.Element)));
             return;
         }
 
@@ -194,6 +251,31 @@ internal static class Aggregates
             default:
                 throw new CompileException($"a constant of type {constant.Type} that is a {constant.GetType().Name} is not supported");
         }
+    }
+
+    /// <summary>A constant vector in stretches of a length, of which the last may be shorter.</summary>
+    public static Constant[] StretchesOf(Constant constant, int length)
+    {
+        var vector = (VectorType)constant.Type;
+        var stretches = new Constant[CountOfStretches(vector, length)];
+        for (int i = 0; i < stretches.Length; i++)
+        {
+            int first = i * length, count = Math.Min(length, vector.Count - first);
+            var type = StretchOf(vector.Element, count, length);
+            stretches[i] = constant switch
+            {
+                ConstantZero => Zero(type),
+                ConstantUndef undefined => new ConstantUndef { Type = type, IsPoison = undefined.IsPoison },
+                ConstantAggregate aggregate when length == 1 => aggregate.Elements[first],
+                ConstantAggregate aggregate => new ConstantAggregate { Type = type, Elements = aggregate.Elements[first..(first + count)] },
+                ConstantBytes bytes when bytes.Data.Length / vector.Count is var size => length == 1
+                    ? Scalar(vector.Element, bytes.Data.AsSpan(first * size, size))
+                    : new ConstantBytes { Type = type, Data = bytes.Data[(first * size)..((first + count) * size)] },
+                _ => throw new CompileException($"a constant of type {vector} that is computed ({constant.GetType().Name}) is not supported"),
+            };
+        }
+
+        return stretches;
     }
 
     public static Constant Zero(IRType type) => type switch

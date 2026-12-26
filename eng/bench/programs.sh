@@ -13,6 +13,7 @@
 #   eng/bench/programs.sh --programs sqlite aot "split=aot --whole-functions=false"
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 #   eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
+#   eng/bench/programs.sh native musl "nosimd=musl -march=armv8-a+nosimd"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
 # A SUBJECT is a way to compile the drivers and to run them:
@@ -35,11 +36,11 @@
 #
 # After a subject there may be more words (so the subject is quoted). An option of clang that begins with -m is
 # for the clang that compiles the C for that subject: -msimd128 has it make the vectors of WebAssembly, which
-# rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. After rilica, r2r, aot, musl or a
-# directory there may also be an option of `rilica compile` (--lto), VARIABLE=VALUE for the environment of the
-# run (DOTNET_TieredPGO=0), or for r2r and aot -p:PROPERTY=VALUE for the SDK that publishes them
-# (-p:IlcInstructionSet=x86-64-v3). Without subjects they are native, rilica, and wasmtime and node where those
-# are installed.
+# rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. For AArch64 clang makes vectors by
+# itself, and none with -march=armv8-a+nosimd. After rilica, r2r, aot, musl or a directory there may also be an
+# option of `rilica compile` (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for
+# r2r and aot -p:PROPERTY=VALUE for the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects
+# they are native, rilica, and wasmtime and node where those are installed.
 #
 # A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then
 # times its passes one by one (--time, for 500 ms, and --passes, 5 of them, at least). The first subject is what
@@ -291,11 +292,11 @@ for name in "${programs[@]}"; do
             -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
         fi ;;
 
-      # For Linux on AArch64 with musl (eng/musl/build.sh), without vectors, as docs/design.md recommends
+      # For Linux on AArch64 with musl (eng/musl/build.sh)
       musl)
         directory="$work/build/bitcode-musl${flavors[s]}/$name"
         [[ -n "${compiled[$directory]:-}" ]] || compile "$name" "$directory" .bc --target=aarch64-unknown-linux-musl \
-          --sysroot="$musl" -march=armv8-a+nosimd -fno-pic -O2 -emit-llvm "${machine[@]}"
+          --sysroot="$musl" -fno-pic -O2 -emit-llvm "${machine[@]}"
         mkdir -p "$work/build/rilica/${labels[s]}"
         read -r -a words <<< "${compiles[s]}"
         "${tools[s]}/cli/rilica" compile "$directory"/*.bc "$musl/lib/crt1.o" "$musl/lib/libc.a" --export _start_c \

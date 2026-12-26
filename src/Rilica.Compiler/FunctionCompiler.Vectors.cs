@@ -24,9 +24,9 @@ internal sealed partial class FunctionCompiler
 
     private static readonly SigType s_t0 = SigType.MethodParameter(0);
 
-    private static bool IsMask(IRType type) => type is VectorType { Element: IntType { Bits: 1 } };
+    internal static bool IsMask(IRType type) => type is VectorType { Element: IntType { Bits: 1 } };
 
-    private static int ElementBits(IRType element) => element switch
+    internal static int ElementBits(IRType element) => element switch
     {
         IntType integer => integer.Bits,
         PointerType pointer => pointer.Bits,
@@ -905,7 +905,22 @@ internal sealed partial class FunctionCompiler
         var source = cast.Operands[0];
         var from = (VectorType)source.Type;
         var to = (VectorType)cast.Type;
-        if (IsMask(from) || IsMask(to))
+        bool signed = cast.Op is Opcode.SIToFP or Opcode.FPToSI;
+        if (IsMask(from) && !IsMask(to))
+        {
+            // The bits of the number that a truth is, which is -1 as a number with a sign, where it holds
+            var number = CilTypes.Of(to);
+            int size = CilTypes.BitsOf(CilTypes.LaneOf(number));
+            var mask = MaskType(to.Count, size);
+            double truth = signed ? -1 : 1;
+            EmitVector(source, mask);
+            EmitVectorSplat(mask, size == 32 ? BitConverter.SingleToUInt32Bits((float)truth) : BitConverter.DoubleToUInt64Bits(truth));
+            VecCall(mask, "BitwiseAnd", 2);
+            EmitAs(CilTypes.WidthOf(number), CilTypes.LaneOf(mask), false, CilTypes.LaneOf(number), false);
+            return;
+        }
+
+        if (IsMask(to))
         {
             throw new CompileException($"a conversion from {from} to {to} is not supported");
         }
@@ -913,7 +928,6 @@ internal sealed partial class FunctionCompiler
         var have = CilTypes.Of(from);
         var target = CilTypes.Of(to);
         int count = to.Count;
-        bool signed = cast.Op is Opcode.SIToFP or Opcode.FPToSI;
         if (cast.Op is Opcode.SIToFP or Opcode.UIToFP)
         {
             int bits = CilTypes.BitsOf(CilTypes.LaneOf(target));
@@ -1266,40 +1280,17 @@ internal sealed partial class FunctionCompiler
 
         if (sourceWidth == width)
         {
-            // The elements of each operand put where the mask has them, with zeros where it has the other's: an
-            // index outside a vector gives zero
-            var indexLane = CilTypes.IntegerOf(bits);
-            var indexType = CilTypes.Vector(width, indexLane);
-            bool signedIndex = CilTypes.IsFloat(lane);
-            int size = bits / 8;
-            void Permute(Value source, int offset)
-            {
-                var indices = new byte[width / 8];
-                indices.AsSpan().Fill(0xFF);
-                for (int i = 0; i < mask.Length; i++)
-                {
-                    int index = mask[i] - offset;
-                    if (index >= 0 && index < count)
-                    {
-                        indices.AsSpan(i * size, size).Clear();
-                        indices[i * size] = (byte)index;
-                    }
-                }
-
-                EmitVector(source, sourceType);
-                EmitVectorBytes(indexType, indices);
-                EmitAs(width, indexLane, false, indexLane, signedIndex);
-                VecMethod(width, "Shuffle", VSig(width, Elem(lane)), [VSig(width, Elem(lane)), VSig(width, Elem(indexLane, signedIndex))]);
-            }
-
+            // The elements of each operand put where the mask has them, with zeros where it has the other's
             if (usesFirst)
             {
-                Permute(first, 0);
+                EmitVector(first, sourceType);
+                EmitPermute(type, mask, 0, count);
             }
 
             if (usesSecond)
             {
-                Permute(second, count);
+                EmitVector(second, sourceType);
+                EmitPermute(type, mask, count, count);
                 if (usesFirst)
                 {
                     VecCall(type, "BitwiseOr", 2);
@@ -1309,17 +1300,79 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        // Element by element
-        EmitVectorBytes(type, new byte[width / 8]);
-        for (int i = 0; i < mask.Length; i++)
+        // Between vectors of different widths: each 128 bits of the result of those of the operands that they have
+        // elements of. That is what every processor permutes in one instruction, and no matter which they are
+        Pieces(0, width);
+
+        void Pieces(int at, int wide)
         {
-            if (mask[i] >= 0)
+            if (wide > 128)
             {
-                _il.LoadConstant(i);
-                Element(mask[i]);
-                VecMethod(width, "WithElement", VSig(width, s_t0), [VSig(width, s_t0), SigType.Int32, s_t0], Elem(lane));
+                Pieces(at, wide / 2);
+                Pieces(at + (wide / 2), wide / 2);
+                VecMethod(wide, "Create", VSig(wide, s_t0), [VSig(wide / 2, s_t0), VSig(wide / 2, s_t0)], Elem(lane));
+                return;
+            }
+
+            var piece = CilTypes.Vector(128, lane);
+            int lanes = 128 / bits;
+            int[] part = [.. Enumerable.Range(at / bits, lanes).Select(i => i < mask.Length ? mask[i] : -1)];
+
+            // (an operand that is narrower than its type here has the second after the elements that it has)
+            bool isFirst = true;
+            foreach (int from in part.Where(static index => index >= 0).Select(index => index < count ? index / lanes : ~((index - count) / lanes)).Distinct())
+            {
+                var (source, start) = from >= 0 ? (first, from * lanes) : (second, count + (~from * lanes));
+                EmitVector(source, sourceType);
+                int place = from >= 0 ? from : ~from, span = sourceWidth / 128;
+                for (int w = sourceWidth; w > 128; w /= 2)
+                {
+                    span /= 2;
+                    VecMethod(w, place >= span ? "GetUpper" : "GetLower", VSig(w / 2, s_t0), [VSig(w, s_t0)], Elem(lane));
+                    place %= span;
+                }
+
+                EmitPermute(piece, part, start, Math.Min(lanes, (from >= 0 ? count : 2 * count) - start));
+                if (!isFirst)
+                {
+                    VecCall(piece, "BitwiseOr", 2);
+                }
+
+                isFirst = false;
+            }
+
+            if (isFirst)
+            {
+                EmitVectorBytes(piece, new byte[16]);
             }
         }
+    }
+
+    /// <summary>
+    /// Puts the elements of the vector on the stack where a mask names them, which begins to count so many elements
+    /// before the vector's first: an index outside a vector gives zero.
+    /// </summary>
+    private void EmitPermute(CilType type, int[] mask, int offset, int count)
+    {
+        var lane = CilTypes.LaneOf(type);
+        int width = CilTypes.WidthOf(type), size = CilTypes.BitsOf(lane) / 8;
+        var indexLane = CilTypes.IntegerOf(8 * size);
+        bool signedIndex = CilTypes.IsFloat(lane);
+        var indices = new byte[width / 8];
+        indices.AsSpan().Fill(0xFF);
+        for (int i = 0; i < mask.Length; i++)
+        {
+            int index = mask[i] - offset;
+            if (index >= 0 && index < count)
+            {
+                indices.AsSpan(i * size, size).Clear();
+                indices[i * size] = (byte)index;
+            }
+        }
+
+        EmitVectorBytes(CilTypes.Vector(width, indexLane), indices);
+        EmitAs(width, indexLane, false, indexLane, signedIndex);
+        VecMethod(width, "Shuffle", VSig(width, Elem(lane)), [VSig(width, Elem(lane)), VSig(width, Elem(indexLane, signedIndex))]);
     }
 
     /// <summary>The addresses of the elements of several objects at once: a vector of pointers.</summary>
@@ -1556,10 +1609,20 @@ internal sealed partial class FunctionCompiler
                 VecCall(TypeOf(call), "Sqrt", 1);
                 break;
 
-            case "minnum" or "maxnum" or "minimum" or "maximum":
+            case "minnum" or "maxnum" or "minimum" or "maximum" or "copysign":
                 EmitVector(arguments[0], TypeOf(call));
                 EmitVector(arguments[1], TypeOf(call));
-                VecCall(TypeOf(call), BaseName(name) switch { "minnum" => "MinNumber", "maxnum" => "MaxNumber", "minimum" => "Min", _ => "Max" }, 2);
+                VecCall(
+                    TypeOf(call),
+                    BaseName(name) switch
+                    {
+                        "minnum" => "MinNumber",
+                        "maxnum" => "MaxNumber",
+                        "minimum" => "Min",
+                        "maximum" => "Max",
+                        _ => "CopySign",
+                    },
+                    2);
                 break;
 
             case "floor" or "ceil" or "trunc" or "rint" or "nearbyint" or "roundeven":

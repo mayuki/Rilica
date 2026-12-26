@@ -81,7 +81,6 @@ internal sealed class LinuxProgram : IDisposable
         new(CompiledProgram.Build(Declarations + source, new CompiledProgram.Options
         {
             Triple = Clang.TripleAArch64,
-            ClangOptions = ["-march=armv8-a+nosimd"],
             Link = options => options.AddressModel = model,
             Compile = Bind,
         }));
