@@ -483,6 +483,101 @@ public abstract unsafe class WideVectorTests(int widest)
         Assert.Equal<byte>([0, 255, 0, 255], Made<byte>(program, "narrower", 4, numbers));
     }
 
+    /// <summary>What clang makes of a loop that calls <c>lrint</c>, <c>lround</c> or one of their relatives.</summary>
+    [Theory]
+    [InlineData("lrint", 2, 64, 64)]
+    [InlineData("llrint", 4, 64, 32)]
+    [InlineData("lround", 16, 64, 32)]
+    [InlineData("llround", 8, 64, 64)]
+    [InlineData("lrint", 4, 32, 32)]
+    [InlineData("lround", 3, 32, 32)]
+    [InlineData("lrint", 2, 32, 64)]
+    [InlineData("lround", 1, 64, 32)]
+    public void NumbersAreRoundedToIntegers(string operation, int count, int bits, int from)
+    {
+        string integers = $"<{count} x i{bits}>", numbers = $"<{count} x {(from == 64 ? "double" : "float")}>";
+        string name = $"@llvm.{operation}.v{count}i{bits}.v{count}f{from}";
+        using var program = Build(
+            $$"""
+            declare {{integers}} {{name}}({{numbers}})
+            define void @f(ptr %to, ptr %from) {
+              %x = load {{numbers}}, ptr %from
+              %r = call {{integers}} {{name}}({{numbers}} %x)
+              store {{integers}} %r, ptr %to
+              ret void
+            }
+            """);
+
+        // Those in the middle of two integers, one that is just below the middle, and what is no integer of the type
+        double[] all =
+        [
+            0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 2.4, -2.6, 0.49999997, -0.0, 1e30, -1e30, double.NaN, double.PositiveInfinity,
+            8388609, -4503599627370497.5,
+        ];
+        for (int start = 0; start < all.Length; start += count)
+        {
+            double[] some = [.. Enumerable.Range(start, count).Select(i => all[i % all.Length])];
+            var mode = operation.EndsWith("rint") ? MidpointRounding.ToEven : MidpointRounding.AwayFromZero;
+            if (from == 32)
+            {
+                some = [.. some.Select(static x => (double)(float)x)];
+            }
+
+            byte[] taken = from == 64 ? BytesOf(some) : BytesOf([.. some.Select(static x => (float)x)]);
+            var whole = some.Select(x => Math.Round(x, mode));
+            if (bits == 64)
+            {
+                Assert.Equal(whole.Select(static x => (long)x), Made<long>(program, "f", count, taken));
+            }
+            else
+            {
+                Assert.Equal(whole.Select(static x => (int)x), Made<int>(program, "f", count, taken));
+            }
+        }
+    }
+
+    /// <summary>What LLVM makes of <c>(a > b) - (a &lt; b)</c>.</summary>
+    [Theory]
+    [InlineData("scmp", 4, 32, 32)]
+    [InlineData("ucmp", 4, 32, 32)]
+    [InlineData("scmp", 16, 8, 8)]
+    [InlineData("ucmp", 8, 8, 32)]
+    [InlineData("scmp", 16, 32, 64)]
+    [InlineData("ucmp", 2, 64, 16)]
+    [InlineData("scmp", 2, 8, 128)]
+    [InlineData("ucmp", 5, 16, 64)]
+    public void IntegersAreOrdered(string operation, int count, int bits, int from)
+    {
+        string result = $"<{count} x i{bits}>", integers = $"<{count} x i{from}>";
+        string name = $"@llvm.{operation}.v{count}i{bits}.v{count}i{from}";
+        using var program = Build(
+            $$"""
+            declare {{result}} {{name}}({{integers}}, {{integers}})
+            define void @f(ptr %to, ptr %a, ptr %b) {
+              %x = load {{integers}}, ptr %a, align 1
+              %y = load {{integers}}, ptr %b, align 1
+              %r = call {{result}} {{name}}({{integers}} %x, {{integers}} %y)
+              store {{result}} %r, ptr %to, align 1
+              ret void
+            }
+            """);
+
+        // (the same, one that differs in the lowest byte, and one that differs in the sign)
+        int size = from / 8;
+        byte[] first = [4, 7, 1, 5], second = [3, 7, 2, 5];
+        byte[] a = new byte[count * size], b = new byte[count * size], expected = new byte[count * bits / 8];
+        for (int i = 0; i < count; i++)
+        {
+            (a[i * size], b[i * size]) = (first[i % 4], second[i % 4]);
+            a[((i + 1) * size) - 1] |= (byte)(i % 4 == 3 ? 0x80 : 0);
+            int order = (i % 4) switch { 0 => 1, 1 => 0, 2 => -1, _ => operation == "scmp" ? -1 : 1 };
+            expected.AsSpan(i * bits / 8, bits / 8).Fill((byte)(order >> 8));
+            expected[i * bits / 8] = (byte)order;
+        }
+
+        Assert.Equal(expected, Made<byte>(program, "f", expected.Length, a, b));
+    }
+
     // ---- What is not compiled ----
 
     /// <summary>

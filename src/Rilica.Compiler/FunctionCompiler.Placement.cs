@@ -273,6 +273,7 @@ internal sealed partial class FunctionCompiler
             ChecksumLoops.Turns => Effects.None,
             ChecksumLoops.Words => Effects.Reads,
             FunctionLowering.OneTable => Effects.None,
+            JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
             "stacksave" => Effects.Reads,
@@ -504,7 +505,13 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        int[] united = UnitePhis(tracked, number, written, lastRead, liveIn, liveOut);
+        BitArray? kept = HasJumps ? liveIn[0] : null;
+        if (kept is not null)
+        {
+            KeepForJumps(kept, start, end);
+        }
+
+        int[] united = UnitePhis(tracked, number, written, lastRead, liveIn, liveOut, kept);
         for (int v = 0; v < values; v++)
         {
             start[united[v]] = Math.Min(start[united[v]], start[v]);
@@ -585,7 +592,9 @@ internal sealed partial class FunctionCompiler
     /// block reads it last, and not by the single stretch that the sharing of locals takes for a lifetime.
     /// </para>
     /// </remarks>
-    private int[] UnitePhis(List<Instruction> tracked, int[] number, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut)
+    /// <param name="kept">The values that are held with no other (<see cref="KeepForJumps"/>), or null.</param>
+    private int[] UnitePhis(
+        List<Instruction> tracked, int[] number, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut, BitArray? kept)
     {
         int values = tracked.Count, blocks = _function.Blocks.Count;
         var united = new int[values];
@@ -664,7 +673,7 @@ internal sealed partial class FunctionCompiler
                     {
                         bool goesBack = phi.IncomingBlocks[i].Index >= block.Index;
                         if (goesBack == (pass == 0) && phi.Operands[i] is Instruction source && number[source.Id] is >= 0 and var s &&
-                            HaveTheSameLocals(phi.Type, source.Type) && TypeOf(phi) == TypeOf(source))
+                            HaveTheSameLocals(phi.Type, source.Type) && TypeOf(phi) == TypeOf(source) && !(kept is not null && (kept[p] || kept[s])))
                         {
                             Unite(p, s);
                         }

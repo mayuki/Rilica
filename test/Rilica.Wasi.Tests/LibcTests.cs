@@ -43,6 +43,55 @@ public sealed class LibcTests : IDisposable
     }
 
     [Fact]
+    public void GoesBackToWhereItCalledSetjmp()
+    {
+        // The library's header asks for the instructions of exceptions, and its functions are in a library of their own
+        // that is made of them. Neither is used: the linker makes the functions that the program names.
+        using var program = WasiProgram.BuildWithLibc(
+            """
+            #include <setjmp.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+
+            static jmp_buf place;
+
+            static int compare(const void *a, const void *b)
+            {
+                if (*(const int *)a == 13 || *(const int *)b == 13) longjmp(place, 13);
+                return *(const int *)a - *(const int *)b;
+            }
+
+            static void deep(int depth)
+            {
+                volatile char pad[64];
+                pad[depth % 64] = 1;
+                if (depth == 0) longjmp(place, 7);
+                deep(depth - 1);
+                pad[0]++;
+            }
+
+            int main(void)
+            {
+                volatile int round = 0;
+                int value = setjmp(place);
+                printf("%d:%d ", round, value);
+                round = round + 1;
+                if (round == 1) deep(100);
+                if (round == 2) {
+                    int numbers[] = { 5, 3, 13, 1 };
+                    qsort(numbers, 4, sizeof(int), compare);
+                }
+                puts("done");
+                return round;
+            }
+            """,
+            "-mexception-handling");
+
+        Assert.Equal(3, program.Run());
+        Assert.Equal("0:0 1:7 2:13 done\n", program.Output);
+    }
+
+    [Fact]
     public void EndsWithWhatMainReturnsOrExitIsGiven()
     {
         using (var program = WasiProgram.BuildWithLibc("int main(void) { return 3; }"))

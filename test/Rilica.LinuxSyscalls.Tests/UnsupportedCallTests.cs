@@ -38,26 +38,14 @@ public sealed class UnsupportedCallTests : IDisposable
         Assert.Equal("fork: Function not implemented\n", program.Error);
     }
 
-    [Theory]
-    [InlineData("static jmp_buf b; int main(void) { if (setjmp(b)) return 1; longjmp(b, 1); }", "setjmp", "longjmp")]
-    [InlineData("static jmp_buf b; int main(void) { if (_setjmp(b)) return 1; _longjmp(b, 1); }", "_setjmp", "_longjmp")]
-    [InlineData("static sigjmp_buf b; int main(void) { if (sigsetjmp(b, 1)) return 1; siglongjmp(b, 1); }", "sigsetjmp", "siglongjmp")]
-    public void DoesNotCompileACallOfWhatTheLibraryDoesNotHave(string source, params string[] names)
-    {
-        var error = Assert.Throws<CompileException>(() => LinuxProgram.BuildWithLibc(Heading + source));
-
-        Assert.Equal(names.Order(StringComparer.Ordinal), error.Problems.Select(static p => p.Message.Split(' ', ':')[3]).Order(StringComparer.Ordinal));
-        Assert.All(error.Problems, static p => Assert.Equal("main", p.Function));
-    }
-
     [Fact]
     public void TellsWhatTheHostDoesNotHaveWhereNoHeaderSaysIt()
     {
         var error = Assert.Throws<CompileException>(() => LinuxProgram.BuildWithLibc(
-            "int setjmp(long *); int elsewhere(void); int main(void) { long b[40]; return setjmp(b) + elsewhere(); }", "-fno-builtin"));
+            "int nowhere(long *); int elsewhere(void); int main(void) { long b[40]; return nowhere(b) + elsewhere(); }"));
 
         Assert.Empty(error.Problems);
-        Assert.Contains("setjmp (referenced by program.c)", error.Message);
+        Assert.Contains("nowhere (referenced by program.c)", error.Message);
         Assert.Contains("elsewhere (referenced by program.c)", error.Message);
     }
 
@@ -144,8 +132,7 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void NoFunctionOfTheListWorks()
     {
-        // (the library's own timer_create calls setjmp, which is not there)
-        using var program = LinuxProgram.BuildWithLibcUnchecked(CallsOfTheList);
+        using var program = LinuxProgram.BuildWithLibc(CallsOfTheList);
         program.Host.RootDirectory = _directory;
         int code = program.Run();
 

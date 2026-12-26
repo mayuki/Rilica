@@ -46,11 +46,14 @@ from.
   compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
-  `<math.h>` and `<complex.h>` and `atexit` work. Threads, signals, `setjmp`, processes and sockets do not yet, and a program that calls them is told so when it is compiled. C++ without
-  exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
-- **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library that
-  `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34 commands
-  is one of 431 KB. This is new, and may change.
+  `<math.h>` and `<complex.h>` and `atexit` work. So do `setjmp` and `longjmp`, for any target: a jump is an exception
+  of .NET that the function that called `setjmp` catches, which takes microseconds
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads,
+  signals, processes and sockets do not work yet, and a program that calls them is told so when it is compiled. C++
+  without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+- **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
+  that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
+  commands is one of 431 KB. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -193,8 +196,8 @@ assembly, a function that it does not have is an error of the compilation; witho
 runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
 `wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
 
-A call of something that cannot work with musl here (`fork`, `socket`, `pthread_create`) is a warning, and one of what the library
-does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
+A call of something that cannot work with musl here (`fork`, `socket`, `pthread_create`) is a warning;
+`--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:

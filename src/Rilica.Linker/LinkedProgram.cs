@@ -86,6 +86,12 @@ public readonly record struct LinkedValue(UInt128 Number, bool IsAddress)
     /// <see cref="LinkedProgram.ThreadLocals"/>, and each thread has another address there.
     /// </summary>
     public bool IsThreadLocal { get; init; }
+
+    /// <summary>
+    /// Whether the place where the data is has to be taken from the number: what is left of a distance to an address of
+    /// which the other end is not in the constant (<c>-4 - table</c>). It is no address then.
+    /// </summary>
+    public bool IsLessAddress { get; init; }
 }
 
 /// <summary>
@@ -246,9 +252,9 @@ public sealed class LinkedProgram
     /// <summary>
     /// The value of a constant as an integer: addresses of variables as laid out, functions as their numbers in the
     /// table, constant expressions computed. With <see cref="AddressModel.Host"/>, <see cref="LinkedValue.IsAddress"/>
-    /// says of which the place of the program's data is a part, and what is neither a number nor one address and a
-    /// number is an error (<see cref="LinkException"/>). An integer of 32 bits that is an address is the lower half of
-    /// the sum.
+    /// says of which the place of the program's data is a part, and <see cref="LinkedValue.IsLessAddress"/> of which it is
+    /// subtracted. What is none of these is an error (<see cref="LinkException"/>). An integer of 32 bits that is an
+    /// address is the lower half of the sum.
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 

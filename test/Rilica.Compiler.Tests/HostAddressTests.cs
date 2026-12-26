@@ -328,6 +328,101 @@ public unsafe class HostAddressTests
     }
 
     [Fact]
+    public void AnAddressIsTakenFromANumberInCode()
+    {
+        // (all bits of a number turned are the number taken from -1: clang counts the turns of a loop between two symbols so)
+        using var program = BuildIr(
+            """
+            @a = global [4 x i32] zeroinitializer
+            define i64 @negated() {
+              ret i64 sub (i64 0, i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 4) to i64))
+            }
+            define i64 @distance(ptr %p) {
+              %n = ptrtoint ptr %p to i64
+              %d = add i64 %n, sub (i64 -4, i64 ptrtoint (ptr @a to i64))
+              ret i64 %d
+            }
+            define i64 @turned() {
+              ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1)
+            }
+            define i64 @turned_twice() {
+              ret i64 xor (i64 -1, i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1))
+            }
+            define i32 @narrow() {
+              ret i32 trunc (i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1) to i32)
+            }
+            define i32 @turned_narrow() {
+              ret i32 xor (i32 ptrtoint (ptr @a to i32), i32 -1)
+            }
+            define i64 @between() {
+              ret i64 add (i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1), i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 16) to i64))
+            }
+            define i32 @read(i64 %n) {
+              %p = getelementptr i8, ptr inttoptr (i64 sub (i64 8, i64 ptrtoint (ptr @a to i64)) to ptr), i64 %n
+              %v = load i32, ptr %p
+              ret i32 %v
+            }
+            define void @write(i32 %v) {
+              store i32 %v, ptr getelementptr (i8, ptr @a, i64 8)
+              ret void
+            }
+            define ptr @place() {
+              ret ptr @a
+            }
+            @first = thread_local global i64 1
+            @own = thread_local global i64 2
+            define i64 @less_own() {
+              ret i64 sub (i64 3, i64 ptrtoint (ptr @own to i64))
+            }
+            define ptr @own_place() {
+              ret ptr @own
+            }
+            """);
+        long a = program.Call<nint>("place");
+        Assert.Equal(-(a + 4), program.Call<long>("negated"));
+        Assert.Equal(20L, program.Call<long>("distance", (nint)(a + 24)));
+        Assert.Equal(~a, program.Call<long>("turned"));
+        Assert.Equal(a, program.Call<long>("turned_twice"));
+        Assert.Equal((int)~a, program.Call<int>("narrow"));
+        Assert.Equal((int)~a, program.Call<int>("turned_narrow"));
+        Assert.Equal(15L, program.Call<long>("between"));
+        program.Call("write", 77);
+        Assert.Equal(77, program.Call<int>("read", 2 * a));
+        Assert.Equal(3 - program.Call<nint>("own_place"), program.Call<long>("less_own"));
+    }
+
+    [Theory]
+    [InlineData("-O1")]
+    [InlineData("-O2")]
+    [InlineData("-O3")]
+    public void ALoopFromOneSymbolToAnotherIsCompiled(string level)
+    {
+        using var program = CompiledProgram.Build(
+            """
+            typedef struct { long value, other; } entry;
+            #define ENTRY(name, value) __attribute__((section("table"), used)) static entry name = { value, 0 }
+            ENTRY(one, 1); ENTRY(two, 20); ENTRY(three, 300);
+            extern entry __start_table[], __stop_table[];
+            long sum(void) { long sum = 0; for (entry *p = __start_table; p < __stop_table; p++) sum += p->value; return sum; }
+            long longer(void) { long sum = 0; for (entry *p = __start_table; p < __stop_table; p++) sum += p->value * (p - __start_table + 1); return sum; }
+            long backwards(void) { long sum = 0; for (entry *p = __stop_table; p > __start_table; ) sum = sum * 2 + (--p)->value; return sum; }
+            void fill(long v) { for (entry *p = __start_table; p < __stop_table; p++) p->other = v; }
+            long others(void) { long sum = 0; for (entry *p = __start_table; p < __stop_table; p++) sum += p->other; return sum; }
+            """,
+            new CompiledProgram.Options
+            {
+                Triple = Clang.TripleAArch64,
+                ClangOptions = [level],
+                Link = static options => options.AddressModel = AddressModel.Host,
+            });
+        Assert.Equal(321L, program.Call<long>("sum"));
+        Assert.Equal(941L, program.Call<long>("longer"));
+        Assert.Equal(1241L, program.Call<long>("backwards"));
+        program.Call("fill", 7L);
+        Assert.Equal(21L, program.Call<long>("others"));
+    }
+
+    [Fact]
     public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
     {
         // Each is a number that only the place of the program's data says, and that no sum with it gives
@@ -344,8 +439,12 @@ public unsafe class HostAddressTests
             define i64 @summed() {
               ret i64 add (i64 ptrtoint (ptr @a to i64), i64 ptrtoint (ptr @b to i64))
             }
-            define i64 @negated() {
-              ret i64 sub (i64 0, i64 ptrtoint (ptr @a to i64))
+            define i64 @negated_twice() {
+              ret i64 sub (i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 ptrtoint (ptr @b to i64))
+            }
+            define void @negated_in_a_vector(ptr %to) {
+              store <2 x i64> <i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 0>, ptr %to
+              ret void
             }
             define void @cut_in_a_vector(ptr %to) {
               store <2 x i32> <i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 0>, ptr %to
@@ -355,7 +454,7 @@ public unsafe class HostAddressTests
               ret ptr @a
             }
             """));
-        Assert.Equal(["cut", "cut_in_a_vector", "flipped", "negated", "summed"], error.Problems.Select(static p => p.Function).Order());
+        Assert.Equal(["cut", "cut_in_a_vector", "flipped", "negated_in_a_vector", "negated_twice", "summed"], error.Problems.Select(static p => p.Function).Order());
         Assert.All(error.Problems, static problem => Assert.Contains("address", problem.Message));
     }
 
