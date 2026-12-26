@@ -205,12 +205,12 @@ internal sealed partial class ModuleCompiler
 
     /// <summary>
     /// What a link says of the memory's start: nothing is below the lowest address of the layout's sections (where
-    /// the layout begins, whether or not the first of them has anything in it). At most 64 KiB are taken for it,
-    /// and nothing of a program that begins in its first page.
+    /// the layout begins, whether or not the first of them has anything in it), nor below the stack that the default
+    /// layout has before them. At most 64 KiB are taken for it, and nothing of a program that begins in its first page.
     /// </summary>
     private static long UnusedLowMemoryOf(LinkedProgram program)
     {
-        long lowest = long.MaxValue;
+        long lowest = program.ScriptSymbols.GetValueOrDefault("__stack_low", long.MaxValue);
         foreach (var section in program.OutputSections)
         {
             lowest = Math.Min(lowest, section.Address);

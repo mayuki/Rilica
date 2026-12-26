@@ -235,29 +235,34 @@ public class LinkerTests
     public void LaysDataOutByTheDefaultLayout()
     {
         var program = Link(
-            new LinkOptions { DefaultBase = 0x2000, DefaultStackSize = 0x1000 },
+            new LinkOptions { DefaultBase = 0x2000, DefaultStackSize = 0xff8 },
             """
             const char text[] = "constant";
             long counter = 7;
             long zeroed[100];
             """);
 
+        // The stack comes first: one that is too small then ends the program, where it leaves the memory, and does not
+        // go on into the program's variables. (The stack pointer begins at a multiple of 16)
+        long stackHigh = program.ScriptSymbols["__stack_pointer"];
+        Assert.Equal(0x2000, program.ScriptSymbols["__stack_low"]);
+        Assert.Equal(0x3000, stackHigh);
+        Assert.Equal(stackHigh, program.ScriptSymbols["__stack_high"]);
+
         long text = Address(program, "text"), counter = Address(program, "counter"), zeroed = Address(program, "zeroed");
-        Assert.Equal(0x2000, text);
+        Assert.Equal(stackHigh, text);
         Assert.True(text < counter && counter < zeroed);
         Assert.Equal("constant"u8.ToArray(), Memory(program, text, 8));
 
         // Zero-initialized data is in no segment
         Assert.DoesNotContain(program.DataSegments, s => s.Address + s.Bytes.Length > zeroed);
 
-        long stackHigh = program.ScriptSymbols["__stack_pointer"];
-        Assert.Equal(0x1000, stackHigh - program.ScriptSymbols["__stack_low"]);
-        Assert.True(stackHigh >= zeroed + 800);
-        Assert.Equal(0, stackHigh % 16);
-
-        // What follows the stack is the heap's to begin with (a C library's allocator), up to the end of a page of
+        // What follows the data is the heap's to begin with (a C library's allocator), up to the end of a page of
         // WebAssembly, where the memory the program asks for ends
-        Assert.Equal(stackHigh, program.ScriptSymbols["__heap_base"]);
+        long heapBase = program.ScriptSymbols["__heap_base"];
+        Assert.InRange(heapBase, zeroed + 800, zeroed + 800 + 15);
+        Assert.Equal(0, heapBase % 16);
+        Assert.Equal(program.ScriptSymbols["__data_end"], zeroed + 800);
         long heapEnd = program.ScriptSymbols["__heap_end"];
         Assert.Equal(0x10000, heapEnd);
         Assert.Equal(heapEnd, program.MemoryEnd);
@@ -269,15 +274,15 @@ public class LinkerTests
         // C++ registers the destructor of a static object with the address of __dso_handle, which names the program
         // that the object is of. No module defines it: the layout does, as wasm-ld does, at the start of the data
         var program = Link(
-            new LinkOptions { DefaultBase = 0x2000 },
+            new LinkOptions { DefaultBase = 0x2000, DefaultStackSize = 0x1000 },
             """
             extern char __dso_handle;
             const char text[] = "constant";
             char *const handle = &__dso_handle;
             """);
 
-        Assert.Equal(0x2000, program.ScriptSymbols["__dso_handle"]);
-        Assert.Equal(0x2000, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "handle"), 8)));
+        Assert.Equal(0x3000, program.ScriptSymbols["__dso_handle"]);
+        Assert.Equal(0x3000, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, Address(program, "handle"), 8)));
     }
 
     [Fact]
@@ -947,7 +952,8 @@ public class LinkerTests
         Assert.Equal(target + 4, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, loose + 10, 8)));
         Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[5], 8)));
 
-        var isolated = Link(null, Source);
+        // (and is the same as in a memory of the program's own, but for the stack that is before it there)
+        var isolated = Link(new LinkOptions { DefaultStackSize = 0 }, Source);
         Assert.Equal(AddressModel.Isolated, isolated.AddressModel);
         Assert.Empty(isolated.Relocations);
         Assert.Equal(program.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))), isolated.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))));

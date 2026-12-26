@@ -138,8 +138,25 @@ internal sealed class ModuleConverter
         return result;
     }
 
+    /// <summary>
+    /// Whether a type is or has a vector whose length is the processor's (<c>&lt;vscale x 4 x i32&gt;</c>, of SVE). It has
+    /// no size that LLVM could say, and LLVM ends the process when it is asked for one.
+    /// </summary>
+    private static bool HasScalableVector(LLVMTypeRef type) => type.Kind switch
+    {
+        LLVMTypeKind.LLVMScalableVectorTypeKind => true,
+        LLVMTypeKind.LLVMArrayTypeKind => HasScalableVector(type.ElementType),
+        LLVMTypeKind.LLVMStructTypeKind => type.GetStructElementTypes().Any(HasScalableVector),
+        _ => false,
+    };
+
     private IRType CreateType(LLVMTypeRef type)
     {
+        if (HasScalableVector(type))
+        {
+            return new UnsupportedType { Description = type.PrintToString(), IsScalable = true };
+        }
+
         bool sized = type.IsSized;
         long size = sized ? (long)_layout.ABISizeOfType(type) : 0;
         long storeSize = sized ? (long)_layout.StoreSizeOfType(type) : 0;
@@ -396,6 +413,12 @@ internal sealed class ModuleConverter
     private Constant CreateConstant(LLVMValueRef value)
     {
         var type = ConvertType(value.TypeOf);
+        if (type is UnsupportedType { IsScalable: true })
+        {
+            // (what its elements are matters to nobody: the function that has it is not compiled, for its type)
+            return new ConstantUndef { Type = type };
+        }
+
         switch (value.Kind)
         {
             case LLVMValueKind.LLVMConstantIntValueKind when type is IntType { Bits: > 128 } wide:

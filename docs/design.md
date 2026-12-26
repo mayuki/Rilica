@@ -154,10 +154,15 @@ below.)
   kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
-  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
-  data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
-  the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
+  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: a stack,
+  constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
+  the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
+  that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
+  which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
+  recursed in the stack trace.
+  Behind the data the stack would be written over that, and the program would go on with what it finds there.
 - **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
   `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
   program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
@@ -355,7 +360,7 @@ dotnet program.dll ARGUMENTS
   are files beside the tool; those beside an assembly of `--reference` go before them. An `--import` for the same module
   is taken as it is given.
 - **The program is the process** that it runs in. It has its arguments, its environment variables, its standard streams
-  and its exit code. A program of Linux has its files by its own paths and its current directory, as [a library that starts
+  and its exit code. A program of Linux has its files by its own paths, its current directory and its network, as [a library that starts
   itself](#the-host-of-linux-system-calls-rilicalinuxsyscalls) does. To one of WASI the current directory is `/`: wasi-libc
   keeps no directory of the process's and cannot tell a relative path from one that begins at the root, so of the two only
   one can be right, and programs are mostly given relative ones. Its name (`argv[0]`) is that of the assembly, or what
@@ -388,9 +393,58 @@ dotnet program.dll ARGUMENTS
 - **What is refused**: a program without the start of its C library, one that is started as a library (`--start`), one whose
   state is an object, and one for Rulidot's host, which starts it itself.
 
-**Why a file for `dotnet` and not one that the system starts?** The assembly is the same on every system and processor. What
-makes one executable of it for one system (a launcher beside it, one file, Native AOT) is in the .NET SDK, which
-`rilica` does not need otherwise.
+#### Files that the system starts
+
+`program.dll` is the same on every system and processor, and `dotnet` starts it. What the system starts by itself is made
+for one of them, by the .NET SDK. `eng/executable/Executable.csproj` hands it the assembly:
+
+```sh
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=program.dll -o out -p:PublishAot=true
+out/program ARGUMENTS
+```
+
+The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
+with 34 commands, whose `program.dll` is 431 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+
+| Options | What is in `out` | Needs .NET | `echo` |
+|---|---|---|---|
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 50 ms |
+| the same and `-p:PublishReadyToRun=true` | 1.4 MB | yes | 38 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
+| `-p:PublishAot=true` | 2.8 MB | no | 6 ms |
+
+`-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
+that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.
+
+- **One project for every program.** It is an application of C# without C#: in place of its compiler (`CoreCompile`) the assembly
+  is copied to where the compiler would have written it, and its PDB with it. So everything after that step is the SDK's, and
+  what a later SDK can make besides, it makes of these programs too. The properties are those that `rilica` writes into
+  `program.runtimeconfig.json`, since the SDK writes that file anew.
+- **The name** is the assembly's, and what the SDK writes on its way is in a directory of that name in `artifacts/executable`.
+  Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
+  project compares the content. Two assemblies of one name that are published at the same time need a directory each
+  (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
+  parentheses mean something: a program with such a character in its name is published under another.
+- **A path that is relative** is one from the current directory, though a project's are from its own.
+- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux, in every form: it is read
+  from the system. Elsewhere it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
+  [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
+  before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
+  whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
+- **On Windows** Native AOT needs the C++ tools of Visual Studio. Where the command that links ends with code 123 (MSB3073), a script
+  of Visual Studio's did not find `vswhere.exe`, which it calls by its name alone: `%ProgramFiles(x86)%\Microsoft Visual
+  Studio\Installer` has to be in `PATH`.
+- **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
+  with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
+- **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and
+  neither the trimmer nor the compiler of Native AOT warns.
+
+**Why does `rilica` not write such a file itself?** For the first row it could: a launcher is a file of the SDK's with the
+name of the assembly written into it. But on macOS it then has to be signed anew, on Windows it has a kind
+(console or window) and resources, there is one for each system, and all of it would be a second way to what the
+SDK does. For the other rows the SDK is needed anyway.
 
 ### An assembly for Rulidot's host
 
@@ -829,8 +883,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
 loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
-length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
-elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
+length is the processor's (`<vscale x 4 x i32>`, of SVE), and of more bits than the widest what the intrinsics do that are
+not by elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`). Of a vector whose length is the processor's LLVM can say
+no size, and ends the process that asks for one: the reader finds such types by their kind, before it asks
+(`UnsupportedType.IsScalable`).
 
 What is known and not done:
 
@@ -894,7 +950,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
-| Its stack | In the memory, after the data | That of the thread that runs it |
+| Its stack | In the memory, before the data | That of the thread that runs it |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
@@ -1644,6 +1700,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
+  match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
+  multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
+  of the addition, but it computes the operand first that takes more registers, and swaps the two for it: `cur & mask` took
+  an instruction of its own, `ubfiz`, that every turn waited for. An index that is a local is not swapped. So it is stored
+  in the local that the load is about to write (`TryEmitElementAddress`), whose old value was what it is computed of. The JIT
+  would put it back in its place where the next statement is the only one that uses it, so there is one more between the two
+  that leaves no code: `conv.ovf.u8.un; pop`, a conversion from 32 to 64 bits, which cannot overflow. It is done with
+  addresses of the host, where the local that is read and the one that is written are the same. Elsewhere it saved an
+  instruction that nothing waited for, and took another on x64.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
@@ -1961,15 +2027,21 @@ the place of musl's files of the same name:
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
   that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
   what a constructor would have set is not missed there.
+- **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
+  pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
+  another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
+  linker's layout (`__stack_low`, `__stack_high`). One whose pointers are addresses of the host runs on the stack of
+  the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
+  tells them of the thread that asks; of another one the answer is `ENOTSUP`.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
-what the host does not serve, as warnings: processes, starting a thread, sockets, pipes, waiting for descriptors,
-timers, a file's owner (an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts
-the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
-conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
+what the host does not serve, as warnings: processes, starting a thread, pipes that have a name, timers, a file's owner
+(an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts the attribute in
+front of the declaration where it stands in the header it installs, so a function is marked under the conditions
+(`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
 that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`, which
 clang for C declares itself, is declared under another name with the symbol's (`__asm__`) and a macro. What the host learns goes from the list: a test calls every function of it and says which works.
@@ -2136,13 +2208,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
   each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
-  answered beside the others: a sleep, `sched_yield`, a futex, and a lock on a file.
+  answered beside the others: a sleep, `sched_yield`, a futex, a lock on a file, and all that is done with a socket or a
+  pipe ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
   place of its standard output and take that back, as a shell does. The close of one of several ends the locks that the
   process has on the file, as POSIX has it. A program starts no other, so that a descriptor is to be closed then
-  (`FD_CLOEXEC`) is kept to be told, and does nothing.
+  (`FD_CLOEXEC`) is kept to be told, and does nothing. A program has as many descriptors as Linux gives a process at
+  most, and may set itself a limit (`RLIMIT_NOFILE`), which is the one limit that can be set.
+- **What is written to a descriptor from a file** (`sendfile`) goes through a buffer of the host's, to whatever kind of
+  descriptor it is. It is here for the programs that know no other way (nginx, as its own configuration has it), and saves
+  them a call, but no copy.
 - **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
   over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
@@ -2159,6 +2236,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
+- **A path that ends in a slash** (`file/`, or `file/.`) is that of a directory, and the answer for anything else is an
+  error (`ENOTDIR`), as POSIX has it. The system is given paths without that end, so the host looks for itself. A
+  symbolic link at the end is followed then, also by a call that takes the link itself otherwise (`lstat`). Only a
+  directory can be made (`mkdir`) or be renamed to what is not there by such a path.
 - **Links that the program makes** (`symlink`, `link`) are the file system's, and `unlink` and `rename` treat a
   symbolic link as what it is, whatever it leads to. The host's system follows a link by its own paths, and by names
   that change as directories are renamed. So where the root is one directory, a link that is given from the root on
@@ -2229,18 +2310,127 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
-  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line.
+  standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line. The
+  standard input is read as the program asks for it, without .NET's `Console` between, which would wait for a whole line
+  and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it. How
+  much there is to read of it is not told (`FIONREAD`: `ENOTTY`). The time that processors have worked
+  (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is the system's count for the process,
+  with all that .NET and other code in it did. Where a `TimeProvider` is set, it is the time of that one instead, so
+  that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
 
+### Sockets, and what waits for them
+
+Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there on Linux, on Windows and on macOS (Arm64),
+in both address models. On Linux they are the system's own; on the other two the host makes Linux's out of what the
+system has ([Where the system is not Linux](#where-the-system-is-not-linux)).
+
+**On Linux** (x64 and Arm64) a call is passed on. Where the host has one object of .NET's for all numbers of an open
+file, each number that the program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also
+after a `dup`, and a call is passed on with that in its place. What a program relies on is so what the kernel does:
+which descriptors share `O_NONBLOCK`, what an epoll still watches when one of two descriptors is closed, when an edge is
+told again (`EPOLLET`), what a half-closed connection says. An implementation over .NET's `Socket` would have to make
+all of that again, and it does not show what `epoll` needs to know. AArch64 and x64 have nearly all numbers and
+structures of these calls in common. `struct epoll_event` they do not (12 bytes on x64, with the data at 4), nor the
+numbers of some flags of `open`.
+
+What is not simply passed on:
+
+- **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
+  a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
+  `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
+  without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
+  (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
+  sockets under a path of its files. A path is one of those also where another program listens at it: a program that has
+  all files (`/`) can talk to the system's services that have one, as a container's engine has, without the network. A
+  library that starts itself (`LibraryStart`) and a program that does (`--executable`) have the network, as they have the
+  process's files; `eng/bench/programs/musl-run` has `--network`.
+- **The path of a socket** (`AF_UNIX`) is one of the program's files, and is followed as the others are: `bind` makes it
+  under the root, and one that leaves the root is refused. The host's path may be longer than the 107 bytes that an
+  address has room for, as the directories of tests and containers are; it is named by its directory then
+  (`/proc/self/fd/N/name`). `getsockname` tells the path in the words that the program used for `bind`, and an address
+  that comes from a program outside the root comes without a name.
+- **Waiting is done beside the host's other calls**, so that one thread of a library can wait for a connection while
+  others go on. A signal that .NET uses for itself ends no wait of the program's: the call is made again, with the time
+  that is left.
+- **What waits for descriptors takes all kinds of them.** The system is asked for its own and for the standard streams
+  that are the process's; a file is always ready to be read and written, which `epoll_ctl` refuses (`EPERM`) as Linux
+  does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
+  read would wait.
+- **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
+  signal comes, and there are none: it answers `ENOSYS`, and does not wait for ever.
+- **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written to
+  a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one that
+  ignores the signal.
+- **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
+  is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
+  has started.
+- **Only options that are known.** Some have a pointer or a descriptor in them (`SO_ATTACH_FILTER`,
+  `TCP_ZEROCOPY_RECEIVE`, those of iptables), which the system would follow out of the program's memory. The host has a
+  list of those that have not, and refuses any other (`ENOPROTOOPT`).
+
+`getaddrinfo` is musl's: it reads `/etc/hosts` and `/etc/resolv.conf` under the program's root and asks the servers by UDP.
+A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
+
+nginx (HTTP, HTTP/2, a proxy, `sendfile`), Valkey, curl, busybox's `sh`, `wget` and `nc`, and the tests of libuv were run
+on it. What fails of libuv's tests that passes on Linux starts a thread or a process, waits for a signal, watches a
+directory (`inotify`) or sends a descriptor. A server that needs a thread or `fork` to run is to be set not to (nginx:
+`master_process off`).
+
+### Where the system is not Linux
+
+Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
+waited for beside its sockets at all. There the host has objects of its own for the descriptors (`EmulatedDescriptors`),
+and they do what Linux does:
+
+- **Pipes, counters and both ends of a `socketpair` are objects of .NET alone.** The system knows nothing of them, since
+  no other process ever has one.
+- **Any other socket is one of the system's**, by Winsock or the C library of macOS and not by .NET's `Socket`, which
+  hides what is needed here (why a connection is over, urgent bytes, the numbers of the options). None of them ever
+  waits: a call of a program that is to wait does so with `poll`, as an epoll does. `SystemSockets` is what the two
+  systems have in common, and puts addresses, options, flags and errors in Linux's numbers.
+- **An epoll asks the system with `poll`** (`WSAPoll` on Windows) for all the sockets that it watches, looks at the
+  objects of .NET itself, and keeps what Linux keeps: what a program was told of and has not used yet (`EPOLLET`), what
+  is told once (`EPOLLONESHOT`), epolls in epolls, and that what is watched is the open file and not the number. A
+  thread that waits is woken by a byte to a socket of its own when another thread changes something that it waits for.
+- **How a connection has ended is found out.** `poll` says less than Linux where the other side sends no more: Windows
+  says `POLLHUP` for that and for a connection that is over, macOS says it for each half of the connection that is asked
+  for. The host then asks again, for each half or by a look at the next byte, until it knows which of `POLLIN`,
+  `POLLRDHUP`, `POLLHUP` and `POLLERR` Linux would say.
+
+The tests are the same C programs for all, which are compared with what Linux says when they are compiled for it. On
+Linux they run a second time with the objects of the host over Linux's sockets, which are made to answer as `WSAPoll`
+and as the `poll` of macOS do.
+
+What is not as on Linux there:
+
+- **Many connections that do nothing cost time.** A wait with `poll` looks at each of them: 4 µs with one connection,
+  15 µs with a hundred and 0.3 ms with a thousand (measured on Linux with the objects of the host; `epoll` takes 2.5
+  µs with any number of them).
+- **Sockets under a path** (`AF_UNIX`) have no names that are no files', and take no credentials (`SO_PASSCRED`).
+  Windows has connections alone (`SOCK_STREAM`), where macOS has messages too, and a path that is longer than an address
+  has room for with the program's root before it is refused (`ENAMETOOLONG`). `SOCK_SEQPACKET` is there for `socketpair`
+  only.
+- **The interfaces of the network** cannot be asked for (`SIOCGIFADDR` and so on: `ENODEV`), and neither `AF_NETLINK`
+  nor `AF_PACKET` is there.
+- **What is beside a message** (`cmsg`: `IP_PKTINFO`, timestamps) is refused where it is sent and not there where it is
+  received.
+- **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do
+  nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
+- **The standard input on Windows** is always ready to be read, as a file is, and cannot be read without waiting:
+  `O_NONBLOCK` is refused with `EINVAL`. Windows would have to be asked otherwise for a console, a pipe and a file.
+- **Windows before version 2004** (Windows Server 2019 is one) does not say that a connection was refused to who waits
+  for it with `poll`: such a wait ends when its time does.
+
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not
-  there ([Calls that cannot work](#calls-that-cannot-work)).
-  Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
+  `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
+  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not there
+  ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
+  which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the end that a native program comes to when nobody reads what it writes any more
   (`yes | head -1` goes on for ever, since .NET takes the error of a closed pipe for a success), the width of the

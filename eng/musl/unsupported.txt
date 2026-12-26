@@ -20,24 +20,13 @@ warning: it always fails, since a program starts no thread
     pthread.h pthread_create
     threads.h thrd_create
 
-warning: it always fails, since there are no sockets
-    sys/socket.h socket socketpair
-
-warning: what is logged goes nowhere, since there are no sockets
-    syslog.h syslog vsyslog
-
 warning: it always fails, since nothing is loaded at run time
     dlfcn.h dlopen
 
-warning: it always fails, since there are no pipes
-    unistd.h pipe pipe2
+warning: it always fails, since the host makes no pipe that has a name
     sys/stat.h mkfifo
 
-warning: it always fails, since the host does not wait for descriptors and events
-    poll.h poll ppoll
-    sys/select.h select pselect
-    sys/epoll.h epoll_create epoll_create1
-    sys/eventfd.h eventfd
+warning: it always fails, since the host does not make descriptors for these events
     sys/timerfd.h timerfd_create
     sys/signalfd.h signalfd
     sys/inotify.h inotify_init inotify_init1
@@ -48,10 +37,8 @@ warning: it always fails, since the host does not change the owner of files
 warning: it always fails, since the host does not have the system call
     unistd.h fchdir copy_file_range
     fcntl.h posix_fallocate fallocate
-    sys/sendfile.h sendfile
     sys/statfs.h statfs fstatfs
     sys/statvfs.h statvfs fstatvfs
-    sys/uio.h preadv pwritev
 
 warning: it calls its function as one of another type, which is a trap here; nftw works
     ftw.h ftw
