@@ -55,12 +55,13 @@ public static unsafe class ProgramStart
         initialize(memory);
         using var host = new WasiHost(memory);
         host.Arguments.Add(HostProcess.ProgramName());
-        host.Arguments.AddRange(arguments);
+        host.Arguments.AddRange(HostProcess.ArgumentsOf(arguments));
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             host.EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
+        host.EndsWithItsPipe = true;
         configure(host);
         return host.Run(() => start());
     });

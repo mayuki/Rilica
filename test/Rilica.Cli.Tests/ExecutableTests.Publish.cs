@@ -162,12 +162,22 @@ public sealed partial class ExecutableTests
     public void KnowsTheNameThatItIsStartedBy(params string[] options)
     {
         // (a program that is many commands finds by it which one is meant)
-        Assert.SkipUnless(OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && options.Contains(AheadOfTime)),
-            "Elsewhere .NET tells the name of a program that is not compiled ahead from version 11 on, and on Windows a link needs a right.");
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "There .NET tells the name of a program that is not compiled ahead from version 11 on, and a link needs a right.");
         Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable"));
         PublishProgram(options);
         File.CreateSymbolicLink(At("command"), At("out/program"));
         Assert.StartsWith(At("command") + ";of the process", Start(At("command"), "typed").Output);
+    }
+
+    [Fact]
+    public void KnowsWhichOfItsStreamsAreClosedWhenCompiledAhead()
+    {
+        // (the runtime has other files open then than with `dotnet`, and other numbers are free)
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers that are taken again.");
+        Assert.Equal(0, Compile(Library.Musl, ClosedStreams, "--executable"));
+        PublishProgram(AheadOfTime);
+        CheckClosedStreams(At("out/program"));
     }
 
     [Fact]

@@ -54,8 +54,9 @@ from.
   not work yet, and a program that starts one is told so when it is compiled. C++ without exceptions
   works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
-  that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
-  commands is one of 431 KB. Published by the .NET SDK it is a file that the system starts: 2.8 MB when compiled ahead
+  that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
+  any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
+  is one of 534 KB. Published by the .NET SDK it is a file that the system starts: 3.0 MB when compiled ahead
   (Native AOT), which need no .NET and take 6 ms for an `echo`. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
