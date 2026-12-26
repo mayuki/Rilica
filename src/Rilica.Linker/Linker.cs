@@ -410,17 +410,19 @@ public sealed class Linker
     {
         foreach (var value in AllValues(module))
         {
-            if (value is Function { IsIntrinsic: true } intrinsic && Libcalls.NameOf(intrinsic.Name!) is { } function)
+            if (value is Function { IsIntrinsic: true } intrinsic)
             {
                 // A call of a C library's function, by another name: a library that has the function is asked for
                 // it, and a program without one is not wrong for that
-                if (!_symbols.TryGetValue(function, out var called))
+                foreach (string function in Libcalls.NamesOf(intrinsic.Name!))
                 {
-                    _symbols[function] = called = new Symbol();
-                }
+                    if (!_symbols.TryGetValue(function, out var called))
+                    {
+                        _symbols[function] = called = new Symbol();
+                    }
 
-                called.IsReferenced = true;
-                continue;
+                    called.IsReferenced = true;
+                }
             }
 
             if (!IsSymbol(value))

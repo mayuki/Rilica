@@ -32,6 +32,14 @@ static __attribute__((noinline)) int order(s128 a, s128 b, u128 c, u128 d)
     return (a < b) + 2 * (a <= b) + 4 * (a > b) + 8 * (a == b) + 16 * (c < d) + 32 * (c >= d) + 64 * (c != d);
 }
 
+// (what the optimizer makes intrinsics of)
+static __attribute__((noinline)) u128 ends(s128 a, s128 b, u128 c, u128 d)
+{
+    s128 greater = a > b ? a : b, less = a < b ? a : b, size = a < 0 ? -a : a;
+    u128 most = c > d ? c : d, least = c < d ? c : d;
+    return (u128)greater * 3 + (u128)less * 5 + (u128)size * 7 + most * 11 + least * 13;
+}
+
 static __attribute__((noinline)) unsigned long long high_product(unsigned long long a, unsigned long long b)
 {
     return (unsigned long long)(((u128)a * b) >> 64);
@@ -109,6 +117,9 @@ void run(void)
     show((u128)divide((s128)a, -(s128)3));
     emit(order(-1, 1, (u128)-1, 1));
     emit(order((s128)a, (s128)a, a, b));
+    show(ends(-(s128)a, (s128)b, a, b));
+    show(ends((s128)b, -(s128)1, b, ~a));
+    show(ends((s128)1 << 100, (s128)1 << 36, (u128)1 << 127, (u128)1 << 64));
     emit((long long)high_product(0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL));
     emit((long long)high_product(0x123456789ULL, 0xABCDEF0123456789ULL));
     emit(signed_high(-5, 1LL << 62));

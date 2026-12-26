@@ -62,4 +62,24 @@ internal sealed partial class ModuleCompiler
         int method = Writer.GetMemberReference(type, name, Signature.Method(returns, parameters, typeParameters: typeArguments.Length));
         return typeArguments.Length == 0 ? method : Writer.GetMethodSpecification(method, typeArguments);
     }
+
+    /// <summary>
+    /// The token of an operator of <c>Vector128&lt;T&gt;</c> or of a wider one, of two vectors, of one, or of one and a count
+    /// to shift by. The JIT has the operators' code by itself. The methods of <c>Vector128</c> that do the same
+    /// (<c>Vector128.Add</c>) it has to inline: in a method of many it reaches its limit for that and calls the rest.
+    /// </summary>
+    public int VectorOperator(int width, string name, SigType element, int vectors, bool byCount = false)
+    {
+        var vector = VectorSig(width, SigType.TypeParameter(0));
+        SigType[] parameters = [.. Enumerable.Repeat(vector, vectors), .. byCount ? [SigType.Int32] : (SigType[])[]];
+        return Writer.GetMemberReference(Writer.GetTypeSpecification(VectorSig(width, element)), name, Signature.Method(vector, parameters));
+    }
+
+    /// <summary>A method of the runtime's helpers that is generic in the elements of its vectors.</summary>
+    public int VectorOps(string name, SigType returns, SigType[] parameters, SigType element)
+    {
+        NoteHelperCall();
+        return Writer.GetMethodSpecification(
+            Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters, typeParameters: 1)), [element]);
+    }
 }

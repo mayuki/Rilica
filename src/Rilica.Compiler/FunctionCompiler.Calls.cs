@@ -467,6 +467,24 @@ internal sealed partial class FunctionCompiler
                 EmitStoreState(global.Field, global.Type);
                 break;
             }
+
+            case InlineAssemblyKind.MultiplyAndAdd:
+                foreach (var factor in call.Operands.AsSpan(0, 2))
+                {
+                    EmitValue(factor);
+                    if (TypeOf(factor) == CilType.I8)
+                    {
+                        _il.Emit(ILOpCode.Conv_u4);
+                    }
+
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+
+                _il.Emit(ILOpCode.Mul);
+                EmitValue(call.Operands[2]);
+                _il.Emit(ILOpCode.Add);
+                StoreResult(call);
+                break;
         }
     }
 }

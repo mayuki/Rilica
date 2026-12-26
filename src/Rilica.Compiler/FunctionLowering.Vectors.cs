@@ -27,7 +27,14 @@ internal sealed partial class FunctionLowering
         "smax", "smin", "umax", "umin", "sadd.sat", "ssub.sat", "uadd.sat", "usub.sat", "abs", "fshl", "fshr",
         "ctpop", "ctlz", "cttz", "bswap", "bitreverse",
         "fabs", "copysign", "sqrt", "fma", "fmuladd", "minnum", "maxnum", "minimum", "maximum",
-        "floor", "ceil", "trunc", "rint", "nearbyint", "round", "roundeven",
+        "floor", "ceil", "trunc", "rint", "nearbyint", "round", "roundeven", "fptosi.sat", "fptoui.sat",
+    ];
+
+    /// <summary>Those that the runtime has for a number only: each element is computed by itself.</summary>
+    private static readonly HashSet<string> s_oneByOne =
+    [
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+        "exp", "exp2", "exp10", "log", "log2", "log10", "pow", "powi", "ldexp",
     ];
 
     // Of an instruction whose truth values are computed in stretches: those
@@ -53,14 +60,16 @@ internal sealed partial class FunctionLowering
 
     private static bool IsElementwise(Instruction instruction) => instruction.Type is VectorType && instruction switch
     {
-        CallInst { IntrinsicName: { } name } => s_elementwise.Contains(FunctionCompiler.BaseName(name)),
+        CallInst { IntrinsicName: { } name } =>
+            s_elementwise.Contains(FunctionCompiler.BaseName(name)) || s_oneByOne.Contains(FunctionCompiler.BaseName(name)),
         _ => instruction.Op is (>= Opcode.Add and <= Opcode.FNeg) or (>= Opcode.Trunc and <= Opcode.IntToPtr) or Opcode.AddrSpaceCast
             or Opcode.ICmp or Opcode.FCmp or Opcode.Select or Opcode.Freeze or Opcode.GetElementPtr,
     };
 
     /// <summary>
     /// How many elements an instruction computes at once that computes each from the same of its operands: as many as
-    /// the widest of them has in 512 bits. 0 where that is all of them, or the instruction is no such.
+    /// the widest of them has in 512 bits, or one where the runtime has no operation of vectors. 0 where that is all of
+    /// them, or the instruction is no such.
     /// </summary>
     private int ElementsAtOnce(Instruction instruction)
     {
@@ -76,7 +85,7 @@ internal sealed partial class FunctionLowering
 
         // (code that is not reached may have a value that is made of itself)
         _atOnce[instruction] = 0;
-        int most = MostOf(instruction.Type);
+        int most = IsOneByOne(instruction) ? 1 : MostOf(instruction.Type);
         foreach (var operand in instruction.Operands)
         {
             most = Math.Min(most, MostOf(operand.Type));
@@ -96,6 +105,19 @@ internal sealed partial class FunctionLowering
 
         static int MostOf(IRType type) =>
             type is VectorType vector && !FunctionCompiler.IsMask(type) ? Aggregates.MostElements(vector.Element) : int.MaxValue;
+    }
+
+    private static bool IsOneByOne(Instruction instruction)
+    {
+        if (instruction is not CallInst { IntrinsicName: { } name })
+        {
+            return false;
+        }
+
+        // (a conversion has the furthest number of the integers that are as wide as what is converted, or wider)
+        string operation = FunctionCompiler.BaseName(name);
+        return s_oneByOne.Contains(operation) || (operation is "fptosi.sat" or "fptoui.sat" &&
+            (BitsOf(instruction.Type) is not (32 or 64) || BitsOf(instruction.Type) < BitsOf(instruction.Operands[0].Type)));
     }
 
     private bool IsMaskInStretches([NotNullWhen(true)] Value? value) =>
@@ -609,77 +631,5 @@ internal sealed partial class FunctionLowering
                     first.Type,
                     [first, second]));
         }
-    }
-
-    // ---- Intrinsics of AArch64 ----
-
-    /// <summary>
-    /// Whether an intrinsic of LLVM's for the vectors of AArch64 is one that is made of others here. clang has other
-    /// instructions for most of <c>arm_neon.h</c>; these are left of what programs were seen to use.
-    /// </summary>
-    private static bool IsNeon(string intrinsic) =>
-        intrinsic.StartsWith("llvm.aarch64.neon.", StringComparison.Ordinal) &&
-        FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..] is "ld2" or "ld3" or "ld4" or "vsli" or "vsri";
-
-    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
-    {
-        string operation = FunctionCompiler.BaseName(name)["aarch64.neon.".Length..];
-        if (operation.StartsWith("ld", StringComparison.Ordinal))
-        {
-            // Structures of two to four elements, the first of each to one vector, the second to another
-            return Deinterleave(code, call, LoadLeaves(code, call, call.Type, Map(call.Operands[0]), 0, 1, isVolatile: false));
-        }
-
-        // The elements of one shifted, and where that leaves nothing of them, the bits of the other
-        var vector = (VectorType)call.Type;
-        Value under = Map(call.Operands[0]), shifted = Map(call.Operands[1]);
-        int bits = FunctionCompiler.ElementBits(vector.Element);
-        ulong ones = ulong.MaxValue >> (64 - bits);
-        int by = call.Operands[2] is ConstantInt constant ? (int)constant.ZExtValue : throw new CompileException($"the intrinsic '{name}' by no constant");
-        if (by == bits)
-        {
-            return [under];
-        }
-
-        bool left = operation == "vsli";
-        var kept = Append(code, call, new Instruction
-        {
-            Type = vector,
-            Op = Opcode.And,
-            Operands = [under, Splat(left ? ~(ones << by) & ones : ~(ones >> by) & ones)],
-        });
-        var moved = Append(code, call, new Instruction { Type = vector, Op = left ? Opcode.Shl : Opcode.LShr, Operands = [shifted, Splat((uint)by)] });
-        return [Append(code, call, new Instruction { Type = vector, Op = Opcode.Or, Operands = [kept, moved] })];
-
-        ConstantAggregate Splat(ulong value) => new()
-        {
-            Type = vector,
-            Elements = [.. Enumerable.Repeat(new ConstantInt { Type = vector.Element, Value = value }, vector.Count)],
-        };
-    }
-
-    /// <summary>
-    /// Of vectors that follow each other, the first element and each that is their number after it, the second and those
-    /// after that, and so on. With four, the ones at even places of those at even places are the first.
-    /// </summary>
-    private Value[] Deinterleave(List<Instruction> code, Instruction at, Value[] vectors)
-    {
-        int ways = vectors.Length, count = CountOf(vectors[0]);
-        if (ways == 1 || count == 1)
-        {
-            return vectors;
-        }
-
-        if (ways % 2 != 0)
-        {
-            return [.. Enumerable.Range(0, ways).Select(way => Gather(
-                code, at, ((VectorType)vectors[0].Type).Element, count,
-                [.. Enumerable.Range(0, count).Select(i => (vectors[((i * ways) + way) / count], ((i * ways) + way) % count))]))];
-        }
-
-        Value[] Half(int odd) => Deinterleave(code, at, [.. vectors.Chunk(2).Select(pair =>
-            Shuffle(code, at, pair[0], pair[1], [.. Enumerable.Range(0, count).Select(i => (2 * i) + odd)]))]);
-        Value[] even = Half(0), odd = Half(1);
-        return [.. even.Zip(odd, static (first, second) => (Value[])[first, second]).SelectMany(static both => both)];
     }
 }
