@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Rilica.Linker;
 
@@ -550,6 +551,45 @@ public abstract class LibcTests(AddressModel model) : IDisposable
         Assert.Equal(0, program.Run());
         Assert.Equal("Wed Dec 23 01:02:03 2026\n500000000", program.Output);
         Assert.Equal([TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(2)], slept);
+    }
+
+    [Fact]
+    public void KnowsWhereItsStackIs()
+    {
+        // (what a program asks that ends a recursion itself, or that looks for pointers in its stack)
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <pthread.h>
+            #include <stdio.h>
+            static char *low, *high;
+            static int is_inside(int depth)
+            {
+                volatile char here[1000];
+                here[depth] = 1;
+                return (char *)here >= low && (char *)here + sizeof here <= high && (depth == 0 || is_inside(depth - 1)) && here[depth];
+            }
+            int main(int argc, char **argv)
+            {
+                pthread_attr_t attributes;
+                size_t size;
+                int state;
+                if (pthread_getattr_np(pthread_self(), &attributes) || pthread_attr_getstack(&attributes, (void **)&low, &size)) return 1;
+                high = low + size;
+                printf("%zu\n", size);
+                return !is_inside(100) || pthread_attr_getdetachstate(&attributes, &state) || state != PTHREAD_CREATE_JOINABLE || pthread_attr_destroy(&attributes);
+            }
+            """, model, "-D_GNU_SOURCE");
+
+        Assert.Equal(0, program.Run());
+        long size = long.Parse(program.Output, CultureInfo.InvariantCulture);
+        if (model == AddressModel.Isolated)
+        {
+            Assert.Equal(program.Program.Linked.ScriptSymbols["__stack_high"] - program.Program.Linked.ScriptSymbols["__stack_low"], size);
+        }
+        else
+        {
+            Assert.InRange(size, 200_000, 1L << 40);
+        }
     }
 
     [Fact]

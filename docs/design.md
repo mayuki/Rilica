@@ -154,10 +154,15 @@ below.)
   kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
 - **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
   sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
-  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: constants,
-  data, zeroed data, a stack, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
-  the names wasm-ld gives (`__data_end`, `__stack_low`, `__stack_high`, `__heap_base`, `__heap_end`, and
+  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: a stack,
+  constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
+  the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
+  that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
+  which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
+  recursed in the stack trace.
+  Behind the data the stack would be written over that, and the program would go on with what it finds there.
 - **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
   `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
   program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
@@ -388,9 +393,58 @@ dotnet program.dll ARGUMENTS
 - **What is refused**: a program without the start of its C library, one that is started as a library (`--start`), one whose
   state is an object, and one for Rulidot's host, which starts it itself.
 
-**Why a file for `dotnet` and not one that the system starts?** The assembly is the same on every system and processor. What
-makes one executable of it for one system (a launcher beside it, one file, Native AOT) is in the .NET SDK, which
-`rilica` does not need otherwise.
+#### Files that the system starts
+
+`program.dll` is the same on every system and processor, and `dotnet` starts it. What the system starts by itself is made
+for one of them, by the .NET SDK. `eng/executable/Executable.csproj` hands it the assembly:
+
+```sh
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=program.dll -o out -p:PublishAot=true
+out/program ARGUMENTS
+```
+
+The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
+with 34 commands, whose `program.dll` is 431 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+
+| Options | What is in `out` | Needs .NET | `echo` |
+|---|---|---|---|
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 50 ms |
+| the same and `-p:PublishReadyToRun=true` | 1.4 MB | yes | 38 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
+| `-p:PublishAot=true` | 2.8 MB | no | 6 ms |
+
+`-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
+that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.
+
+- **One project for every program.** It is an application of C# without C#: in place of its compiler (`CoreCompile`) the assembly
+  is copied to where the compiler would have written it, and its PDB with it. So everything after that step is the SDK's, and
+  what a later SDK can make besides, it makes of these programs too. The properties are those that `rilica` writes into
+  `program.runtimeconfig.json`, since the SDK writes that file anew.
+- **The name** is the assembly's, and what the SDK writes on its way is in a directory of that name in `artifacts/executable`.
+  Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
+  project compares the content. Two assemblies of one name that are published at the same time need a directory each
+  (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
+  parentheses mean something: a program with such a character in its name is published under another.
+- **A path that is relative** is one from the current directory, though a project's are from its own.
+- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux, in every form: it is read
+  from the system. Elsewhere it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
+  [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
+  before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
+  whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
+- **On Windows** Native AOT needs the C++ tools of Visual Studio. Where the command that links ends with code 123 (MSB3073), a script
+  of Visual Studio's did not find `vswhere.exe`, which it calls by its name alone: `%ProgramFiles(x86)%\Microsoft Visual
+  Studio\Installer` has to be in `PATH`.
+- **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
+  with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
+- **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and
+  neither the trimmer nor the compiler of Native AOT warns.
+
+**Why does `rilica` not write such a file itself?** For the first row it could: a launcher is a file of the SDK's with the
+name of the assembly written into it. But on macOS it then has to be signed anew, on Windows it has a kind
+(console or window) and resources, there is one for each system, and all of it would be a second way to what the
+SDK does. For the other rows the SDK is needed anyway.
 
 ### An assembly for Rulidot's host
 
@@ -787,8 +841,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
 loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
-length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
-elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
+length is the processor's (`<vscale x 4 x i32>`, of SVE), and of more bits than the widest what the intrinsics do that are
+not by elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`). Of a vector whose length is the processor's LLVM can say
+no size, and ends the process that asks for one: the reader finds such types by their kind, before it asks
+(`UnsupportedType.IsScalable`).
 
 What is known and not done:
 
@@ -850,7 +906,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | An access | `Memory + (pointer & MemoryMask) + displacement` | `pointer + displacement` |
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
-| Its stack | In the memory, after the data | That of the thread that runs it |
+| Its stack | In the memory, before the data | That of the thread that runs it |
 | A pointer to a function | Its number in the function table | The same |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
@@ -1917,6 +1973,12 @@ the place of musl's files of the same name:
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
   that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
   what a constructor would have set is not missed there.
+- **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
+  pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
+  another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
+  linker's layout (`__stack_low`, `__stack_high`). One whose pointers are addresses of the host runs on the stack of
+  the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
+  tells them of the thread that asks; of another one the answer is `ENOTSUP`.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -2120,6 +2182,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
+- **A path that ends in a slash** (`file/`, or `file/.`) is that of a directory, and the answer for anything else is an
+  error (`ENOTDIR`), as POSIX has it. The system is given paths without that end, so the host looks for itself. A
+  symbolic link at the end is followed then, also by a call that takes the link itself otherwise (`lstat`). Only a
+  directory can be made (`mkdir`) or be renamed to what is not there by such a path.
 - **Links that the program makes** (`symlink`, `link`) are the file system's, and `unlink` and `rename` treat a
   symbolic link as what it is, whatever it leads to. The host's system follows a link by its own paths, and by names
   that change as directories are renamed. So where the root is one directory, a link that is given from the root on
@@ -2193,7 +2259,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line. The
   standard input is read as the program asks for it, without .NET's `Console` between, which would wait for a whole line
   and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it. How
-  much there is to read of it is not told (`FIONREAD`: `ENOTTY`).
+  much there is to read of it is not told (`FIONREAD`: `ENOTTY`). The time that processors have worked
+  (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is the system's count for the process,
+  with all that .NET and other code in it did. Where a `TimeProvider` is set, it is the time of that one instead, so
+  that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.

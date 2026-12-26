@@ -9,9 +9,11 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_host(long n, long a
 
 /* What the library asks of the host that is no system call. NOT_STARTED does not come back: the library was not
  * started (0), or it was for one thread and another one calls it (1). THREAD_AREA is memory of so many bytes, all zero,
- * which the host takes back after the thread that asks for it has ended. */
+ * which the host takes back after the thread that asks for it has ended. STACK_BOUNDS writes where the thread's stack
+ * begins and ends to two words, unless the program has its stack in a memory of its own: they stay as they are then. */
 #define RILICA_NOT_STARTED (-0x7fffffffffffffffL - 1)
 #define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
+#define RILICA_STACK_BOUNDS (-0x7fffffffffffffffL + 1)
 
 /* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,
  * and each of them has a thread pointer of its own */

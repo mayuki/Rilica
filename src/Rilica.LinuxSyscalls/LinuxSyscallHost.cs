@@ -152,7 +152,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
         set => _descriptors[2] = new StreamDescriptor(2, value, isTerminal: false);
     }
 
-    /// <summary>The clocks the program reads: the system's, until it is set.</summary>
+    /// <summary>
+    /// The clocks the program reads: the system's, until it is set. One that is set tells the time that processors work for
+    /// the program too (<c>CLOCK_PROCESS_CPUTIME_ID</c>), as if they did nothing else: a run by such a clock can be
+    /// repeated exactly.
+    /// </summary>
     public TimeProvider TimeProvider
     {
         get => _time;
@@ -382,21 +386,39 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     private const long NanosecondsPerSecond = 1_000_000_000;
 
+    /// <summary>
+    /// The clock that a number names. The time that processors have worked for a process or a thread has a number made of
+    /// theirs too (<c>clock_getcpuclockid</c>, <c>pthread_getcpuclockid</c>); there is one here for who asks.
+    /// </summary>
+    private int ClockOf(long number)
+    {
+        const int OfProcess = 2, OfThread = 6;
+        int clock = (int)number, owner = ~(clock >> 3);
+        return (clock & 7) switch
+        {
+            OfProcess when owner == 0 || owner == ProcessId => 2,
+            OfThread when owner == 0 || owner == ThreadId => 3,
+            _ => clock,
+        };
+    }
+
     /// <summary>A clock's time in nanoseconds, or null for a clock there is none of.</summary>
-    private long? Now(long clock) => clock switch
+    private long? Now(int clock) => clock switch
     {
         // CLOCK_REALTIME and its coarse one
         0 or 5 => (_time.GetUtcNow() - DateTimeOffset.UnixEpoch).Ticks * 100,
 
-        // The monotonic ones and the time since the start. (The time the program has run for stands for the time its
-        // processor has worked for it.)
+        // CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID
+        2 or 3 when _time == TimeProvider.System => HostKernel.GetProcessorTime(ofThread: clock == 3),
+
+        // The monotonic ones and the time since the start
         1 or 2 or 3 or 4 or 6 or 7 => (long)((Int128)(_time.GetTimestamp() - _started) * NanosecondsPerSecond / _time.TimestampFrequency),
         _ => null,
     };
 
     private long GetClock(long clock, long time)
     {
-        if (Now((int)clock) is not { } now)
+        if (Now(ClockOf(clock)) is not { } now)
         {
             return Error(LinuxErrno.Invalid);
         }
@@ -409,7 +431,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     private long GetClockResolution(long clock, long resolution)
     {
-        if (Now((int)clock) is null)
+        if (Now(ClockOf(clock)) is null)
         {
             return Error(LinuxErrno.Invalid);
         }
@@ -418,8 +440,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         {
             var span = _memory.GetSpan(resolution, 16);
             span.Clear();
-            BinaryPrimitives.WriteInt64LittleEndian(
-                span[8..], (int)clock is 0 or 5 ? 100 : Math.Clamp(NanosecondsPerSecond / _time.TimestampFrequency, 1, NanosecondsPerSecond - 1));
+            BinaryPrimitives.WriteInt64LittleEndian(span[8..], ClockOf(clock) switch
+            {
+                0 or 5 => 100,
+                2 or 3 when _time == TimeProvider.System => HostKernel.ProcessorTimeResolution,
+                _ => Math.Clamp(NanosecondsPerSecond / _time.TimestampFrequency, 1, NanosecondsPerSecond - 1),
+            });
         }
 
         return 0;
@@ -446,7 +472,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     private long SleepFor(long clock, long flags, long request)
     {
         const long Absolute = 1;
-        if (Now((int)clock) is not { } now || ReadTime(request) is not { } time)
+        if (Now(ClockOf(clock)) is not { } now || ReadTime(request) is not { } time)
         {
             return Error(LinuxErrno.Invalid);
         }
