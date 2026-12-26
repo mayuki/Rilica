@@ -1973,6 +1973,12 @@ the place of musl's files of the same name:
   which it answers with an exception: that `Initialize` was not called, or that a program is one thread's. A function
   that needs neither (`strlen`, and [the host's `malloc`](#a-malloc-that-is-nets)) works without the start, and so
   what a constructor would have set is not missed there.
+- **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
+  pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
+  another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
+  linker's layout (`__stack_low`, `__stack_high`). One whose pointers are addresses of the host runs on the stack of
+  the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
+  tells them of the thread that asks; of another one the answer is `ENOTSUP`.
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -2171,6 +2177,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
+- **A path that ends in a slash** (`file/`, or `file/.`) is that of a directory, and the answer for anything else is an
+  error (`ENOTDIR`), as POSIX has it. The system is given paths without that end, so the host looks for itself. A
+  symbolic link at the end is followed then, also by a call that takes the link itself otherwise (`lstat`). Only a
+  directory can be made (`mkdir`) or be renamed to what is not there by such a path.
 - **Links that the program makes** (`symlink`, `link`) are the file system's, and `unlink` and `rename` treat a
   symbolic link as what it is, whatever it leads to. The host's system follows a link by its own paths, and by names
   that change as directories are renamed. So where the root is one directory, a link that is given from the root on
@@ -2242,6 +2252,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line.
+  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
+  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
+  the time of that one instead, so that a run can be repeated.
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
