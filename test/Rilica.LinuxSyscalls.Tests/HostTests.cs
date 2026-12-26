@@ -201,7 +201,10 @@ public abstract class HostTests(AddressModel model) : IDisposable
         File.WriteAllText(file, "text");
         File.WriteAllText(Path.Combine(_directory, "other"), "text");
         File.CreateSymbolicLink(Path.Combine(_directory, "symbolic"), "file");
-        using (var ln = System.Diagnostics.Process.Start("ln", [file, Path.Combine(_directory, "hard")]))
+        string hard = Path.Combine(_directory, "hard");
+        using (var ln = OperatingSystem.IsWindows()
+            ? System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd", ["/c", "mklink", "/h", hard, file]) { RedirectStandardOutput = true })!
+            : System.Diagnostics.Process.Start("ln", [file, hard]))
         {
             ln.WaitForExit();
         }

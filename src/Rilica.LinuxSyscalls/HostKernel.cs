@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -11,8 +12,8 @@ namespace Rilica.LinuxSyscalls;
 /// <remarks>
 /// On Linux (x64 and Arm64) they are the system's own as well, and a C function that takes more arguments than it names
 /// (<c>fcntl</c>) takes them where any other does. For macOS on Arm64, where neither is so, <see cref="MacOS"/> puts one
-/// into the other's. What a system has none of here is asked for with <see cref="HasLocks"/>, <see cref="HasStatus"/>
-/// and <see cref="HasMappings"/> first.
+/// into the other's, and <see cref="Windows"/> does with the calls of Windows what those of Linux do. What a system has
+/// none of here is asked for with <see cref="HasLocks"/>, <see cref="HasStatus"/> and <see cref="HasMappings"/> first.
 /// </remarks>
 internal static unsafe partial class HostKernel
 {
@@ -26,11 +27,16 @@ internal static unsafe partial class HostKernel
 
     private static readonly bool s_isMacOS = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture is Architecture.Arm64;
 
+    private static readonly bool s_isWindows = OperatingSystem.IsWindows() && Environment.Is64BitProcess;
+
     /// <summary>Whether ranges of files can be locked (<see cref="Lock"/>).</summary>
-    public static bool HasLocks => s_isLinux || s_isMacOS;
+    public static bool HasLocks => s_isLinux || s_isMacOS || s_isWindows;
 
     /// <summary>Whether files can be mapped into memory (<see cref="Map"/>, and what is done with such pages).</summary>
-    public static bool HasMappings => s_isLinux || s_isMacOS;
+    public static bool HasMappings => s_isLinux || s_isMacOS || s_isWindows;
+
+    /// <summary>What a place in a file has to be a multiple of for the system to map the file from there.</summary>
+    public static long MappingGranularity { get; } = s_isWindows ? 65536 : Environment.SystemPageSize;
 
     /// <summary>
     /// Whether the system is to be given no page of a mapped file to read a file into, or to write one from. macOS waits
@@ -44,7 +50,7 @@ internal static unsafe partial class HostKernel
     /// is whether the C library has <c>statx</c>: glibc does since 2.28.
     /// </summary>
     public static bool HasStatus { get; } =
-        s_isMacOS || (s_isLinux && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "statx", out _));
+        s_isMacOS || s_isWindows || (s_isLinux && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "statx", out _));
 
     /// <summary><c>struct flock</c>.</summary>
     [StructLayout(LayoutKind.Sequential)]
@@ -130,6 +136,11 @@ internal static unsafe partial class HostKernel
             return MacOS.Lock(file, command, ref range);
         }
 
+        if (s_isWindows)
+        {
+            return Windows.Lock(file, command, ref range);
+        }
+
         // (a signal is not the program's, which has none: it is .NET's, or its user's)
         int result;
         do
@@ -141,28 +152,90 @@ internal static unsafe partial class HostKernel
         return result == -1 ? -Marshal.GetLastPInvokeError() : result;
     }
 
+    /// <summary>
+    /// Ends the locks that go with a descriptor which is to be closed. Linux and macOS do that where it is closed; on
+    /// Windows a handle has locks of its own alone.
+    /// </summary>
+    public static void EndLocks(SafeFileHandle file)
+    {
+        if (s_isWindows)
+        {
+            Windows.EndLocks(file);
+        }
+    }
+
+    /// <summary>
+    /// Is told that a file may be longer than it was, for what is mapped of it beyond its end. Linux and macOS need not
+    /// be told.
+    /// </summary>
+    public static void FollowGrowth(SafeFileHandle file)
+    {
+        if (s_isWindows)
+        {
+            Windows.FollowGrowth(file);
+        }
+    }
+
+    /// <summary>
+    /// Gives a file another name, in place of a file that has it. That one may be open, which on Windows takes more than
+    /// .NET asks for.
+    /// </summary>
+    public static void Rename(string from, string to)
+    {
+        if (!s_isWindows || !Windows.Rename(from, to))
+        {
+            File.Move(from, to, overwrite: true);
+        }
+    }
+
     public static long GetStatus(SafeFileHandle file, out FileStatus status) =>
         s_isMacOS ? MacOS.GetStatus(file, out status) :
+        s_isWindows ? Windows.GetStatus(file, out status) :
         statx(file, "", EmptyPath, BasicStatus, out status) == -1 ? -Marshal.GetLastPInvokeError() : 0;
 
     /// <param name="flags"><c>AT_SYMLINK_NOFOLLOW</c>, or 0.</param>
     public static long GetStatus(string path, int flags, out FileStatus status) =>
         s_isMacOS ? MacOS.GetStatus(path, flags, out status) :
+        s_isWindows ? Windows.GetStatus(path, flags, out status) :
         statx(CurrentDirectory, path, flags, BasicStatus, out status) == -1 ? -Marshal.GetLastPInvokeError() : 0;
 
     /// <summary>Maps a file into memory at a place of the kernel's choice: the address, or an error.</summary>
-    public static long Map(SafeFileHandle file, long length, int protection, bool shared, long offset)
+    /// <param name="length">
+    /// How much of the file. On Windows it may be less in the end: what the file does not have yet can be mapped of a
+    /// file that is written to through its pages only.
+    /// </param>
+    public static long Map(SafeFileHandle file, ref long length, int protection, bool shared, long offset)
     {
+        if (s_isWindows)
+        {
+            return Windows.Map(file, ref length, protection, shared, offset);
+        }
+
         const int Shared = 1, Private = 2;
         void* result = mmap(null, (nuint)length, protection, shared ? Shared : Private, file, offset);
         return result == (void*)-1 ? Answer(-1) : (long)result;
     }
 
+    /// <summary>Gives back all that <see cref="Map"/> mapped at an address.</summary>
+    public static void Unmap(long address, long length)
+    {
+        if (s_isWindows)
+        {
+            Windows.Unmap(address);
+        }
+        else
+        {
+            VirtualMemory.Release((byte*)address, (nuint)length);
+        }
+    }
+
     /// <param name="flags">Those of <c>msync</c>, of which the program has asked for no two that exclude each other.</param>
     public static long Synchronize(long address, long length, int flags) =>
+        s_isWindows ? Windows.Synchronize(address, length, flags) :
         Answer(msync((void*)address, (nuint)length, s_isMacOS ? MacOS.SynchronizationOf(flags) : flags));
 
-    public static long Protect(long address, long length, int protection) => Answer(mprotect((void*)address, (nuint)length, protection));
+    public static long Protect(long address, long length, int protection) =>
+        s_isWindows ? Windows.Protect(address, length, protection) : Answer(mprotect((void*)address, (nuint)length, protection));
 
     /// <summary>Has the pages of a file be what the file has once more (<c>MADV_DONTNEED</c>).</summary>
     /// <param name="shared">Whether what is written to them is the file's.</param>
@@ -176,6 +249,11 @@ internal static unsafe partial class HostKernel
             return shared ? 0 : -(long)LinuxErrno.Invalid;
         }
 
+        if (s_isWindows)
+        {
+            return Windows.DropPages(address, length);
+        }
+
         return Answer(madvise((void*)address, (nuint)length, DontNeed));
     }
 
@@ -185,7 +263,8 @@ internal static unsafe partial class HostKernel
     /// <summary>Linux's number for an error that .NET tells by the system's (<c>HResult</c>), or null where that cannot be told.</summary>
     public static LinuxErrno? ErrnoOf(int number) =>
         OperatingSystem.IsLinux() && number is > 0 and < 134 ? (LinuxErrno)number :
-        OperatingSystem.IsMacOS() && number is > 0 and < 107 ? MacOS.ErrnoOf(number) : null;
+        OperatingSystem.IsMacOS() && number is > 0 and < 107 ? MacOS.ErrnoOf(number) :
+        OperatingSystem.IsWindows() ? Windows.ErrnoOf(number) : null;
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int fcntl(SafeFileHandle file, int command, ref FileLock argument);

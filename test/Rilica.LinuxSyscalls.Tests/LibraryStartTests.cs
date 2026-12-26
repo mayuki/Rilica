@@ -149,8 +149,8 @@ public sealed class LibraryStartTests : IDisposable
             Assert.NotNull(LinuxSyscallHost.Default);
 
             // The files are the process's, by the paths the process has for them
-            Assert.SkipWhen(OperatingSystem.IsWindows(), "What a path is on Windows is not decided: a library has no files there.");
-            Assert.Equal(Environment.CurrentDirectory, WithBuffer<nint>(library, "directory").Text);
+            string directory = OperatingSystem.IsWindows() ? "/" + Environment.CurrentDirectory.Replace('\\', '/') : Environment.CurrentDirectory;
+            Assert.Equal(directory, WithBuffer<nint>(library, "directory").Text);
             string path = Path.Combine(_directory, "tëxt.txt");
             Assert.Equal(0, Save(library, path, "content"));
             Assert.Equal("content", File.ReadAllText(path));
@@ -294,7 +294,7 @@ public sealed class LibraryStartTests : IDisposable
                     Exports.sort(numbers, 4, Callbacks.Create(&Compare));
                     Console.WriteLine($"{numbers[0]} {numbers[1]} {numbers[2]} {numbers[3]}");
                     long length = Exports.copy_variable(name, to, value.Length);
-                    int saved = Exports.save(path, text), shared = !OperatingSystem.IsWindows() ? Exports.share(path) : 0;
+                    int saved = Exports.save(path, text), shared = Exports.share(path);
                     Console.WriteLine($"{results.Sum()} {Exports.constructed()} {System.Text.Encoding.UTF8.GetString(to, (int)length)} {saved} {shared}");
                 }
 
@@ -312,10 +312,7 @@ public sealed class LibraryStartTests : IDisposable
         }
 
         Assert.True(code == 0, output);
-        // (a library has no files on Windows: none is there, ENOENT)
-        string saved = OperatingSystem.IsWindows() ? "-2" : "0";
-        Assert.Equal((0, $"-3 0 5 9\n0 1 a value {saved} 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
+        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.Equal("Saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }
 

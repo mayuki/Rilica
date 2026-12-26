@@ -1548,15 +1548,16 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `exit`, which is always linked and has only to be exported (`--export exit`): `linux.Run(_ => Exports.exit(0))` runs
   what was registered with `atexit`, writes the buffers, and returns the code. Nothing of the library is to be called
   after that. A function that calls `exit` or `abort` itself throws `LinuxExitException` to its caller.
-- **A library that starts itself** (`--address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls`)
-  needs none of this from its caller. `LibraryStart` makes one host for all such libraries of the process, puts it into
-  `LinuxSyscallHost.Default`, where a system call of any thread finds it, and calls the library's `_initialize`. The
-  library is then a part of the process as a native library is: it sees the process's environment variables, its
-  standard streams, and its files, whose paths are the process's own (`RootDirectory` is `/`, and `CurrentDirectory` the
-  process's as it was at the start). On Windows it has no files, since what a path of Linux is among drives is not
-  decided. A caller that wants less, or another output, sets `LinuxSyscallHost.Default` before the first call: that host is
-  used as it is. The host of a thread (`Run`, `Enter`) goes before `Default`, so a library that is called from a function
-  that a program running there calls is to be given its own (`LinuxSyscallHost.Default.Enter()`) for the time.
+- **A library that starts itself** (`--address-model host --start
+  Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls`) needs none of this from its caller. `LibraryStart` makes
+  one host for all such libraries of the process, puts it into `LinuxSyscallHost.Default`, where a system call of any
+  thread finds it, and calls the library's `_initialize`. The library is then a part of the process as a native
+  library is: it sees the process's environment variables, its standard streams, and its files, whose paths are the
+  process's own (`RootDirectory` is `LinuxSyscallHost.FileSystemRoot`, which is `/` but on Windows, and
+  `CurrentDirectory` the process's as it was at the start). A caller that wants less, or another output, sets
+  `LinuxSyscallHost.Default` before the first call: that host is used as it is. The host of a thread (`Run`, `Enter`)
+  goes before `Default`, so a library that is called from a function that a program running there calls is to be given
+  its own (`LinuxSyscallHost.Default.Enter()`) for the time.
 - **Memory** is behind `ProgramMemory`, one class for each address model. For a program with a memory of its own it is
   that `LinearMemory` after what the linker laid out (`Module.MemoryMinimum`), which grows up to its `Maximum`. The break
   has 1 MiB to grow in, and pages (`mmap`) come after it: the first run of free ones that is long enough, cleared, or
@@ -1567,22 +1568,30 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   take it for its own. musl's allocator maps pages where it is refused. In both there are private pages, and none at an
   address the program names. `mprotect` of them says yes and changes nothing; `mremap` says that it has no memory, for
   which musl copies.
-- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux and on macOS with
-  Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program writes to a
-  shared one is in the file and in every process that maps it at once, as with a native program, which SQLite's
-  write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file has grown
-  (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`, `mprotect` and
-  `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused (`EINVAL`), as
-  is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite then goes on
-  with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of its own cannot
-  have the pages of the system in it, and is refused (`ENODEV`), and so is any program on another system than those
-  two.
+- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux, on Windows and
+  on macOS with Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program
+  writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
+  SQLite's write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file
+  has grown (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`,
+  `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
+  (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
+  then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of
+  its own cannot have the pages of the system in it, and is refused (`ENODEV`), and so is any program on another
+  system than those three.
 - **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
   of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
   page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
   the same place of it, or to write it from there, never returns there, and the process cannot be ended any more: a
   transfer to or from mapped pages goes through a buffer. And `madvise` with `MADV_DONTNEED` does not drop what the
   program changed in a private mapping, as it does on Linux, so it is refused there (`EINVAL`).
+- **What Windows does otherwise with such a file.** It maps a file from multiples of 64 KiB only, so what is before a
+  place that the program asks for is mapped with it. Pages for what the file does not have yet are a matter of the
+  kernel's own calls (`NtCreateSection`, `NtMapViewOfSection`), and become the file's when these are told that it has
+  grown (`NtExtendSection`): the host does so when the program writes to the file or sets its length, and when it asks
+  for its length (`fstat`), as a program does that expects another process to have made the file longer. An access
+  before that ends the process there too. Three things cannot be had: a mapping that is private, or of a file that was
+  opened to be read, reaches no further than the file does at the time; one that begins after the file's end is refused
+  (`EINVAL`); and a file cannot be made shorter while any process has it mapped (`EBUSY`).
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
@@ -1602,21 +1611,46 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
-  sandbox against a directory that has links out of it. On Linux `stat` says of a file what the system does (`statx`),
-  but for its owner, who is the program's user: the device and the number of a file are its own, so that a program finds
-  that two paths are of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`). Elsewhere, and
-  with a glibc before 2.28, the number is made of the path and a link is not told.
+  sandbox against a directory that has links out of it.
+- **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
+  itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x`
+  is `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of
+  another machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is
+  nothing else (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that
+  is taken as it is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands.
+  For a C library takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is
+  `C:\data`. (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to
+  there: `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a
+  drive's own directory (`C:file.txt`) among them. Upper and lower case are the file system's matter, and a mode is
+  not kept: what `stat` says of it is made of whether the file may be written. Under a directory that is given as a
+  root nothing of this holds.
+- **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
+  is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
+  of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
+  (`GetFileInformationByHandleEx`). Elsewhere, and with a glibc before 2.28, the number is made of the path and a link
+  is not told.
 - **Locks on files** (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK`, and the three of an open file, `F_OFD_SETLK` and
-  so on) are the operating system's on Linux (x64 and Arm64) and on macOS (Arm64), against every other process that has
-  the file open, in both address models. A SQLite database can so be written at the same time by a program here, by
-  another and by native SQLite, with a rollback journal and with a write-ahead log. A thread that waits for a lock does
-  not have the others wait: one of them may have to give it up. The locks are as POSIX has them. All threads of the
-  process have them together, so that two copies of SQLite in one process (one of them native, or two libraries that
-  each have their own) do not keep each other from a file. And they end when any descriptor of the file is closed in
-  the process: SQLite knows that of its own, and the host opens no file besides, but C# code that opens and closes the
-  database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those of a native one. On
-  other systems every lock is given and none is found held, which is right only while no other process writes the file.
-  `flock` is not there.
+  so on) are the operating system's on Linux (x64 and Arm64), on macOS (Arm64) and on Windows, against every other
+  process that has the file open, in both address models. A SQLite database can so be written at the same time by a
+  program here, by another and by native SQLite, with a rollback journal and with a write-ahead log. A thread that
+  waits for a lock does not have the others wait: one of them may have to give it up. The locks are as POSIX has them.
+  All threads of the process have them together, so that two copies of SQLite in one process (one of them native, or
+  two libraries that each have their own) do not keep each other from a file. And they end when any descriptor of the
+  file is closed in the process: SQLite knows that of its own, and the host opens no file besides, but C# code that
+  opens and closes the database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those
+  of a native one. On other systems every lock is given and none is found held, which is right only while no other
+  process writes the file. `flock` is not there.
+- **What the locks of Windows do otherwise.** They are taken at the very places of the file that the program names, so
+  that a program of Windows' own sees them, and SQLite locks the same ones on both systems. But a lock is a handle's
+  there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,
+  and changes that as POSIX says. What is left of the difference: to read or to write a range that another process has
+  locked for writing is refused (`EBUSY`), and to write one that is locked for reading; a lock for reading that is to
+  be one for writing, or one for writing of which a part is given back, is not held for a moment; and of a lock that
+  another process has `F_GETLK` tells that there is one, of the range that was asked for and nobody's (`l_pid` is -1).
+  A wait is the host asking again, a millisecond apart after the first few times. And within the process, what opens
+  the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
+- **To give a file the name of one that is open** (`rename`), as programs do that write a file anew, works on Windows
+  too: whoever has the old file open keeps it. .NET's `File.Move` refuses it, so the host asks for it itself.
 - **.NET's own lock on a file.** .NET takes one with `flock` on each file that it opens. Linux keeps those apart from the
   locks of `fcntl`, and macOS does not: there .NET cannot open a file that a process has locked to write it, and while
   .NET has it open, with any `FileShare`, nobody can lock it so. The host opens files itself on macOS for that reason
@@ -1638,10 +1672,10 @@ also `SIG_IGN`.
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
-  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. Files on
-  Windows for a library that starts itself. On Windows, and on macOS with a processor of Intel's, locks on files that
-  other processes see (the host gives every lock that is asked for, which is right while no other process has the file
-  open) and files in memory (SQLite refuses `PRAGMA journal_mode=WAL` with an I/O error).
+  variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. On macOS
+  with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked for,
+  which is right while no other process has the file open) and files in memory (SQLite refuses
+  `PRAGMA journal_mode=WAL` with an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

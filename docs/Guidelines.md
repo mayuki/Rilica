@@ -101,7 +101,7 @@ bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it
 fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
 before such a change, and again after a change of `eng/musl`.
 
-On Windows the tests need a clang that finds Visual Studio's C library, as LLVM's own does, and the scripts of `eng` and
-`samples` are run in Git Bash. What a test checks that only Linux has (faults of pages, the locks and the mappings of
-files) is skipped there. A checkout has LF at the ends of its lines, whatever `core.autocrlf` says (`.gitattributes`): the
-C and the IR in the tests are compared with what the compiler prints.
+On Windows the tests need a clang that finds Visual Studio's C library, as LLVM's own does, and the scripts of `eng`
+and `samples` are run in Git Bash. What a test checks that only Linux has (faults of pages) is skipped there. A
+checkout has LF at the ends of its lines, whatever `core.autocrlf` says (`.gitattributes`): the C and the IR in the
+tests are compared with what the compiler prints.

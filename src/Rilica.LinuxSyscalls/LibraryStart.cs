@@ -19,8 +19,9 @@ public static class LibraryStart
     /// <summary>
     /// Starts a library with <see cref="LinuxSyscallHost.Default"/>, which every library of the process that is started
     /// so has then. Where the caller has set none, it is made here, and is the process that the library is in: its
-    /// environment variables, its standard streams, its current directory (as it is now) and, but on Windows, its
-    /// files. A path is the process's own: the root of the library's files is the file system's.
+    /// environment variables, its standard streams, its current directory (as it is now) and
+    /// its files. A path is the process's own: the root of the library's files is the file system's
+    /// (<see cref="LinuxSyscallHost.FileSystemRoot"/>).
     /// </summary>
     /// <param name="data">Where the library's data is (<c>Module.Base</c>).</param>
     /// <param name="size">The size of the library's data.</param>
@@ -50,18 +51,14 @@ public static class LibraryStart
             host.EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
         }
 
-        // What a path of Linux's is among the drives of Windows is not decided: the library has no files there
-        if (!OperatingSystem.IsWindows())
+        host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        try
         {
-            host.RootDirectory = "/";
-            try
-            {
-                host.CurrentDirectory = Environment.CurrentDirectory;
-            }
-            catch (IOException)
-            {
-                // The process's directory was removed: the library is at the root
-            }
+            host.CurrentDirectory = Environment.CurrentDirectory;
+        }
+        catch (IOException)
+        {
+            // The process's directory was removed: the library is at the root
         }
 
         return host;

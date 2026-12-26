@@ -49,7 +49,17 @@ public sealed class FileMappingTests : IDisposable
     /// <summary>How many mappings of the file the process has.</summary>
     private int Mappings => OperatingSystem.IsMacOS()
         ? MacOSRegions.Files().Count(path => path.EndsWith(FilePath, StringComparison.Ordinal))
+        : OperatingSystem.IsWindows() ? WindowsRegions.Files().Count(path => path.EndsWith(Path.Combine(Path.GetFileName(_directory), "data"), StringComparison.OrdinalIgnoreCase))
         : File.ReadLines("/proc/self/maps").Count(line => line.EndsWith(FilePath, StringComparison.Ordinal));
+
+    /// <summary>The bytes of the file, which the program has open (Windows lets only those read it then who allow for that).</summary>
+    private byte[] Content()
+    {
+        using var file = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        byte[] content = new byte[file.Length];
+        file.ReadExactly(content);
+        return content;
+    }
 
     private long Call(string name, params object[] arguments) =>
         _program.Call<long>(name, [.. arguments.Select(static a => a is string ? a : (object)Convert.ToInt64(a))]);
@@ -80,7 +90,7 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal("0", other.Ask($"map u 0 {2 * Page}"));
         Call("put", 5, 'X');
         Assert.Equal($"{(int)'X'}", other.Ask("get u 5"));
-        Assert.Equal((byte)'X', File.ReadAllBytes(FilePath)[5]);
+        Assert.Equal((byte)'X', Content()[5]);
         Assert.Equal("0", other.Ask($"put u {Page + 1} 89"));
         Assert.Equal('Y', Call("get", Page + 1));
         Assert.Equal(1, Call("write_at", file, 7, 'Z'));
@@ -106,7 +116,7 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(0, Call("map_file", file, 3, ReadWrite, Shared, Page));
         Assert.Equal('b', Call("get", 0));
         Call("put", 0, 'B');
-        Assert.Equal("Bcd", File.ReadAllText(FilePath)[(int)Page..]);
+        Assert.Equal("Bcd", System.Text.Encoding.UTF8.GetString(Content())[(int)Page..]);
     }
 
     [Fact]
@@ -118,7 +128,7 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(0, Call("resize", file, 8 * Page));
         Assert.Equal(0, Call("get", 7 * Page));
         Call("put", 8 * Page - 1, 'e');
-        Assert.Equal((byte)'e', File.ReadAllBytes(FilePath)[^1]);
+        Assert.Equal((byte)'e', Content()[^1]);
         Assert.Equal(8 * Page, new FileInfo(FilePath).Length);
     }
 
@@ -129,7 +139,7 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Private, 0));
         Call("put", 0, 'X');
         Assert.Equal(('X', 'a'), (Call("get", 0), Call("get", 1)));
-        Assert.Equal((byte)'a', File.ReadAllBytes(FilePath)[0]);
+        Assert.Equal((byte)'a', Content()[0]);
 
         // What the program drops is the file's again, and not zero as with memory of its own. (macOS drops nothing that
         // was written, and the program is told so)
@@ -161,7 +171,7 @@ public sealed class FileMappingTests : IDisposable
         foreach (long page in (long[])[0, 1, 3, 5])
         {
             Call("put", page * Page, 'Y');
-            Assert.Equal((byte)'Y', File.ReadAllBytes(FilePath)[(int)((page + 1) * Page)]);
+            Assert.Equal((byte)'Y', Content()[(int)((page + 1) * Page)]);
         }
 
         Assert.Equal(0, Call("get", 2 * Page));
@@ -197,7 +207,7 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(0, Call("synchronize", Page, Page, 4));
         Assert.Equal(0, Call("give_back", Page, 1));
         Assert.Equal(0, Mappings);
-        Assert.Equal((byte)'X', File.ReadAllBytes(FilePath)[1]);
+        Assert.Equal((byte)'X', Content()[1]);
 
         Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Shared, 0));
         Assert.Equal(1, Mappings);
