@@ -141,10 +141,14 @@ public sealed class FunctionType : IRType
         $"{Return} ({string.Join(", ", (object[])Params)}{(IsVarArg ? (Params.Length > 0 ? ", ..." : "...") : "")})";
 }
 
-/// <summary>A type the toolkit does not compile (x86_fp80, fp128, scalable vectors, target extension types...).</summary>
+/// <summary>A type the toolkit does not compile (x86_fp80, scalable vectors, target extension types...).</summary>
 public sealed class UnsupportedType : IRType
 {
     public override TypeKind Kind => TypeKind.Unsupported;
     public required string Description { get; init; }
+
+    /// <summary>Whether it is or has a vector whose length is the processor's (<c>&lt;vscale x 4 x i32&gt;</c>), so that it has no size either.</summary>
+    public bool IsScalable { get; init; }
+
     public override string ToString() => Description;
 }

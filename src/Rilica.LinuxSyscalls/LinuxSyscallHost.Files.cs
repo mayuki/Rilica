@@ -252,13 +252,61 @@ public sealed partial class LinuxSyscallHost
         return LinuxErrno.None;
     }
 
-    /// <summary>The host's path of a path the program gives with a directory's descriptor, or <c>AT_FDCWD</c>.</summary>
+    /// <summary>How the text of a path ends: with a name, with a slash after one, or with a "." (or it is the root).</summary>
+    private enum PathEnd
+    {
+        Name,
+        Slash,
+        Dot,
+    }
+
+    private PathEnd EndOf(string path)
+    {
+        string trimmed = HasDrives ? path.TrimEnd('/', '\\') : path.TrimEnd('/');
+        return trimmed is "" or "." || trimmed.EndsWith("/.", StringComparison.Ordinal) ? path.Length == 0 ? PathEnd.Name : PathEnd.Dot
+            : trimmed.Length < path.Length ? PathEnd.Slash : PathEnd.Name;
+    }
+
+    /// <summary>
+    /// Whether a path ends as only that of a directory may. A link at its end is followed then, also by a call that would
+    /// take the link itself for what the path is of.
+    /// </summary>
+    private bool EndsAsDirectory(long path) => EndOf(_memory.ReadCString(path, 4097)) != PathEnd.Name;
+
+    /// <summary>
+    /// The host's path of what a path is of that the program gives with a directory's descriptor, or <c>AT_FDCWD</c>. One
+    /// that ends as a directory's (<c>file/</c>) is an error where there is something else.
+    /// </summary>
     private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath)
+    {
+        var errno = ResolveName(directory, path, out parts, out hostPath, out var end);
+        return errno == LinuxErrno.None && end == PathEnd.Slash ? DirectoryAt(hostPath) : errno;
+    }
+
+    /// <summary>No error where a path is that of a directory, or of a link to one, and otherwise what is wrong.</summary>
+    private LinuxErrno DirectoryAt(string hostPath)
+    {
+        if (IsDirectory(hostPath))
+        {
+            return LinuxErrno.None;
+        }
+
+        // (.NET says of a link that leads nowhere that there is a file)
+        bool isThere = HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
+        return isThere ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
+    }
+
+    /// <summary>
+    /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
+    /// name means is the call's to know: a directory can be made by <c>new/</c>, and a file cannot.
+    /// </summary>
+    private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end)
     {
         string text = _memory.ReadCString(path, 4097);
         string[] from = _currentDirectory;
         parts = [];
         hostPath = "";
+        end = EndOf(text);
         if (text.Length > 4095)
         {
             return LinuxErrno.NameTooLong;
@@ -282,6 +330,12 @@ public sealed partial class LinuxSyscallHost
         if (errno == LinuxErrno.None)
         {
             hostPath = HostPathOf(parts);
+
+            // (what is before a "." is no name any more, but a directory that is looked into)
+            if (end == PathEnd.Dot)
+            {
+                errno = DirectoryAt(hostPath);
+            }
         }
 
         return errno;
@@ -289,10 +343,21 @@ public sealed partial class LinuxSyscallHost
 
     private long Open(long directory, long path, long flags, long permissions)
     {
-        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
+        string[] parts;
+        string hostPath;
+        var end = PathEnd.Name;
+        var errno = (flags & OpenCreate) != 0
+            ? ResolveName(directory, path, out parts, out hostPath, out end)
+            : Resolve(directory, path, out parts, out hostPath);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
+        }
+
+        if (end == PathEnd.Slash)
+        {
+            // What is made here is a file, whatever there is
+            return Error(Directory.Exists(Path.GetDirectoryName(hostPath) ?? hostPath) ? LinuxErrno.IsDirectory : MissingEntry(hostPath));
         }
 
         bool create = (flags & OpenCreate) != 0, exclusive = (flags & OpenExclusive) != 0, truncate = (flags & OpenTruncate) != 0;
@@ -301,7 +366,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        if ((flags & OpenNoFollow) != 0 && IsLink(hostPath))
+        if ((flags & OpenNoFollow) != 0 && IsLink(hostPath) && !EndsAsDirectory(path))
         {
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
         }
@@ -1103,7 +1168,17 @@ public sealed partial class LinuxSyscallHost
         }
 
         var errno = Resolve(directory, path, out _, out string hostPath);
-        return errno != LinuxErrno.None ? Error(errno) : StatPath(_memory.ReadCString(path, 4097), hostPath, buffer, flags);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        if ((flags & AtSymbolicLinkNoFollow) != 0 && EndsAsDirectory(path))
+        {
+            flags &= ~AtSymbolicLinkNoFollow;
+        }
+
+        return StatPath(_memory.ReadCString(path, 4097), hostPath, buffer, flags);
     }
 
     /// <summary>Whether there is something at a path that the program may read, write or execute, as it asks.</summary>
@@ -1228,7 +1303,7 @@ public sealed partial class LinuxSyscallHost
 
     private long MakeDirectory(long directory, long path, long permissions)
     {
-        var errno = Resolve(directory, path, out _, out string hostPath);
+        var errno = ResolveName(directory, path, out _, out string hostPath, out _);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1262,7 +1337,7 @@ public sealed partial class LinuxSyscallHost
 
     private long Unlink(long directory, long path, long flags)
     {
-        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
+        var errno = ResolveName(directory, path, out string[] parts, out string hostPath, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1282,8 +1357,18 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.IsDirectory);
             }
 
+            if (end != PathEnd.Name)
+            {
+                return Error(end == PathEnd.Dot ? LinuxErrno.IsDirectory : LinuxErrno.NotDirectory);
+            }
+
             HostKernel.Delete(hostPath);
             return 0;
+        }
+
+        if (end == PathEnd.Dot && parts.Length != 0)
+        {
+            return Error(LinuxErrno.Invalid);
         }
 
         if (!isDirectory)
@@ -1313,19 +1398,19 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(directory, path, out string[] fromParts, out string from);
+        var errno = ResolveName(directory, path, out string[] fromParts, out string from, out var fromEnd);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
         }
 
-        errno = Resolve(newDirectory, newPath, out string[] toParts, out string to);
+        errno = ResolveName(newDirectory, newPath, out string[] toParts, out string to, out var toEnd);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
         }
 
-        if (fromParts.Length == 0 || toParts.Length == 0 || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
+        if (fromParts.Length == 0 || toParts.Length == 0 || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
         }
@@ -1333,6 +1418,13 @@ public sealed partial class LinuxSyscallHost
         if ((flags & RenameNoReplace) != 0 && Path.Exists(to))
         {
             return Error(LinuxErrno.Exists);
+        }
+
+        if ((fromEnd == PathEnd.Slash || toEnd == PathEnd.Slash) && (IsLink(from) || !IsDirectory(from)))
+        {
+            // Only a directory has such a name, before and after
+            return Error(!Directory.Exists(Path.GetDirectoryName(to)) ? MissingEntry(to)
+                : !IsLink(from) && !File.Exists(from) ? MissingEntry(from) : LinuxErrno.NotDirectory);
         }
 
         if (!OperatingSystem.IsWindows())
@@ -1433,7 +1525,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (LinkTargetOf(_memory.ReadCString(path, 4097), hostPath) is not { } target)
+        if (EndsAsDirectory(path) || LinkTargetOf(_memory.ReadCString(path, 4097), hostPath) is not { } target)
         {
             return Error(IsDirectory(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
         }
