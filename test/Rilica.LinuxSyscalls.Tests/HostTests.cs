@@ -497,6 +497,56 @@ public sealed class HostAddressHostTests() : HostTests(AddressModel.Host)
     }
 
     [Fact]
+    public async Task OpensAFileThatAnotherProcessMakesAtTheSameTime()
+    {
+        // (O_CREAT without O_EXCL: two processes that make a database's log are both to have it)
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            long create(const char *path)
+            {
+                long fd = open_at(path, 0102);
+                return fd < 0 ? fd : close_it(fd);
+            }
+            """, AddressModel.Host);
+        string directory = Directory.CreateTempSubdirectory("rilica-create-").FullName;
+        try
+        {
+            const int Files = 300;
+            using var turn = new Barrier(2);
+            var failures = new System.Collections.Concurrent.ConcurrentQueue<long>();
+            void Create()
+            {
+                using var host = new LinuxSyscallHost { RootDirectory = directory };
+                using var scope = host.Enter();
+                for (int i = 0; i < Files; i++)
+                {
+                    byte[] path = Encoding.UTF8.GetBytes($"file{i}\0");
+                    turn.SignalAndWait();
+                    unsafe
+                    {
+                        fixed (byte* text = path)
+                        {
+                            if (program.Program.Call<long>("create", (nint)text) is < 0 and var error)
+                            {
+                                failures.Enqueue(error);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var second = Task.Run(Create, TestContext.Current.CancellationToken);
+            Create();
+            await second.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
+            Assert.Empty(failures);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void TakesABufferOfItsCaller()
     {
         using var program = LinuxProgram.BuildFreestanding(

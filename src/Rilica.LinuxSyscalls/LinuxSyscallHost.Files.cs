@@ -220,16 +220,28 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Exists);
         }
 
+        // Whether the file is made is decided where it is opened: another process may have made it, or taken it away,
+        // since it was looked for.
+        var mode = (create, exclusive, truncate) switch
+        {
+            (true, true, _) => FileMode.CreateNew,
+            (true, false, true) => FileMode.Create,
+            (true, false, false) => FileMode.OpenOrCreate,
+            (false, _, true) => FileMode.Truncate,
+            (false, _, false) => FileMode.Open,
+        };
+
         // Not buffered: a read or a write at a place of its own (pread, pwrite) goes past the stream to the file.
-        // (a file is made or emptied through an access that writes, whatever the program then does with it)
+        // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
+        // program then does with it)
         var options = new FileStreamOptions
         {
-            Mode = !exists ? FileMode.CreateNew : truncate ? FileMode.Truncate : FileMode.Open,
-            Access = write || truncate || !exists ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read,
+            Mode = mode,
+            Access = write || truncate || mode == FileMode.CreateNew ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read,
             Share = FileShare.ReadWrite | FileShare.Delete,
             BufferSize = 0,
         };
-        if (!exists && !OperatingSystem.IsWindows())
+        if (create && !OperatingSystem.IsWindows())
         {
             options.UnixCreateMode = (UnixFileMode)(permissions & 0x1ff);
         }
