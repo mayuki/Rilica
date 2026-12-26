@@ -1456,8 +1456,8 @@ internal sealed partial class FunctionCompiler
         if (Array.TrueForAll(mask, index => index < 0 || index == single))
         {
             single = Math.Max(single, 0);
-            if ((single < count ? first : second) is Instruction { Op: Opcode.InsertElement, Operands: [_, var element, ConstantInt place] } insert && _inlined[insert.Id] &&
-                place.ZExtValue == (ulong)(single % count) && !IsMask(from))
+            if ((single < count ? first : second) is Instruction { Op: Opcode.InsertElement, Operands: [var rest, var element, ConstantInt place] } insert && _inlined[insert.Id] &&
+                !IsInlined(rest) && place.ZExtValue == (ulong)(single % count) && !IsMask(from))
             {
                 // A number that is made a vector only for this
                 EmitLaneScalar(element, lane);
