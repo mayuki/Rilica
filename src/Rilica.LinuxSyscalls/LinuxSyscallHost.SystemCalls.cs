@@ -155,6 +155,10 @@ public sealed partial class LinuxSyscallHost
                 return ChangeMode(a, b);
             case 53: // fchmodat
                 return ChangeMode(a, b, c, 0);
+            case 54: // fchownat
+                return ChangeOwner(a, b, (uint)c, (uint)d, e);
+            case 55: // fchown
+                return ChangeOwner(a, (uint)b, (uint)c);
             case 56: // openat
                 return Open(a, b, c, d);
             case 57: // close
@@ -219,23 +223,28 @@ public sealed partial class LinuxSyscallHost
             case 94: // exit_group
                 throw new LinuxExitException((int)(a & 0xff));
             case 172: // getpid
-                return ProcessId;
+                return _processId;
             case 96: // set_tid_address
             case 178: // gettid
                 return ThreadId;
             case 173: // getppid
                 return 0;
+            case 158: // getgroups
+                return GetGroups(a, b);
             case 174: // getuid
+                return _user.User;
             case 175: // geteuid
+                return _user.EffectiveUser;
             case 176: // getgid
+                return _user.Group;
             case 177: // getegid
-                return UserId;
+                return _user.EffectiveGroup;
             case 129: // kill (0 and -1: every process of the program's, which is it)
-                return a is 0 or -1 or ProcessId ? Kill(b) : Error(LinuxErrno.NoProcess);
+                return a is 0 or -1 || a == _processId ? Kill(b) : Error(LinuxErrno.NoProcess);
             case 130: // tkill
                 return a == ThreadId ? Kill(b) : Error(LinuxErrno.NoProcess);
             case 131: // tgkill
-                return a == ProcessId && b == ThreadId ? Kill(c) : Error(LinuxErrno.NoProcess);
+                return a == _processId && b == ThreadId ? Kill(c) : Error(LinuxErrno.NoProcess);
             case 134: // rt_sigaction
                 return SetSignalAction(a, b, c, d);
             case 135: // rt_sigprocmask

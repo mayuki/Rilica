@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -50,8 +51,11 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </remarks>
 public sealed partial class LinuxSyscallHost : IDisposable
 {
-    /// <summary>The program's process, and its user and group, which is not the one that may do anything.</summary>
-    private const int ProcessId = 1, UserId = 1000;
+    /// <summary>
+    /// The program's process, and its user and group, where it is not to know which process it is in: it is the only one,
+    /// and its user not the one that may do anything.
+    /// </summary>
+    private const int OnlyProcess = 1, OnlyUser = 1000;
 
     [ThreadStatic]
     private static LinuxSyscallHost? t_current;
@@ -101,8 +105,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _descriptors =
         [
             new StreamDescriptor(0, OpenStandardInput(), !Console.IsInputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(1, Console.OpenStandardOutput(), !Console.IsOutputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(2, Console.OpenStandardError(), !Console.IsErrorRedirected, isOfTheSystem: true),
+            new StreamDescriptor(1, StandardOutputStream.Open(1), !Console.IsOutputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(2, StandardOutputStream.Open(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
     }
 
@@ -177,6 +181,17 @@ public sealed partial class LinuxSyscallHost : IDisposable
     public Action<string> Log { get; set; } = Console.Error.WriteLine;
 
     /// <summary>
+    /// Whether the program knows whose a file is. One that is a part of the process that it is in, or all of it
+    /// (<see cref="TakeSurroundings"/>), has the numbers of this process and of its user. To any other all that there is
+    /// belongs to its only user.
+    /// </summary>
+    private bool HasOwners { get; set; }
+
+    /// <summary>The numbers of the program's process, its user and its group, the two with those by whose rights it runs.</summary>
+    private int _processId = OnlyProcess;
+    private (uint User, uint EffectiveUser, uint Group, uint EffectiveGroup) _user = (OnlyUser, OnlyUser, OnlyUser, OnlyUser);
+
+    /// <summary>
     /// Gives the program what is around the process that it is in: the environment variables, the network, the files, by
     /// the process's own paths, and the current directory as it is now.
     /// </summary>
@@ -185,6 +200,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
+        }
+
+        _processId = Environment.ProcessId;
+        if (HostKernel.HasUsers)
+        {
+            (HasOwners, _user) = (true, HostKernel.GetUser());
         }
 
         HasNetwork = true;
@@ -322,11 +343,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         const long ThreadsEntry = 0x10000;
         const int RandomSize = 16;
 
-        byte[][] arguments = [.. Arguments.Select(static a => Encoding.UTF8.GetBytes(a + "\0"))];
+        byte[][] arguments = [.. Arguments.Select(HostProcess.BytesOf)];
         byte[][] environment = [.. EnvironmentVariables.Select(static v => Encoding.UTF8.GetBytes($"{v.Key}={v.Value}\0"))];
         (long Type, long Value)[] auxiliary =
         [
-            (PageSizeEntry, PageSize), (UserEntry, UserId), (EffectiveUserEntry, UserId), (GroupEntry, UserId), (EffectiveGroupEntry, UserId),
+            (PageSizeEntry, PageSize), (UserEntry, _user.User), (EffectiveUserEntry, _user.EffectiveUser),
+            (GroupEntry, _user.Group), (EffectiveGroupEntry, _user.EffectiveGroup),
             (RandomEntry, 0), .. TakesHostAddresses ? [(ThreadsEntry, 1L)] : ReadOnlySpan<(long, long)>.Empty, (0, 0),
         ];
 
@@ -558,7 +580,48 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return signal is Child or Continue or Urgent or WindowChange ? 0 : throw new LinuxExitException(128 + (int)signal);
     }
 
+    /// <summary>
+    /// Whether the program is all of the process that it is in, which ends with it. It is no library, and no other program
+    /// runs it inside of itself.
+    /// </summary>
+    internal bool IsTheProcess { get; set; }
+
+    /// <summary>
+    /// What a call answers that found the other end of a pipe or of a socket closed: the error, or nothing any more where
+    /// the program is a process, which the signal for it (<c>SIGPIPE</c>) ends (<c>yes | head</c>), and has not said that
+    /// this is to be ignored, or kept from it. (It is told the error where it has a handler, which the host does not call.)
+    /// </summary>
+    internal long AnswerClosedPipe(long number, long c, long d)
+    {
+        const int Pipe = 13;
+        const long NoSignal = 0x4000;
+        bool isSent = number switch
+        {
+            64 or 66 or 71 => true, // write, writev, sendfile
+            206 => (d & NoSignal) == 0, // sendto
+            211 => (c & NoSignal) == 0, // sendmsg
+            _ => false,
+        };
+        bool isDefault = _signalActions[Pipe] is not { } action || BinaryPrimitives.ReadInt64LittleEndian(action) == 0;
+        return IsTheProcess && isSent && isDefault && (_signalMask & (1L << (Pipe - 1))) == 0
+            ? throw new LinuxExitException(128 + Pipe)
+            : Error(LinuxErrno.BrokenPipe);
+    }
+
     // ---- The system ----
+
+    /// <summary>The further groups of the program's user (<c>getgroups</c>).</summary>
+    private long GetGroups(long count, long groups)
+    {
+        const int Maximum = 65536;
+        if (count is < 0 or > int.MaxValue)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        return !HasOwners ? 0
+            : HostKernel.GetGroups(MemoryMarshal.Cast<byte, uint>(count == 0 ? [] : _memory.GetSpan(groups, (int)Math.Min(count, Maximum) * 4)));
+    }
 
     private long GetSystemName(long buffer)
     {
@@ -577,7 +640,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// <summary>The limits of the process: none, and none can be set but that on descriptors.</summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
-        if (process is not (0 or ProcessId))
+        if (process != 0 && process != _processId)
         {
             return Error(LinuxErrno.NoProcess);
         }

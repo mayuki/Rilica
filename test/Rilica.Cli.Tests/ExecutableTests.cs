@@ -46,10 +46,16 @@ public sealed class ExecutableTests : IDisposable
     private int Compile(Library library, string source, params string[] options) =>
         Rilica(["compile", .. Inputs(library, source), "-o", At("program.dll"), .. options]);
 
+    /// <summary>What runs an assembly.</summary>
+    private static string Dotnet => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
+
     /// <summary>Starts <c>program.dll</c> in the directory of the test, which is its current one, and waits for its end.</summary>
-    private (int ExitCode, string Output, string Error) Run(string input = "", params string[] arguments)
+    private (int ExitCode, string Output, string Error) Run(string input = "", params string[] arguments) =>
+        RunCommand(Dotnet, input, [At("program.dll"), .. arguments]);
+
+    private (int ExitCode, string Output, string Error) RunCommand(string command, string input, params string[] arguments)
     {
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        var start = new ProcessStartInfo(command)
         {
             WorkingDirectory = _directory,
             RedirectStandardInput = true,
@@ -59,7 +65,6 @@ public sealed class ExecutableTests : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             UseShellExecute = false,
         };
-        start.ArgumentList.Add(At("program.dll"));
         foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);
@@ -178,6 +183,191 @@ public sealed class ExecutableTests : IDisposable
     {
         Assert.Equal(0, Compile(Library.Musl, "#include <stdlib.h>\nint main(void) { abort(); }", "--executable"));
         Assert.Equal(134, Run().ExitCode);
+    }
+
+    /// <summary>Starts <c>program.dll</c>, reads the beginning of what it writes, and closes the pipe.</summary>
+    private (int ExitCode, string Error) RunAndStopReading()
+    {
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        try
+        {
+            Assert.Equal("line", process.StandardOutput.ReadLine());
+            process.StandardOutput.Close();
+            var error = process.StandardError.ReadToEndAsync();
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program goes on with nobody to read what it writes.");
+            return (process.ExitCode, error.Result);
+        }
+        finally
+        {
+            process.Kill();
+        }
+    }
+
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--address-model", "isolated")]
+    [InlineData(Library.Wasi)]
+    public void EndsWhenNobodyReadsWhatItWrites(Library library, params string[] options)
+    {
+        Assert.Equal(0, Compile(library, "#include <stdio.h>\nint main(void) { for (;;) puts(\"line\"); }", ["--executable", .. options]));
+        Assert.Equal((141, ""), RunAndStopReading());
+    }
+
+    [Fact]
+    public void IsToldOfAClosedPipeWhereItIgnoresTheSignal()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <signal.h>
+            #include <stdio.h>
+            int main(void)
+            {
+                signal(SIGPIPE, SIG_IGN);
+                while (puts("line") >= 0) { }
+                fprintf(stderr, "%d", errno == EPIPE);
+                return 3;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((3, "1"), RunAndStopReading());
+    }
+
+    [Fact]
+    public void EndsWithASocketOfItsOwnUnlessItAsksForNoSignal()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "A program has sockets on Linux.");
+        const string Source =
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <sys/socket.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int ends[2];
+                socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+                close(ends[1]);
+                fprintf(stderr, "%d %d", (int)send(ends[0], "a", 1, MSG_NOSIGNAL), errno == EPIPE);
+                send(ends[0], "a", 1, 0);
+                return 3;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((141, "", "-1 1"), Run());
+    }
+
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Wasi)]
+    public void HasTheBytesOfItsArguments(Library library)
+    {
+        // (a file's name on Linux may be any bytes, and a shell passes them on)
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux tells the bytes of a process's arguments.");
+        const string Source =
+            """
+            #include <stdio.h>
+            int main(int argc, char **argv)
+            {
+                for (int i = 1; i < argc; i++, putchar(';'))
+                    for (unsigned char *c = (unsigned char *)argv[i]; *c; c++) printf("%02x", *c);
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(library, Source, "--executable"));
+        Assert.Equal((0, "61ff62;e3818280;;ed;", ""), RunCommand("/bin/sh", "", "-c",
+            $"""exec {Dotnet} {At("program.dll")} "$(printf 'a\377b')" "$(printf 'あ\200')" '' "$(printf '\355')" """));
+    }
+
+    [Fact]
+    public void IsOfTheUserAndHasTheNumberOfTheProcess()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers of users.");
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <stdio.h>
+            #include <sys/auxv.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(int argc, char **argv)
+            {
+                struct stat file;
+                gid_t groups[1024];
+                int count = getgroups(1024, groups);
+                stat(argv[1], &file);
+                printf("%u %u %u %u;", geteuid(), getegid(), file.st_uid, file.st_gid);
+                for (int i = 0; i < count; i++) printf("%u ", groups[i]);
+                printf(";%d", getuid() == getauxval(AT_UID) && getgid() == getauxval(AT_GID) && getpid() > 1 && gettid() == getpid());
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+
+        // A file of another user than this test's, if it is not root's
+        string[] Told(string command, params string[] arguments) => RunCommand(command, "", arguments).Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string[] owner = OperatingSystem.IsMacOS() ? Told("stat", "-f", "%u %g", "/etc/passwd") : Told("stat", "-c", "%u %g", "/etc/passwd");
+        string[] output = Run("", "/etc/passwd").Output.Split(';');
+        Assert.Equal([.. Told("id", "-u"), .. Told("id", "-g"), .. owner], output[0].Split(' '));
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Equal(Told("id", "-G").Order(), output[1].Split(' ', StringSplitOptions.RemoveEmptyEntries).Union(Told("id", "-g")).Order());
+        }
+
+        Assert.Equal("1", output[2]);
+    }
+
+    [Fact]
+    public void GivesAFileToAnotherUserWhereItsOwnMay()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no numbers of users.");
+        const string Source =
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(int argc, char **argv)
+            {
+                struct stat file, link;
+                int fd = open(argv[1], O_RDWR | O_CREAT, 0600);
+                if (fd < 0 || symlink(argv[1], argv[2])) return 1;
+                if (chown(argv[1], getuid(), -1) || fchown(fd, -1, getgid()) || stat(argv[1], &file) || file.st_uid != getuid()) return 2;
+
+                // Who may is the system's to say: root, and nobody else
+                int expected = geteuid() == 0 ? 0 : -1;
+                if (fchown(fd, 1234, 1235) != expected || expected && errno != EPERM) return 3;
+                if (lchown(argv[2], 1236, -1) != expected || expected && errno != EPERM) return 4;
+                if (expected) return 0;
+                if (stat(argv[2], &file) || file.st_uid != 1234 || file.st_gid != 1235 || lstat(argv[2], &link) || link.st_uid != 1236) return 5;
+                return chown(argv[2], 1237, -1) || stat(argv[1], &file) || file.st_uid != 1237 || file.st_gid != 1235;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((0, "", ""), Run("", Path.Combine(_directory, "file"), Path.Combine(_directory, "link")));
+    }
+
+    [Fact]
+    public void KnowsTheSizeOfItsTerminal()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"), "What gives a program a terminal here is util-linux's script.");
+        const string Source =
+            """
+            #include <stdio.h>
+            #include <sys/ioctl.h>
+            int main(void)
+            {
+                struct winsize size;
+                printf("%d", ioctl(1, TIOCGWINSZ, &size));
+                printf(" %d %d", size.ws_row, size.ws_col);
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal("0 33 77", RunCommand("/usr/bin/script", "", "-qec", $"stty rows 33 cols 77; {Dotnet} {At("program.dll")}", "/dev/null").Output);
+
+        // (which is not one)
+        Assert.StartsWith("-1", Run().Output);
     }
 
     /// <summary>Hosts of one's own, which begin with Rilica's.</summary>

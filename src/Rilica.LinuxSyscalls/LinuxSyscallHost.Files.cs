@@ -786,7 +786,7 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// What is asked of a descriptor whatever it is of; and the one question a C library asks of a device: whether it is
-    /// a terminal, by its window's size, which is not known (0).
+    /// a terminal, by its window's size.
     /// </summary>
     private long Control(long descriptor, long request, long argument)
     {
@@ -803,8 +803,12 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor standard when (uint)request == NonBlocking:
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
-            case StreamDescriptor { IsTerminal: true } when (uint)request == GetWindowSize:
-                _memory.GetSpan(argument, 8).Clear();
+            case StreamDescriptor { IsTerminal: true } terminal when (uint)request == GetWindowSize:
+                var (rows, columns) = HostKernel.GetWindowSize(terminal.Number);
+                var size = _memory.GetSpan(argument, 8);
+                size.Clear();
+                BinaryPrimitives.WriteUInt16LittleEndian(size, rows);
+                BinaryPrimitives.WriteUInt16LittleEndian(size[2..], columns);
                 return 0;
             default:
                 return Error(LinuxErrno.NotTerminal);
@@ -956,7 +960,13 @@ public sealed partial class LinuxSyscallHost
         return (long)hash;
     }
 
-    /// <summary>Writes a <c>struct stat</c> of AArch64. All that there is belongs to the program's user.</summary>
+    /// <summary>In place of a file's user: the program's, since the system does not say whose it is.</summary>
+    private const uint OwnUser = uint.MaxValue;
+
+    /// <summary>
+    /// Writes a <c>struct stat</c> of AArch64. All that there is belongs to the program's user, but for one that is a user
+    /// of the system.
+    /// </summary>
     private void WriteStat(long buffer, in HostKernel.FileStatus status)
     {
         var stat = _memory.GetSpan(buffer, StatSize);
@@ -965,8 +975,9 @@ public sealed partial class LinuxSyscallHost
         BinaryPrimitives.WriteInt64LittleEndian(stat[8..], status.Number);
         BinaryPrimitives.WriteInt32LittleEndian(stat[16..], status.Mode);
         BinaryPrimitives.WriteUInt32LittleEndian(stat[20..], status.Links);
-        BinaryPrimitives.WriteInt32LittleEndian(stat[24..], UserId);
-        BinaryPrimitives.WriteInt32LittleEndian(stat[28..], UserId);
+        bool hasOwner = HasOwners && status.User != OwnUser;
+        BinaryPrimitives.WriteUInt32LittleEndian(stat[24..], hasOwner ? status.User : _user.EffectiveUser);
+        BinaryPrimitives.WriteUInt32LittleEndian(stat[28..], hasOwner ? status.Group : _user.EffectiveGroup);
         BinaryPrimitives.WriteUInt64LittleEndian(stat[32..], DeviceNumber(status.SpecialMajor, status.SpecialMinor));
         BinaryPrimitives.WriteInt64LittleEndian(stat[48..], status.Size);
         BinaryPrimitives.WriteUInt32LittleEndian(stat[56..], status.BlockSize);
@@ -995,6 +1006,7 @@ public sealed partial class LinuxSyscallHost
             Number = number,
             Mode = (ushort)mode,
             Links = 1,
+            User = OwnUser,
             Size = size,
             BlockSize = (uint)PageSize,
             Blocks = (size + 511) / 512,

@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Text;
+
 namespace Rilica.Runtime;
 
 /// <summary>
@@ -33,13 +36,104 @@ internal static class HostProcess
 
         try
         {
-            string first = File.ReadAllText("/proc/self/cmdline").Split('\0', 2)[0];
+            string first = TextOf(CommandLine()[0]);
             return first.Length == 0 ? null : first;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// The arguments of the process with every byte that they have. .NET has a character for what is not UTF-8 that does not
+    /// say what it was, and on Linux an argument may be any bytes, as a file's name may. Such a byte is a character from
+    /// U+DC80 on here, which no text has, and <see cref="BytesOf"/> makes it the byte again.
+    /// </summary>
+    /// <param name="arguments">Those that .NET gave, which are the last of the command line.</param>
+    public static string[] ArgumentsOf(string[] arguments)
+    {
+        if (!OperatingSystem.IsLinux() || !arguments.Any(static argument => argument.Contains('\uFFFD')))
+        {
+            return arguments;
+        }
+
+        try
+        {
+            byte[][] line = CommandLine();
+            byte[][] last = line[^Math.Min(arguments.Length, line.Length)..];
+            return last.Select(Encoding.UTF8.GetString).SequenceEqual(arguments) ? [.. last.Select(TextOf)] : arguments;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return arguments;
+        }
+    }
+
+    /// <summary>The items of the command line as Linux has it.</summary>
+    private static byte[][] CommandLine()
+    {
+        byte[] line = File.ReadAllBytes("/proc/self/cmdline");
+        var items = new List<byte[]>();
+        for (int start = 0; start < line.Length;)
+        {
+            int length = line.AsSpan(start) is var rest && rest.IndexOf((byte)0) is >= 0 and var end ? end : rest.Length;
+            items.Add(rest[..length].ToArray());
+            start += length + 1;
+        }
+
+        return items.Count == 0 ? [[]] : [.. items];
+    }
+
+    private static string TextOf(byte[] bytes)
+    {
+        var text = new StringBuilder(bytes.Length);
+        for (var rest = (ReadOnlySpan<byte>)bytes; !rest.IsEmpty;)
+        {
+            if (Rune.DecodeFromUtf8(rest, out var rune, out int length) == OperationStatus.Done)
+            {
+                text.Append(rune.ToString());
+            }
+            else
+            {
+                foreach (byte b in rest[..length])
+                {
+                    text.Append((char)(0xdc00 + b));
+                }
+            }
+
+            rest = rest[length..];
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>A text as C has it: UTF-8 and a zero, with the bytes that <see cref="ArgumentsOf"/> found to be none.</summary>
+    public static byte[] BytesOf(string text)
+    {
+        if (!text.AsSpan().ContainsAnyInRange('\udc80', '\udcff'))
+        {
+            return Encoding.UTF8.GetBytes(text + '\0');
+        }
+
+        var bytes = new List<byte>(text.Length + 1);
+        Span<byte> encoded = stackalloc byte[4];
+        for (var rest = text.AsSpan(); !rest.IsEmpty;)
+        {
+            var status = Rune.DecodeFromUtf16(rest, out var rune, out int length);
+            if (status != OperationStatus.Done && rest[0] is >= '\udc80' and <= '\udcff')
+            {
+                bytes.Add((byte)(rest[0] - 0xdc00));
+            }
+            else
+            {
+                bytes.AddRange(encoded[..rune.EncodeToUtf8(encoded)]);
+            }
+
+            rest = rest[length..];
+        }
+
+        return [.. bytes, 0];
     }
 
     /// <summary>

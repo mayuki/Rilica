@@ -72,6 +72,12 @@ internal static unsafe partial class HostKernel
         [FieldOffset(0x10)]
         public uint Links;
 
+        [FieldOffset(0x14)]
+        public uint User;
+
+        [FieldOffset(0x18)]
+        public uint Group;
+
         [FieldOffset(0x1c)]
         public ushort Mode;
 

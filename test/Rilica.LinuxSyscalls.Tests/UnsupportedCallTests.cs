@@ -244,7 +244,6 @@ public sealed class UnsupportedCallTests : IDisposable
             struct tms used;
             struct sysinfo system_information;
             cpu_set_t cpus;
-            gid_t groups[4];
             timer_t timer;
             sigset_t signals;
             siginfo_t information;
@@ -273,8 +272,6 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(mkfifo, "/pipe", 0600); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
             FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
 
-            FAILS(chown, "/file", getuid(), getgid()); FAILS(fchown, file, getuid(), getgid()); FAILS(lchown, "/file", getuid(), getgid());
-
             FAILS(fchdir, directory);
             FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
             FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
@@ -291,7 +288,7 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(prctl, PR_SET_NAME, "name"); FAILS(sched_getaffinity, 0, sizeof cpus, &cpus); FAILS(sched_setaffinity, 0, sizeof cpus, &cpus); FAILS(sched_getcpu);
 
             FAILS(setuid, getuid()); FAILS(setgid, getgid()); FAILS(seteuid, getuid()); FAILS(setegid, getgid());
-            FAILS(setreuid, getuid(), getuid()); FAILS(setregid, getgid(), getgid()); FAILS(getgroups, 4, groups);
+            FAILS(setreuid, getuid(), getuid()); FAILS(setregid, getgid(), getgid());
             FAILS(setsid); FAILS(getsid, 0); FAILS(setpgid, 0, 0); FAILS(getpgid, 0); say("getpgrp", getpgrp() < 0);
             FAILS(clock_settime, CLOCK_REALTIME, &now); FAILS(settimeofday, &now_too, NULL);
 

@@ -47,11 +47,11 @@ from.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work, and on Linux sockets, pipes, `poll`, `epoll` and `eventfd`: nginx
-  serves HTTP so. Threads, signals, `setjmp` and processes do not yet, and a program that calls them is told so when it is
-  compiled. C++ without
-  exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
-- **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library that
-  `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34 commands
+  serves HTTP so. Threads, signals, `setjmp` and processes do not yet, and a program that calls them is told so when
+  it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+- **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
+  that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
+  any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
   is one of 431 KB. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call

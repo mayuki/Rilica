@@ -34,6 +34,12 @@ internal static unsafe partial class HostKernel
             [FieldOffset(8)]
             public long Number;
 
+            [FieldOffset(16)]
+            public uint User;
+
+            [FieldOffset(20)]
+            public uint Group;
+
             [FieldOffset(24)]
             public uint Special;
 
@@ -124,6 +130,8 @@ internal static unsafe partial class HostKernel
                 Number = found.Number,
                 Mode = found.Mode,
                 Links = found.Links,
+                User = found.User,
+                Group = found.Group,
                 SpecialMajor = found.Special >> 24,
                 SpecialMinor = found.Special & 0xffffff,
                 Size = found.Size,

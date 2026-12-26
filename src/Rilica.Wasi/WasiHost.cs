@@ -41,8 +41,8 @@ public sealed partial class WasiHost : IDisposable
         _descriptors =
         [
             new StreamDescriptor(Console.OpenStandardInput(), !Console.IsInputRedirected),
-            new StreamDescriptor(Console.OpenStandardOutput(), !Console.IsOutputRedirected),
-            new StreamDescriptor(Console.OpenStandardError(), !Console.IsErrorRedirected),
+            new StreamDescriptor(StandardOutputStream.Open(1), !Console.IsOutputRedirected),
+            new StreamDescriptor(StandardOutputStream.Open(2), !Console.IsErrorRedirected),
         ];
     }
 
@@ -98,6 +98,12 @@ public sealed partial class WasiHost : IDisposable
     /// <summary>How the program waits for a time to pass: the thread sleeps, until it is set.</summary>
     /// <remarks>(A thread sleeps for whole milliseconds and leaves a fraction out, where a program is not to go on before its time.)</remarks>
     public Action<TimeSpan> Sleep { get; set; } = static time => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds)));
+
+    /// <summary>
+    /// Whether a write that nobody can read any more ends the program, as it ends a process (<c>yes | head</c>). WASI has no
+    /// signals, and a program is told by the error alone otherwise.
+    /// </summary>
+    internal bool EndsWithItsPipe { get; set; }
 
     /// <summary>
     /// Runs the program's start (the exported <c>_start</c>) with this host as the thread's, and returns the code
@@ -177,13 +183,13 @@ public sealed partial class WasiHost : IDisposable
         NotSupportedException => WasiErrno.NotSupported,
         ObjectDisposedException => WasiErrno.BadDescriptor,
         ArgumentException => WasiErrno.Invalid,
-        IOException => WasiErrno.IO,
+        IOException error => StandardOutputStream.IsClosedPipe(error) ? WasiErrno.BrokenPipe : WasiErrno.IO,
         _ => null,
     };
 
     // ---- Arguments and environment ----
 
-    private byte[][] ArgumentBytes() => [.. Arguments.Select(static a => Encoding.UTF8.GetBytes(a + "\0"))];
+    private byte[][] ArgumentBytes() => [.. Arguments.Select(HostProcess.BytesOf)];
 
     private byte[][] EnvironmentBytes() => [.. EnvironmentVariables.Select(static v => Encoding.UTF8.GetBytes($"{v.Key}={v.Value}\0"))];
 

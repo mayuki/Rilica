@@ -7,9 +7,10 @@ public sealed partial class LinuxSyscallHost
 {
     /// <summary>
     /// The number of the thread that makes the call. A program with a memory of its own has one thread, whichever
-    /// thread of the host's that is at the time, and it has the number of the process, as the first one of Linux's.
+    /// thread of the host's that is at the time, and it has the number of the process, as the first one of Linux's. So
+    /// has the one of a program that is all of its process.
     /// </summary>
-    private long ThreadId => TakesHostAddresses ? Environment.CurrentManagedThreadId : ProcessId;
+    private long ThreadId => TakesHostAddresses && !IsTheProcess ? Environment.CurrentManagedThreadId : _processId;
 
     /// <summary>
     /// A wait on a word of memory, and the wake of those that wait. Where threads run the program as they like it is

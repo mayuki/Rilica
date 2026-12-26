@@ -52,8 +52,9 @@ public static unsafe class ProgramStart
     private static int Run(LinuxSyscallHost host, string[] arguments, Action<LinuxSyscallHost> configure, Action<long> start)
     {
         host.Arguments.Add(HostProcess.ProgramName());
-        host.Arguments.AddRange(arguments);
+        host.Arguments.AddRange(HostProcess.ArgumentsOf(arguments));
         host.TakeSurroundings();
+        host.IsTheProcess = true;
         configure(host);
         return host.Run(start);
     }

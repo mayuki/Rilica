@@ -114,6 +114,12 @@ internal static unsafe partial class HostKernel
         }
     }
 
+    /// <summary>Gives a file to a user and a group, or to one of them: 0, or an error. Where there are users (<see cref="HasUsers"/>).</summary>
+    /// <param name="follows">Whether the file is meant that a symbolic link leads to, and not the link.</param>
+    public static long SetOwner(string path, uint user, uint group, bool follows) => Answer(follows ? chown(path, user, group) : lchown(path, user, group));
+
+    public static long SetOwner(SafeFileHandle file, uint user, uint group) => Answer(fchown(file, user, group));
+
     /// <summary>
     /// Gives what was just made the part of its mode that <see cref="CreationMask"/> has taken from it. (A directory may
     /// have more than it was made with, by the one that it is in.) Nothing on Windows.
@@ -208,6 +214,15 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int access(string path, int mode);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int chown(string path, uint user, uint group);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int lchown(string path, uint user, uint group);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int fchown(SafeFileHandle file, uint user, uint group);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int truncate(string path, long length);
