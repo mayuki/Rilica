@@ -192,6 +192,8 @@ int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
 A program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
+A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
+as a container's engine, without the network too.
 A call of something that cannot work there (`fork`, `pthread_create`) is a warning, and one of what the library
 does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
 

@@ -41,7 +41,8 @@ internal sealed class LinuxProgram : IDisposable
         Host.Arguments.Add("program");
     }
 
-    private static LinuxSyscallHost MakeHost(CompiledProgram program)
+    /// <summary>A host for a program, whose standard streams are the process's.</summary>
+    public static LinuxSyscallHost MakeHost(CompiledProgram program)
     {
         if (program.Linked.AddressModel == AddressModel.Host)
         {

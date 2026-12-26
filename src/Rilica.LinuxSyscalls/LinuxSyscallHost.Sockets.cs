@@ -193,6 +193,12 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (length == PathAt && !HasNetwork)
+        {
+            // An address with no name in it has Linux choose one that every process of the system may use
+            return RefuseNetwork();
+        }
+
         Span<byte> bytes = stackalloc byte[MaximumAddress];
         errno = ReadAddress(address, length, bytes, out int size, out var directory);
         if (errno != LinuxErrno.None)
@@ -329,27 +335,48 @@ public sealed partial class LinuxSyscallHost
     // ---- Options ----
 
     /// <summary>
-    /// Whether an option of a socket has something that is not the system's to know: a pointer in what it points at, or
-    /// a descriptor.
+    /// Whether an option of a socket is one whose value has nothing in it but numbers and addresses of the network. The
+    /// system would follow a pointer that is in one, and take the number of a descriptor for one of its own; so what is not
+    /// known here is refused.
     /// </summary>
-    private static bool IsOfTheProgramAlone(long level, long name) => level switch
+    private static bool IsKnownOption(long level, long name) => level switch
     {
-        // SO_ATTACH_FILTER, SO_ATTACH_BPF, SO_ATTACH_REUSEPORT_CBPF and _EBPF, SO_PASSPIDFD and SO_PEERPIDFD
-        SocketLevel => name is 26 or 50 or 51 or 52 or 76 or 77,
+        // But for SO_ATTACH_FILTER, _BPF, _REUSEPORT_CBPF and _REUSEPORT_EBPF, and SO_PEERNAME, whose path is the host's
+        SocketLevel => name is > 0 and <= 75 and not (26 or 28 or 50 or 51 or 52),
 
-        // TCP_ZEROCOPY_RECEIVE
-        6 => name is 35,
+        // But for those that get a list of addresses, by what is in it already (IP_MSFILTER, MCAST_MSFILTER); those of
+        // iptables come after them
+        0 => name is > 0 and < 64 and not (41 or 48),
+        41 => name is > 0 and <= 80 and not (48 or 64 or 65 or 68 or 69),
+
+        // But for TCP_ZEROCOPY_RECEIVE
+        6 => name is > 0 and < 38 and not 35,
+        17 => name is 1 or (>= 100 and <= 104),
+
+        // ICMPV6_FILTER, ICMP_FILTER, and what a netlink socket is told
+        58 or 255 => name is 1,
+        270 => name is > 0 and <= 12,
         _ => false,
     };
+
+    /// <summary>
+    /// Whether an option gives a socket a name of Linux's choice, which every process of the system may use, when it
+    /// sends or connects (<c>SO_PASSCRED</c>).
+    /// </summary>
+    private static bool NamesTheSocket(long level, long name) => level == SocketLevel && name == 16;
 
     private unsafe long SetSocketOption(long descriptor, long level, long name, long value, long length)
     {
         var errno = FindSocket(descriptor, out var socket);
         return errno != LinuxErrno.None ? Error(errno)
             : (int)length < 0 ? Error(LinuxErrno.Invalid)
-            : IsOfTheProgramAlone((int)level, (int)name) ? Error(LinuxErrno.NoSuchOption)
+            : !IsKnownOption((int)level, (int)name) ? Error(LinuxErrno.NoSuchOption)
+            : NamesTheSocket((int)level, (int)name) && !HasNetwork ? RefuseNetwork()
             : HostKernel.SetOption(socket.Handle, (int)level, (int)name, _memory.PointerTo(value, (int)length), (int)length);
     }
+
+    /// <summary>The most bytes that the value of an option is known to have.</summary>
+    private const int MaximumOption = 4096;
 
     private unsafe long GetSocketOption(long descriptor, long level, long name, long value, long lengthAt)
     {
@@ -360,14 +387,23 @@ public sealed partial class LinuxSyscallHost
         }
 
         int length = _memory.ReadInt32(lengthAt);
-        if (length < 0 || IsOfTheProgramAlone((int)level, (int)name))
+        if (length < 0 || !IsKnownOption((int)level, (int)name))
         {
             return Error(length < 0 ? LinuxErrno.Invalid : LinuxErrno.NoSuchOption);
         }
 
-        long result = HostKernel.GetOption(socket.Handle, (int)level, (int)name, _memory.PointerTo(value, length), ref length);
+        // (the program may say that it has more room than there is at the place)
+        Span<byte> room = stackalloc byte[Math.Min(length, MaximumOption)];
+        length = room.Length;
+        long result;
+        fixed (byte* start = room)
+        {
+            result = HostKernel.GetOption(socket.Handle, (int)level, (int)name, start, ref length);
+        }
+
         if (result >= 0)
         {
+            _memory.Write(value, room[..Math.Min(length, room.Length)]);
             BinaryPrimitives.WriteInt32LittleEndian(_memory.GetSpan(lengthAt, sizeof(int)), length);
         }
 

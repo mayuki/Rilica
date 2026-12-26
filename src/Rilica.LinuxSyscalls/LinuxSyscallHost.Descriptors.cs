@@ -182,16 +182,20 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The requests (<c>ioctl</c>) that a descriptor of the system's own is asked, with the size of what each points at.</summary>
     private unsafe long Control(SystemDescriptor open, long request, long argument)
     {
-        int size = (uint)request switch
+        switch ((uint)request)
         {
             // FIONBIO, FIONREAD, TIOCOUTQ and SIOCATMARK
-            0x5421 or 0x541b or 0x5411 or 0x8905 => sizeof(int),
+            case 0x5421 or 0x541b or 0x5411 or 0x8905:
+                return HostKernel.Control(open.Handle, (uint)request, _memory.PointerTo(argument, sizeof(int)));
 
-            // Those of a network's interface (struct ifreq): its name, flags, addresses, MTU and number
-            0x8910 or 0x8913 or 0x8915 or 0x8919 or 0x891b or 0x8921 or 0x8927 or 0x8933 => 40,
-            _ => 0,
-        };
-        return size == 0 ? Error(LinuxErrno.NotTerminal) : HostKernel.Control(open.Handle, (uint)request, _memory.PointerTo(argument, size));
+            // Those of an interface of the network (struct ifreq), which any socket can be asked for: its name, flags,
+            // addresses, MTU and number
+            case 0x8910 or 0x8913 or 0x8915 or 0x8919 or 0x891b or 0x8921 or 0x8927 or 0x8933:
+                return HasNetwork ? HostKernel.Control(open.Handle, (uint)request, _memory.PointerTo(argument, 40)) : RefuseNetwork();
+
+            default:
+                return Error(LinuxErrno.NotTerminal);
+        }
     }
 
     private long StatSystemDescriptor(SystemDescriptor open, long buffer)
@@ -428,7 +432,7 @@ public sealed partial class LinuxSyscallHost
     private static bool IsReadable(int number)
     {
         var entry = new HostKernel.PollEntry { Descriptor = number, Asked = HostKernel.PollInput };
-        return !HostKernel.HasDescriptors || HostKernel.Poll(new Span<HostKernel.PollEntry>(ref entry), TimeSpan.Zero) != 0;
+        return HostKernel.Poll(new Span<HostKernel.PollEntry>(ref entry), TimeSpan.Zero) != 0;
     }
 
     // ---- epoll ----

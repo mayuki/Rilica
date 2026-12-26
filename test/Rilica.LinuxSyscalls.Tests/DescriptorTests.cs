@@ -142,6 +142,8 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
             #define _GNU_SOURCE
             #include <arpa/inet.h>
             #include <errno.h>
+            #include <net/if.h>
+            #include <sys/ioctl.h>
             #include <sys/socket.h>
             #include <sys/un.h>
             #include <unistd.h>
@@ -155,6 +157,19 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
                 /* And no more */
                 if (socket(AF_INET, SOCK_STREAM, 0) != -1 || errno != EACCES || socket(AF_INET6, SOCK_DGRAM, 0) != -1 || errno != EACCES) return 2;
                 if (bind(socket(AF_UNIX, SOCK_STREAM, 0), (struct sockaddr *)&hidden, sizeof hidden) != -1 || errno != EACCES) return 3;
+
+                /* Nor a name that Linux chooses: for one that is bound to none, and for one that is to say who sends */
+                int s = socket(AF_UNIX, SOCK_DGRAM, 0), on = 1;
+                if (bind(s, (struct sockaddr *)&at, sizeof(sa_family_t)) != -1 || errno != EACCES) return 4;
+                if (setsockopt(s, SOL_SOCKET, SO_PASSCRED, &on, sizeof on) != -1 || errno != EACCES) return 5;
+
+                /* Nor what the interfaces of the network are */
+                int requests[] = { SIOCGIFNAME, SIOCGIFFLAGS, SIOCGIFADDR, SIOCGIFBRDADDR, SIOCGIFNETMASK, SIOCGIFMTU, SIOCGIFHWADDR, SIOCGIFINDEX };
+                for (int i = 0; i < sizeof requests / sizeof *requests; i++)
+                {
+                    struct ifreq interface = { .ifr_name = "lo" };
+                    if (ioctl(pair[0], requests[i], &interface) != -1 || errno != EACCES) return 10 + i;
+                }
                 return 0;
             }
             """);
@@ -162,6 +177,37 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
 
         Assert.Equal(0, program.Run());
         Assert.Contains("HasNetwork", Assert.Single(program.Logged));
+    }
+
+    [Fact]
+    public void AreAskedForNoOptionThatTheHostDoesNotKnow()
+    {
+        // What such a one points at may have pointers in it, which would be the system's to follow
+        using var program = Build(
+            """
+            #include <errno.h>
+            #include <netinet/in.h>
+            #include <netinet/tcp.h>
+            #include <sys/socket.h>
+            int main(void)
+            {
+                static char value[256];
+                static const int options[][2] =
+                {
+                    { SOL_SOCKET, SO_ATTACH_FILTER }, { SOL_SOCKET, SO_ATTACH_BPF }, { SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF }, { SOL_SOCKET, SO_PEERNAME },
+                    { SOL_SOCKET, 200 }, { IPPROTO_IP, 64 }, { IPPROTO_IPV6, 64 }, { IPPROTO_TCP, TCP_ZEROCOPY_RECEIVE }, { SOL_PACKET, 5 }, { SOL_XDP, 4 }, { -1, 1 },
+                };
+                int s = socket(AF_INET, SOCK_STREAM, 0);
+                for (int i = 0; i < sizeof options / sizeof *options; i++)
+                {
+                    socklen_t length = sizeof value;
+                    if (setsockopt(s, options[i][0], options[i][1], value, 16) != -1 || errno != ENOPROTOOPT) return 1 + i;
+                    if (getsockopt(s, options[i][0], options[i][1], value, &length) != -1 || errno != ENOPROTOOPT) return 101 + i;
+                }
+                return 0;
+            }
+            """);
+        Assert.Equal(0, program.Run());
     }
 
     [Fact]
@@ -275,6 +321,30 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
         program.Host.StandardInput = new MemoryStream("in"u8.ToArray(), writable: false);
 
         Assert.Equal(0, program.Run());
+    }
+
+    [Fact]
+    public void SayWhetherTheStandardInputOfTheProcessCanBeReadWithoutWaiting()
+    {
+        // (one that waits all the same would have been told so)
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <sys/ioctl.h>
+            int main(void)
+            {
+                int on = 1, off = 0, can = fcntl(0, F_SETFL, O_NONBLOCK) == 0;
+                if (!can && errno != EINVAL) return 2;
+                if (((fcntl(0, F_GETFL) & O_NONBLOCK) != 0) != can) return 3;
+                if ((ioctl(0, FIONBIO, &on) == 0) != can || (!can && errno != ENOTTY)) return 4;
+                if (ioctl(0, FIONBIO, &off) || fcntl(0, F_SETFL, 0) || (fcntl(0, F_GETFL) & O_NONBLOCK)) return 5;
+                return can;
+            }
+            """, model);
+        using var host = LinuxProgram.MakeHost(program.Program);
+
+        Assert.Equal(OperatingSystem.IsLinux() ? 1 : 0, host.Run(block => program.Program.Call("_start_c", program.Pointer(block))));
     }
 }
 

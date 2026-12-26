@@ -15,6 +15,7 @@ internal static class DescriptorPrograms
         #include <arpa/inet.h>
         #include <errno.h>
         #include <fcntl.h>
+        #include <net/if.h>
         #include <netdb.h>
         #include <netinet/in.h>
         #include <netinet/tcp.h>
@@ -39,6 +40,10 @@ internal static class DescriptorPrograms
 
         #define CHECK(x) do { errno = 0; if (!(x)) { printf("line %d: %s (errno %d, %s)\n", __LINE__, #x, errno, strerror(errno)); return 1; } } while (0)
         #define FAILS(x, e) CHECK((x) == -1 && errno == (e))
+
+        /* What is so when a descriptor is closed: a process that another test starts has copies of all for a moment, until it is the
+           program that it starts, and Linux takes what they are of for open that long */
+        #define SOON(x) do { int tries = 0; while (!(x) && ++tries < 5000) usleep(2000); CHECK(tries < 5000); } while (0)
 
         static long long milliseconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
 
@@ -148,6 +153,13 @@ internal static class DescriptorPrograms
             """,
         ["tcp-without-waiting"] =
             """
+            static int refuses(struct sockaddr_in *at)
+            {
+                int s = socket(AF_INET, SOCK_STREAM, 0), refused = connect(s, (struct sockaddr *)at, sizeof *at) == -1 && errno == ECONNREFUSED;
+                close(s);
+                return refused;
+            }
+
             int main(void)
             {
                 struct sockaddr_in at;
@@ -186,7 +198,8 @@ internal static class DescriptorPrograms
                 CHECK(close(a) == 0 && polled(c, POLLIN | POLLRDHUP, 5000) == (POLLIN | POLLRDHUP) && recv(c, block, 1, 0) == 0);
 
                 /* Nobody listens */
-                close(s);
+                CHECK(close(s) == 0);
+                SOON(refuses(&at));
                 int refused = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
                 if (connect(refused, (struct sockaddr *)&at, sizeof at)) CHECK(polled(refused, POLLOUT, 5000) & (POLLERR | POLLOUT));
                 CHECK(getsockopt(refused, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == ECONNREFUSED);
@@ -226,6 +239,10 @@ internal static class DescriptorPrograms
                 /* Less room than the value takes */
                 length = 1, value = 0;
                 CHECK(getsockopt(u, SOL_SOCKET, SO_TYPE, &value, &length) == 0 && length == 1 && value == SOCK_DGRAM);
+
+                /* More room than there is anywhere */
+                length = INT32_MAX, value = 0;
+                CHECK(getsockopt(u, SOL_SOCKET, SO_TYPE, &value, &length) == 0 && length == 4 && value == SOCK_DGRAM);
                 return 0;
             }
             """,
@@ -336,13 +353,20 @@ internal static class DescriptorPrograms
                 char *last = strrchr(name.sun_path, '/');
                 CHECK(name.sun_family == AF_UNIX && !strcmp(last ? last + 1 : name.sun_path, "one"));
 
+                /* A name of Linux's choice, which no file has */
+                int chosen = socket(AF_UNIX, SOCK_DGRAM, 0);
+                length = sizeof name;
+                CHECK(bind(chosen, (struct sockaddr *)&at, sizeof(sa_family_t)) == 0 && getsockname(chosen, (struct sockaddr *)&name, &length) == 0);
+                CHECK(length == 2 + 6 && name.sun_path[0] == 0 && sendto(one, "to it", 5, 0, (struct sockaddr *)&name, length) == 5 && recv(chosen, buffer, 64, 0) == 5);
+
                 /* Ends without a name */
                 int pair[2];
                 CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair) == 0 && write(pair[0], "ab", 2) == 2 && read(pair[1], buffer, 64) == 2);
                 FAILS(read(pair[1], buffer, 64), EAGAIN);
                 length = sizeof name;
-                CHECK(getpeername(pair[0], (struct sockaddr *)&name, &length) == 0 && length == 2 && close(pair[0]) == 0 && read(pair[1], buffer, 64) == 0);
-                CHECK(polled(pair[1], POLLIN, 0) == (POLLIN | POLLHUP));
+                CHECK(getpeername(pair[0], (struct sockaddr *)&name, &length) == 0 && length == 2 && close(pair[0]) == 0);
+                SOON(polled(pair[1], POLLIN, 0) == (POLLIN | POLLHUP));
+                CHECK(read(pair[1], buffer, 64) == 0);
                 return 0;
             }
             """,
@@ -400,7 +424,9 @@ internal static class DescriptorPrograms
                 /* The end of what is written comes with the last descriptor of that end */
                 int d = dup(p[1]);
                 CHECK(write(p[1], "a", 1) == 1 && close(p[1]) == 0 && read(p[0], block, 9) == 1 && write(d, "b", 1) == 1 && close(d) == 0);
-                CHECK(read(p[0], block, 9) == 1 && block[0] == 'b' && polled(p[0], POLLIN, 0) == POLLHUP && read(p[0], block, 9) == 0);
+                CHECK(read(p[0], block, 9) == 1 && block[0] == 'b');
+                SOON(polled(p[0], POLLIN, 0) == POLLHUP);
+                CHECK(read(p[0], block, 9) == 0);
 
                 /* Without waiting */
                 CHECK(pipe2(q, O_NONBLOCK | O_CLOEXEC) == 0 && fcntl(q[0], F_GETFD) == FD_CLOEXEC && fcntl(q[1], F_GETFL) == (O_WRONLY | O_NONBLOCK));
@@ -414,7 +440,8 @@ internal static class DescriptorPrograms
                 CHECK(written == 0 && polled(q[1], POLLOUT, 0) == POLLOUT);
 
                 /* Nobody reads */
-                CHECK(close(q[0]) == 0 && (polled(q[1], POLLOUT, 0) & POLLERR));
+                CHECK(close(q[0]) == 0);
+                SOON(polled(q[1], POLLOUT, 0) & POLLERR);
                 FAILS(write(q[1], "x", 1), EPIPE);
                 return 0;
             }
@@ -537,7 +564,10 @@ internal static class DescriptorPrograms
                 CHECK(epoll_wait(e, got, 4, 1000) == 1 && got[0].data.u64 == 4 && got[0].events == (EPOLLIN | EPOLLRDHUP));
 
                 /* What is closed is watched no more */
-                CHECK(close(q[0]) == 0 && epoll_wait(e, got, 4, 0) == 0 && close(p[0]) == 0 && close(p[1]) == 0 && epoll_wait(e, got, 4, 0) == 0);
+                CHECK(close(q[0]) == 0);
+                SOON(epoll_wait(e, got, 4, 0) == 0);
+                CHECK(write(p[1], "c", 1) == 1 && epoll_wait(e, got, 4, 0) == 1 && close(p[0]) == 0 && close(p[1]) == 0);
+                SOON(epoll_wait(e, got, 4, 0) == 0);
                 CHECK(close(e) == 0);
                 FAILS(epoll_wait(e, got, 4, 0), EBADF);
                 return 0;
@@ -606,7 +636,8 @@ internal static class DescriptorPrograms
                 CHECK(epoll_ctl(f, EPOLL_CTL_ADD, d, &event) == 0 && close(d) == 0 && close(p[0]) == 0 && close(p[1]) == 0);
                 int n = eventfd(1, 0);
                 event.data.fd = 4;
-                CHECK(n < f && epoll_wait(f, got, 4, 0) == 0 && epoll_ctl(f, EPOLL_CTL_ADD, n, &event) == 0 && epoll_wait(f, got, 4, 0) == 1 && got[0].data.fd == 4);
+                SOON(epoll_wait(f, got, 4, 0) == 0);
+                CHECK(n < f && epoll_ctl(f, EPOLL_CTL_ADD, n, &event) == 0 && epoll_wait(f, got, 4, 0) == 1 && got[0].data.fd == 4);
                 return 0;
             }
             """,
@@ -626,6 +657,8 @@ internal static class DescriptorPrograms
                 CHECK(ioctl(d, FIOCLEX) == 0 && fcntl(d, F_GETFD) == FD_CLOEXEC && ioctl(d, FIONCLEX) == 0 && fcntl(d, F_GETFD) == 0);
                 FAILS(ioctl(d, TIOCGWINSZ, c), ENOTTY);
                 CHECK(!isatty(d) && errno == ENOTTY);
+                struct ifreq interface = { .ifr_name = "lo" };
+                CHECK(ioctl(d, SIOCGIFINDEX, &interface) == 0 && interface.ifr_ifindex > 0 && ioctl(d, SIOCGIFFLAGS, &interface) == 0 && (interface.ifr_flags & IFF_LOOPBACK));
 
                 /* In place of another one, which is closed for it */
                 CHECK(dup2(ends[1], d) == d && read(ends[1], c, 8) == 0);
@@ -672,6 +705,7 @@ internal static class DescriptorPrograms
                 FAILS(preadv(ends[0], into, 2, 0), ESPIPE);
 
                 CHECK(close(p[0]) == 0 && (at = 0) == 0 && signal(SIGPIPE, SIG_IGN) != SIG_ERR);
+                SOON(polled(p[1], POLLOUT, 0) & POLLERR);
                 FAILS(sendfile(p[1], file, &at, 10), EPIPE);
                 at = -1;
                 FAILS(sendfile(ends[0], file, &at, 10), EINVAL);
