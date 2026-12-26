@@ -129,7 +129,7 @@ public class HalfTests
 
     /// <summary>
     /// What clang makes of <c>vcvth_n_s64_f16</c> and <c>vcvth_n_f16_s64</c>, whose instructions have an integer of 16 bits
-    /// (<c>Programs/AArch64/neon.c</c>): a longer one is negative, too, if that is.
+    /// (<c>Programs/AArch64/neon.c</c>): a longer one has zeros above them, also where they are a negative number.
     /// </summary>
     [Fact]
     public void AnIntegerWithDigitsAfterThePointHas16Bits()
@@ -159,7 +159,7 @@ public class HalfTests
             }
             """);
 
-        Assert.Equal([-5L, 32767L, -32768L], new[] { -2.5, 20000, -20000 }.Select(x => program.Call<long>("signed", Bits(x))));
+        Assert.Equal([65531L, 32767L, 32768L], new[] { -2.5, 20000, -20000 }.Select(x => program.Call<long>("signed", Bits(x))));
         Assert.Equal([0, 40000, 65535], new[] { -2.5, 20000, 60000 }.Select(x => program.Call<int>("unsigned", Bits(x))));
         Assert.Equal([Bits(-2.5), Bits(3), Bits(-0.5)], new[] { -5L, 65542, 65535 }.Select(x => program.Call<int>("back", x)));
     }

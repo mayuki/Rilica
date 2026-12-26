@@ -1260,7 +1260,7 @@ the instructions for a CRC. The others are reported as not compiled: AES, SHA, d
 (`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
 of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
-them, and clang uses those.)
+them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them

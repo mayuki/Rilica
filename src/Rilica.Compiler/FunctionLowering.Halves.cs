@@ -234,15 +234,12 @@ internal sealed partial class FunctionLowering
 
                 // One half and an integer with digits after the point: Arm describes the functions of <arm_neon.h> by the
                 // instructions for 16 bits, also those with a longer integer, and clang uses them for this. Of such an integer
-                // the lower 16 bits are taken, and one that is given has the limits of 16
+                // the lower 16 bits are taken. One that is given has the limits of 16, and zeros above, also if it is negative:
+                // that is what the instruction leaves in the register
                 case "vcvtfxs2fp" or "vcvtfxu2fp":
-                    return ByWayOf(on, operation, 32, type, [Resized(operands[0], WithBits(operands[0].Type, 16), Opcode.Trunc), operands[1]]);
+                    return ByWayOf(on, operation, 32, type, [Resized(operands[0], WithBits(operands[0].Type, 16)), operands[1]]);
                 case "vcvtfp2fxs" or "vcvtfp2fxu":
-                {
-                    bool isSigned = instruction[^1] == 's';
-                    var made = ToIntegers(on, operation, isSigned, WithBits(type, 16), operands);
-                    return Resized(made, type, isSigned ? Opcode.SExt : Opcode.ZExt);
-                }
+                    return Resized(ToIntegers(on, operation, isSigned: instruction[^1] == 's', WithBits(type, 16), operands), type);
 
                 // What moves them does not compute
                 case var _ when instruction.StartsWith("ld", StringComparison.Ordinal) || instruction.StartsWith("st", StringComparison.Ordinal):
@@ -252,7 +249,8 @@ internal sealed partial class FunctionLowering
                     throw new CompileException($"the intrinsic '{name}' is not supported");
             }
 
-            Value Resized(Value value, IRType to, Opcode cast) => BitsOf(value.Type) == BitsOf(to) ? value : on.Cast(cast, value, to);
+            Value Resized(Value value, IRType to) =>
+                BitsOf(value.Type) == BitsOf(to) ? value : on.Cast(BitsOf(value.Type) < BitsOf(to) ? Opcode.ZExt : Opcode.Trunc, value, to);
         }
 
         // ---- What it is computed with ----

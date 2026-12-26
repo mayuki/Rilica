@@ -624,7 +624,8 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     TESTE(vcvtd_n_s64_f64_##m, int64_t, int64_t, double, double, vcvtd_n_s64_f64(va, m), CONVERTED(int64_t, a[i] * power(m)))
 
 // (Arm's description of vcvth_n_* names the instructions for an integer of 16 bits, also where the function has one of 32 or 64.
-// It does not say what is above the 16 bits of a negative number then, so that is not compared)
+// They leave zeros above, so that a negative number is none in an int32_t. qemu 8.2 has the sign there, unlike a machine:
+// under it vcvth_n_s32_f16 and vcvth_n_s64_f16 are told as wrong)
 #define FIXED_HALVES(n) \
     TESTE(vcvt_n_f16_s16_##n, float16x4_t, float16_t, int16x4_t, int16_t, vcvt_n_f16_s16(va, n), a[i] * power(-n)) \
     TESTE(vcvtq_n_f16_u16_##n, float16x8_t, float16_t, uint16x8_t, uint16_t, vcvtq_n_f16_u16(va, n), a[i] * power(-n)) \
@@ -634,7 +635,8 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     TESTE(vcvth_n_f16_s32_##n, float16_t, float16_t, int32_t, int32_t, vcvth_n_f16_s32(va, n), (int16_t)a[i] * power(-n)) \
     TESTE(vcvth_n_f16_u64_##n, float16_t, float16_t, uint64_t, uint64_t, vcvth_n_f16_u64(va, n), (uint16_t)a[i] * power(-n)) \
     TESTE(vcvth_n_s16_f16_##n, int16_t, int16_t, float16_t, float16_t, vcvth_n_s16_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
-    TESTE(vcvth_n_s32_f16_##n, int16_t, int16_t, float16_t, float16_t, vcvth_n_s32_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
+    TESTE(vcvth_n_s32_f16_##n, int32_t, int32_t, float16_t, float16_t, vcvth_n_s32_f16(va, n), (uint16_t)CONVERTED(int16_t, a[i] * power(n))) \
+    TESTE(vcvth_n_s64_f16_##n, int64_t, int64_t, float16_t, float16_t, vcvth_n_s64_f16(va, n), (uint16_t)CONVERTED(int16_t, a[i] * power(n))) \
     TESTE(vcvth_n_u64_f16_##n, uint64_t, uint64_t, float16_t, float16_t, vcvth_n_u64_f16(va, n), CONVERTED(uint16_t, a[i] * power(n)))
 
 // Halves as floats and back, which every processor has, and a product and a sum of them rounded once
