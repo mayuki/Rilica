@@ -15,6 +15,22 @@ public static class Libcalls
     };
 
     /// <summary>
+    /// The functions of a C library that an intrinsic stands for: the one that it is a call of, or the two whose results
+    /// it is a pair of ("llvm.sincos.f64" is "sin" and "cos", which clang makes of <c>sincos</c>).
+    /// </summary>
+    public static string[] NamesOf(string intrinsic)
+    {
+        const string Pair = "llvm.sincos.";
+        if (intrinsic.StartsWith(Pair, StringComparison.Ordinal))
+        {
+            string type = intrinsic[Pair.Length..];
+            return NameOf("llvm.sin." + type) is { } sine && NameOf("llvm.cos." + type) is { } cosine ? [sine, cosine] : [];
+        }
+
+        return NameOf(intrinsic) is { } function ? [function] : [];
+    }
+
+    /// <summary>
     /// The function an intrinsic is a call of, or null for an intrinsic that is none: "llvm.pow.f64" is "pow", and as
     /// C names them "llvm.pow.f32" is "powf" and "llvm.pow.f128" is "powl".
     /// </summary>

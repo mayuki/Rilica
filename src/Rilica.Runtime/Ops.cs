@@ -784,6 +784,11 @@ public static unsafe partial class Ops
 
     public static double RoundAwayFromZeroF64(double value) => Math.Round(value, MidpointRounding.AwayFromZero);
 
+    /// <summary>What is left of a number without its integer, with the number's sign (<c>modf</c>): of an infinite one, zero.</summary>
+    public static float FractionF32(float value) => MathF.CopySign(float.IsInfinity(value) ? 0 : value - MathF.Truncate(value), value);
+
+    public static double FractionF64(double value) => Math.CopySign(double.IsInfinity(value) ? 0 : value - Math.Truncate(value), value);
+
     public static float CopySignF32(float magnitude, float sign) => MathF.CopySign(magnitude, sign);
 
     public static double CopySignF64(double magnitude, double sign) => Math.CopySign(magnitude, sign);
@@ -1010,6 +1015,9 @@ public static unsafe partial class Ops
     public static UInt128 AbsF128(UInt128 value) => value & ~SignF128;
 
     public static UInt128 CopySignF128(UInt128 magnitude, UInt128 sign) => (magnitude & ~SignF128) | (sign & SignF128);
+
+    public static UInt128 FractionF128(UInt128 value) =>
+        CopySignF128(AbsF128(value) == BinaryFormat.Quad.Infinity ? 0 : SubtractF128(value, TruncateF128(value)), value);
 
     /// <summary>
     /// Whether two numbers compare as a predicate of <c>fcmp</c> says. The predicate is its number in LLVM, which has

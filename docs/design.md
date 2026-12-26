@@ -131,7 +131,9 @@ below.)
 - **The functions an intrinsic calls.** A compiler makes `llvm.sin.f64` of a call of `sin`, and a target with no
   instruction for it calls `sin` again. The intrinsics that are such calls (`Libcalls`: the trigonometric and
   exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
-  with a C library has the library's function to call. A program without one is not wrong for that.
+  with a C library has the library's function to call. A program without one is not wrong for that. `llvm.sincos.*`,
+  which clang makes of `sincos` since its version 21, is a call of both functions, as no C has one that returns the
+  two; `llvm.modf.*` is none, as the parts of a number take no more than a subtraction.
 - **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
   named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`. A variable is
   zeroed data (`.bss.NAME`) when the back end would make it so: its value is zero or undef, or an aggregate of
