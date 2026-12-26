@@ -53,7 +53,6 @@ internal static unsafe partial class HostKernel
 
         public static long GetStatus(string path, int flags, out FileStatus status)
         {
-            const uint ReadAttributes = 0x80, ShareAll = 7, OpenExisting = 3, Directories = 0x02000000, TheLinkItself = 0x00200000;
             using var file = CreateFile(Extended(path), ReadAttributes, ShareAll, 0, OpenExisting, Directories | (flags != 0 ? TheLinkItself : 0), 0);
             if (file.IsInvalid)
             {
@@ -130,14 +129,13 @@ internal static unsafe partial class HostKernel
 
         /// <summary>
         /// Gives a file another name, also where that is the name of one that is open: programs that write a file anew
-        /// under another name rely on that, and <c>MoveFileEx</c>, which .NET calls, refuses it. False where the file
-        /// system cannot do this.
+        /// under another name rely on that, and <c>MoveFileEx</c>, which .NET calls, refuses it. That the file may not be
+        /// written is no matter either. False where the file system cannot do this.
         /// </summary>
         public static bool Rename(string from, string to)
         {
-            const uint Delete = 0x10000, ShareAll = 7, OpenExisting = 3, Directories = 0x02000000, TheLinkItself = 0x00200000;
-            const uint ReplaceExisting = 1, AsPosixHasIt = 2;
-            using var file = CreateFile(Extended(from), Delete, ShareAll, 0, OpenExisting, Directories | TheLinkItself, 0);
+            const uint ReplaceExisting = 1, AsPosixHasIt = 2, IgnoreReadOnly = 0x40;
+            using var file = CreateFile(Extended(from), DeleteAccess, ShareAll, 0, OpenExisting, Directories | TheLinkItself, 0);
             if (file.IsInvalid)
             {
                 return false;
@@ -147,12 +145,19 @@ internal static unsafe partial class HostKernel
             string name = Extended(to);
             int nameAt = 2 * sizeof(nint) + sizeof(uint);
             byte[] information = new byte[nameAt + (name.Length + 1) * sizeof(char)];
-            MemoryMarshal.Write(information, ReplaceExisting | AsPosixHasIt);
             MemoryMarshal.Write(information.AsSpan(2 * sizeof(nint)), name.Length * sizeof(char));
             MemoryMarshal.AsBytes(name.AsSpan()).CopyTo(information.AsSpan(nameAt));
-            fixed (byte* start = information)
+
+            // (Windows before 10 1809, and Server before 2019, do not know the last of the flags and refuse it)
+            return With(ReplaceExisting | AsPosixHasIt | IgnoreReadOnly) || With(ReplaceExisting | AsPosixHasIt);
+
+            bool With(uint flags)
             {
-                return SetFileInformation(file, RenameInformation, start, (uint)information.Length);
+                MemoryMarshal.Write(information, flags);
+                fixed (byte* start = information)
+                {
+                    return SetFileInformation(file, RenameInformation, start, (uint)information.Length);
+                }
             }
         }
 

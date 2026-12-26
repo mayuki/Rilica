@@ -1,0 +1,250 @@
+using Microsoft.Win32.SafeHandles;
+
+namespace Rilica.LinuxSyscalls;
+
+// What the program changes of a file but what is in it: its names, its mode, its times.
+public sealed partial class LinuxSyscallHost
+{
+    private const int ModePermissions = 0xfff;
+    private const long AtSymbolicLinkFollow = 0x400;
+
+    /// <summary>
+    /// What the program's new files are not given of the mode they are made with, once the program has said it
+    /// (<c>umask</c>). The process's own mask is that of other code too, and is never set.
+    /// </summary>
+    private int? _creationMask;
+
+    private long SetCreationMask(long mask)
+    {
+        int before = _creationMask ?? HostKernel.CreationMask;
+        _creationMask = (int)mask & 0x1ff;
+        return before;
+    }
+
+    /// <summary>The mode for what the program makes with one, as far as the program's own mask has it.</summary>
+    private int ModeOfNew(long mode) => (int)mode & ModePermissions & ~(_creationMask ?? 0);
+
+    /// <summary>Whether a path is that of a symbolic link, wherever it leads and whether there is anything.</summary>
+    private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
+
+    private long ChangeMode(long directory, long path, long mode, long flags)
+    {
+        if ((flags & ~AtSymbolicLinkNoFollow) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var errno = Resolve(directory, path, out _, out string hostPath);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        if ((flags & AtSymbolicLinkNoFollow) != 0 && IsLink(hostPath))
+        {
+            // (a link has no mode of its own on Linux)
+            return Error(LinuxErrno.NotSupported);
+        }
+
+        return ChangeMode(hostPath, mode);
+    }
+
+    private long ChangeMode(string hostPath, long mode)
+    {
+        if (IsOfTheProgramAlone(hostPath))
+        {
+            return Error(LinuxErrno.NotPermitted);
+        }
+
+        HostKernel.SetMode(hostPath, (int)mode & ModePermissions);
+        return 0;
+    }
+
+    private long ChangeMode(long descriptor, long mode)
+    {
+        switch (Get(descriptor))
+        {
+            case null:
+                return Error(LinuxErrno.BadDescriptor);
+            case FileDescriptor file:
+                HostKernel.SetMode(file.Handle, (int)mode & ModePermissions);
+                return 0;
+            case DirectoryDescriptor directory:
+                return ChangeMode(HostPathOf(directory.Parts), mode);
+            default:
+                return Error(LinuxErrno.Invalid);
+        }
+    }
+
+    /// <summary>Changes the times of a path, or, without one, of a descriptor (<c>futimens</c>).</summary>
+    private long ChangeTimes(long directory, long path, long times, long flags)
+    {
+        if ((flags & ~AtSymbolicLinkNoFollow) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var accessed = new HostKernel.NewTime { Nanoseconds = HostKernel.NewTime.Now };
+        var modified = accessed;
+        if (times != 0 && !(TryReadTime(times, out accessed) && TryReadTime(times + 16, out modified)))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        string hostPath;
+        if (path != 0)
+        {
+            var errno = Resolve(directory, path, out _, out hostPath);
+            if (errno != LinuxErrno.None)
+            {
+                return Error(errno);
+            }
+        }
+        else
+        {
+            switch (Get((int)directory))
+            {
+                case null:
+                    return Error((int)directory == CurrentDirectoryDescriptor ? LinuxErrno.Fault : LinuxErrno.BadDescriptor);
+                case FileDescriptor file:
+                    return HostKernel.SetTimes(file.Handle, accessed, modified);
+                case DirectoryDescriptor found:
+                    hostPath = HostPathOf(found.Parts);
+                    break;
+                default:
+                    return Error(LinuxErrno.Invalid);
+            }
+        }
+
+        return IsOfTheProgramAlone(hostPath)
+            ? Error(LinuxErrno.NotPermitted)
+            : HostKernel.SetTimes(hostPath, accessed, modified, follows: (flags & AtSymbolicLinkNoFollow) == 0);
+
+        bool TryReadTime(long address, out HostKernel.NewTime time)
+        {
+            long nanoseconds = _memory.ReadInt64(address + 8);
+            time = new() { Seconds = (nint)_memory.ReadInt64(address), Nanoseconds = (nint)nanoseconds };
+            return nanoseconds is HostKernel.NewTime.Now or HostKernel.NewTime.Unchanged or (>= 0 and < NanosecondsPerSecond);
+        }
+    }
+
+    private long Truncate(long path, long length)
+    {
+        if (length < 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var errno = Resolve(CurrentDirectoryDescriptor, path, out _, out string hostPath);
+        return errno != LinuxErrno.None ? Error(errno)
+            : IsDirectory(hostPath) ? Error(LinuxErrno.IsDirectory)
+            : HostKernel.Truncate(hostPath, length);
+    }
+
+    /// <summary>
+    /// A lock of a whole file (<c>flock</c>), which the open file has and so all descriptors of it together. It is the
+    /// operating system's; what waits for one does not keep other threads from the host.
+    /// </summary>
+    private long LockWhole(long descriptor, long operation)
+    {
+        const long Shared = 1, Exclusive = 2, AtOnce = 4, Free = 8;
+        SafeFileHandle handle;
+        lock (_lock)
+        {
+            switch (Get(descriptor))
+            {
+                case null:
+                    return Error(LinuxErrno.BadDescriptor);
+                case FileDescriptor file when (operation & ~AtOnce) is Shared or Exclusive or Free:
+                    handle = file.Handle;
+                    break;
+                default:
+                    return Error(LinuxErrno.Invalid);
+            }
+        }
+
+        // (where the locks are not the system's, the program gets every one that it asks for: see LockRange)
+        return HostKernel.HasLocks ? HostKernel.LockWhole(handle, (int)operation) : 0;
+    }
+
+    private long Link(long directory, long path, long newDirectory, long newPath, long flags)
+    {
+        if ((flags & ~AtSymbolicLinkFollow) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var errno = Resolve(directory, path, out _, out string from);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        errno = Resolve(newDirectory, newPath, out _, out string to);
+        return errno != LinuxErrno.None ? Error(errno)
+            : IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to) ? Error(LinuxErrno.NotPermitted)
+            : HostKernel.Link(from, to, follows: (flags & AtSymbolicLinkFollow) != 0);
+    }
+
+    /// <summary>Makes a symbolic link, which leads wherever its text says and need not lead to anything.</summary>
+    /// <remarks>
+    /// The host follows a link itself, by the host's paths. So a program whose root is one directory makes none that is
+    /// from the root on, which would be the host's root, and none with a <c>..</c>: where that leads changes as directories
+    /// are renamed, so that no look at it could tell that it stays under the root. The program is told that the file
+    /// system has no such links (<c>EPERM</c>).
+    /// </remarks>
+    private long MakeSymbolicLink(long target, long directory, long path)
+    {
+        string text = _memory.ReadCString(target, 4097);
+        if (text.Length is 0 or > 4095)
+        {
+            return Error(text.Length == 0 ? LinuxErrno.NoEntry : LinuxErrno.NameTooLong);
+        }
+
+        var errno = Resolve(directory, path, out _, out string hostPath);
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath))
+        {
+            return Error(LinuxErrno.Exists);
+        }
+
+        if (!Directory.Exists(Path.GetDirectoryName(hostPath)))
+        {
+            return Error(MissingEntry(hostPath));
+        }
+
+        if (_root != FileSystemRoot && (text[0] == '/' || text.Split('/').Contains("..") || Follow([], text, out _) != LinuxErrno.None))
+        {
+            return Error(LinuxErrno.NotPermitted);
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            if (text is ['/' or '\\', ..] or [_, ':', ..])
+            {
+                errno = Follow([], text, out string[] parts);
+                if (errno != LinuxErrno.None)
+                {
+                    return Error(errno);
+                }
+
+                text = HostPathOf(parts);
+            }
+
+            // (Windows has two kinds of links, for files and for directories)
+            text = text.Replace('/', '\\');
+            if (Directory.Exists(Path.Combine(Path.GetDirectoryName(hostPath)!, text)))
+            {
+                Directory.CreateSymbolicLink(hostPath, text);
+                return 0;
+            }
+        }
+
+        File.CreateSymbolicLink(hostPath, text);
+        return 0;
+    }
+}

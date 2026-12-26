@@ -1642,7 +1642,7 @@ the place of musl's files of the same name:
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list:
 `setjmp` and `longjmp`, which the library does not define, as errors, and as warnings what the host does not serve:
-processes, starting a thread, sockets, pipes, waiting for descriptors, timers, a file's mode and owner. `build.sh` puts
+processes, starting a thread, sockets, pipes, waiting for descriptors, timers, a file's owner. `build.sh` puts
 the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
 conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a program
@@ -1808,6 +1808,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
   each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
   answered beside the others: a sleep, `sched_yield`, a futex, and a lock on a file.
+- **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
+  thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
+  them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
+  place of its standard output and take that back, as a shell does. The close of one of several ends the locks that the
+  process has on the file, as POSIX has it. A program starts no other, so that a descriptor is to be closed then
+  (`FD_CLOEXEC`) is kept to be told, and does nothing.
 - **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
   over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
@@ -1821,19 +1827,36 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
-  sandbox against a directory that has links out of it.
+  sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
+  directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
+  has the path then.
+- **Links that the program makes** (`symlink`, `link`) are the file system's, and `unlink` and `rename` treat a
+  symbolic link as what it is, whatever it leads to. The host's system follows a link by its own paths, and by names
+  that change as directories are renamed. So where the root is one directory, a link that is given from the root on
+  (`/etc`) or has a `..` is refused (`EPERM`, which programs know from file systems without links): the program could
+  make itself a way out of the root by it, and no look at the text could tell. With `FileSystemRoot` there is nothing
+  to leave, and every link is made. Windows lets only some users make symbolic links (`EACCES`), and has other ones for
+  directories than for files: what the link leads to when it is made decides.
+- **The mode of a file** is the system's on Linux and macOS: that of what is made (`open`, `mkdir`), and `chmod`. The
+  mask of the program's `umask` is the program's own, since that of the process is every other thread's too, and
+  .NET's: the process's holds until the program sets one, and then a new file gets what that takes from its mode by a
+  `chmod` after it. Windows keeps of a mode whether anyone may write the file (its attribute "read-only"), where
+  `chmod` says so and not where the file is made; and such a file can be renamed, replaced and removed here, as on
+  Linux. `access` answers what the system does, on Windows by that attribute alone. An owner is not changed (`chown`
+  fails), and `stat` tells the program's own user as each file's. Extended attributes there are none (`ENOTSUP`).
+- **The times of a file** (`utimensat`, and `utimes` and `touch` by it) are set as finely as the file system keeps them,
+  100 nanoseconds on Windows.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
-  itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x`
-  is `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of
-  another machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is
-  nothing else (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that
-  is taken as it is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands.
-  For a C library takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is
-  `C:\data`. (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to
-  there: `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a
-  drive's own directory (`C:file.txt`) among them. Upper and lower case are the file system's matter, and a mode is
-  not kept: what `stat` says of it is made of whether the file may be written. Under a directory that is given as a
-  root nothing of this holds.
+  itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
+  `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
+  machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is nothing else
+  (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that is taken as it
+  is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands. For a C library
+  takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is `C:\data`.
+  (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to there:
+  `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused
+  (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a drive's own directory (`C:file.txt`) among them.
+  Upper and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
@@ -1849,7 +1872,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   file is closed in the process: SQLite knows that of its own, and the host opens no file besides, but C# code that
   opens and closes the database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those
   of a native one. On other systems every lock is given and none is found held, which is right only while no other
-  process writes the file. `flock` is not there.
+  process writes the file.
+- **Locks of a whole file** (`flock`) are of the open file and so of all its descriptors together, and have nothing to
+  do with those of `fcntl`. On Linux and macOS they are the system's. Windows has none: programs of this host have them
+  among each other, in all processes, as a lock on one byte that no file reaches (at 2<sup>63</sup>), and one for
+  reading that is to be one for writing is given back for a moment, as on Linux.
 - **What the locks of Windows do otherwise.** They are taken at the very places of the file that the program names, so
   that a program of Windows' own sees them, and SQLite locks the same ones on both systems. But a lock is a handle's
   there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,
@@ -1861,11 +1888,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
 - **To give a file the name of one that is open** (`rename`), as programs do that write a file anew, works on Windows
   too: whoever has the old file open keeps it. .NET's `File.Move` refuses it, so the host asks for it itself.
-- **.NET's own lock on a file.** .NET takes one with `flock` on each file that it opens. Linux keeps those apart from the
-  locks of `fcntl`, and macOS does not: there .NET cannot open a file that a process has locked to write it, and while
-  .NET has it open, with any `FileShare`, nobody can lock it so. The host opens files itself on macOS for that reason
-  (`HostKernel.Open`). C# code that opens a database's file while it is in use is in the way of it there, whichever
-  process it is in.
+- **.NET's own lock on a file.** .NET takes one with `flock` on each file that it opens: a file that the program only
+  has open would be locked by that for every program that uses `flock`, and one that another process has locked could
+  not be opened. So the host opens files itself on Linux and macOS (`HostKernel.Open`). C# code that has a file open at
+  the same time, with any `FileShare`, is in the way of the program's `flock(LOCK_EX)`, whichever process it is in, and
+  fails to open one that is so locked. On macOS that is so for the locks of `fcntl` too, which Linux keeps apart from
+  them: C# code that opens a database's file while it is in use is in the way of it there.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
@@ -1877,7 +1905,7 @@ also `SIG_IGN`.
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
-  `setjmp`, `fork` and `exec`, sockets, pipes and `dup`, dynamic loading, `mmap` of a file for a program with a memory
+  `setjmp`, `fork` and `exec`, sockets, pipes, dynamic loading, `mmap` of a file for a program with a memory
   of its own, C++. The compiler tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 

@@ -201,10 +201,8 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <threads.h>
         #include <time.h>
         #include <unistd.h>
-        #include <utime.h>
         #include <sys/epoll.h>
         #include <sys/eventfd.h>
-        #include <sys/file.h>
         #include <sys/inotify.h>
         #include <sys/mman.h>
         #include <sys/msg.h>
@@ -292,20 +290,17 @@ public sealed class UnsupportedCallTests : IDisposable
             LEAVES_ERROR(syslog, LOG_ERR, "text"); log_list("text");
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
-            FAILS(pipe, pair); FAILS(pipe2, pair, 0); FAILS(dup, file); FAILS(dup2, file, 9); FAILS(dup3, file, 9, 0); FAILS(mkfifo, "/pipe", 0600);
-            GIVES_NOTHING(freopen, "/file", "r", stdin);
+            FAILS(pipe, pair); FAILS(pipe2, pair, 0); FAILS(mkfifo, "/pipe", 0600);
             FAILS(poll, &polled, 1, 0); FAILS(ppoll, &polled, 1, &moment, NULL);
             FAILS(select, 0, NULL, NULL, NULL, &short_time); FAILS(pselect, 0, NULL, NULL, NULL, &moment, NULL);
             FAILS(epoll_create, 1); FAILS(epoll_create1, 0); FAILS(eventfd, 0, 0); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
             FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
 
-            FAILS(chmod, "/file", 0600); FAILS(fchmod, file, 0600); FAILS(fchmodat, AT_FDCWD, "/file", 0600, 0); LEAVES_ERROR(umask, 022);
-            FAILS(utimensat, AT_FDCWD, "/file", NULL, 0); FAILS(futimens, file, NULL); FAILS(utime, "/file", NULL); FAILS(utimes, "/file", NULL);
             FAILS(chown, "/file", getuid(), getgid()); FAILS(fchown, file, getuid(), getgid()); FAILS(lchown, "/file", getuid(), getgid());
 
-            FAILS(link, "/file", "/link"); FAILS(symlink, "/file", "/symbolic"); FAILS(truncate, "/file", 0); FAILS(fchdir, directory);
+            FAILS(fchdir, directory);
             FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
-            FAILS(flock, file, LOCK_EX); FAILS(sendfile, file, file, NULL, 1); FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
+            FAILS(sendfile, file, file, NULL, 1); FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
             FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs); FAILS(preadv, file, &vector, 1, 0); FAILS(pwritev, file, &vector, 1, 0);
 
             LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);

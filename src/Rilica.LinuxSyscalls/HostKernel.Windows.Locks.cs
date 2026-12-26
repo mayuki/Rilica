@@ -7,8 +7,9 @@ namespace Rilica.LinuxSyscalls;
 internal static unsafe partial class HostKernel
 {
     /// <summary>
-    /// The locks of <c>fcntl</c>, made of those of <c>LockFileEx</c>. They are at the same places of the file, so that
-    /// programs of Windows' own see them: a database that both have open is safe if both lock the same bytes.
+    /// The locks of <c>fcntl</c> and of <c>flock</c>, made of those of <c>LockFileEx</c>. Those of <c>fcntl</c> are at the
+    /// same places of the file, so that programs of Windows' own see them: a database that both have open is safe if
+    /// both lock the same bytes.
     /// </summary>
     /// <remarks>
     /// Windows' locks are each the one of a handle and of the very range that was locked, where those of POSIX are the
@@ -76,6 +77,29 @@ internal static unsafe partial class HostKernel
                 return -(long)LinuxErrno.BadDescriptor;
             }
 
+            return Set(file, key, ofProcess, start, end, asked.Type, waits: command is SetLockAndWait or SetOpenFileLockAndWait);
+        }
+
+        /// <summary>
+        /// The locks of <c>flock</c>: one of an open file at a place that no file reaches and no program names
+        /// (2<sup>63</sup>), so that they are in the way of nothing but each other. Programs of Windows' own know nothing
+        /// of them, but for one that locks all that there can be of a file.
+        /// </summary>
+        public static long LockWhole(SafeFileHandle file, int operation)
+        {
+            const int Shared = 1, AtOnce = 4, Free = 8;
+            const long Start = long.MinValue;
+            if (!TryGetKey(file, out var key))
+            {
+                return LastError();
+            }
+
+            short type = (operation & ~AtOnce) switch { Shared => ForReading, Free => Unlocked, _ => ForWriting };
+            return Set(file, key, ofProcess: false, Start, Start + 1, type, waits: (operation & AtOnce) == 0);
+        }
+
+        private static long Set(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, short type, bool waits)
+        {
             // Asked for again and again, and not waited for by Windows: that would keep all else that is done with the
             // handle waiting too, so that no thread could give back what this one waits for
             var delay = new SpinWait();
@@ -84,10 +108,10 @@ internal static unsafe partial class HostKernel
                 long result;
                 lock (s_owners)
                 {
-                    result = Set(file, key, ofProcess, start, end, asked.Type);
+                    result = Set(file, key, ofProcess, start, end, type);
                 }
 
-                if (result != -(long)LinuxErrno.Again || command is not (SetLockAndWait or SetOpenFileLockAndWait))
+                if (result != -(long)LinuxErrno.Again || !waits)
                 {
                     return result;
                 }
@@ -379,10 +403,10 @@ internal static unsafe partial class HostKernel
         }
 
         /// <summary>
-        /// Ends what a descriptor that is closed has locked, and all that the process has locked of the file: any
-        /// descriptor of it does that, as POSIX has it.
+        /// Ends all that the process has locked of a file one of whose descriptors is closed, as POSIX has it, and what the
+        /// open file has locked, unless it stays open.
         /// </summary>
-        public static void EndLocks(SafeFileHandle file)
+        public static void EndLocks(SafeFileHandle file, bool staysOpen)
         {
             lock (s_owners)
             {
@@ -391,7 +415,7 @@ internal static unsafe partial class HostKernel
                     return;
                 }
 
-                foreach (var owner in owners.FindAll(owner => owner.IsProcess || owner.Handle == file))
+                foreach (var owner in owners.FindAll(owner => owner.IsProcess || (!staysOpen && owner.Handle == file)))
                 {
                     owner.Ranges.ForEach(range => GiveBack(owner.Handle, range));
                     owner.Ranges.Clear();

@@ -32,12 +32,9 @@ warning: what is logged goes nowhere, since there are no sockets
 warning: it always fails, since nothing is loaded at run time
     dlfcn.h dlopen
 
-warning: it always fails, since there are no pipes and a descriptor is not duplicated
-    unistd.h pipe pipe2 dup dup2 dup3
+warning: it always fails, since there are no pipes
+    unistd.h pipe pipe2
     sys/stat.h mkfifo
-
-warning: it cannot open another file, since a descriptor is not duplicated
-    stdio.h freopen
 
 warning: it always fails, since the host does not wait for descriptors and events
     poll.h poll ppoll
@@ -48,16 +45,12 @@ warning: it always fails, since the host does not wait for descriptors and event
     sys/signalfd.h signalfd
     sys/inotify.h inotify_init inotify_init1
 
-warning: it does nothing, since the host does not change the mode, the owner and the times of files
-    sys/stat.h chmod fchmod fchmodat umask utimensat futimens
+warning: it always fails, since the host does not change the owner of files
     unistd.h chown fchown lchown
-    utime.h utime
-    sys/time.h utimes
 
 warning: it always fails, since the host does not have the system call
-    unistd.h link symlink truncate fchdir copy_file_range
+    unistd.h fchdir copy_file_range
     fcntl.h posix_fallocate fallocate
-    sys/file.h flock
     sys/sendfile.h sendfile
     sys/statfs.h statfs fstatfs
     sys/statvfs.h statvfs fstatvfs
@@ -94,4 +87,6 @@ warning: it always fails, since there is no other process to share it with
     sys/sem.h semget
     sys/msg.h msgget
     mqueue.h mq_open
+
+warning: it fails where files are not mapped, and nothing that another process does with the semaphore ends a wait
     semaphore.h sem_open

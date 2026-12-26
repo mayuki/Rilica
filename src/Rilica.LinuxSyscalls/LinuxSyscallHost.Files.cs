@@ -11,7 +11,7 @@ public sealed partial class LinuxSyscallHost
 {
     private const int CurrentDirectoryDescriptor = -100;
     private const long OpenAccessMode = 3, OpenWriteOnly = 1, OpenReadWrite = 2, OpenCreate = 0x40, OpenExclusive = 0x80,
-        OpenTruncate = 0x200, OpenAppend = 0x400, OpenDirectory = 0x4000;
+        OpenTruncate = 0x200, OpenAppend = 0x400, OpenDirectory = 0x4000, OpenNoFollow = 0x8000, OpenCloseOnExecute = 0x80000;
 
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000,
         ModeSymbolicLink = 0xa000, ModeKind = 0xf000;
@@ -23,7 +23,17 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The most that one call reads or writes, as Linux has it.</summary>
     private const long MaximumTransfer = 0x7ffff000;
 
+    /// <summary>How many descriptors a program can have, which is as many as Linux gives a process at most.</summary>
+    private const int MaximumDescriptors = 1 << 20;
+
+    /// <summary>What each descriptor is of. Several may be of one, which the program has opened once.</summary>
     private readonly List<Descriptor?> _descriptors;
+
+    /// <summary>
+    /// The descriptors that another program would not have which the program starts (<c>FD_CLOEXEC</c>). None is started
+    /// here: the program is told what it said.
+    /// </summary>
+    private readonly HashSet<int> _closedOnExecute = [];
 
     /// <summary>The names from the root down to the program's current directory.</summary>
     private string[] _currentDirectory = [];
@@ -37,15 +47,19 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>A standard stream: bytes one after the other, with no place in them to go to.</summary>
-    private sealed class StreamDescriptor(Stream stream, bool isTerminal) : Descriptor
+    /// <param name="number">What the program knows it by, whichever descriptors it has of it.</param>
+    private sealed class StreamDescriptor(int number, Stream stream, bool isTerminal) : Descriptor
     {
+        public int Number { get; } = number;
         public Stream Stream { get; } = stream;
         public bool IsTerminal { get; } = isTerminal;
     }
 
-    private sealed class FileDescriptor(FileStream stream) : Descriptor
+    /// <param name="hostPath">What the file was called when it was opened.</param>
+    private sealed class FileDescriptor(FileStream stream, string hostPath) : Descriptor
     {
         public FileStream Stream { get; } = stream;
+        public string HostPath { get; } = hostPath;
 
         /// <summary>The operating system's descriptor (that <see cref="FileStream.SafeFileHandle"/> moves in the file each time it is asked).</summary>
         public SafeFileHandle Handle { get; } = stream.SafeFileHandle;
@@ -53,7 +67,7 @@ public sealed partial class LinuxSyscallHost
 
         public override void Dispose()
         {
-            HostKernel.EndLocks(Handle);
+            HostKernel.EndLocks(Handle, staysOpen: false);
             Stream.Dispose();
         }
     }
@@ -105,9 +119,26 @@ public sealed partial class LinuxSyscallHost
 
     private Descriptor? Get(long descriptor) => (ulong)descriptor < (ulong)_descriptors.Count ? _descriptors[(int)descriptor] : null;
 
-    private int Allocate(Descriptor descriptor)
+    /// <summary>The first descriptor that is free, from a number on, for what is open.</summary>
+    private int Allocate(Descriptor descriptor, bool closeOnExecute, int from = 0)
     {
-        int free = _descriptors.IndexOf(null);
+        int number = Allocate(descriptor, from);
+        if (closeOnExecute)
+        {
+            _closedOnExecute.Add(number);
+        }
+
+        return number;
+    }
+
+    private int Allocate(Descriptor descriptor, int from)
+    {
+        while (_descriptors.Count < from)
+        {
+            _descriptors.Add(null);
+        }
+
+        int free = _descriptors.IndexOf(null, from);
         if (free < 0)
         {
             _descriptors.Add(descriptor);
@@ -235,12 +266,18 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        if ((flags & OpenNoFollow) != 0 && IsLink(hostPath))
+        {
+            return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
+        }
+
+        bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
         if (IsDirectory(hostPath))
         {
             return create && exclusive ? Error(LinuxErrno.Exists)
                 : write || create || truncate ? Error(LinuxErrno.IsDirectory)
-                : Allocate(new DirectoryDescriptor(parts));
+                : Allocate(new DirectoryDescriptor(parts), closeOnExecute);
         }
 
         bool exists = File.Exists(hostPath);
@@ -269,6 +306,7 @@ public sealed partial class LinuxSyscallHost
             (false, _, true) => FileMode.Truncate,
             (false, _, false) => FileMode.Open,
         };
+        int modeOfNew = ModeOfNew(permissions);
 
         // Not buffered: a read or a write at a place of its own (pread, pwrite) goes past the stream to the file.
         // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
@@ -282,16 +320,28 @@ public sealed partial class LinuxSyscallHost
         };
         if (create && !OperatingSystem.IsWindows())
         {
-            options.UnixCreateMode = (UnixFileMode)(permissions & 0x1ff);
+            options.UnixCreateMode = (UnixFileMode)modeOfNew;
         }
 
         FileStream stream;
         if (HostKernel.OpensFiles)
         {
-            long result = HostKernel.Open(hostPath, mode, options.Access, (int)(permissions & 0x1ff), out var handle);
+            // Whether it is this call that makes the file has to be known where the file may lack some of its mode
+            bool makes = create && !exists && _creationMask is not null;
+            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, options.Access, modeOfNew, out var handle);
+            if (makes && !exclusive && result == Error(LinuxErrno.Exists))
+            {
+                (makes, result) = (false, HostKernel.Open(hostPath, mode, options.Access, modeOfNew, out handle));
+            }
+
             if (result < 0)
             {
                 return result;
+            }
+
+            if (makes)
+            {
+                HostKernel.CompleteMode(handle, modeOfNew);
             }
 
             stream = new FileStream(handle, options.Access, options.BufferSize);
@@ -301,7 +351,7 @@ public sealed partial class LinuxSyscallHost
             stream = new FileStream(hostPath, options);
         }
 
-        return Allocate(new FileDescriptor(stream) { Append = (flags & OpenAppend) != 0 });
+        return Allocate(new FileDescriptor(stream, hostPath) { Append = (flags & OpenAppend) != 0 }, closeOnExecute);
     }
 
     /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
@@ -316,14 +366,50 @@ public sealed partial class LinuxSyscallHost
         }
 
         _descriptors[(int)descriptor] = null;
+        _closedOnExecute.Remove((int)descriptor);
         if (open is StreamDescriptor standard && standard.Stream.CanWrite)
         {
             // The stream is the host's: it stays open
             standard.Stream.Flush();
         }
 
-        open.Dispose();
+        if (!_descriptors.Contains(open))
+        {
+            open.Dispose();
+        }
+        else if (open is FileDescriptor file)
+        {
+            HostKernel.EndLocks(file.Handle, staysOpen: true);
+        }
+
         return 0;
+    }
+
+    /// <summary>One more descriptor of what one is of: the first that is free from a number on (<c>dup</c>, <c>F_DUPFD</c>).</summary>
+    private long Duplicate(long descriptor, int from, bool closeOnExecute) =>
+        Get(descriptor) is not { } open ? Error(LinuxErrno.BadDescriptor)
+        : from is < 0 or >= MaximumDescriptors ? Error(LinuxErrno.Invalid)
+        : Allocate(open, closeOnExecute, from);
+
+    /// <summary>The same with a number of the program's choice, which is closed first if it is open (<c>dup3</c>).</summary>
+    private long DuplicateTo(long descriptor, long to, long flags)
+    {
+        if ((flags & ~OpenCloseOnExecute) != 0 || descriptor == to)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        if (Get(descriptor) is not { } open || to is < 0 or >= MaximumDescriptors)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (Get(to) is not null)
+        {
+            Close(to);
+        }
+
+        return Allocate(open, (flags & OpenCloseOnExecute) != 0, (int)to);
     }
 
     // ---- Reading and writing ----
@@ -494,7 +580,7 @@ public sealed partial class LinuxSyscallHost
         return position;
     }
 
-    private long Truncate(long descriptor, long length)
+    private long TruncateDescriptor(long descriptor, long length)
     {
         if (Get(descriptor) is not { } open)
         {
@@ -550,7 +636,8 @@ public sealed partial class LinuxSyscallHost
 
     private long ControlDescriptor(long descriptor, long command, long argument)
     {
-        const long GetDescriptorFlags = 1, SetDescriptorFlags = 2, GetStatusFlags = 3, SetStatusFlags = 4;
+        const long Duplicate = 0, GetDescriptorFlags = 1, SetDescriptorFlags = 2, GetStatusFlags = 3, SetStatusFlags = 4;
+        const long DuplicateCloseOnExecute = 1030, CloseOnExecute = 1;
         if (Get(descriptor) is not { } open)
         {
             return Error(LinuxErrno.BadDescriptor);
@@ -558,9 +645,16 @@ public sealed partial class LinuxSyscallHost
 
         switch (command)
         {
+            // (what a C function without a type for it is given is an int, with anything in the other half)
+            case Duplicate:
+            case DuplicateCloseOnExecute:
+                return this.Duplicate(descriptor, (int)argument, closeOnExecute: command == DuplicateCloseOnExecute);
+
             case GetDescriptorFlags:
+                return _closedOnExecute.Contains((int)descriptor) ? CloseOnExecute : 0;
+
             case SetDescriptorFlags:
-                // The one flag is for a program that starts another, which none does here
+                _ = (argument & CloseOnExecute) != 0 ? _closedOnExecute.Add((int)descriptor) : _closedOnExecute.Remove((int)descriptor);
                 return 0;
 
             case GetStatusFlags:
@@ -777,7 +871,7 @@ public sealed partial class LinuxSyscallHost
         switch (Get(descriptor))
         {
             case StreamDescriptor standard:
-                WriteStat(buffer, StatusOf(descriptor, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
+                WriteStat(buffer, StatusOf(standard.Number, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
 
             // By the file and not by its name, which the program may have taken from it since
@@ -790,10 +884,10 @@ public sealed partial class LinuxSyscallHost
 
                 return result;
 
-            case FileDescriptor { Stream: var stream, Handle: var handle }:
+            case FileDescriptor { Stream: var stream, Handle: var handle, HostPath: var hostPath }:
                 int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(handle);
                 WriteStat(buffer, StatusOf(
-                    FileNumber(stream.Name), permissions | ModeRegularFile, stream.Length, File.GetLastAccessTimeUtc(handle), File.GetLastWriteTimeUtc(handle)));
+                    FileNumber(hostPath), permissions | ModeRegularFile, stream.Length, File.GetLastAccessTimeUtc(handle), File.GetLastWriteTimeUtc(handle)));
                 return 0;
 
             case DirectoryDescriptor directory:
@@ -814,11 +908,31 @@ public sealed partial class LinuxSyscallHost
         return errno != LinuxErrno.None ? Error(errno) : StatPath(_memory.ReadCString(path, 4097), hostPath, buffer, flags);
     }
 
-    /// <summary>Whether there is something at a path. Whether it may be written is told when it is opened.</summary>
-    private long AccessAt(long directory, long path)
+    /// <summary>Whether there is something at a path that the program may read, write or execute, as it asks.</summary>
+    private long AccessAt(long directory, long path, long mode)
     {
+        const long Write = 2;
+        const int AnyoneMayWrite = 0x92;
         var errno = Resolve(directory, path, out _, out string hostPath);
-        return errno != LinuxErrno.None ? Error(errno) : IsDirectory(hostPath) || File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath));
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return HostKernel.Access(hostPath, (int)mode);
+        }
+
+        // (who may do what Windows tells when it is done, and here only what a program can change: that nobody writes a file)
+        if (IsDirectory(hostPath))
+        {
+            return 0;
+        }
+
+        return !HostKernel.HasStatus ? (File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath)))
+            : HostKernel.GetStatus(hostPath, 0, out var status) is not 0 and var error ? (error == Error(LinuxErrno.NoEntry) ? Error(MissingEntry(hostPath)) : error)
+            : (mode & Write) != 0 && (status.Mode & AnyoneMayWrite) == 0 ? Error(LinuxErrno.Access) : 0;
     }
 
     // ---- Directories ----
@@ -914,7 +1028,7 @@ public sealed partial class LinuxSyscallHost
         return written;
     }
 
-    private long MakeDirectory(long directory, long path)
+    private long MakeDirectory(long directory, long path, long permissions)
     {
         var errno = Resolve(directory, path, out _, out string hostPath);
         if (errno != LinuxErrno.None)
@@ -932,7 +1046,19 @@ public sealed partial class LinuxSyscallHost
             return Error(MissingEntry(hostPath));
         }
 
-        Directory.CreateDirectory(hostPath);
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(hostPath);
+            return 0;
+        }
+
+        int mode = ModeOfNew(permissions);
+        Directory.CreateDirectory(hostPath, (UnixFileMode)mode);
+        if (_creationMask is not null)
+        {
+            HostKernel.CompleteMode(hostPath, mode);
+        }
+
         return 0;
     }
 
@@ -944,8 +1070,9 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        bool isDirectory = IsDirectory(hostPath);
-        if (!isDirectory && !File.Exists(hostPath))
+        // (a link is one whatever it leads to)
+        bool isLink = IsLink(hostPath), isDirectory = !isLink && IsDirectory(hostPath);
+        if (!isLink && !isDirectory && !File.Exists(hostPath))
         {
             return Error(MissingEntry(hostPath));
         }
@@ -957,7 +1084,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.IsDirectory);
             }
 
-            File.Delete(hostPath);
+            HostKernel.Delete(hostPath);
             return 0;
         }
 
@@ -1000,12 +1127,6 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        bool isDirectory = IsDirectory(from);
-        if (!isDirectory && !File.Exists(from))
-        {
-            return Error(MissingEntry(from));
-        }
-
         if (fromParts.Length == 0 || toParts.Length == 0 || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
@@ -1014,6 +1135,18 @@ public sealed partial class LinuxSyscallHost
         if ((flags & RenameNoReplace) != 0 && Path.Exists(to))
         {
             return Error(LinuxErrno.Exists);
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return HostKernel.Rename(from, to);
+        }
+
+        // What Linux and macOS know of links and directories themselves
+        bool isDirectory = !IsLink(from) && Directory.Exists(from);
+        if (!isDirectory && !Path.Exists(from))
+        {
+            return Error(MissingEntry(from));
         }
 
         if (fromParts.AsSpan().SequenceEqual(toParts))
@@ -1026,15 +1159,20 @@ public sealed partial class LinuxSyscallHost
             return Error(MissingEntry(to));
         }
 
+        bool isOverLink = IsLink(to);
         if (!isDirectory)
         {
-            if (Directory.Exists(to))
+            if (isOverLink)
+            {
+                // (Windows does not put a file in the place of a directory, which a link to one is to it)
+                HostKernel.Delete(to);
+            }
+            else if (Directory.Exists(to))
             {
                 return Error(LinuxErrno.IsDirectory);
             }
 
-            HostKernel.Rename(from, to);
-            return 0;
+            return HostKernel.Rename(from, to);
         }
 
         // A directory does not go into itself, and takes the place of an empty one and of nothing else
@@ -1043,7 +1181,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        if (File.Exists(to))
+        if (isOverLink || File.Exists(to))
         {
             return Error(LinuxErrno.NotDirectory);
         }
