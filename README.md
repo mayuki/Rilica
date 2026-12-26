@@ -205,14 +205,14 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
+A program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
+A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
+as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
+
 `--import` names the type that has the functions the program imports. With `--reference`, the path of that type's
 assembly, a function that it does not have is an error of the compilation; without it, an exception when the program
 runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
 `wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
-
-Such a program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a
-`RootDirectory`. A socket under a path is one of its files: with all files (`/`) it can talk to the system's services
-that have one, such as a container's engine, without the network too.
 
 A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning;
 `--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.

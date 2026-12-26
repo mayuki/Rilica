@@ -394,6 +394,12 @@ public sealed partial class LinuxSyscallHost
 
         // (the program may say that it has more room than there is at the place)
         Span<byte> room = stackalloc byte[Math.Min(length, MaximumOption)];
+        if ((level, name) is (41, 32))
+        {
+            // IPV6_FLOWLABEL_MGR, which is asked by what is at the place
+            _memory.GetSpan(value, room.Length).CopyTo(room);
+        }
+
         length = room.Length;
         long result;
         fixed (byte* start = room)

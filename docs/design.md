@@ -355,7 +355,7 @@ dotnet program.dll ARGUMENTS
   are files beside the tool; those beside an assembly of `--reference` go before them. An `--import` for the same module
   is taken as it is given.
 - **The program is the process** that it runs in. It has its arguments, its environment variables, its standard streams
-  and its exit code. A program of Linux has its files by its own paths and its current directory, as [a library that starts
+  and its exit code. A program of Linux has its files by its own paths, its current directory and its network, as [a library that starts
   itself](#the-host-of-linux-system-calls-rilicalinuxsyscalls) does. To one of WASI the current directory is `/`: wasi-libc
   keeps no directory of the process's and cannot tell a relative path from one that begins at the root, so of the two only
   one can be right, and programs are mostly given relative ones. Its name (`argv[0]`) is that of the assembly, or what
@@ -2295,10 +2295,10 @@ What is not simply passed on:
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
   without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
   (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
-  sockets under a path of its files. A path is one of those also where another program listens at it: a program that
-  has all files (`/`) can talk to the system's services that have one, as a container's engine has, without the
-  network. A library that starts itself and a program that does have the network, as they have the process's files; the
-  benchmark's host (`eng/bench/programs/musl-run`) has `--network`.
+  sockets under a path of its files. A path is one of those also where another program listens at it: a program that has
+  all files (`/`) can talk to the system's services that have one, as a container's engine has, without the network. A
+  library that starts itself (`LibraryStart`) and a program that does (`--executable`) have the network, as they have the
+  process's files; `eng/bench/programs/musl-run` has `--network`.
 - **The path of a socket** (`AF_UNIX`) is one of the program's files, and is followed as the others are: `bind` makes it
   under the root, and one that leaves the root is refused. The host's path may be longer than the 107 bytes that an
   address has room for, as the directories of tests and containers are; it is named by its directory then
@@ -2337,12 +2337,11 @@ directory (`inotify`) or sends a descriptor. A server that needs a thread or `fo
 - **For a program of Linux on AArch64**: threads that it starts itself (`pthread_create` fails with `EAGAIN`), signals,
   `fork` and `exec`, sockets and pipes elsewhere than on Linux, `timerfd`, `signalfd` and `inotify`, dynamic loading,
   `mmap` of a file for a program with a memory of its own, exceptions of C++ and a libc++ that comes with the sysroot.
-  The compiler tells a call of what is not
-  there ([Calls that cannot work](#calls-that-cannot-work)).
+  The compiler tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)).
   Functions that C marks `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
-  as they are pressed, arguments that are not UTF-8 on macOS, and names of files that are not anywhere.
+  as they are pressed, and names of files that are not UTF-8.
 
 - **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
   macOS with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked
