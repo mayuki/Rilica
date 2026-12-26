@@ -289,7 +289,7 @@ public abstract unsafe class ShuffleTests(int widest)
         Assert.Equal(["VectorZipLow", "VectorZipHigh", "VectorZipLow"], ShufflesOf(program, "pairs"));
 
         static string[] ShufflesOf(CompiledProgram program, string function) =>
-            [.. MethodCode.CallsOf(program, function).Where(static name => name.StartsWith("Vector", StringComparison.Ordinal) || name == "Shuffle")];
+            [.. MethodCode.CallsOf(program, function).Where(static name => name.StartsWith("VectorZip", StringComparison.Ordinal) || name == "Shuffle")];
     }
 }
 

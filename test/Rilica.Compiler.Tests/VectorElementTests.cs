@@ -85,7 +85,7 @@ public sealed unsafe class VectorElementTests
 
         Assert.Equal([.. Enumerable.Range(0, count).Reverse().SelectMany(i => from[(i * size)..((i + 1) * size)]), .. new byte[8]], to);
         string[] calls = MethodCode.CallsOf(program, "run");
-        Assert.Equal(size >= 4 ? count - 1 : count, calls.Count(static call => call == "VectorStoreElement"));
+        Assert.Equal(count, calls.Count(static call => call == "VectorStoreElement"));
         Assert.DoesNotContain("GetElement", calls);
     }
 

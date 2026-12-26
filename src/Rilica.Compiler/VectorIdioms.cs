@@ -13,7 +13,7 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed class VectorIdioms : FunctionRewriting
 {
-    private const string Prefix = "rilica.vector.";
+    internal const string Prefix = "rilica.vector.";
 
     /// <summary>The higher halves of the products of 16 bits, with a sign and without one.</summary>
     internal const string SignedHigh = Prefix + "smulh", UnsignedHigh = Prefix + "umulh";
@@ -465,7 +465,7 @@ internal sealed class VectorIdioms : FunctionRewriting
     });
 
     /// <summary>The elements of a constant vector of integers of up to 64 bits, or null for any other value.</summary>
-    private static ulong[]? NumbersOf(Value value)
+    internal static ulong[]? NumbersOf(Value value)
     {
         if (value.Type is not VectorType { Element: IntType { Bits: var bits }, Count: var count } || bits is not (8 or 16 or 32 or 64))
         {

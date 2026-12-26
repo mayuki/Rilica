@@ -664,6 +664,7 @@ internal sealed partial class ModuleCompiler
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
                     ShuffleCombining.Run(target.Function);
+                    FusedOperations.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);

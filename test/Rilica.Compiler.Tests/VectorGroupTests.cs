@@ -273,9 +273,8 @@ public abstract unsafe class VectorGroupTests(int widest)
         Assert.Equal(first.Chunk(each).Zip(second.Chunk(each)).SelectMany(static pair => (byte[])[.. pair.First, .. pair.Second]), Made(program, "both", 2 * ways * each, from));
         Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "stored", ways * each, from));
 
-        // (the first of a vector that has 32 or 64 bits is stored as a floating point number)
         Assert.Equal(count, MethodCode.CallsOf(program, "one").Count(static call => call == "VectorLoadElement"));
-        Assert.Equal(point >= 4 ? count - Math.Max(1, ways * each / 16) : count, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStoreElement"));
+        Assert.Equal(count, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStoreElement"));
         Assert.DoesNotContain("GetElement", MethodCode.CallsOf(program, "stored"));
         Assert.DoesNotContain("WithElement", MethodCode.CallsOf(program, "both"));
     }

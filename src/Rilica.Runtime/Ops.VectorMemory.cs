@@ -68,10 +68,15 @@ public static unsafe partial class Ops
         }
     }
 
+    /// <summary>The first is the lower half of the vector, which is stored as one.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void VectorStoreElement(nint address, Vector128<ulong> vector, [ConstantExpected(Max = (byte)1)] byte index)
     {
-        if (AdvSimd.IsSupported)
+        if (AdvSimd.IsSupported && index == 0)
+        {
+            AdvSimd.Store((ulong*)address, vector.GetLower());
+        }
+        else if (AdvSimd.IsSupported)
         {
             AdvSimd.StoreSelectedScalar((ulong*)address, vector, index);
         }
