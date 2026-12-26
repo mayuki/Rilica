@@ -68,6 +68,12 @@ public sealed partial class LinuxSyscallHost
 
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
         public bool IsNonBlocking { get; set; }
+
+        /// <summary>
+        /// Whether the program may ask for that: what the process itself reads is asked first whether it has something, which
+        /// is known how on Linux. Elsewhere a program that was told that it does not wait would wait.
+        /// </summary>
+        public bool CanBeNonBlocking => HostKernel.HasDescriptors || !IsOfTheSystem || !Stream.CanRead;
     }
 
     /// <param name="hostPath">What the file was called when it was opened.</param>
@@ -800,7 +806,7 @@ public sealed partial class LinuxSyscallHost
                 return ControlDescriptor(descriptor, SetDescriptorFlags, (uint)request == CloseOnExecute ? 1 : 0);
             case SystemDescriptor open:
                 return Control(open, request, argument);
-            case StreamDescriptor standard when (uint)request == NonBlocking:
+            case StreamDescriptor standard when (uint)request == NonBlocking && (standard.CanBeNonBlocking || _memory.ReadInt32(argument) == 0):
                 standard.IsNonBlocking = _memory.ReadInt32(argument) != 0;
                 return 0;
             case StreamDescriptor { IsTerminal: true } terminal when (uint)request == GetWindowSize:
@@ -857,9 +863,11 @@ public sealed partial class LinuxSyscallHost
                     case FileDescriptor file:
                         file.Append = (argument & OpenAppend) != 0;
                         break;
-                    case StreamDescriptor standard:
+                    case StreamDescriptor standard when (argument & OpenNonBlocking) == 0 || standard.CanBeNonBlocking:
                         standard.IsNonBlocking = (argument & OpenNonBlocking) != 0;
                         break;
+                    case StreamDescriptor:
+                        return Error(LinuxErrno.Invalid);
                     case SystemDescriptor system:
                         return HostKernel.SetNonBlocking(system.Handle, (argument & OpenNonBlocking) != 0);
                 }

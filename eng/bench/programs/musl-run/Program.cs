@@ -33,7 +33,8 @@ for (; first < args.Length && args[first].StartsWith("--", StringComparison.Ordi
     }
     else if (args[first] == "--root" && first + 1 < args.Length)
     {
-        root = args[++first];
+        // (on Windows all files are in no directory of the system's)
+        root = args[++first] is "/" ? LinuxSyscallHost.FileSystemRoot : args[first];
     }
     else
     {

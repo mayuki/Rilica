@@ -2222,7 +2222,8 @@ also `SIG_IGN`.
 ### Sockets, and what waits for them
 
 Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there **on Linux** (x64 and Arm64), in both address
-models. Elsewhere a program that asks for one is told that there is no such call (`ENOSYS`).
+models. Elsewhere a program that asks for one is told that there is no such call (`ENOSYS`), and that its
+standard input cannot be read without waiting (`O_NONBLOCK` is refused with `EINVAL`).
 
 They are the system's own. Where the host has one object of .NET's for all numbers of an open file, each number that the
 program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also after a `dup`, and a call is
@@ -2236,11 +2237,14 @@ calls in common. `struct epoll_event` they do not (12 bytes on x64, with the dat
 What is not simply passed on:
 
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as
-  such a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, and a name
-  of `AF_UNIX` that is no path (Linux's abstract names, which every process sees), are refused (`EACCES`, told once to
-  `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and sockets under a path of
-  its files. A library that starts itself and a program that does have the network, as they have the process's files;
-  the benchmark's host (`eng/bench/programs/musl-run`) has `--network`.
+  such a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
+  `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
+  without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
+  (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
+  sockets under a path of its files. A path is one of those also where another program listens at it: a program that
+  has all files (`/`) can talk to the system's services that have one, as a container's engine has, without the
+  network. A library that starts itself and a program that does have the network, as they have the process's files; the
+  benchmark's host (`eng/bench/programs/musl-run`) has `--network`.
 - **The path of a socket** (`AF_UNIX`) is one of the program's files, and is followed as the others are: `bind` makes it
   under the root, and one that leaves the root is refused. The host's path may be longer than the 107 bytes that an
   address has room for, as the directories of tests and containers are; it is named by its directory then
@@ -2261,8 +2265,10 @@ What is not simply passed on:
   ends as if by the signal, unless it ignores it or sends with `MSG_NOSIGNAL` itself.
 - **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
   is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
-  has started. Options that have a pointer or a descriptor in them (`SO_ATTACH_FILTER`, `TCP_ZEROCOPY_RECEIVE`) are
-  refused (`ENOPROTOOPT`).
+  has started.
+- **Only options that are known.** Some have a pointer or a descriptor in them (`SO_ATTACH_FILTER`,
+  `TCP_ZEROCOPY_RECEIVE`, those of iptables), which the system would follow out of the program's memory. The host has a
+  list of those that have not, and refuses any other (`ENOPROTOOPT`).
 
 `getaddrinfo` is musl's: it reads `/etc/hosts` and `/etc/resolv.conf` under the program's root and asks the servers by UDP.
 A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
