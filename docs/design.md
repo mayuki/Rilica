@@ -721,6 +721,15 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   are one operation (`pmaddwd` of the operands in turns; `smull` and `smlal`), also with a number for rounding between
   them, or where the second is subtracted and has a constant whose sign can be changed. Half a sum, with one added before
   or not, is `pavgb` or `pavgw` (`urhadd`, `uhadd`).
+- **What needs no more than 16 bits is computed in 16** (`NarrowComputations`, before the lowering). C computes with bytes
+  and shorts in 32 bits, and clang keeps those where it does not see that fewer do: it asks which bits are known to be zero,
+  and of a difference (`abs(left - right)`, the edges in an image) none are. Here it is known of each vector between which
+  numbers its elements are, and how many of their lowest bits come out right in 16. A sum, a difference or a product has all
+  16 right whatever is lost above them, so `(77 * r + 150 * g + 29 * b) >> 8` cut to a byte needs no range at all; a shift to the right has
+  as many fewer as it shifts, unless the number was one of 16 bits; limits, comparisons and quotients need such numbers, with a
+  sign or without one for both sides. The computation between the widening and the cut is changed as a whole, or left if
+  something takes a vector of it in 32 bits. That is half the vectors, and `pmullw` for `pmulld`. Vectors of 128 bits or fewer
+  are left, of which it would not be fewer.
 - **What Arm64 has as one instruction and x64 has not** (`FusedOperations`, the last of the passes on vectors;
   `Ops.VectorFusions.cs`, `Ops.VectorNeon.cs`). Most of what a program compiled with `arm_neon.h` runs more than the same
   program in machine code were such steps: elements that are widened to be added, subtracted or multiplied (`uaddw`,

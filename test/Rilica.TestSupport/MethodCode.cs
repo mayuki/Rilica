@@ -36,11 +36,14 @@ public static class MethodCode
     public static OpCode[] Of(CompiledProgram program, string function) => Of(program.Type("F0").GetMethod(function)!);
 
     /// <summary>The names of the methods that a function of a compiled program calls, in the order of its code.</summary>
-    public static string[] CallsOf(CompiledProgram program, string function)
+    public static string[] CallsOf(CompiledProgram program, string function) => [.. MethodsOf(program, function).Select(static called => called.Name)];
+
+    /// <summary>The methods that a function of a compiled program calls, in the order of its code.</summary>
+    public static MethodBase[] MethodsOf(CompiledProgram program, string function)
     {
         var method = program.Type("F0").GetMethod(function)!;
         byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
-        var calls = new List<string>();
+        var calls = new List<MethodBase>();
         for (int at = 0; at < code.Length;)
         {
             ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
@@ -48,7 +51,7 @@ public static class MethodCode
             at += op.Size;
             if (op.OperandType == OperandType.InlineMethod)
             {
-                calls.Add(method.Module.ResolveMethod(BitConverter.ToInt32(code, at))!.Name);
+                calls.Add(method.Module.ResolveMethod(BitConverter.ToInt32(code, at))!);
             }
 
             at += OperandSize(op, code, at);

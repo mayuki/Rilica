@@ -769,6 +769,22 @@ shuffles. They are one each now, where .NET has the instruction ([design.md](des
 same but for the points of an image, which are taken apart in fewer steps: `vector.blend` takes 0.79 of the time under the
 JIT and `webp.lossy.decode` 0.89, and the compressors and SQLite run the same instructions as before.
 
+In time, on an Apple M4 (macOS 27.2, .NET 11.0.0, clang 22.1.8), the geometric means of the medians of five runs, each divided
+by one of `native`; the JIT with vectors of 256 bits and Native AOT with 128. The paths of zlib and SQLite are within 2.5% of
+what they were:
+
+| | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|
+| `image` | 1.38 | 1.19 | 1.41 | 1.19 |
+| `vector` | 1.38 | 1.16 | 1.31 | 1.03 |
+| `webp` | 1.35 | 1.23 | 1.32 | 1.19 |
+
+**Computations in 16 bits.** `image.edges` was 1.60 there after that: it subtracts bytes in 32 bits, and so does the machine's
+own program, whose compiler has shorter ways to widen them. Neither needs 32 bits, nor does `image.blur`
+([design.md](design.md#vectors)). In 16 bits the two functions run 0.50 and 0.80 of the instructions on Arm64, which is 0.63 and
+0.93 of what machine code runs. On x64, with the machine of the tables above, they take 0.50 and 0.49 of the time under the JIT and
+run 0.58 and 0.76 of the instructions as Native AOT. No other path of `image`, `vector` or `webp` runs anything else than before.
+
 What is left there, by how much more it runs:
 
 - **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
