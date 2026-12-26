@@ -27,6 +27,8 @@ public static class ModuleLoader
     private static readonly Lock s_targetsLock = new();
     private static bool s_targetsInitialized;
 
+    static ModuleLoader() => LlvmLibrary.Register();
+
     /// <summary>True when the data begins with the magic of LLVM bitcode (raw, or in its wrapper).</summary>
     public static bool IsBitcode(ReadOnlySpan<byte> data) =>
         data.Length >= 4 &&
