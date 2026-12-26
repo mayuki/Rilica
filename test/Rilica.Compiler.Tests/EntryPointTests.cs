@@ -155,5 +155,6 @@ public sealed class EntryPointTests
         Assert.Contains("Other.Host", ErrorOf(Start, static options => options.Main = new ImportBinding("Other.Host", "Other.Host.Starts")));
         Assert.Contains("state", ErrorOf(Start, static options => options.StateMode = StateMode.Instance));
         Assert.Contains("library", ErrorOf(Start, static options => options.Start = new ImportBinding("Test.Host", "Test.Host.Starts")));
+        Assert.Contains("Rulidot", ErrorOf(Start, static options => (options.Host, options.StaticLink) = (HostKind.Rulidot, false)));
     }
 }
