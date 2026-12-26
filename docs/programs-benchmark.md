@@ -816,11 +816,27 @@ bits:
 | Products of bytes | 0.66 | 0.52 |
 | Products of bytes with a sign | 0.56 | 0.47 |
 
+**Calls through pointers.** `VP8Decimate` calls libwebp's transformations through pointers, and each such call found the method
+in the program's table, and asked whether there is one and whether its type is the right one: about ten instructions, and a
+jump through a pointer. libwebp sets most of its pointers to one function, whichever processor of AArch64 runs it, and those
+calls are of that function now ([design.md](design.md#calls)). As Native AOT on x64, by the instructions of
+one pass:
+
+| | Instructions | Reads | Mispredicted jumps |
+|---|---:|---:|---:|
+| `webp.lossy.encode` | 0.92 | 0.88 | 0.87 |
+| `webp.lossy.decode` | 0.94 | 0.89 | 0.90 |
+| `webp.lossless.encode` | 0.98 | 0.96 | 0.99 |
+| `webp.lossless.decode` | 0.98 | 0.96 | 0.99 |
+
+In time that is 0.98 of what the program took there, which is hardly more than two runs differ by. On an Apple M4, as multiples
+of native code's time, `webp.lossy.encode` goes from 1.33 to 1.30 under the JIT and from 1.32 to 1.30 as Native AOT, where
+`webp.lossless.encode` goes from 1.19 to 1.16 and `webp.lossy.decode` from 1.22 to 1.20. Under the JIT `webp.lossless.encode` went
+from 1.18 to 1.20, about as much as its runs differ by; the others take as long as before. None of the other
+programs has such a pointer: SQLite's are in structures that are copied as a whole.
+
 What is left there, by how much more it runs:
 
-- **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
-  finds the method in the program's table, asks whether there is one and whether its type is the right one: about seven
-  instructions more than a jump.
 - **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
   assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
 - **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
