@@ -637,6 +637,7 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
+                    VectorNarrowing.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
