@@ -53,11 +53,13 @@ internal static unsafe partial class HostKernel
 
         public static long GetStatus(string path, int flags, out FileStatus status)
         {
+            const int NothingToOpen = 1920, NoFollow = 0x100;
             using var file = CreateFile(Extended(path), ReadAttributes, ShareAll, 0, OpenExisting, Directories | (flags != 0 ? TheLinkItself : 0), 0);
             if (file.IsInvalid)
             {
+                // (a socket, say, which leads nowhere)
                 status = default;
-                return LastError();
+                return flags == 0 && Marshal.GetLastPInvokeError() == NothingToOpen ? GetStatus(path, NoFollow, out status) : LastError();
             }
 
             return GetStatus(file, out status);
@@ -65,7 +67,7 @@ internal static unsafe partial class HostKernel
 
         public static long GetStatus(SafeFileHandle file, out FileStatus status)
         {
-            const uint ReadOnly = 1, Directory = 0x10, ReparsePoint = 0x400, SymbolicLink = 0xa000000c, Junction = 0xa0000003;
+            const uint ReadOnly = 1, Directory = 0x10, ReparsePoint = 0x400, SymbolicLink = 0xa000000c, Junction = 0xa0000003, Socket = 0x80000023;
             status = default;
             if (!TryGetKey(file, out var key)
                 || !GetFileInformation(file, BasicInformation, out Basic basic, (uint)sizeof(Basic))
@@ -76,16 +78,20 @@ internal static unsafe partial class HostKernel
 
             // (a name that stands for another one, and not the other things that a file system keeps so: a file of a
             // cloud's that is not here yet is a file)
-            bool isLink = (basic.Attributes & ReparsePoint) != 0
-                && GetFileInformation(file, AttributeTagInformation, out AttributeTag tag, (uint)sizeof(AttributeTag))
-                && tag.Tag is SymbolicLink or Junction;
+            AttributeTag tag = default;
+            if ((basic.Attributes & ReparsePoint) != 0)
+            {
+                GetFileInformation(file, AttributeTagInformation, out tag, (uint)sizeof(AttributeTag));
+            }
+
             uint volume = (uint)key.Volume;
             status = new FileStatus
             {
                 DeviceMajor = volume >> 20,
                 DeviceMinor = volume & 0xfffff,
                 Number = (long)(ulong)(key.Number ^ (key.Number >> 64)),
-                Mode = isLink ? (ushort)0xa1ff
+                Mode = tag.Tag is SymbolicLink or Junction ? (ushort)0xa1ff
+                    : tag.Tag == Socket ? (ushort)0xc1ff
                     : (basic.Attributes & Directory) != 0 ? (ushort)0x41ed
                     : (basic.Attributes & ReadOnly) != 0 ? (ushort)0x8124 : (ushort)0x81a4,
                 Links = standard.Links,
@@ -198,6 +204,7 @@ internal static unsafe partial class HostKernel
             223 => LinuxErrno.FileTooLarge,
             267 => LinuxErrno.NotDirectory,
             1295 or 1816 => LinuxErrno.Quota,
+            1920 => LinuxErrno.NoDeviceOrAddress,
             1921 => LinuxErrno.TooManyLinks,
             _ => LinuxErrno.IO,
         };

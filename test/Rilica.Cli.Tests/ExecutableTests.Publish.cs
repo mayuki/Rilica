@@ -1,0 +1,181 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Rilica.Cli.Tests;
+
+// What the .NET SDK makes of such a program for one system (eng/executable), and starts without `dotnet`
+public sealed partial class ExecutableTests
+{
+    private const string SingleFile = "-p:PublishSingleFile=true", AheadOfTime = "-p:PublishAot=true";
+
+    private static readonly Lazy<string> s_project = new(static () =>
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "Rilica.slnx")))
+        {
+            directory = directory.Parent ?? throw new InvalidOperationException("The tests do not run in the repository");
+        }
+
+        return Path.Combine(directory.FullName, "eng", "executable", "Executable.csproj");
+    });
+
+    private static string NameOf(string program) => OperatingSystem.IsWindows() ? program + ".exe" : program;
+
+    /// <summary>Has the SDK publish an assembly into <c>out</c>. All that it writes besides is in the directory of the test.</summary>
+    private (int ExitCode, string Output, string Error) Publish(string? assembly, params string[] options)
+    {
+        string[] arguments =
+        [
+            "publish", s_project.Value, "-c", "Release", "--artifacts-path", At("artifacts"), "-o", At("out"), "-nodeReuse:false", "-v", "quiet",
+            .. assembly is null ? [] : new[] { $"-p:RilicaAssembly={assembly}" }, .. options,
+        ];
+        return Start(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", "", arguments);
+    }
+
+    private void PublishProgram(params string[] options)
+    {
+        // (from where the command is given, which is this directory)
+        var (exitCode, output, error) = Publish("program.dll", options);
+        Assert.True(exitCode == 0, output + error);
+
+        // (a warning would be of what is left out of the program or cannot be compiled ahead)
+        Assert.DoesNotContain("warning", output);
+    }
+
+    private (int ExitCode, string Output, string Error) Start(string command, string input, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(command, arguments)
+        {
+            WorkingDirectory = _directory,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+        };
+
+        // (a process that stays for the next build would keep the test waiting for the end of its output)
+        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+        start.Environment["RILICA_TEST"] = "of the process";
+        if (OperatingSystem.IsWindows())
+        {
+            // (the script of Visual Studio that Native AOT finds the linker by calls vswhere.exe by its name alone)
+            start.Environment["PATH"] += Path.PathSeparator
+                + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer");
+        }
+
+        using var process = Process.Start(start)!;
+        var (output, error) = (process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
+        process.StandardInput.Write(input);
+        process.StandardInput.Close();
+        process.WaitForExit();
+        return (process.ExitCode, output.Result, error.Result);
+    }
+
+    [Theory]
+    [InlineData(Library.Musl, "program program.dll program.runtimeconfig.json")]
+    [InlineData(Library.Musl, "program", SingleFile)]
+    [InlineData(Library.Musl, "program", AheadOfTime)]
+    [InlineData(Library.Wasi, "program", AheadOfTime)]
+    public void IsPublishedAsAFileThatTheSystemStarts(Library library, string files, params string[] options)
+    {
+        File.WriteAllText(At("a file.txt"), "read");
+        Assert.Equal(0, Compile(library, Surroundings, "--executable"));
+        PublishProgram(options);
+
+        // (what a debugger reads is beside a program that is compiled ahead)
+        string[] symbols = [".dbg", ".dSYM", ".pdb"];
+        Assert.Equal(
+            files.Split(' ').Select(static name => name == "program" ? NameOf(name) : name).Order(StringComparer.Ordinal),
+            Directory.GetFileSystemEntries(At("out")).Select(static path => Path.GetFileName(path)).Where(name => !symbols.Contains(Path.GetExtension(name))).Order(StringComparer.Ordinal));
+
+        var (exitCode, output, error) = Start(At("out/" + NameOf("program")), "typed", "a file.txt", "ない");
+        Assert.Equal((7, "told"), (exitCode, error));
+        Assert.EndsWith(";a file.txt;ない;of the process;typed;read;none", output);
+        Assert.Equal("made", File.ReadAllText(At("made.txt")));
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData(AheadOfTime)]
+    public void KnowsTheNameThatItIsStartedBy(params string[] options)
+    {
+        // (a program that is many commands finds by it which one is meant)
+        Assert.SkipUnless(OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && options.Contains(AheadOfTime)),
+            "Elsewhere .NET tells the name of a program that is not compiled ahead from version 11 on, and on Windows a link needs a right.");
+        Assert.Equal(0, Compile(Library.Musl, Surroundings, "--executable"));
+        PublishProgram(options);
+        File.CreateSymbolicLink(At("command"), At("out/program"));
+        Assert.StartsWith(At("command") + ";of the process", Start(At("command"), "typed").Output);
+    }
+
+    [Fact]
+    public void IsPublishedWithWhatTheRuntimeReadsForIt()
+    {
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 0; }", "--executable"));
+        PublishProgram();
+        static JsonObject Options(string path) => JsonNode.Parse(File.ReadAllText(path))!["runtimeOptions"]!.AsObject();
+        var (own, published) = (Options(At("program.runtimeconfig.json")), Options(At("out/program.runtimeconfig.json")));
+
+        // (the SDK says more of the properties than that)
+        const string Properties = "configProperties";
+        foreach (var option in own[Properties]!.AsObject())
+        {
+            Assert.Equal((option.Key, option.Value!.ToJsonString()), (option.Key, published[Properties]![option.Key]?.ToJsonString()));
+        }
+
+        own.Remove(Properties);
+        published.Remove(Properties);
+        Assert.True(JsonNode.DeepEquals(own, published), published.ToJsonString());
+    }
+
+    [Fact]
+    public void IsPublishedAsTheProgramThatIsGiven()
+    {
+        // Two programs of one name, the second of which is older than what was made of the first
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 1; }", "--executable"));
+        Directory.CreateDirectory(At("other"));
+        File.Move(At("program.dll"), At("other/program.dll"));
+        File.SetLastWriteTimeUtc(At("other/program.dll"), DateTime.UtcNow.AddDays(-1));
+        Assert.Equal(0, Compile(Library.Musl, "int main(void) { return 2; }", "--executable"));
+        PublishProgram();
+        Assert.Equal(2, Start(At("out/" + NameOf("program")), "").ExitCode);
+
+        Assert.Equal(0, Publish(At("other/program.dll")).ExitCode);
+        Assert.Equal(1, Start(At("out/" + NameOf("program")), "").ExitCode);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData(SingleFile)]
+    public void KeepsTheLinesOfTheSource(params string[] options)
+    {
+        const string Source =
+            """
+            __attribute__((noinline)) static int read_at(volatile int *at) {
+                return *at;
+            }
+            int main(int argc, char **argv) { return read_at((int *)(long)(argc - 1)); }
+            """;
+        Assert.SkipWhen(TestSupport.MuslSysroot.Path is null, "The sysroot of musl is not there (eng/musl/build.sh builds it).");
+        File.WriteAllBytes(At("program.o"), TestSupport.MuslSysroot.CompileToBitcode(Source, "program.c", "-g"));
+        Assert.Equal(0, Rilica("compile", At("program.o"), TestSupport.MuslSysroot.PathOf("crt1.o"), TestSupport.MuslSysroot.PathOf("libc.a"),
+            "-o", At("program.dll"), "--executable", "--debug", "portable"));
+        PublishProgram(options);
+        Assert.Contains("program.c:line 2", Start(At("out/" + NameOf("program")), "").Error);
+    }
+
+    [Fact]
+    public void TellsWhatIsMissingToPublish()
+    {
+        var (exitCode, output, _) = Publish(null);
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains("-p:RilicaAssembly=", output);
+
+        (exitCode, output, _) = Publish("none.dll");
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains(At("none.dll"), output);
+    }
+}

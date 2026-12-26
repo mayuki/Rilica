@@ -304,6 +304,102 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void APathThatEndsInASlashIsThatOfADirectory() => Assert.Equal(
+        """
+        file/     20 20 21 21 20 20 20 20 20 20 20 20 20 20 20 20 20 17 17 17 20 20 20 20  2
+        file//    20 20 21 21 20 20 20 20 20 20 20 20 20 20 20 20 20 17 17 17 20 20 20 20  2
+        file/.    20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20
+        dir/       0 21 21 21  0  0  0  0  0  0 22 21  0  0  0 21  0 17 17 17  1  0 20  0  2
+        new/       2  2 21 21  2  2  2  2  2  2  2  2  2  2  2  2  2  0  2  2  2  2 20  0  2
+        new/.      2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2
+        none/new/  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2
+        file/new/ 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20 20
+        """,
+        AnswersTo(["file/", "file//", "file/.", "dir/", "new/", "new/.", "none/new/", "file/new/"], withLinks: false));
+
+    [Fact]
+    public void ASlashAfterALinkIsOfWhatItLeadsTo()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        Assert.Equal(
+            """
+            link/     20 20 21 21 20 20 20 20 20 20 20 20 20 20 20 20 20 17 17 17 20 20 20 20  2
+            way/       0 21 21 21  0  0  0  0  0  0 22 21  0  0  0 20 20 17 17 17  1 20 20 20  2
+            lost/      2  2 21 21  2  2  2  2  2  2  2  2  2  2  2 20 20 17 17 17  2 20 20 20  2
+            way/.      0 21 21 17  0  0  0  0  0  0 22 21  0  0  0 21 22 17 17 17  1 16 16 16 16
+            """,
+            AnswersTo(["link/", "way/", "lost/", "way/."], withLinks: true));
+    }
+
+    /// <summary>
+    /// What each call that takes a path answers to some, each asked with the same files there: 0 or the error's number.
+    /// (What is expected is what Linux says.)
+    /// </summary>
+    private string AnswersTo(string[] paths, bool withLinks)
+    {
+        // open to read, to write, with O_CREAT, with O_EXCL too, with O_NOFOLLOW, with O_DIRECTORY; stat, lstat, access,
+        // chdir, readlink, truncate, chmod, utimensat, the same of a link itself; unlink, rmdir, mkdir, symlink, link to
+        // the path and from it; rename from the path, and to it a file, a directory, and nothing
+        const int Calls = 25;
+        using var program = Build(
+            $$"""
+            static const char *paths[] = { {{string.Join(", ", paths.Select(static path => $"\"{path}\""))}} };
+            static long opened(long fd) { return fd < 0 ? fd : close_it(fd); }
+            static long is_directory(const char *path, long flags) { long error = CALL(79, HERE, path, &s, flags, 0); return error ? error : (s.mode & 0170000) == 0040000 ? 0 : -999; }
+            static long enter(const char *path) { long error = CALL(49, path, 0, 0, 0, 0); return error ? error : CALL(49, "..", 0, 0, 0, 0); }
+            static long read_link(const char *path) { char found[100]; return CALL(78, HERE, path, found, sizeof found, 0); }
+
+            long make(long with_links)
+            {
+                static const char *names[] = { "file", "link", "way", "lost", "new", "made" };
+                for (int i = 0; i < 6; i++) if (unlink(names[i]) == -21) rmdir(names[i]);
+                rmdir("dir");
+                if (create("file", 0, 0644) || make_directory("dir", 0755)) return 1;
+                return with_links && (symlink("file", "link") || symlink("dir", "way") || symlink("nowhere", "lost"));
+            }
+
+            long answer(long which, long call)
+            {
+                static const long times[] = { 1, 0, 2, 0 };
+                const char *path = paths[which];
+                switch (call)
+                {
+                    case 0: return opened(open_at(path, 0));
+                    case 1: return opened(open_at(path, 01));
+                    case 2: return opened(open_at(path, 0101));
+                    case 3: return opened(open_at(path, 0301));
+                    case 4: return opened(open_at(path, 0100000));
+                    case 5: return opened(open_at(path, 040000));
+                    case 6: return is_directory(path, 0);
+                    case 7: return is_directory(path, 0x100);
+                    case 8: return access(path, 0);
+                    case 9: return enter(path);
+                    case 10: return read_link(path);
+                    case 11: return truncate(path, 0);
+                    case 12: return chmod(path, 0700);
+                    case 13: return set_times(HERE, path, times, 0);
+                    case 14: return set_times(HERE, path, times, 0x100);
+                    case 15: return unlink(path);
+                    case 16: return rmdir(path);
+                    case 17: return make_directory(path, 0755);
+                    case 18: return symlink("file", path);
+                    case 19: return link("file", path, 0);
+                    case 20: return link(path, "made", 0);
+                    case 21: return rename(path, "made");
+                    case 22: return rename("file", path);
+                    case 23: return rename("dir", path);
+                    default: return rename("nothing", path);
+                }
+            }
+            """);
+        return string.Join('\n', paths.Select((path, which) => path.PadRight(9) + string.Concat(Enumerable.Range(0, Calls).Select(call =>
+        {
+            Assert.Equal(0, program.Call<long>("make", withLinks ? 1L : 0L));
+            return $" {-program.Call<long>("answer", (long)which, (long)call),2}";
+        }))));
+    }
+
+    [Fact]
     public void ServesTheCLibrary()
     {
         using var program = LinuxProgram.BuildWithLibc(
