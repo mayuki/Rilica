@@ -10,6 +10,7 @@ internal abstract class FunctionRewriting(Function function)
 {
     private readonly Dictionary<Value, Value> _replaced = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Instruction> _kept = new(ReferenceEqualityComparer.Instance);
 
     protected Function Function => function;
 
@@ -23,6 +24,9 @@ internal abstract class FunctionRewriting(Function function)
     /// nothing takes its value then.
     /// </summary>
     protected void Drop(Instruction instruction) => _dropped.Add(instruction);
+
+    /// <summary>Leaves an instruction as it is, with what is made in front of it for others.</summary>
+    protected void Keep(Instruction instruction) => _kept.Add(instruction);
 
     /// <summary>
     /// Looks at each instruction in turn, puts what is made for one in front of it, and has everything take the new values
@@ -41,7 +45,7 @@ internal abstract class FunctionRewriting(Function function)
                 {
                     _replaced[instruction] = value;
                 }
-                else if (!_dropped.Contains(instruction))
+                else if (!_dropped.Contains(instruction) && !_kept.Contains(instruction))
                 {
                     continue;
                 }

@@ -769,6 +769,33 @@ shuffles. They are one each now, where .NET has the instruction ([design.md](des
 same but for the points of an image, which are taken apart in fewer steps: `vector.blend` takes 0.79 of the time under the
 JIT and `webp.lossy.decode` 0.89, and the compressors and SQLite run the same instructions as before.
 
+In time, on an Apple M4 (macOS 27.2, .NET 11.0.0, clang 22.1.8), the geometric means of the medians of five runs, each divided
+by one of `native`; the JIT with vectors of 256 bits and Native AOT with 128. The paths of zlib and SQLite are within 2.5% of
+what they were:
+
+| | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|
+| `image` | 1.38 | 1.19 | 1.41 | 1.19 |
+| `vector` | 1.38 | 1.16 | 1.31 | 1.03 |
+| `webp` | 1.35 | 1.23 | 1.32 | 1.19 |
+
+**Computations in 16 bits.** `image.edges` was 1.60 there after that: it subtracts bytes in 32 bits, and so does the machine's
+own program, whose compiler has shorter ways to widen them. Neither needs 32 bits, nor does `image.blur`
+([design.md](design.md#vectors)). In 16 bits the two functions run 0.50 and 0.80 of the instructions on Arm64, 0.63 and
+0.93 of what machine code runs. On x64, with the machine of the tables above, they take 0.50 and 0.49 of the time under the JIT and
+run 0.58 and 0.76 of the instructions as Native AOT. No other path of `image`, `vector` or `webp` runs anything else than before.
+On the M4 `image.edges` takes 0.69 of the time of machine code (1.53 before; as Native AOT 0.75 for 1.60), which makes the mean of
+`image` 1.08 and 1.09. `image.blur` takes as long as before, 1.25 and 1.13, and so does everything else.
+
+**Loops for Apple's processors.** Clang has a loop of vectors take two of them at each turn for an AArch64 that it knows nothing
+of, and four for an Apple M1, which is what `native` is compiled for on a Mac. A sum or a greatest element of each turn waits
+for that of the turn before, so that a processor which could add four vectors at once adds two. `-mtune=apple-m1` changes that
+and not what processors the code runs on: `vector.max` goes from 1.64 to 0.98 on the M4, and `webp.scale` from 1.36 to 1.31 (as
+Native AOT 1.18 to 1.14). `vector.count` goes from 0.54 to 0.57 under the JIT and the mean of SQLite's paths from 1.13 to 1.15,
+which is little more than what two runs differ by; the other paths of `image`, `vector`, `webp` and zlib stay. `vector.sum`
+stays at 2.0: machine code adds its bytes by an instruction for products of four (`udot`) besides, and takes twice as long
+itself without either of the two.
+
 What is left there, by how much more it runs:
 
 - **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
