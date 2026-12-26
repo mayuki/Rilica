@@ -8,32 +8,10 @@ namespace Rilica.Runtime;
 /// which writes until it is told to stop never does. (A <see cref="FileStream"/> is told, but writes a file at a place
 /// that it counts itself: what another process writes to the same open file would be written over.)
 /// </summary>
-internal sealed unsafe partial class StandardOutputStream : Stream
+/// <param name="descriptor">Its number, or on Windows the handle of a pipe.</param>
+internal sealed unsafe partial class StandardOutputStream(nint descriptor) : Stream
 {
     private const int Interrupted = 4, BrokenPipe = 32;
-
-    private readonly nint _descriptor;
-
-    private StandardOutputStream(nint descriptor) => _descriptor = descriptor;
-
-    /// <summary>The stream of a descriptor.</summary>
-    /// <param name="number">1 or 2.</param>
-    public static Stream Open(int number)
-    {
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            return new StandardOutputStream(number);
-        }
-
-        // (a console and a file are never closed at the other end, and .NET's stream is as good for them)
-        const uint Pipe = 3;
-        if (OperatingSystem.IsWindows() && GetStdHandle(-10 - number) is not (0 or -1) and var handle && GetFileType(handle) == Pipe)
-        {
-            return new StandardOutputStream(handle);
-        }
-
-        return number == 1 ? Console.OpenStandardOutput() : Console.OpenStandardError();
-    }
 
     /// <summary>Whether an error is that of a pipe whose reader is gone.</summary>
     public static bool IsClosedPipe(IOException error) => OperatingSystem.IsWindows()
@@ -55,10 +33,10 @@ internal sealed unsafe partial class StandardOutputStream : Stream
     {
         if (OperatingSystem.IsWindows())
         {
-            return WriteFile(_descriptor, bytes, count, out int done, 0) ? done : throw ErrorOf(Marshal.GetLastPInvokeError(), Marshal.GetHRForLastWin32Error());
+            return WriteFile(descriptor, bytes, count, out int done, 0) ? done : throw ErrorOf(Marshal.GetLastPInvokeError(), Marshal.GetHRForLastWin32Error());
         }
 
-        nint result = write((int)_descriptor, bytes, count);
+        nint result = write((int)descriptor, bytes, count);
         if (result >= 0)
         {
             return (int)result;
@@ -69,7 +47,7 @@ internal sealed unsafe partial class StandardOutputStream : Stream
         {
             // Another process that has the same open file does not wait for room in it (O_NONBLOCK), but this one does
             const short Output = 4;
-            var entry = new PollEntry { Descriptor = (int)_descriptor, Events = Output };
+            var entry = new PollEntry { Descriptor = (int)descriptor, Events = Output };
             _ = OperatingSystem.IsMacOS() ? PollOnMacOS(&entry, 1, -1) : poll(&entry, 1, -1);
             return 0;
         }
@@ -118,12 +96,6 @@ internal sealed unsafe partial class StandardOutputStream : Stream
     [LibraryImport("libc", EntryPoint = "poll", SetLastError = true)]
     private static partial int PollOnMacOS(PollEntry* entries, uint count, int milliseconds);
 #pragma warning restore IDE1006
-
-    [LibraryImport("kernel32")]
-    private static partial nint GetStdHandle(int kind);
-
-    [LibraryImport("kernel32")]
-    private static partial uint GetFileType(nint handle);
 
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

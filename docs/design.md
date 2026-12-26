@@ -2208,6 +2208,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   them: C# code that opens a database's file while it is in use is in the way of it there.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
+- **A console of Windows** is text of UTF-16, and its bytes are of a code page that is seldom that of UTF-8. The host
+  reads and writes the text (`ConsoleStream`), so that a program's UTF-8 is shown and typed whichever code page there
+  is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
+  console's: every program in the same window has it, also when this one has ended or was killed. The same is so
+  for [WASI](#the-host-of-wasi-rilicawasi).
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe

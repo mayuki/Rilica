@@ -40,9 +40,9 @@ public sealed partial class WasiHost : IDisposable
         _started = _time.GetTimestamp();
         _descriptors =
         [
-            new StreamDescriptor(Console.OpenStandardInput(), !Console.IsInputRedirected),
-            new StreamDescriptor(StandardOutputStream.Open(1), !Console.IsOutputRedirected),
-            new StreamDescriptor(StandardOutputStream.Open(2), !Console.IsErrorRedirected),
+            new StreamDescriptor(StandardStreams.OpenInput(), !Console.IsInputRedirected),
+            new StreamDescriptor(StandardStreams.OpenOutput(1), !Console.IsOutputRedirected),
+            new StreamDescriptor(StandardStreams.OpenOutput(2), !Console.IsErrorRedirected),
         ];
     }
 

@@ -105,8 +105,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _descriptors =
         [
             new StreamDescriptor(0, OpenStandardInput(), !Console.IsInputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(1, StandardOutputStream.Open(1), !Console.IsOutputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(2, StandardOutputStream.Open(2), !Console.IsErrorRedirected, isOfTheSystem: true),
+            new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
+            new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
     }
 
@@ -116,7 +116,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private static Stream OpenStandardInput() => HostKernel.HasDescriptors && !Console.IsInputRedirected
         ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, bufferSize: 0)
-        : Console.OpenStandardInput();
+        : StandardStreams.OpenInput();
 
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
     public static LinuxSyscallHost? Default { get; set; }
