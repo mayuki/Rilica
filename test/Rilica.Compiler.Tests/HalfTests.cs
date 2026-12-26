@@ -104,7 +104,7 @@ public class HalfTests
     [Fact]
     public void AFunctionOfTheLibraryIsTheOneOfFloats()
     {
-        // (the program's own, so that it is seen which one is called)
+        // (the program's own, so that it is seen which one is called. clang computes the sine of a constant itself)
         using var program = CompiledProgram.Build(
             """
             typedef _Float16 half;
@@ -113,13 +113,18 @@ public class HalfTests
             float powf(float x, float y) { return x + y; }
             int sine(int from) { half to = __builtin_sinf16((half)from); return to; }
             int power(int from, int by) { half to = __builtin_powf16((half)from, (half)by); return to; }
-            int sines(int from) { halves v = { from, 1, 2, 3, 4, 5, 6, 7 }; v = __builtin_elementwise_sin(v); return v[0] + 10 * v[7]; }
+            int sines(int from, int step)
+            {
+                halves v = { from, from + step, from + 2 * step, from + 3 * step, from + 4 * step, from + 5 * step, from + 6 * step, from + 7 * step };
+                v = __builtin_elementwise_sin(v);
+                return v[0] + 10 * v[7];
+            }
             """,
             new CompiledProgram.Options { Triple = Clang.TripleAArch64, ClangOptions = ["-O2", "-fno-math-errno"] });
 
         Assert.Equal(15, program.Call<int>("sine", 5));
         Assert.Equal(12, program.Call<int>("power", 5, 7));
-        Assert.Equal(225, program.Call<int>("sines", 5));
+        Assert.Equal(15 + (10 * 57), program.Call<int>("sines", 5, 2));
     }
 
     [Fact]
