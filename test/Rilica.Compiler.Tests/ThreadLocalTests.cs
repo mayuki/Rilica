@@ -153,9 +153,13 @@ public sealed unsafe class ThreadLocalTests
     public void AnAddressThatIsAskedForIsTheThreadsOwn()
     {
         using var program = Build(Variables + "\nint *address(void) { return &with_value; }", "with_value", "without");
+
+        // No thread ends before each has its address: what an ended one had is freed, and may be given to the next
+        using var all = new Barrier(Threads);
         var addresses = OnThreads(_ =>
         {
             nint with = program.Call<nint>("with_value");
+            all.SignalAndWait();
             *(int*)program.Call<nint>("without") = 7;
             Assert.Equal(42, *(int*)with);
             Assert.Equal(with, program.Call<nint>("address"));

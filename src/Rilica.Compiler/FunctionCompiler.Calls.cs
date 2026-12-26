@@ -427,6 +427,23 @@ internal sealed partial class FunctionCompiler
 
     // ---- Inline assembly ----
 
+    /// <summary>Whether assembly without an instruction is a barrier in the code (<see cref="ModuleCompiler.KeepsCompilerBarriers"/>).</summary>
+    private bool IsCompilerBarrier(InlineAssembly assembly) => assembly.IsBarrier && _module.KeepsCompilerBarriers;
+
+    private void EmitCompilerBarrier(InlineAssembly assembly)
+    {
+        if (IsCompilerBarrier(assembly))
+        {
+            EmitCompilerBarrier();
+        }
+    }
+
+    /// <summary>
+    /// What the JIT takes no load across. It is no instruction on x64. (On Arm64 it is <c>dmb ishld</c>, more than is asked
+    /// for: .NET has no barrier that is for the JIT alone.)
+    /// </summary>
+    private void EmitCompilerBarrier() => Ops("ReadBarrier", CilType.Void);
+
     private void EmitInlineAssembly(CallInst call, InlineAsm asm)
     {
         var parsed = InlineAssembly.Parse(asm);
@@ -438,10 +455,12 @@ internal sealed partial class FunctionCompiler
                     throw new CompileException($"empty inline assembly with a result (constraints: {asm.Constraints})");
                 }
 
+                EmitCompilerBarrier(parsed);
                 break;
 
             case InlineAssemblyKind.Identity:
                 EmitValue(call.Operands[^1]);
+                EmitCompilerBarrier(parsed);
                 StoreResult(call);
                 break;
 
@@ -452,6 +471,7 @@ internal sealed partial class FunctionCompiler
                 EmitAddress(call.Operands[0]);
                 EmitValue(value);
                 EmitStoreToAddress(value.Type, 1, isVolatile: false);
+                EmitCompilerBarrier(parsed);
                 break;
             }
 
@@ -490,6 +510,20 @@ internal sealed partial class FunctionCompiler
                 // What it writes is the low half of a register, whose upper half is zero then
                 EmitChecksum(parsed.Instruction!, call.Operands[parsed.Sources.Sum], call.Operands[parsed.Sources.Data]);
                 EmitConvert(CilType.I4, CilTypes.Of(call.Type), signed: false);
+                StoreResult(call);
+                break;
+
+            case InlineAssemblyKind.Pause:
+                Ops("Pause", CilType.Void);
+                break;
+
+            case InlineAssemblyKind.Fence:
+                EmitFence();
+                break;
+
+            case InlineAssemblyKind.ThreadPointer:
+                EmitThreadPointer($"inline assembly (\"{asm.AsmString.Trim()}\")");
+                EmitConvert(_module.PointerType, CilTypes.Of(call.Type), signed: false);
                 StoreResult(call);
                 break;
         }

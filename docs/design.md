@@ -142,7 +142,9 @@ below.)
   exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
   with a C library has the library's function to call. A program without one is not wrong for that. `llvm.sincos.*`,
   which clang makes of `sincos` since its version 21, is a call of both functions, as no C has one that returns the
-  two; `llvm.modf.*` is none, as the parts of a number take no more than a subtraction.
+  two; `llvm.modf.*` is none, as the parts of a number take no more than a subtraction. The thread pointer is asked of
+  musl in the same way, for the intrinsic and for the assembly that reads it
+  ([AArch64](#aggregates-and-the-calling-convention-of-aarch64)).
 - **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
   named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`. A variable is
   zeroed data (`.bss.NAME`) when the back end would make it so: its value is zero or undef, or an aggregate of
@@ -1023,8 +1025,9 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, but for `umaddl` (a product of 32 bits by 32 added to 64), which xxHash writes so,
-and the instructions for a CRC (below), which zlib does.
+Assembly of AArch64 is not compiled, but for single instructions that libraries write so: `umaddl` (a product of 32 bits
+by 32 added to 64), which xxHash has, those for a CRC (below), which zlib has, and those by which threads wait for each
+other and know themselves (below), which mimalloc has.
 clang vectorizes for AArch64 by itself, also to vectors of more than 512 bits ([Vectors](#vectors)), and no option is
 needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
 that computes little by loops, while loops of arithmetic take several times as long without
@@ -1086,6 +1089,41 @@ number that was widened, a constant, `&` with a mask, and `|` and `^` of such. T
 is widened where it is used as anything else. This is done with either kind of address, and to no other phi.
 
 zlib's times by the length of the data are in [programs-benchmark.md](programs-benchmark.md) (The CRC of zlib).
+
+**The instructions of threads** are compiled as assembly and as what clang has for them (`arm_acle.h`,
+`__builtin_thread_pointer`). A template has one of them and no operand but the result of `mrs`; any other is reported.
+
+| Instruction | What it is here |
+|---|---|
+| `yield`, `wfe`, `isb` | `Ops.Pause`: `yield` on Arm64, `pause` on x64, elsewhere nothing |
+| `sev`, `sevl`, the other hints of `arm_acle.h` | No instruction |
+| `dmb`, `dsb`, of any kind | The full barrier, as `fence seq_cst` ([Atomic operations](#atomic-operations)) |
+| `mrs x0, tpidr_el0`, `llvm.thread.pointer` | The thread pointer of musl |
+
+`wfe` sleeps until another processor has an event for it, but may return without one, and C code has it in a loop that
+looks again: so no thread sleeps here, and `sev` has none to wake. `isb` has the processor fetch its instructions again,
+which has no meaning for CIL. Loops that wait have it because that takes a while, where `yield` does nothing on many
+processors of Arm's.
+
+A loop reads what it waits for again after each of them. The C compiler sees to that, with a load that is as any other,
+and the JIT would take the load out of the loop, which then never ends. So `Ops.Pause` has a barrier for loads besides
+(`Volatile.ReadBarrier`), which is no instruction on x64 and `dmb ishld` on Arm64.
+
+The same goes for a loop that has no more than a barrier for the C compiler in it (`__asm__("" ::: "memory")`, or a hint
+that is no instruction here). That is the barrier for loads by itself, but only where any thread may call the program:
+with addresses of the host, and no state in an object (`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere it is nothing.
+A kernel has thousands of them, and reads what other threads write with volatile loads, which the JIT keeps where they
+are. An empty template that only hides a value, and does not say that memory changes, is nothing everywhere.
+
+On macOS, a process that runs child processes while a thread waits in such a loop may stop for ever, by a fault of .NET
+([dotnet/runtime#134669](https://github.com/dotnet/runtime/issues/134669)) that a loop in C# has as well: the signal by
+which a garbage collection stops a thread that makes no call is lost when a child process ends at that moment.
+
+The thread pointer is what musl's `__get_tp` returns, by a function of the sysroot (`__rilica_get_tp`) that the linker
+takes from the library when the program has either of the two. It is another one for each thread, stays the same as long
+as the thread lives, and is never 0, since a thread that is new to the library joins it there. What lies at that address
+is musl's, as natively. In a program without musl both are reported as not compiled. The register cannot be written
+(`msr`).
 
 ### Inlining
 
@@ -1150,8 +1188,8 @@ A variable of the program's state that is no part of its memory: the stack point
 flags. They are static fields of `State`. The program names them in three ways, all found before code is
 generated: module-level assembly (`.globaltype current, i64`), inline assembly (`global.get current`,
 `global.set current`: what `arch/wasm` has), and calls of `rilica.global.get.NAME` and `rilica.global.set.NAME`.
-Other inline assembly is the empty templates of C (a barrier, hiding a value from the optimizer); anything else is
-an error.
+Other inline assembly is the empty templates of C (a barrier, hiding a value from the optimizer) and a few instructions
+[of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error.
 
 ### Atomic operations
 
@@ -1468,7 +1506,8 @@ the place of musl's files of the same name:
   defined and so is imported: the one thing the library asks of its host, unless its `malloc` is the host's (below).
 - **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
   writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable, `__rilica_thread_pointer`, of
-  which each thread has its own where the pointers of a program are addresses of the host.
+  which each thread has its own where the pointers of a program are addresses of the host. A program that reads the
+  register itself gets the same of a function that is here for it (`__rilica_get_tp.c`).
 - **The start** (`crt1.c`): the host calls `_start_c` with the address of what Linux leaves on the stack of a new
   process. The constructors are those the linker lists (`__wasm_call_ctors`), since `.init_array` is something that
   only a linker of machine code makes. `main` is called by its name, because a call through a pointer of another

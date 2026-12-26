@@ -99,6 +99,14 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private bool InitializesItself => UsesHostAddresses && !HasStateArgument;
 
+    /// <summary>
+    /// Whether what keeps the C compiler from moving loads and is no instruction (<c>__asm__("" ::: "memory")</c>, a hint)
+    /// keeps the JIT from it too. A loop that waits for another thread with nothing else reads what it waits for again in
+    /// each turn, and the JIT would read it once, before the loop. It is so where any thread may call the program. In
+    /// others it would be for nothing: a kernel has thousands of these, and reads what others write by volatile loads.
+    /// </summary>
+    public bool KeepsCompilerBarriers => InitializesItself;
+
     /// <summary>What a program is started by: what <c>crt1-reactor.o</c> has, and the start of the host's calls.</summary>
     private const string InitializeName = "_initialize", StartName = "Start";
 
