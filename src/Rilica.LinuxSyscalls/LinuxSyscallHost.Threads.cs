@@ -48,10 +48,9 @@ public sealed partial class LinuxSyscallHost
 
     private unsafe long WaitForThread(long address, int value, Int128? time)
     {
-        // (the address is checked, and then read under the lock of those that wait there; and the time is one of whole
-        // milliseconds there, none of which is to be missing)
+        // (the address is checked, and then read under the lock of those that wait there)
         _ = _memory.GetSpan(address, sizeof(int));
-        long nanoseconds = time is { } limit ? (long)Int128.Min(limit + 999_999, long.MaxValue) : -1;
+        long nanoseconds = time is { } limit ? (long)Int128.Min(limit, long.MaxValue) : -1;
         return AtomicWaiters.Wait32((int*)address, value, nanoseconds) switch
         {
             AtomicWaiters.Woken => 0,

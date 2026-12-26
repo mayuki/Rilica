@@ -312,7 +312,9 @@ public sealed class LibraryStartTests : IDisposable
         }
 
         Assert.True(code == 0, output);
-        Assert.Equal((0, "-3 0 5 9\n0 1 a value 0 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
+        // (a library has no files on Windows: none is there, ENOENT)
+        string saved = OperatingSystem.IsWindows() ? "-2" : "0";
+        Assert.Equal((0, $"-3 0 5 9\n0 1 a value {saved} 0"), Run(Path.Combine(_directory, "out", "app"), [], ("RILICA_START_TEST", "a value")));
         Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
         Assert.Equal(OperatingSystem.IsLinux() ? "Saved" : "saved", File.ReadAllText(Path.Combine(_directory, "saved.txt")));
     }
@@ -327,6 +329,13 @@ public sealed class LibraryStartTests : IDisposable
             info.Environment.Remove(name);
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            // (the script of Visual Studio that Native AOT finds the linker by calls vswhere.exe by its name alone)
+            string installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer");
+            info.Environment["PATH"] += Path.PathSeparator + installer;
+        }
+
         foreach (var (name, value) in environment)
         {
             info.Environment[name] = value;
@@ -336,6 +345,6 @@ public sealed class LibraryStartTests : IDisposable
         var error = process.StandardError.ReadToEndAsync();
         string output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
-        return (process.ExitCode, (output + error.Result).Trim());
+        return (process.ExitCode, (output + error.Result).ReplaceLineEndings("\n").Trim());
     }
 }

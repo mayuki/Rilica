@@ -1,0 +1,3 @@
+# Lines end as they do on Linux in every checkout, that of Windows too: the scripts of eng are run by a Unix shell there
+# as well, and a text over several lines in the tests has the line ends of its file.
+* text=auto eol=lf
