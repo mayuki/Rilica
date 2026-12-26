@@ -92,7 +92,7 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// The host's directory that is the program's <c>/</c>, or null for a program that has no files. The program
-    /// starts in it, unless <see cref="CurrentDirectory"/> says otherwise.
+    /// starts in it, unless <see cref="CurrentDirectory"/> is set after it and says otherwise.
     /// </summary>
     public string? RootDirectory
     {
@@ -105,6 +105,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             _root = value is null || value == FileSystemRoot ? value : Path.GetFullPath(value);
+            _currentDirectory = [];
         }
     }
 
