@@ -636,6 +636,11 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   kept (`VectorDivisions`, before the idioms), or a shift; a remainder is what is left of it. No processor divides vectors
   of integers. clang leaves that to its back ends, so its IR has the division: a mean of nine points is `udiv <8 x i16>`
   by 9.
+- **Intrinsics that are two or three operations** are written as those before the lowering takes wide vectors apart
+  (`VectorExpansions`), since the elements of one may be wider than those of the other. `lrint` and `lround` of vectors, which
+  clang makes of a loop that calls them, are the rounding and then the conversion that saturates: a number that is too
+  great for the integer gives the furthest one, and NaN gives 0, as AArch64's instructions do (C leaves it open). A
+  comparison of three outcomes (`llvm.scmp`, `llvm.ucmp`, of `(a > b) - (a < b)`) is the difference of the two masks.
 - **Elements cut to a half, a quarter or an eighth** out of a vector of more than 128 bits are a helper
   (`Ops.VectorCuts.cs`): one instruction with AVX-512, and the runtime's `Narrow` of the halves without.
 - **Elements that become four or eight times as wide** and are more than one vector then (`zext <16 x i8> to <16 x i32>`)
