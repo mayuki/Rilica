@@ -42,16 +42,16 @@ from.
   computed in software) and what is registered with `atexit` work. So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
   functions, static objects and their destructors. What a program has that is not compiled yet is listed,
   function by function, instead of compiled wrongly.
-- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is
-  compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
+- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is compiled
+  for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
-  standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
-  `<math.h>` and `<complex.h>` and `atexit` work, and on Linux sockets, pipes, `poll`, `epoll` and `eventfd`: nginx
-  serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function that
-  called `setjmp` catches, which takes microseconds
-  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads,
-  signals and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without
-  exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+  standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of `<math.h>`
+  and `<complex.h>` and `atexit` work, and sockets, pipes, `poll`, `epoll` and `eventfd`, on Windows and macOS too:
+  nginx serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function
+  that called `setjmp` catches, which takes microseconds
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads, signals
+  and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without exceptions
+  works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
   commands is one of 431 KB. This is new, and may change.
@@ -192,7 +192,7 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
-A program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
+A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`.
 A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
 as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
 
@@ -230,7 +230,7 @@ assembly, where nobody sees it. Without the option the project refers to the thr
 share one runtime and one host ([docs/design.md](docs/design.md#one-assembly-with-all-that-it-uses)).
 
 The library is a part of the process: it has the process's environment, standard streams, current directory, files and
-network (on Linux, for now).
+network.
 On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
 `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before the first call, gives it another output
 or less to see; with `--static-link` the type is seen where `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` says
