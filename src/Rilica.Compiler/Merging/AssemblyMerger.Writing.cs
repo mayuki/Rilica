@@ -57,7 +57,7 @@ internal sealed partial class AssemblyMerger
         AddTypeParameters();
 
         var debugDirectory = programSymbols is null || symbols is null ? null : WriteSymbols(programSymbols, symbols);
-        AssemblyImage.Write(_metadata, mvid, _code, _mappedData, resources: null, debugDirectory, output);
+        AssemblyImage.Write(_metadata, mvid, _code, _mappedData, resources: null, debugDirectory, _program.EntryPoint, output);
 
         var added = _types.Where(type => type.Type.Assembly != _program).ToList();
         return new(added.Count, added.Sum(static type => type.Methods.Count), [.. _references.Keys.Order(StringComparer.Ordinal)]);

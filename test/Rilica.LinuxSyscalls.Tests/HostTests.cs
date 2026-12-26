@@ -133,6 +133,10 @@ public abstract class HostTests(AddressModel model) : IDisposable
         Assert.Equal(4, program.Call<long>("open_path", 4));
         Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("leave"));
         Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("out_by_a_directory"));
+
+        // Where the program was is no path of another root's
+        program.Host.RootDirectory = Path.Combine(root, "sub");
+        Assert.Equal("/", program.Host.CurrentDirectory);
     }
 
     [Fact]

@@ -426,14 +426,21 @@ internal sealed class AssemblyWriter
                         : (StandaloneSignatureHandle)MetadataTokens.EntityHandle(GetStandaloneSignature(method.LocalsSignature));
 
                     var attributes = method.InitLocals ? MethodBodyAttributes.InitLocals : MethodBodyAttributes.None;
-                    bool small = ExceptionRegionEncoder.IsSmallRegionCount(body.Finallys.Length) && Array.TrueForAll(
-                        body.Finallys,
-                        static f => ExceptionRegionEncoder.IsSmallExceptionRegion(f.Try, f.Handler - f.Try) && ExceptionRegionEncoder.IsSmallExceptionRegion(f.Handler, f.End - f.Handler));
-                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, body.Finallys.Length, small, locals, attributes);
+                    bool small = ExceptionRegionEncoder.IsSmallRegionCount(body.Regions.Length) && Array.TrueForAll(
+                        body.Regions,
+                        static r => ExceptionRegionEncoder.IsSmallExceptionRegion(r.Try, r.TryEnd - r.Try) && ExceptionRegionEncoder.IsSmallExceptionRegion(r.Handler, r.End - r.Handler));
+                    var encoded = bodies.AddMethodBody(body.Code.Length, body.MaxStack, body.Regions.Length, small, locals, attributes);
                     new BlobWriter(encoded.Instructions).WriteBytes(body.Code);
-                    foreach (var region in body.Finallys)
+                    foreach (var region in body.Regions)
                     {
-                        encoded.ExceptionRegions.AddFinally(region.Try, region.Handler - region.Try, region.Handler, region.End - region.Handler);
+                        if (region.IsFinally)
+                        {
+                            encoded.ExceptionRegions.AddFinally(region.Try, region.TryEnd - region.Try, region.Handler, region.End - region.Handler);
+                        }
+                        else
+                        {
+                            encoded.ExceptionRegions.AddFilter(region.Try, region.TryEnd - region.Try, region.Handler, region.End - region.Handler, region.Filter);
+                        }
                     }
 
                     offset = encoded.Offset;
@@ -479,8 +486,11 @@ internal sealed class AssemblyWriter
         }
 
         var debugDirectory = symbols is null ? null : WriteSymbols(symbols, localSignatures);
-        AssemblyImage.Write(_metadata, mvid, code, mappedData, resources, debugDirectory, output);
+        AssemblyImage.Write(_metadata, mvid, code, mappedData, resources, debugDirectory, EntryPoint?.Handle ?? default, output);
     }
+
+    /// <summary>The method that the runtime starts, or null for a library.</summary>
+    public MethodDef? EntryPoint { get; set; }
 
     // ---- The lines of the source (a Portable PDB) ----
 

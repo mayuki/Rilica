@@ -14,11 +14,13 @@ internal static class AssemblyImage
     /// <summary>Writes the assembly's file.</summary>
     /// <param name="mvid">The place of the assembly's identity in the metadata, which is filled in here.</param>
     /// <param name="debugDirectory">What says where the lines of the source are (<see cref="WriteSymbols"/>), or null.</param>
+    /// <param name="entryPoint">The method that the runtime starts, or a nil handle for a library.</param>
     public static void Write(
         MetadataBuilder metadata, ReservedBlob<GuidHandle> mvid, BlobBuilder code, BlobBuilder mappedData, BlobBuilder? resources,
-        DebugDirectoryBuilder? debugDirectory, Stream output)
+        DebugDirectoryBuilder? debugDirectory, MethodDefinitionHandle entryPoint, Stream output)
     {
-        var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | Characteristics.Dll | Characteristics.LargeAddressAware);
+        var kind = entryPoint.IsNil ? Characteristics.Dll : 0;
+        var header = new PEHeaderBuilder(imageCharacteristics: Characteristics.ExecutableImage | kind | Characteristics.LargeAddressAware);
         var builder = new ManagedPEBuilder(
             header,
             new MetadataRootBuilder(metadata),
@@ -26,6 +28,7 @@ internal static class AssemblyImage
             mappedFieldData: mappedData,
             managedResources: resources,
             debugDirectoryBuilder: debugDirectory,
+            entryPoint: entryPoint,
             flags: CorFlags.ILOnly,
             deterministicIdProvider: static content => BlobContentId.FromHash(HashOf(content))); // the same program compiles to the same file
 

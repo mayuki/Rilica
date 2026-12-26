@@ -101,10 +101,6 @@ internal sealed class LinuxProgram : IDisposable
     public static LinuxProgram BuildWithLibc(string source, AddressModel model, string start, string[] exports) =>
         BuildWithLibc(source, start, exports, [], model);
 
-    /// <summary>A program linked with musl that is compiled although it refers to what the host does not have.</summary>
-    public static LinuxProgram BuildWithLibcUnchecked(string source, params string[] clangOptions) =>
-        BuildWithLibc(source, "crt1.o", ["_start_c"], clangOptions, AddressModel.Isolated, static options => options.ImportBindings["env"] = s_binding);
-
     /// <summary>A library without <c>main</c> linked with musl: <see cref="Initialize"/> starts it, and what it exports is called after that.</summary>
     public static LinuxProgram BuildLibrary(string source, AddressModel model, params string[] exports) =>
         BuildWithLibc(source, "crt1-reactor.o", ["_initialize", .. exports], [], model);

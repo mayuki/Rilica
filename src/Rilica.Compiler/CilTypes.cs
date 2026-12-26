@@ -89,7 +89,9 @@ internal static class CilTypes
         FloatType { Bits: 32 } => CilType.R4,
         FloatType { Bits: 64 } => CilType.R8,
 
-        // A number of 128 bits is its bits, and its arithmetic is the runtime's: CIL has no such number
+        // A number of 16 bits is its bits, and is computed with as a float (FunctionLowering.HalfPromotion). One of 128 is its
+        // bits as well, and its arithmetic is the runtime's: CIL has neither
+        FloatType { Bits: 16 } => CilType.I4,
         FloatType { Bits: 128 } => CilType.I128,
         VectorType vector when LaneOf(vector.Element) is { } lane && WidthFor(vector.Count * BitsOf(lane)) is > 0 and var width =>
             Vector(width, lane),
@@ -141,7 +143,7 @@ internal static class CilTypes
     public static Lane? LaneOf(IRType element) => element switch
     {
         IntType { Bits: 1 or 8 } => Lane.U8,
-        IntType { Bits: 16 } => Lane.U16,
+        IntType { Bits: 16 } or FloatType { Bits: 16 } => Lane.U16,
         IntType { Bits: 32 } or PointerType { Bits: 32 } => Lane.U32,
         IntType { Bits: 64 } or PointerType { Bits: 64 } => Lane.U64,
         FloatType { Bits: 32 } => Lane.F32,

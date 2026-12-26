@@ -223,6 +223,7 @@ public sealed class Linker
 
         ExtractArchiveMembers();
         var target = Target();
+        AddJumps();
         AddConstructors();
         var definitions = Resolve();
         var targets = ResolveFunctions(out var imports);
@@ -647,6 +648,44 @@ public sealed class Linker
         Add(made);
     }
 
+    // ---- Jumps ----
+
+    /// <summary>
+    /// Makes the functions that note a place of a function and go back to it (<see cref="Jumps"/>): those that the
+    /// program refers to and that nothing of it defines, its libraries included.
+    /// </summary>
+    private void AddJumps()
+    {
+        Module? made = null;
+        foreach (string name in Jumps.Names)
+        {
+            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsReferenced)
+            {
+                continue;
+            }
+
+            // (the type is that of the first module that declares it as C does. An object of WebAssembly has numbers
+            // where C has pointers, and is not what the functions are made for: where nothing else names one, it
+            // stays an import.)
+            var first = _modules[0];
+            var function = _modules
+                .SelectMany(static module => module.Functions)
+                .Where(function => function.Name == name && IsSymbol(function))
+                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType))
+                .FirstOrDefault(static made => made is not null);
+            if (function is not null)
+            {
+                made ??= new Module { Name = Jumps.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
+                made.Add(function);
+            }
+        }
+
+        if (made is not null)
+        {
+            Add(made);
+        }
+    }
+
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
     private Dictionary<string, GlobalValue> Resolve()
     {
@@ -716,12 +755,14 @@ public sealed class Linker
                 {
                     if (!imported.TryGetValue(function.Name!, out var import))
                     {
+                        var declaration = HasPrototype(function) ? function : DeclarationWithPrototype(function.Name!) ?? function;
                         import = new ImportedFunction
                         {
                             Name = function.Name!,
                             ImportModule = function.GetAttribute("wasm-import-module") ?? "env",
                             ImportName = function.GetAttribute("wasm-import-name") ?? function.Name!,
-                            Declaration = function,
+                            Declaration = declaration,
+                            TypeOfCalls = HasPrototype(declaration) ? null : TypeOfCalls(declaration),
                         };
                         imported[function.Name!] = import;
                         imports.Add(import);
@@ -734,6 +775,30 @@ public sealed class Linker
 
         return targets;
     }
+
+    /// <summary>
+    /// Whether a declaration says what the function takes. One in C without a prototype (<c>int f();</c>) does not: in IR
+    /// it is <c>i32 (...)</c>, as if it took any number of arguments, and clang marks it for WebAssembly, where a function
+    /// has the one type that it is imported with.
+    /// </summary>
+    private static bool HasPrototype(Function function) =>
+        function.GetAttribute("no-prototype") is null || function.FunctionType is not { IsVarArg: true, Params: [] };
+
+    private Function? DeclarationWithPrototype(string name) =>
+        _modules.SelectMany(static module => module.Functions).FirstOrDefault(function => function.Name == name && !function.IsLocal && HasPrototype(function));
+
+    /// <summary>
+    /// The type of an import that no declaration has a prototype of: that of its first call, as LLVM's back end for
+    /// WebAssembly has it. One that is never called takes nothing.
+    /// </summary>
+    private FunctionType TypeOfCalls(Function declaration) =>
+        _modules.SelectMany(static module => module.Functions)
+            .SelectMany(static function => function.Blocks)
+            .SelectMany(static block => block.Instructions)
+            .OfType<CallInst>()
+            .FirstOrDefault(call => call.Callee is Function { IsLocal: false } callee && callee.Name == declaration.Name && !call.FunctionType.IsVarArg)
+            ?.FunctionType
+        ?? new FunctionType { Return = declaration.FunctionType.Return, Params = [] };
 
     /// <summary>What an alias names, when that is a symbol and nothing computed from one.</summary>
     internal static GlobalValue? AliasTarget(GlobalAlias alias)

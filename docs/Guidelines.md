@@ -8,7 +8,7 @@ The projects are in `src` and `test` under the repository root.
 	- eng
 		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns; and the script that times programs other than a kernel
 			- rulidot: what Rulidot needs changed for that, as patches
-			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), and what they share
+			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
 		- kbuild: the tools a kernel's build runs for Rilica
 		- musl: the script that builds musl as bitcode for Linux on AArch64, the files that take the place of its assembly, and the list of the functions that do not work, which its headers warn of
 		- kernel: the script that builds a kernel
@@ -16,8 +16,6 @@ The projects are in `src` and `test` under the repository root.
 	- docs
 	- samples
 		- KernelBoot: a host that boots a compiled kernel
-		- MuslRun: a host that runs a compiled C program for Linux on AArch64 with its C library (musl)
-		- WasiRun: a host that runs a compiled C program with its C library (wasi-libc)
 		- ZlibFromCSharp: a C# program that calls zlib, a library of C for Linux on AArch64, like any other library. It is not in Rilica.slnx, since it builds only after its `build.sh` has made the assembly of zlib
 	- src
 		- Rilica.IR: the model of LLVM IR that everything else works on

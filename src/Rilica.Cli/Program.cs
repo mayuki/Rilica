@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Rilica.Cli;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
+using Rilica.Linker;
 
 // The linker as a build calls it has the command line of wasm-ld, which is not this tool's own
 if (args.Length > 0 && args[0] == "ld")
@@ -31,15 +32,17 @@ var references = new Option<string[]>("--reference") { Description = "An assembl
 var staticLink = new Option<bool>("--static-link") { Description = "Put what the program uses of Rilica.Runtime and of the assemblies of --reference into its own assembly, which then needs no other file: only the types and methods that are used, and as internal ones, so that the assembly shows the program's exports alone. Rilica.Runtime.dll is taken from beside the assemblies of --reference where it is none of them" };
 var publicTypes = new Option<string[]>("--public-type") { Description = "With --static-link: a type (NAMESPACE.TYPE) of the assemblies that are put into the program's that stays public, with the types that its public members name (Rilica.LinuxSyscalls.LinuxSyscallHost, to give the program's host another standard output or root directory)" };
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
+var executable = new Option<bool>("--executable") { Description = "Make a program that starts by itself of one with main that is linked with its C library and the library's start (crt1.o of musl, crt1-command.o of wasi-libc): `dotnet NAME.dll` runs it as the process that it is then in, with the arguments, the environment, the standard streams and the files of this process (of WASI: the current directory as /). NAME.dll has all that it needs in itself, as with --static-link, and NAME.runtimeconfig.json is written beside it. The imports of the C library are bound to Rilica's host for it, whose assembly is taken from beside this tool unless --reference names it" };
+var main = new Option<string?>("--main") { Description = "TYPE,ASSEMBLY: as --executable, and the type whose method Run runs the program instead of Rilica.LinuxSyscalls.ProgramStart or Rilica.Wasi.ProgramStart, to give it another root directory or other streams. Its parameters are those of theirs, which it can call (the assembly is one of --reference)" };
 var widestVector = new Option<int>("--widest-vector") { DefaultValueFactory = static _ => 256, Description = "The bits of the widest vector of the runtime that a vector of the program becomes, 128, 256 or 512; one that has more becomes several. 128 for Native AOT and Arm64, whose vectors have no more (default: 256)" };
 var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
 var @namespace = new Option<string?>("--namespace") { Description = "The namespace of the generated types (default: the assembly's name)" };
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
-var addressModel = new Option<string?>("--address-model") { Description = "What a pointer of the program is. isolated (default): an address in a memory of the program's own, which a host makes and gives it; host: an address of the process, as in a native library, so that .NET code passes the program its own pointers and reads the program's. Only for 64-bit pointers, and an access by a wrong pointer is not kept from the rest of the process (not with --script, --max-memory, --unused-low-memory or --host rulidot)" };
+var addressModel = new Option<string?>("--address-model") { Description = "What a pointer of the program is. isolated (default, but for an --executable of Linux on AArch64): an address in a memory of the program's own, which a host makes and gives it; host: an address of the process, as in a native library, so that .NET code passes the program its own pointers and reads the program's. Only for 64-bit pointers, and an access by a wrong pointer is not kept from the rest of the process (not with --script, --max-memory, --unused-low-memory or --host rulidot)" };
 var atomics = new Option<bool>("--atomics") { Description = "Several threads run the program at once: atomic operations are compiled as such" };
 var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
-var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB). Not with --address-model host, where a program's variables are on the stack of the thread that runs it" };
+var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout (default: 1 MiB, and 8 MiB with --executable). Not with --address-model host, where a program's variables are on the stack of the thread that runs it" };
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
 var wholeFunctions = new Option<bool>("--whole-functions") { Description = "Compile every function as one method, also one that is then more than the JIT optimizes" };
 var noInlining = new Option<bool>("--no-inlining") { Description = "Leave it to the JIT which functions it inlines: no method says to inline it or not to" };
@@ -49,14 +52,14 @@ var host = new Option<string?>("--host") { Description = "rilica (default): an a
 var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "The Rulidot.Runtime.dll the assembly is for: its host takes an assembly of that build of its runtime only" };
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
-var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, setjmp, ...), and one that must be a tail call and passes a variable of its caller. warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
+var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, pipes, ...), and one that must be a tail call and passes a variable of its caller. warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -97,7 +100,7 @@ compile.SetAction(result =>
             }
         }
     }
-    catch (Exception e) when (e is IOException or Rilica.Linker.LinkException)
+    catch (Exception e) when (e is IOException or LinkException)
     {
         Console.Error.WriteLine($"rilica: error: {e.Message}");
         return 1;
@@ -189,17 +192,23 @@ compile.SetAction(result =>
             return 2;
     }
 
+    AddressModel? model = null;
     switch (result.GetValue(addressModel))
     {
-        case null or "isolated":
+        case null:
+            break;
+        case "isolated":
+            model = AddressModel.Isolated;
             break;
         case "host":
-            request.AddressModel = Rilica.Linker.AddressModel.Host;
+            model = AddressModel.Host;
             break;
         default:
             Console.Error.WriteLine("rilica: error: --address-model takes isolated or host");
             return 2;
     }
+
+    request.AddressModel = model ?? AddressModel.Isolated;
 
     foreach (string binding in result.GetValue(imports) ?? [])
     {
@@ -216,18 +225,44 @@ compile.SetAction(result =>
 
     if (result.GetValue(start) is { } startType)
     {
-        // TYPE,ASSEMBLY
-        int comma = startType.LastIndexOf(',');
-        if (comma <= 0 || comma == startType.Length - 1)
+        if (TypeOf(startType) is not { } starts)
         {
             Console.Error.WriteLine($"rilica: error: --start takes TYPE,ASSEMBLY, not '{startType}'");
             return 2;
         }
 
         // (a program that has no such function is told so by the compiler, which says what it is for)
-        options.Start = new ImportBinding(startType[(comma + 1)..].Trim(), startType[..comma].Trim());
+        options.Start = starts;
         request.ExportsIfDefined.Add("_initialize");
     }
+
+    ExecutableRequest? program = null;
+    if (result.GetValue(main) is { } mainType)
+    {
+        if (TypeOf(mainType) is not { } runs)
+        {
+            Console.Error.WriteLine($"rilica: error: --main takes TYPE,ASSEMBLY, not '{mainType}'");
+            return 2;
+        }
+
+        program = new ExecutableRequest(runs, model);
+    }
+    else if (result.GetValue(executable))
+    {
+        program = new ExecutableRequest(host: null, model);
+    }
+
+    if (program is not null && Path.GetExtension(outputPath) is not (".dll" or ".exe"))
+    {
+        // (it would take the file for the name of a command of its own)
+        Console.Error.WriteLine($"rilica: error: `dotnet` runs an assembly whose file is named NAME.dll, and not '{outputPath}'");
+        return 2;
+    }
+
+    // TYPE,ASSEMBLY
+    static ImportBinding? TypeOf(string value) => value.LastIndexOf(',') is > 0 and var comma && comma < value.Length - 1
+        ? new ImportBinding(value[(comma + 1)..].Trim(), value[..comma].Trim())
+        : null;
 
     try
     {
@@ -237,7 +272,7 @@ compile.SetAction(result =>
             options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(reference), reference));
         }
 
-        if (options.StaticLink && !options.References.Exists(reference => reference.Name == options.RuntimeAssemblyName))
+        if (options.StaticLink && program is null && !options.References.Exists(reference => reference.Name == options.RuntimeAssemblyName))
         {
             // What is beside the host is the runtime that it was built with
             string runtime = options.RuntimeAssemblyName + ".dll";
@@ -297,7 +332,7 @@ compile.SetAction(result =>
             return 2;
     }
 
-    return CompileCommand.Run(request, options, outputPath, logger);
+    return CompileCommand.Run(request, options, program, outputPath, logger);
 });
 root.Add(compile);
 

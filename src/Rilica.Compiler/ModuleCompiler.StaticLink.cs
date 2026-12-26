@@ -30,7 +30,7 @@ internal sealed partial class ModuleCompiler
             throw new CompileException("an assembly for Rulidot's host is not linked statically: what it uses is merged into it afterwards, with the parts that are Rulidot's");
         }
 
-        var needed = Options.ImportBindings.Values.Append(Options.Start).OfType<ImportBinding>().Select(static binding => binding.AssemblyName).Prepend(Options.RuntimeAssemblyName);
+        var needed = Options.ImportBindings.Values.Append(Options.Start).Append(Options.Main).OfType<ImportBinding>().Select(static binding => binding.AssemblyName).Prepend(Options.RuntimeAssemblyName);
         foreach (string name in needed.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!Options.References.Exists(reference => reference.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))

@@ -1,8 +1,10 @@
 <Solution>
+  <Folder Name="/eng/">
+    <Project Path="eng/bench/programs/musl-run/MuslRun.csproj" />
+    <Project Path="eng/bench/programs/wasi-run/WasiRun.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/KernelBoot/KernelBoot.csproj" />
-    <Project Path="samples/MuslRun/MuslRun.csproj" />
-    <Project Path="samples/WasiRun/WasiRun.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Rilica.Cli/Rilica.Cli.csproj" />

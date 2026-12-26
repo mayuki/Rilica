@@ -457,7 +457,8 @@ internal sealed partial class FunctionCompiler
     {
         var limits = _module.Options.MethodLimits;
         // (an assembly for Rulidot's host says of itself that its functions are whole)
-        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot)
+        // (and a function that a jump goes back to is the one method that catches it)
+        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps)
         {
             return;
         }

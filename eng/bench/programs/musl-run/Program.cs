@@ -1,7 +1,9 @@
-// Runs a program that `rilica compile` made of a C program for Linux on AArch64 and its C library (musl), as a host
-// of its own would: it gives the program a memory that can grow and a host of system calls, and calls its start.
+// Runs a program that `rilica compile` made of a C program for Linux on AArch64 and its C library (musl): it gives the
+// program a memory that can grow and a host of system calls, and calls its start. It is for the benchmark, which has one
+// host for the programs of every subject and gives them a directory; a program that is to start by itself is compiled
+// with `--executable`.
 //
-//   dotnet run --project samples/MuslRun -- [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...
+//   dotnet run --project eng/bench/programs/musl-run -- [--root DIRECTORY] [--network] Program.dll [ARGUMENTS]...
 //
 // The program is compiled with its system calls bound to the host's type:
 //

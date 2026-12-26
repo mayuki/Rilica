@@ -53,10 +53,10 @@ A subject is a way to compile the drivers and to run them:
 | Subject | |
 |---|---|
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
-| `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
+| `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [a host of the benchmark's](../eng/bench/programs/wasi-run) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
 | `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program, and `--widest-vector 128` unless the SDK is told of the processor's vectors (`-p:IlcInstructionSet=...`; [design.md](design.md), Vectors). |
-| `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [samples/MuslRun](../samples/MuslRun) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([design.md](design.md), Addresses of the host) |
+| `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [another host](../eng/bench/programs/musl-run) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([design.md](design.md), Addresses of the host) |
 | `musl-aot` | The program for Linux on AArch64 with `--address-model host` and its [host](../eng/bench/programs/musl-aot), published together with Native AOT as `aot` is |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
@@ -803,5 +803,5 @@ What is left:
   under it the JIT gives up optimizing some methods and compiles them without (its listing has the method twice,
   the second time as `MinOpts`; `handle_compress` and `BZ2_compressBlock` were such), so an assembly ran twice the
   instructions of the module on Wasmtime there, which it does not on a processor.
-- **Other kinds of program**: C++, floating point, and an interpreter (Lua needs `longjmp`, which is not
-  compiled). Every path here is in memory: what a file costs through the host of WASI is not measured.
+- **Other kinds of program**: C++, floating point, and an interpreter (Lua runs, with `longjmp` as an exception
+  of .NET, and is not measured here). Every path here is in memory: what a file costs through the host of WASI is not measured.

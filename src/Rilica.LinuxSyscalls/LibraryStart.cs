@@ -1,5 +1,3 @@
-using System.Collections;
-
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
@@ -46,22 +44,7 @@ public static class LibraryStart
     private static LinuxSyscallHost CreateDefault()
     {
         var host = new LinuxSyscallHost();
-        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
-        {
-            host.EnvironmentVariables[(string)variable.Key] = (string?)variable.Value ?? "";
-        }
-
-        host.HasNetwork = true;
-        host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
-        try
-        {
-            host.CurrentDirectory = Environment.CurrentDirectory;
-        }
-        catch (IOException)
-        {
-            // The process's directory was removed: the library is at the root
-        }
-
+        host.TakeSurroundings();
         return host;
     }
 }

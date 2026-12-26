@@ -26,7 +26,7 @@ internal sealed partial class FunctionCompiler
     /// Whether a call is compiled to a tail call. An import is not called so, since the host's code does not go on with
     /// the chain, and neither is a function that turns out to return something else.
     /// </summary>
-    private bool IsTailCall(CallInst call) => call.IsMustTail && call.Callee switch
+    private bool IsTailCall(CallInst call) => call.IsMustTail && !HasJumps && call.Callee switch
     {
         InlineAsm or Function { IsBuiltin: true } => false,
         Function function => _program.ResolveFunction(function) is DefinedFunction target && ReturnsAsThis(target.Type),
@@ -57,6 +57,12 @@ internal sealed partial class FunctionCompiler
         if (call.Parent.Instructions is not [.., CallInst last, { Op: Opcode.Ret }] || last != call)
         {
             report("a call that must be a tail call (musttail) and that no return follows is not supported", call);
+        }
+
+        if (HasJumps)
+        {
+            // (the frame would be given up, and it is what a jump goes back to)
+            report("a call that must be a tail call (musttail) in a function that calls setjmp is not supported", call);
         }
     }
 

@@ -21,11 +21,20 @@ internal readonly record struct ILMeasure(int Instructions, int LocalReferences,
 
 /// <summary>The code of a method, assembled.</summary>
 /// <param name="Marks">The offsets in the code of the places that were marked (<see cref="ILBuilder.Mark"/>), in the order of the code.</param>
-/// <param name="Finallys">The code that is run whichever way other code before it is left (<see cref="ILBuilder.BeginTry"/>).</param>
-internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks, FinallyRegion[] Finallys);
+/// <param name="Regions">The code that has code of its own for how it is left (<see cref="ILBuilder.BeginTry"/>).</param>
+internal sealed record ILBody(byte[] Code, int MaxStack, (int Offset, int Id)[] Marks, ExceptionRegion[] Regions);
 
-/// <summary>A <c>try</c> with its <c>finally</c>, which follows it: where in the code each begins, and where the latter ends.</summary>
-internal readonly record struct FinallyRegion(int Try, int Handler, int End);
+/// <summary>
+/// A <c>try</c> with what follows it: a <c>finally</c>, or a filter and the handler of what the filter takes. Where in
+/// the code each begins, and where the handler ends; <paramref name="Filter"/> is -1 where the handler is a <c>finally</c>.
+/// </summary>
+internal readonly record struct ExceptionRegion(int Try, int Filter, int Handler, int End)
+{
+    public bool IsFinally => Filter < 0;
+
+    /// <summary>Where the code of the <c>try</c> ends: what follows it begins there.</summary>
+    public int TryEnd => IsFinally ? Handler : Filter;
+}
 
 /// <summary>
 /// Collects the instructions of one method and assembles them: it picks the short form of a branch where the
@@ -59,7 +68,10 @@ internal sealed class ILBuilder
     }
 
     private readonly List<Instruction> _instructions = [];
-    private readonly List<(ILLabel Try, ILLabel Handler, ILLabel End)> _finallys = [];
+    private readonly List<(ILLabel Try, ILLabel? Filter, ILLabel Handler, ILLabel End)> _regions = [];
+
+    // The labels where code begins that an exception enters, which is then all the evaluation stack has
+    private readonly HashSet<int> _entered = [];
     private int _labels;
     private int _marks;
 
@@ -186,18 +198,51 @@ internal sealed class ILBuilder
     }
 
     /// <summary>
-    /// Begins code that is followed by code to run however it is left (<see cref="BeginFinally"/>). The evaluation stack
-    /// is empty here, and the code is left by a <c>leave</c>. (One is not begun inside of another.)
+    /// Begins code that is followed by code to run however it is left (<see cref="BeginFinally"/>), or by code that takes
+    /// some of the exceptions thrown in it (<see cref="BeginFilter"/>). The evaluation stack is empty here, and the code
+    /// is left by a <c>leave</c>. (One is not begun inside of another.) Returns the label of its first instruction, which
+    /// is the only one of it that code outside of it goes to.
     /// </summary>
-    public void BeginTry() => _finallys.Add((MarkHere(), default, default));
+    public ILLabel BeginTry()
+    {
+        var label = MarkHere();
+        _regions.Add((label, null, default, default));
+        return label;
+    }
 
     /// <summary>Ends the code of the last <see cref="BeginTry"/>, and begins what is run after it, up to <see cref="EndFinally"/>.</summary>
-    public void BeginFinally() => _finallys[^1] = _finallys[^1] with { Handler = MarkHere() };
+    public void BeginFinally() => _regions[^1] = _regions[^1] with { Handler = MarkHere() };
 
     public void EndFinally()
     {
         Emit(ILOpCode.Endfinally);
-        _finallys[^1] = _finallys[^1] with { End = MarkHere() };
+        _regions[^1] = _regions[^1] with { End = MarkHere() };
+    }
+
+    /// <summary>
+    /// Ends the code of the last <see cref="BeginTry"/>, and begins the code that says of an exception thrown in it
+    /// whether it is taken, up to <see cref="EndFilter"/>: the exception is on the evaluation stack, and at the end a
+    /// number that is 0 for one that is not taken. It runs before any code that the exception leaves is left.
+    /// </summary>
+    public void BeginFilter() => _regions[^1] = _regions[^1] with { Filter = MarkEntered() };
+
+    /// <summary>
+    /// Ends the filter, and begins the code that is run for an exception it took, up to <see cref="EndHandler"/>: the
+    /// exception is on the evaluation stack, and the code is left by a <c>leave</c>.
+    /// </summary>
+    public void EndFilter()
+    {
+        Emit(ILOpCode.Endfilter);
+        _regions[^1] = _regions[^1] with { Handler = MarkEntered() };
+    }
+
+    public void EndHandler() => _regions[^1] = _regions[^1] with { End = MarkHere() };
+
+    private ILLabel MarkEntered()
+    {
+        var label = MarkHere();
+        _entered.Add(label.Id);
+        return label;
     }
 
     private ILLabel MarkHere()
@@ -498,7 +543,8 @@ internal sealed class ILBuilder
             code,
             ComputeMaxStack(instructions),
             marks,
-            [.. _finallys.Select(f => new FinallyRegion(labelOffsets[f.Try.Id], labelOffsets[f.Handler.Id], labelOffsets[f.End.Id]))]);
+            [.. _regions.Select(r => new ExceptionRegion(
+                labelOffsets[r.Try.Id], r.Filter is { } filter ? labelOffsets[filter.Id] : -1, labelOffsets[r.Handler.Id], labelOffsets[r.End.Id]))]);
     }
 
     private int ComputeMaxStack(ReadOnlySpan<Instruction> instructions)
@@ -513,7 +559,11 @@ internal sealed class ILBuilder
             if (instruction.Kind == Kind.Label)
             {
                 int known = depthAt[instruction.Operand];
-                if (known >= 0)
+                if (_entered.Contains((int)instruction.Operand))
+                {
+                    depth = 1;
+                }
+                else if (known >= 0)
                 {
                     depth = known;
                 }
@@ -565,7 +615,7 @@ internal sealed class ILBuilder
                     break;
 
                 default:
-                    if (instruction.Op is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Endfinally)
+                    if (instruction.Op is ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Endfinally or ILOpCode.Endfilter)
                     {
                         reachable = false;
                         depth = 0;
@@ -619,7 +669,7 @@ internal sealed class ILBuilder
             or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6 or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 => (0, 1),
 
         ILOpCode.Dup => (1, 2),
-        ILOpCode.Pop or ILOpCode.Throw => (1, 0),
+        ILOpCode.Pop or ILOpCode.Throw or ILOpCode.Endfilter => (1, 0),
 
         // The compiler emits the value before this where there is one, and the stack is empty afterwards
         ILOpCode.Ret => (0, 0),

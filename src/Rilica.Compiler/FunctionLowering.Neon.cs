@@ -52,11 +52,12 @@ internal sealed partial class FunctionLowering
         s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
 
     /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
-    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
+    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code) => ComputeNeon(call, name, MapAll(call.Operands), code);
+
+    private Value[] ComputeNeon(CallInst call, string name, Value[] operands, List<Instruction> code)
     {
         string operation = FunctionCompiler.BaseName(name)["aarch64.neon.".Length..];
         var on = new Computation(this, call, code);
-        var operands = MapAll(call.Operands);
         if (operation.StartsWith("ld", StringComparison.Ordinal))
         {
             return LoadStructures(on, operation, call.Type, operands);

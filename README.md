@@ -39,18 +39,22 @@ from.
   wasi-sdk ships it for LTO: archives of bitcode) and compiled with it to one assembly; `Rilica.Wasi` is the host of
   the WASI functions the library is written to (files, clocks, arguments, the standard streams). `printf`,
   `malloc`, stdio on files, directories, the functions of `<math.h>`, `long double` (a number of 128 bits,
-  computed in software) and what is registered with `atexit` work ([samples/WasiRun](samples/WasiRun) runs such an
-  assembly). So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
+  computed in software) and what is registered with `atexit` work. So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
   functions, static objects and their destructors. What a program has that is not compiled yet is listed,
   function by function, instead of compiled wrongly.
 - **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is
   compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
-  `<math.h>` and `<complex.h>` and `atexit` work ([samples/MuslRun](samples/MuslRun) runs such an assembly), and on Linux
-  sockets, pipes, `poll`, `epoll` and `eventfd`: nginx serves HTTP so. Threads, signals, `setjmp` and processes do not
-  yet, and a program that calls them is told so when it is compiled. C++ without
+  `<math.h>` and `<complex.h>` and `atexit` work, and on Linux sockets, pipes, `poll`, `epoll` and `eventfd`: nginx
+  serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function that
+  called `setjmp` catches, which takes microseconds
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads,
+  signals and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without
   exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+- **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
+  that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
+  commands is one of 431 KB. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -141,42 +145,39 @@ A function that the library exports is passed by `FunctionPointers`, which has a
 `FunctionPointers.sqlite3_free()` is what `sqlite3_bind_text` takes to free a text
 ([Pointers to exported functions](docs/design.md#pointers-to-exported-functions)).
 
-A program with a C library is linked with it, and its host gives it what the library asks of an operating system:
-
-```sh
-# wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
-clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
-rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --export _start \
-    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi \
-    --reference Rilica.Wasi.dll -o Hello.dll
-
-# C++: compiled without exceptions, with libc++ and libc++abi before the C library
-clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -fno-exceptions -c -emit-llvm shapes.cpp -o shapes.bc
-rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO/libc.a --export _start \
-    --import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi \
-    --reference Rilica.Wasi.dll -o Shapes.dll
-```
-
-```csharp
-using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);
-memory.Maximum = memory.Capacity;               // malloc asks for more as it needs it
-Hello.Module.Initialize(memory);
-
-using var wasi = new WasiHost(memory) { Arguments = { "hello", "world" } };
-wasi.Preopen("/", Environment.CurrentDirectory);
-int exitCode = wasi.Run(Hello.Exports._start);
-```
-
-`--import` names the type that has the functions the program imports. With `--reference`, the path of that type's
-assembly, a function that it does not have is an error of the compilation; without it, an exception when the program
-runs.
-
-A program can be built for Linux on AArch64 instead, with musl:
+A program with `main` is linked with its C library, and `--executable` makes an assembly of it that starts by itself:
 
 ```sh
 eng/musl/build.sh                               # once; the sysroot is in artifacts/musl-sysroot/aarch64 ($MUSL)
 clang --target=aarch64-unknown-linux-musl -nostdinc -isystem $MUSL/include \
     -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm hello.c -o hello.bc
+rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --executable -o hello.dll
+dotnet hello.dll world
+```
+
+The program is the process that it runs in, on Linux, Windows and macOS: it has the arguments, the environment, the
+standard streams, the current directory and the files of the process, which ends with its exit code. `hello.dll` has all
+in it that the program needs of Rilica; `hello.runtimeconfig.json`, which is written beside it, names the runtime for
+`dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise. One for
+WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
+
+```sh
+# wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
+clang --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -c -emit-llvm hello.c -o hello.bc
+rilica compile hello.bc $LTO/crt1-command.o $LTO/libc.a --executable -o hello.dll
+
+# C++: compiled without exceptions, with libc++ and libc++abi before the C library
+clang++ --target=wasm32-wasip1 --sysroot=$SYSROOT -O2 -fno-exceptions -c -emit-llvm shapes.cpp -o shapes.bc
+rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO/libc.a --executable -o shapes.dll
+```
+
+`--main TYPE,ASSEMBLY` has a method of one's own run the program, to give it another root directory or other streams
+([A program that starts by itself](docs/design.md#a-program-that-starts-by-itself)).
+
+A .NET program that is to run such a program inside of itself, more than once or with streams of its own, compiles it
+without that option and is its host:
+
+```sh
 rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
     --reference Rilica.LinuxSyscalls.dll -o Hello.dll
@@ -184,18 +185,24 @@ rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
 
 ```csharp
 using var memory = LinearMemory.Allocate(Hello.Module.MemoryMinimum);
-memory.Maximum = memory.Capacity;
+memory.Maximum = memory.Capacity;               // malloc asks for more as it needs it
 Hello.Module.Initialize(memory);
 
-using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arguments = { "hello" }, RootDirectory = "." };
+using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arguments = { "hello", "world" }, RootDirectory = "." };
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
 A program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
 A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
-as a container's engine, without the network too.
-A call of something that cannot work there (`fork`, `pthread_create`) is a warning, and one of what the library
-does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
+as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
+
+`--import` names the type that has the functions the program imports. With `--reference`, the path of that type's
+assembly, a function that it does not have is an error of the compilation; without it, an exception when the program
+runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
+`wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
+
+A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning;
+`--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:
@@ -238,7 +245,7 @@ which has none, what takes a sixth to nine tenths of the tables' time for all bu
 for any library that has code for `__ARM_FEATURE_CRC32`, and nothing for one that asks the system at run time, which is
 told that there are none.
 
-Without the two options a library has a memory of its own, as the program above, and its host starts it
+Without the two options a library has a memory of its own, as the last program above, and its host starts it
 (`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.
 
 When the assembly will only run under Native AOT, pass two options to `rilica compile`: `--whole-functions`, to avoid
@@ -294,4 +301,4 @@ An assembly that Rilica makes of a program is a translation of that program, and
 a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host
 ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
 MIT License like the rest, which the kernel's license lets it be linked under. An assembly that is linked statically
-(`--static-link`) contains parts of Rilica, whose copyright and permission notice goes with it.
+(`--static-link`, `--executable`) contains parts of Rilica, whose copyright and permission notice goes with it.

@@ -176,6 +176,27 @@ public class LinkerTests
     }
 
     [Fact]
+    public void AnImportWithoutAPrototypeHasTheTypeThatItIsCalledWith()
+    {
+        // (as wasi-libc declares sched_yield; what is written so is no function that takes any number of arguments)
+        static FunctionType TypeOf(params string[] sources) => Assert.Single(Link(new LinkOptions { ExportAllFunctions = true }, sources).Imports).Type;
+
+        var none = TypeOf("int host(); int f(void) { return host(); }");
+        Assert.False(none.IsVarArg);
+        Assert.Empty(none.Params);
+
+        var two = TypeOf("int host(); int f(long v) { return host(v, 1.5); }");
+        Assert.False(two.IsVarArg);
+        Assert.Collection(two.Params, static p => Assert.Equal(64, Assert.IsType<IntType>(p).Bits), static p => Assert.IsType<FloatType>(p));
+
+        // Whose address is taken and which nobody calls has no arguments, and a module that knows the type says it
+        Assert.False(TypeOf("int host(); void *f(void) { return (void *)host; }").IsVarArg);
+        Assert.Single(TypeOf("int host(); int f(void) { return host(1, 2); }", "int host(int); int g(int v) { return host(v); }").Params);
+
+        Assert.True(TypeOf("int host(const char *, ...); int f(void) { return host(\"\"); }").IsVarArg);
+    }
+
+    [Fact]
     public void WritesPointersOf32BitsIntoTheImage()
     {
         // The target wasm32: a pointer in the data is 4 bytes, and the program says how wide its pointers are
@@ -644,6 +665,66 @@ public class LinkerTests
         var helper = Assert.IsType<IR.Function>(program.Definitions["helper"]);
         Assert.Same(program.Modules[2], helper.Parent);
         Assert.DoesNotContain(program.Modules, static module => module.Functions.Any(static f => f.Name == "other"));
+    }
+
+    [Fact]
+    public void MakesTheFunctionsThatGoBackToAPlaceWhereNothingDefinesThem()
+    {
+        var program = Link(
+            null,
+            """
+            int setjmp(void *) __attribute__((returns_twice));
+            int _setjmp(void *) __attribute__((returns_twice));
+            void longjmp(void *, int) __attribute__((noreturn));
+            void siglongjmp(void *, int) __attribute__((noreturn));
+            int use(void *buffer) { if (setjmp(buffer)) return 1; longjmp(buffer, 2); }
+            void (*other(void))(void *, int) { return siglongjmp; }
+            """);
+
+        // What the program names and no more, as functions of its own: nothing is left to a host
+        var made = program.Modules.Single(static module => module.Name == Jumps.ModuleName);
+        Assert.Equal(["longjmp", "setjmp", "siglongjmp"], made.Functions.Select(static f => f.Name!).Order(StringComparer.Ordinal));
+        Assert.Empty(program.Imports);
+        var setjmp = (Function)program.Definitions["setjmp"];
+        Assert.True(Jumps.IsSetter(setjmp));
+        Assert.False(Jumps.IsSetter((Function)program.Definitions["longjmp"]));
+        Assert.False(Jumps.IsSetter((Function)program.Definitions["use"]));
+        Assert.Same(setjmp, program.Modules[0].Functions.Single(static f => f.Name == "setjmp").Resolved);
+        Assert.Equal(Jumps.JumpIntrinsic, ((CallInst)((Function)program.Definitions["siglongjmp"]).Blocks[0].Instructions[0]).IntrinsicName);
+    }
+
+    [Fact]
+    public void LeavesAProgramItsOwnFunctionsOfThoseNames()
+    {
+        // Defined by the program, by a member of a library that is taken for it, or declared as something else
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule(
+            """
+            int setjmp(void *buffer) { return 0; }
+            void longjmp(void *, int);
+            int _setjmp(int, int);
+            void go(void *buffer) { longjmp(buffer, _setjmp(1, 2)); }
+            """,
+            "-fno-builtin"));
+        linker.AddArchive([Clang.CompileToModule("void longjmp(void *buffer, int value) { }", "-fno-builtin")]);
+        var program = linker.Link();
+
+        Assert.DoesNotContain(program.Modules, static module => module.Name == Jumps.ModuleName);
+        Assert.False(Jumps.IsSetter((Function)program.Definitions["setjmp"]));
+        Assert.Equal("_setjmp", Assert.Single(program.Imports).Name);
+    }
+
+    [Fact]
+    public void MakesThemByTheDeclarationThatIsAsCHasIt()
+    {
+        // Code that has numbers where C has pointers (an object of WebAssembly) may be the first to name one
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("void longjmp(long, int); void first(long buffer) { longjmp(buffer, 1); }", "-fno-builtin"));
+        linker.Add(Clang.CompileToModule("void longjmp(void *, int); void second(void *buffer) { longjmp(buffer, 2); }", "-fno-builtin"));
+        var program = linker.Link();
+
+        Assert.Empty(program.Imports);
+        Assert.Equal(Jumps.JumpIntrinsic, ((CallInst)((Function)program.Definitions["longjmp"]).Blocks[0].Instructions[0]).IntrinsicName);
     }
 
     [Fact]
