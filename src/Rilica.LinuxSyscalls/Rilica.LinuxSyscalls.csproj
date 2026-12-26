@@ -6,6 +6,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Rilica.LinuxSyscalls.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Rilica.Runtime\Rilica.Runtime.csproj" />
   </ItemGroup>
 

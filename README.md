@@ -42,18 +42,20 @@ from.
   computed in software) and what is registered with `atexit` work. So does C++ with libc++, compiled without exceptions: containers, strings, streams, virtual
   functions, static objects and their destructors. What a program has that is not compiled yet is listed,
   function by function, instead of compiled wrongly.
-- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is
-  compiled for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
+- **C programs built for Linux on AArch64 run**, on one thread: a program that knows nothing of WebAssembly is compiled
+  for `aarch64-unknown-linux-musl` and linked with musl, which `eng/musl/build.sh` builds as bitcode.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
-  standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
-  `<math.h>` and `<complex.h>` and `atexit` work. So do `setjmp` and `longjmp`, for any target: a jump is an exception
-  of .NET that the function that called `setjmp` catches, which takes microseconds
-  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads,
-  signals, processes and sockets do not work yet, and a program that calls them is told so when it is compiled. C++
-  without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+  standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of `<math.h>`
+  and `<complex.h>` and `atexit` work, and sockets, pipes, `poll`, `epoll` and `eventfd`, on Windows and macOS too:
+  nginx serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function
+  that called `setjmp` catches, which takes microseconds
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads, signals
+  and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without exceptions
+  works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. busybox with 34
-  commands is one of 431 KB. This is new, and may change.
+  commands is one of 431 KB. Published by the .NET SDK it is a file that the system starts: 2.8 MB when compiled ahead
+  (Native AOT), which need no .NET and take 6 ms for an `echo`. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -173,6 +175,17 @@ rilica compile shapes.bc $LTO/crt1-command.o $LTO/libc++.a $LTO/libc++abi.a $LTO
 `--main TYPE,ASSEMBLY` has a method of one's own run the program, to give it another root directory or other streams
 ([A program that starts by itself](docs/design.md#a-program-that-starts-by-itself)).
 
+`hello.dll` is the same on every system. A file that one system starts without `dotnet` is made of it by the .NET SDK:
+
+```sh
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=hello.dll -o out -p:PublishAot=true
+out/hello world
+```
+
+That one is compiled ahead and needs no .NET. The SDK's other options make a file for an installed .NET, or one with
+the runtime in it ([Files that the system starts](docs/design.md#files-that-the-system-starts)). For other people's Macs
+such a file has to be [signed and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos) first.
+
 A .NET program that is to run such a program inside of itself, more than once or with streams of its own, compiles it
 without that option and is its host:
 
@@ -191,12 +204,16 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
+A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`.
+A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
+as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
+
 `--import` names the type that has the functions the program imports. With `--reference`, the path of that type's
 assembly, a function that it does not have is an error of the compilation; without it, an exception when the program
 runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
 `wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
 
-A call of something that cannot work with musl here (`fork`, `socket`, `pthread_create`) is a warning;
+A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning;
 `--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
@@ -224,7 +241,8 @@ the library uses of `Rilica.Runtime` (whose file is beside that of `--reference`
 assembly, where nobody sees it. Without the option the project refers to the three assemblies, and several libraries
 share one runtime and one host ([docs/design.md](docs/design.md#one-assembly-with-all-that-it-uses)).
 
-The library is a part of the process: it has the process's environment, standard streams, current directory and files.
+The library is a part of the process: it has the process's environment, standard streams, current directory, files and
+network.
 On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
 `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before the first call, gives it another output
 or less to see; with `--static-link` the type is seen where `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` says
@@ -264,7 +282,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
 | `Rilica.Wasi` | The host of WASI (preview 1) for a program with wasi-libc: arguments, clocks, the standard streams, files |
-| `Rilica.LinuxSyscalls` | The host of Linux system calls for a program built for AArch64 with musl: memory, files, clocks, the standard streams |
+| `Rilica.LinuxSyscalls` | The host of Linux system calls for a program built for AArch64 with musl: memory, files, sockets, clocks, the standard streams |
 | `Rilica.Cli` | The `rilica` command: `compile`, `inspect`, `ld` (the linker as Kbuild calls it), `nm`, `map`, `section`, `modules` (libraries of C# for a kernel on Rulidot's host) |
 
 [docs/design.md](docs/design.md) says how each works and why.

@@ -4,8 +4,9 @@ namespace Rilica.LinuxSyscalls;
 
 /// <summary>
 /// Runs a program as the process that it is in: <c>rilica compile --executable</c> has the <c>Main</c> of the assembly
-/// call this. The program has the arguments, the environment variables, the standard streams, the current directory and
-/// the files of the process (<see cref="LinuxSyscallHost.FileSystemRoot"/>), and the process ends with its exit code.
+/// call this. The program has the arguments, the environment variables, the standard streams, the network, the current
+/// directory and the files of the process (<see cref="LinuxSyscallHost.FileSystemRoot"/>), and the process ends with its
+/// exit code.
 /// </summary>
 /// <remarks>
 /// A program that is to have another host has a type of its own in the place of this one (<c>rilica compile --main
