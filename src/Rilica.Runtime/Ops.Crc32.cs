@@ -50,6 +50,66 @@ public static unsafe partial class Ops
         return Pclmulqdq.IsSupported ? (int)Reduce((uint)crc ^ (ulong)data) : (int)NextBytes((uint)crc, (ulong)data, 8);
     }
 
+    // ---- Many words in one sum, for a loop that is nothing but this (ChecksumLoops of the compiler) ----
+
+    /// <summary>The fewest words that <see cref="Crc32Words"/> has in less time than the loop.</summary>
+    private const int LeastWords = 4;
+
+    /// <summary>
+    /// How many of a loop's next turns <see cref="Crc32Words"/> is to do, of those that are certain to come. It is none
+    /// where a processor has the instruction, which a loop is as fast with as it can be.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long Crc32Turns(long turns) =>
+        !Arm.Crc32.IsSupported && Pclmulqdq.IsSupported && (ulong)turns >= LeastWords ? turns & ~1 : 0;
+
+    /// <summary>As <see cref="Crc32X"/> for each of so many words beside each other: what <see cref="Crc32Turns"/> gave.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Crc32Words(int crc, nint address, long count) => count == 0 ? crc : (int)Fold((uint)crc, (ulong*)address, count);
+
+    /// <summary>
+    /// The remainder of an even number of words. One after another, each would wait for the two products of the one before
+    /// it. Instead 16 bytes are taken by a product each to where they are 16 or 64 bytes further on, and added to what is
+    /// there: the remainder is the same, and four such run beside each other. The last 16 bytes are two words.
+    /// </summary>
+    private static uint Fold(uint crc, ulong* words, long count)
+    {
+        var sum = Vector128.Load(words) ^ Vector128.CreateScalar((ulong)crc);
+        ulong* end = words + count;
+        words += 2;
+        if (count >= 16)
+        {
+            // The remainders of x^(512 + 32) and x^(512 - 32)
+            var further = Vector128.Create(0x154442BD4ul, 0x1C6E41596ul);
+            var (second, third, fourth) = (Vector128.Load(words), Vector128.Load(words + 2), Vector128.Load(words + 4));
+            for (words += 6; end - words >= 8; words += 8)
+            {
+                sum = Further(sum, further) ^ Vector128.Load(words);
+                second = Further(second, further) ^ Vector128.Load(words + 2);
+                third = Further(third, further) ^ Vector128.Load(words + 4);
+                fourth = Further(fourth, further) ^ Vector128.Load(words + 6);
+            }
+
+            sum = Further(sum, Next) ^ second;
+            sum = Further(sum, Next) ^ third;
+            sum = Further(sum, Next) ^ fourth;
+        }
+
+        for (; words < end; words += 2)
+        {
+            sum = Further(sum, Next) ^ Vector128.Load(words);
+        }
+
+        return Reduce(Reduce(sum.ToScalar()) ^ sum.GetElement(1));
+    }
+
+    /// <summary>The remainders of x^(128 + 32) and x^(128 - 32), which take 16 bytes to the next 16.</summary>
+    private static Vector128<ulong> Next => Vector128.Create(0x1751997D0ul, 0xCCAA009Eul);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ulong> Further(Vector128<ulong> sum, Vector128<ulong> distance) =>
+        Pclmulqdq.CarrylessMultiply(sum, distance, 0x00) ^ Pclmulqdq.CarrylessMultiply(sum, distance, 0x11);
+
     // (.NET has these for any processor: by the instruction of AArch64 or of SSE4.2, or by a table)
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

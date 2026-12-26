@@ -238,12 +238,9 @@ internal sealed partial class FunctionCompiler
 
     private static Effects IntrinsicEffects(string name)
     {
-        foreach (string ignored in s_ignoredIntrinsics)
+        if (IsIgnoredIntrinsic(name))
         {
-            if (name.StartsWith(ignored, StringComparison.Ordinal))
-            {
-                return Effects.None;
-            }
+            return Effects.None;
         }
 
         return BaseName(name) switch
@@ -257,6 +254,8 @@ internal sealed partial class FunctionCompiler
                 or "roundeven" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "fma" or "canonicalize" or "powi"
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
+            ChecksumLoops.Turns => Effects.None,
+            ChecksumLoops.Words => Effects.Reads,
             _ when IsChecksum(name) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
             "stacksave" => Effects.Reads,

@@ -1,3 +1,4 @@
+using System.Runtime.Intrinsics.X86;
 using System.Text;
 
 namespace Rilica.Runtime.Tests;
@@ -59,6 +60,35 @@ public class Crc32Tests
                 Check(1 << bit, sum);
             }
         }
+    }
+
+    /// <summary>What does many words at once, or leaves them to the loop, against one after another.</summary>
+    [Fact]
+    public unsafe void ManyWordsGiveTheRemainderOfEach()
+    {
+        var random = new Random(20261226);
+        byte[] bytes = new byte[8 * 300 + 8];
+        random.NextBytes(bytes);
+        fixed (byte* start = bytes)
+        {
+            for (int turns = 0; turns < 300; turns++)
+            {
+                long count = Ops.Crc32Turns(turns);
+                Assert.InRange(count, 0, turns);
+
+                byte* address = start + turns % 8;
+                int sum = random.Next(int.MinValue, int.MaxValue), expected = sum;
+                for (int i = 0; i < count; i++)
+                {
+                    expected = Expected(expected, ((long*)address)[i], 8, Ethernet);
+                }
+
+                Assert.Equal(expected, Ops.Crc32Words(sum, (nint)address, count));
+            }
+        }
+
+        Assert.Equal(0, Ops.Crc32Turns(0));
+        Assert.Equal(Pclmulqdq.IsSupported ? 298 : 0, Ops.Crc32Turns(299));
     }
 
     /// <summary>The value that a list of checksums has for each of them.</summary>

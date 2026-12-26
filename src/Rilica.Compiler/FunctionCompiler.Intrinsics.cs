@@ -15,6 +15,8 @@ internal sealed partial class FunctionCompiler
         "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
     ];
 
+    internal static bool IsIgnoredIntrinsic(string name) => s_ignoredIntrinsics.Any(ignored => name.StartsWith(ignored, StringComparison.Ordinal));
+
     /// <summary>The size of the memory in bytes: asked of the memory, or the number a host keeps in the state.</summary>
     private void EmitMemorySize()
     {
@@ -32,12 +34,9 @@ internal sealed partial class FunctionCompiler
     private void EmitIntrinsic(CallInst call)
     {
         string name = call.IntrinsicName!;
-        foreach (string ignored in s_ignoredIntrinsics)
+        if (IsIgnoredIntrinsic(name))
         {
-            if (name.StartsWith(ignored, StringComparison.Ordinal))
-            {
-                return;
-            }
+            return;
         }
 
         if (IsVectorCall(call))
@@ -349,6 +348,18 @@ internal sealed partial class FunctionCompiler
 
             case var _ when IsChecksum(name):
                 EmitChecksum(name[ChecksumPrefix.Length..], arguments[0], arguments[1]);
+                break;
+
+            case ChecksumLoops.Turns:
+                EmitValue(arguments[0]);
+                Ops("Crc32Turns", CilType.I8, CilType.I8);
+                break;
+
+            case ChecksumLoops.Words:
+                EmitValue(arguments[0]);
+                EmitAddress(arguments[1]);
+                EmitValue(arguments[2]);
+                Ops("Crc32Words", CilType.I4, CilType.I4, CilType.Ptr, CilType.I8);
                 break;
 
             case "wasm.memory.size" or "wasm.memory.grow" when _module.UsesHostAddresses:
