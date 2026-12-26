@@ -5,8 +5,8 @@ using Rilica.Linker;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// Finds the calls through variables that have only one function to hold, before anything is compiled, and has them call
-/// that function by its name.
+/// Finds the calls through variables that have only one function to hold, or two, before anything is compiled. Those of one
+/// call it by its name; those of two ask which of them it is and call that one by its name.
 /// </summary>
 /// <remarks>
 /// <para>A library that has a function in C and in the vectors of several processors calls it through a pointer, which it sets
@@ -15,9 +15,9 @@ namespace Rilica.Compiler;
 /// calls in a third; the whole program is here. A call through a pointer looks the function up in the program's table and
 /// compares its type, and the JIT cannot put the callee in its place.</para>
 /// <para>A word of a variable is known where every instruction of the program that names the variable loads from it or
-/// stores to it at a place that is a constant, and all that is stored to the word, with what it is initialized with, is one
-/// function, or none (null). As in LLVM (<c>GlobalOpt</c>, within one file) a call through the word before it is set, which C
-/// leaves undefined, calls the function as well.</para>
+/// stores to it at a place that is a constant, and all that is stored to the word, with what it is initialized with, are
+/// one or two functions, or none (null). As in LLVM (<c>GlobalOpt</c>, within one file) a call through the word before it
+/// is set, which C leaves undefined, calls the function as well.</para>
 /// </remarks>
 internal sealed class KnownPointers
 {
