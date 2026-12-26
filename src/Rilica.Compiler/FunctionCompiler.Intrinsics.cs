@@ -566,7 +566,7 @@ internal sealed partial class FunctionCompiler
                 var from = CilTypes.Of(arguments[0].Type);
                 EmitValue(arguments[0]);
                 EmitValue(arguments[1]);
-                Ops("IsClass" + FloatSuffix(from), CilType.I4, from, CilType.I4);
+                Ops("IsClass" + (IsHalf(arguments[0].Type) ? "F16" : FloatSuffix(from)), CilType.I4, from, CilType.I4);
                 break;
             }
 

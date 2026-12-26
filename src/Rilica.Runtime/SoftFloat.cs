@@ -9,6 +9,7 @@ namespace Rilica.Runtime;
 /// </summary>
 internal readonly record struct BinaryFormat(int Precision, int ExponentBits)
 {
+    public static readonly BinaryFormat Half = new(11, 5);
     public static readonly BinaryFormat Single = new(24, 8);
     public static readonly BinaryFormat Double = new(53, 11);
     public static readonly BinaryFormat Quad = new(113, 15);

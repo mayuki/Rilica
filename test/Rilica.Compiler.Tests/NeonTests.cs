@@ -12,10 +12,10 @@ public class NeonTests
 {
     /// <summary>The functions as clang writes them, and as the optimizer leaves them (whose vectors it chooses itself).</summary>
     [Theory]
-    [InlineData("-O0", AddressModel.Host)]
-    [InlineData("-O2", AddressModel.Host)]
-    [InlineData("-O1", AddressModel.Isolated)]
-    public void EveryFunctionComputesWhatArmSays(string level, AddressModel addresses)
+    [InlineData("-O0", AddressModel.Host, 256)]
+    [InlineData("-O2", AddressModel.Host, 256)]
+    [InlineData("-O1", AddressModel.Isolated, 128)]
+    public void EveryFunctionComputesWhatArmSays(string level, AddressModel addresses, int widestVector)
     {
         using var program = CompiledProgram.Build(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Programs", "AArch64", "neon.c")),
@@ -23,9 +23,11 @@ public class NeonTests
             {
                 Triple = Clang.TripleAArch64,
 
-                // (clang has the C library's headers before its own for musl, where there are any)
-                ClangOptions = [level, "-nostdlibinc", "-ffreestanding"],
+                // (with halves as every processor has them and as an extension of the architecture has. clang has the C library's
+                // headers before its own for musl, where there are any)
+                ClangOptions = [level, "-march=armv8-a+fp16", "-nostdlibinc", "-ffreestanding"],
                 Link = options => options.AddressModel = addresses,
+                Compile = options => options.WidestVector = widestVector,
             });
 
         int count = program.Call<int>("functions");
@@ -33,7 +35,7 @@ public class NeonTests
             ? Marshal.PtrToStringUTF8(program.Call<nint>("wrong"))!
             : program.Memory.ReadCString(program.Call<long>("wrong"));
         Assert.True(wrong.Length == 0, wrong);
-        Assert.True(count > 900, $"only {count} functions");
+        Assert.True(count > 1100, $"only {count} functions");
     }
 
     /// <summary>The assembly that xxHash has beside its functions of <c>arm_neon.h</c>.</summary>

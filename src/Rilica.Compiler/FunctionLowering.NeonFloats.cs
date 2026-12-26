@@ -13,7 +13,7 @@ namespace Rilica.Compiler;
 internal sealed partial class FunctionLowering
 {
     /// <summary>How many bits a number has after its point, and what its exponent is counted from.</summary>
-    private static (int Digits, int Bias) FormOf(IRType type) => BitsOf(type) == 32 ? (23, 127) : (52, 1023);
+    private static (int Digits, int Bias) FormOf(IRType type) => BitsOf(type) switch { 16 => (10, 15), 32 => (23, 127), _ => (52, 1023) };
 
     /// <summary>A product, or 2 with its sign where that is of zero and an infinite number.</summary>
     private static Value ProductOrTwo(Computation on, Value first, Value second)
@@ -142,7 +142,11 @@ internal sealed partial class FunctionLowering
     }
 
     /// <summary>The power of two that brings a number near to 1, with its sign (<c>vrecpx</c>): its exponent the other way round.</summary>
-    private static Value PowerFor(Computation on, Value x)
+    private static Value PowerFor(Computation on, Value x) =>
+        on.If(FloatPredicate.Uno, x, x, on.Do(Opcode.FAdd, x, x), OppositeExponent(on, x));
+
+    /// <summary>The same of what is a number.</summary>
+    private static Value OppositeExponent(Computation on, Value x)
     {
         var (digits, _) = FormOf(x.Type);
         var bits = on.Bits(x);
@@ -151,7 +155,7 @@ internal sealed partial class FunctionLowering
         var opposite = on.Do(Opcode.And, on.Do(Opcode.Xor, bits, on.Number(bits.Type, exponents)), on.Number(bits.Type, sign | exponents));
         var greatest = on.Do(Opcode.Sub, opposite, on.Number(bits.Type, one));
         var made = on.If(IntPredicate.Eq, on.Do(Opcode.And, bits, on.Number(bits.Type, exponents)), on.Number(bits.Type, 0), greatest, opposite);
-        return on.If(FloatPredicate.Uno, x, x, on.Do(Opcode.FAdd, x, x), on.Copied(made, x.Type));
+        return on.Copied(made, x.Type);
     }
 
     // ---- Conversions ----

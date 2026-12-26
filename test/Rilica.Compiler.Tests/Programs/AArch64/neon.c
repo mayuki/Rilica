@@ -2,8 +2,9 @@
 // manual says it computes, written for one element with integers of 128 bits. `failures` tells the names of those that
 // computed something else. On an AArch64 machine it finds none either, which is how the right-hand sides were checked:
 //
-//   clang --target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -static -DMAIN neon.c -fuse-ld=lld && qemu-aarch64 a.out
+//   clang --target=aarch64-linux-gnu -march=armv8-a+fp16 -O2 -ffreestanding -nostdlib -static -DMAIN neon.c -fuse-ld=lld && qemu-aarch64 a.out
 #include <arm_neon.h>
+#include <arm_fp16.h>
 
 typedef __int128 wide;
 
@@ -42,6 +43,13 @@ static float single_of(uint32_t bits)
     static const float some[] = { 0.0f, -0.0f, 1.0f, -1.5f, 3.25e30f, -7e-30f, __builtin_inff(), -__builtin_inff(), __builtin_nanf(""), 1e-45f,
         0.5f, 2.5f, -3.5f, 2147483648.0f, -2147483904.0f, 4294967296.0f };
     return bits % 3 ? some[bits / 3 % 16] : (int32_t)bits * 0.37f;
+}
+
+static float16_t half_of(uint32_t bits)
+{
+    static const float some[] = { 0.0f, -0.0f, 1.0f, -1.5f, 65504.0f, -7e-5f, __builtin_inff(), -__builtin_inff(), __builtin_nanf(""), 6e-8f,
+        0.5f, 2.5f, -3.5f, 32768.0f, -32784.0f, 1e-3f };
+    return (float16_t)(bits % 3 ? some[bits / 3 % 16] : (int32_t)bits * 3e-7f * (bits % 7 ? 1 : 100));
 }
 
 // ---- What Arm says ----
@@ -120,15 +128,17 @@ static uint64_t estimate(uint64_t bits, int digits, int all, int root)
 #define OF_BITS(type, integer, value, made) ({ \
     type x_ = (value); integer bits; memcpy(&bits, &x_, sizeof bits); bits = (made); memcpy(&x_, &bits, sizeof bits); x_; })
 #define ESTIMATE(A, root) \
-    (sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], estimate(bits, 23, 32, root)) : (A)OF_BITS(double, uint64_t, a[i], estimate(bits, 52, 64, root)))
+    (sizeof(A) == 2 ? (A)OF_BITS(float16_t, uint16_t, a[i], estimate(bits, 10, 16, root)) : \
+     sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], estimate(bits, 23, 32, root)) : (A)OF_BITS(double, uint64_t, a[i], estimate(bits, 52, 64, root)))
 #define EXPONENT(A) \
-    (sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], exponent_of(bits, 23, 32)) : (A)OF_BITS(double, uint64_t, a[i], exponent_of(bits, 52, 64)))
+    (sizeof(A) == 2 ? (A)OF_BITS(float16_t, uint16_t, a[i], exponent_of(bits, 10, 16)) : \
+     sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], exponent_of(bits, 23, 32)) : (A)OF_BITS(double, uint64_t, a[i], exponent_of(bits, 52, 64)))
 
 /// The power of two that a number is brought near to 1 by (FPRecpX).
 static uint64_t exponent_of(uint64_t bits, int digits, int all)
 {
     uint64_t sign = bits >> (all - 1) << (all - 1), mask = (((uint64_t)1 << (all - 1 - digits)) - 1) << digits, exponent = bits & mask;
-    if (exponent == mask && bits << (all == 32 ? 41 : 12)) return bits;
+    if (exponent == mask && bits << (64 - digits)) return bits;
     return sign | (exponent ? ~bits & mask : mask - ((uint64_t)1 << digits));
 }
 
@@ -137,7 +147,7 @@ static uint64_t exponent_of(uint64_t bits, int digits, int all)
 #define IS_SINGLE(A) (sizeof(A) == 4)
 #define FMA(A, x, y, z) (IS_SINGLE(A) ? (A)__builtin_fmaf(x, y, z) : (A)__builtin_fma(x, y, z))
 /// (The half of the first is exact but for the smallest, and the product does not become infinite before the sum is halved.)
-#define ROOT_STEP(A, x, y) (__builtin_fabs(x) > 1 ? FMA(A, -(x) / 2, y, 1.5) : FMA(A, -(x), y, 3) / 2)
+#define ROOT_STEP(A, x, y) (sizeof(A) == 2 ? (A)((3 - (double)(x) * (y)) / 2) : __builtin_fabs(x) > 1 ? FMA(A, -(x) / 2, y, 1.5) : FMA(A, -(x), y, 3) / 2)
 
 /// A number of half the bits, whose last bit says whether any were lost.
 static float rounded_to_odd(double value)
@@ -191,7 +201,7 @@ struct test
 
 /// Elements that are integers (of which bytes of any value are some), floating point, numbers of places in a table, and
 /// floating point of which some are made of any bytes.
-enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
+enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, ANY_HALVES };
 
 #define ENTRY(name, a, b, c, size, operands, result) { #name, made_##name, right_##name, { a, b, c }, size, operands, result },
 
@@ -391,7 +401,7 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
     MEMORY(vst##n##_##s, e, t, n * count, t all; memcpy(&all, m, sizeof all); vst##n##_##s(r, all), r[i] = m[i % n * count + i / n]) \
     MEMORY(vld##n##_lane_##s, e, t, n * count, \
         t all; memcpy(&all, m, sizeof all); all = vld##n##_lane_##s(x, all, lane); memcpy(r, &all, sizeof all), \
-        r[i] = i % count == lane ? x[i / count] : m[i]) \
+        r[i] = *(i % count == lane ? &x[i / count] : &m[i])) \
     MEMORY(vst##n##_lane_##s, e, t, n, t all; memcpy(&all, m, sizeof all); vst##n##_lane_##s(r, all, lane), r[i] = m[i * count + lane]) \
     MEMORY(vld##n##_dup_##s, e, t, n * count, t all = vld##n##_dup_##s(m); memcpy(r, &all, sizeof all), r[i] = m[i / count]) \
     MEMORY(vld1_##s##_x##n, e, t, n * count, t all = vld1_##s##_x##n(m); memcpy(r, &all, sizeof all), r[i] = m[i]) \
@@ -401,7 +411,7 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
     MEMORY(vst##n##q_##s, e, t, n * count, t all; memcpy(&all, m, sizeof all); vst##n##q_##s(r, all), r[i] = m[i % n * count + i / n]) \
     MEMORY(vld##n##q_lane_##s, e, t, n * count, \
         t all; memcpy(&all, m, sizeof all); all = vld##n##q_lane_##s(x, all, lane); memcpy(r, &all, sizeof all), \
-        r[i] = i % count == lane ? x[i / count] : m[i]) \
+        r[i] = *(i % count == lane ? &x[i / count] : &m[i])) \
     MEMORY(vst##n##q_lane_##s, e, t, n, t all; memcpy(&all, m, sizeof all); vst##n##q_lane_##s(r, all, lane), r[i] = m[i * count + lane]) \
     MEMORY(vld##n##q_dup_##s, e, t, n * count, t all = vld##n##q_dup_##s(m); memcpy(r, &all, sizeof all), r[i] = m[i / count]) \
     MEMORY(vld1q_##s##_x##n, e, t, n * count, t all = vld1q_##s##_x##n(m); memcpy(r, &all, sizeof all), r[i] = m[i]) \
@@ -410,7 +420,8 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
     STRUCTURES(n, u8, uint8_t, uint8x8x##n##_t, 8, 5) STRUCTURESQ(n, u8, uint8_t, uint8x16x##n##_t, 16, 13) \
     STRUCTURES(n, s16, int16_t, int16x4x##n##_t, 4, 2) STRUCTURESQ(n, s16, int16_t, int16x8x##n##_t, 8, 7) \
     STRUCTURES(n, u32, uint32_t, uint32x2x##n##_t, 2, 1) STRUCTURESQ(n, f32, float, float32x4x##n##_t, 4, 3) \
-    STRUCTURES(n, u64, uint64_t, uint64x1x##n##_t, 1, 0) STRUCTURESQ(n, s64, int64_t, int64x2x##n##_t, 2, 1)
+    STRUCTURES(n, u64, uint64_t, uint64x1x##n##_t, 1, 0) STRUCTURESQ(n, s64, int64_t, int64x2x##n##_t, 2, 1) \
+    STRUCTURES(n, f16, float16_t, float16x4x##n##_t, 4, 1) STRUCTURESQ(n, f16, float16_t, float16x8x##n##_t, 8, 6)
 
 // Floating point
 #define FMAX(A, count) greater_f(a[i], b[i])
@@ -446,10 +457,14 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
 #define FMINNMV_CALL FADDV_CALL
 #define FLOATS(f, expected) \
     TESTF(v##f##_f32, float32x2_t, float, float32x2_t, float, 2, expected) TESTF(v##f##q_f32, float32x4_t, float, float32x4_t, float, 4, expected) \
-    TESTF(v##f##q_f64, float64x2_t, double, float64x2_t, double, 2, expected)
+    TESTF(v##f##q_f64, float64x2_t, double, float64x2_t, double, 2, expected) \
+    TESTF(v##f##_f16, float16x4_t, float16_t, float16x4_t, float16_t, 4, expected) \
+    TESTF(v##f##q_f16, float16x8_t, float16_t, float16x8_t, float16_t, 8, expected)
 #define FLOATS_ACROSS(f, expected) \
     TESTF(v##f##_f32, float, float, float32x2_t, float, 2, expected) TESTF(v##f##q_f32, float, float, float32x4_t, float, 4, expected) \
     TESTF(v##f##q_f64, double, double, float64x2_t, double, 2, expected)
+#define HALVES_ACROSS(f, expected) \
+    TESTF(v##f##_f16, float16_t, float16_t, float16x4_t, float16_t, 4, expected) TESTF(v##f##q_f16, float16_t, float16_t, float16x8_t, float16_t, 8, expected)
 
 #define TESTS_OF_INTEGERS \
     SHORT(BINARY, max, MAX) SHORT(BINARY, min, MIN) SHORT(BINARY, abd, ABD) \
@@ -540,15 +555,27 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
 #define TESTS_OF_FLOATS \
     FLOATS(max, FMAX) FLOATS(min, FMIN) FLOATS(maxnm, FMAXNM) FLOATS(minnm, FMINNM) FLOATS(abd, FABD) \
     FLOATS(padd, FADDP) FLOATS(pmax, FMAXP) FLOATS(pmin, FMINP) FLOATS(pmaxnm, FMAXNMP) FLOATS(pminnm, FMINNMP) \
-    FLOATS_ACROSS(addv, FADDV) FLOATS_ACROSS(maxv, FMAXV) FLOATS_ACROSS(minv, FMINV) FLOATS_ACROSS(maxnmv, FMAXNMV) FLOATS_ACROSS(minnmv, FMINNMV)
+    FLOATS_ACROSS(addv, FADDV) FLOATS_ACROSS(maxv, FMAXV) FLOATS_ACROSS(minv, FMINV) FLOATS_ACROSS(maxnmv, FMAXNMV) FLOATS_ACROSS(minnmv, FMINNMV) \
+    HALVES_ACROSS(maxv, FMAXV) HALVES_ACROSS(minv, FMINV) HALVES_ACROSS(maxnmv, FMAXNMV) HALVES_ACROSS(minnmv, FMINNMV)
 
+// (clang 18 converts one half to 32 bits and drops the upper 16 of them, where the instruction gives the limit of 16)
+#if __clang_major__ > 18
+#define TESTC_OF_SHORT(name, way) TESTC(name, int16_t, int16_t, float16_t, float16_t, way)
+#else
+#define TESTC_OF_SHORT(name, way)
+#endif
 #define CONVERSIONS(f, way) \
     TESTC(v##f##_s32_f32, int32x2_t, int32_t, float32x2_t, float, way) TESTC(v##f##q_s32_f32, int32x4_t, int32_t, float32x4_t, float, way) \
     TESTC(v##f##_u32_f32, uint32x2_t, uint32_t, float32x2_t, float, way) TESTC(v##f##q_u32_f32, uint32x4_t, uint32_t, float32x4_t, float, way) \
     TESTC(v##f##_s64_f64, int64x1_t, int64_t, float64x1_t, double, way) TESTC(v##f##q_s64_f64, int64x2_t, int64_t, float64x2_t, double, way) \
     TESTC(v##f##_u64_f64, uint64x1_t, uint64_t, float64x1_t, double, way) TESTC(v##f##q_u64_f64, uint64x2_t, uint64_t, float64x2_t, double, way) \
     TESTC(v##f##s_s32_f32, int32_t, int32_t, float, float, way) TESTC(v##f##s_u32_f32, uint32_t, uint32_t, float, float, way) \
-    TESTC(v##f##d_s64_f64, int64_t, int64_t, double, double, way) TESTC(v##f##d_u64_f64, uint64_t, uint64_t, double, double, way)
+    TESTC(v##f##d_s64_f64, int64_t, int64_t, double, double, way) TESTC(v##f##d_u64_f64, uint64_t, uint64_t, double, double, way) \
+    TESTC(v##f##_s16_f16, int16x4_t, int16_t, float16x4_t, float16_t, way) TESTC(v##f##q_s16_f16, int16x8_t, int16_t, float16x8_t, float16_t, way) \
+    TESTC(v##f##_u16_f16, uint16x4_t, uint16_t, float16x4_t, float16_t, way) TESTC(v##f##q_u16_f16, uint16x8_t, uint16_t, float16x8_t, float16_t, way) \
+    TESTC_OF_SHORT(v##f##h_s16_f16, way) TESTC(v##f##h_u16_f16, uint16_t, uint16_t, float16_t, float16_t, way) \
+    TESTC(v##f##h_s32_f16, int32_t, int32_t, float16_t, float16_t, way) TESTC(v##f##h_u32_f16, uint32_t, uint32_t, float16_t, float16_t, way) \
+    TESTC(v##f##h_s64_f16, int64_t, int64_t, float16_t, float16_t, way) TESTC(v##f##h_u64_f16, uint64_t, uint64_t, float16_t, float16_t, way)
 #define TESTS_OF_CONVERSIONS CONVERSIONS(cvt, 'z') CONVERSIONS(cvtn, 'n') CONVERSIONS(cvta, 'a') CONVERSIONS(cvtm, 'm') CONVERSIONS(cvtp, 'p')
 
 // With numbers of any size: what is made of one or of two numbers, as numbers and as truth values
@@ -557,17 +584,23 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
     TESTE(v##f##q_f32, float32x4_t, float, float32x4_t, float, v##f##q_f32 call, expected(float)) \
     TESTE(v##f##_f64, float64x1_t, double, float64x1_t, double, v##f##_f64 call, expected(double)) \
     TESTE(v##f##q_f64, float64x2_t, double, float64x2_t, double, v##f##q_f64 call, expected(double)) \
+    TESTE(v##f##_f16, float16x4_t, float16_t, float16x4_t, float16_t, v##f##_f16 call, expected(float16_t)) \
+    TESTE(v##f##q_f16, float16x8_t, float16_t, float16x8_t, float16_t, v##f##q_f16 call, expected(float16_t)) \
     ANY1(f, call, expected)
 #define ANY1(f, call, expected) \
     TESTE(v##f##s_f32, float, float, float, float, v##f##s_f32 call, expected(float)) \
-    TESTE(v##f##d_f64, double, double, double, double, v##f##d_f64 call, expected(double))
+    TESTE(v##f##d_f64, double, double, double, double, v##f##d_f64 call, expected(double)) \
+    TESTE(v##f##h_f16, float16_t, float16_t, float16_t, float16_t, v##f##h_f16 call, expected(float16_t))
 #define TRUTHS(f, op) \
     TESTE(v##f##_f32, uint32x2_t, uint32_t, float32x2_t, float, v##f##_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
     TESTE(v##f##q_f32, uint32x4_t, uint32_t, float32x4_t, float, v##f##q_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
     TESTE(v##f##_f64, uint64x1_t, uint64_t, float64x1_t, double, v##f##_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i]))) \
     TESTE(v##f##q_f64, uint64x2_t, uint64_t, float64x2_t, double, v##f##q_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i]))) \
     TESTE(v##f##s_f32, uint32_t, uint32_t, float, float, v##f##s_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
-    TESTE(v##f##d_f64, uint64_t, uint64_t, double, double, v##f##d_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i])))
+    TESTE(v##f##d_f64, uint64_t, uint64_t, double, double, v##f##d_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i]))) \
+    TESTE(v##f##_f16, uint16x4_t, uint16_t, float16x4_t, float16_t, v##f##_f16(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
+    TESTE(v##f##q_f16, uint16x8_t, uint16_t, float16x8_t, float16_t, v##f##q_f16(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
+    TESTE(v##f##h_f16, uint16_t, uint16_t, float16_t, float16_t, v##f##h_f16(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i])))
 #define FMULX(A) IS_NONE(a[i], b[i]) ? (__builtin_signbit(a[i]) != __builtin_signbit(b[i]) ? -2 : 2) : a[i] * b[i]
 #define FRECPS(A) IS_NONE(a[i], b[i]) ? 2 : FMA(A, -a[i], b[i], 2)
 #define FRSQRTS(A) IS_NONE(a[i], b[i]) ? 1.5 : ROOT_STEP(A, a[i], b[i])
@@ -590,6 +623,36 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
     TESTE(vcvts_n_u32_f32_##n, uint32_t, uint32_t, float, float, vcvts_n_u32_f32(va, n), CONVERTED(uint32_t, a[i] * power(n))) \
     TESTE(vcvtd_n_s64_f64_##m, int64_t, int64_t, double, double, vcvtd_n_s64_f64(va, m), CONVERTED(int64_t, a[i] * power(m)))
 
+#define FIXED_HALVES(n) \
+    TESTE(vcvt_n_f16_s16_##n, float16x4_t, float16_t, int16x4_t, int16_t, vcvt_n_f16_s16(va, n), a[i] * power(-n)) \
+    TESTE(vcvtq_n_f16_u16_##n, float16x8_t, float16_t, uint16x8_t, uint16_t, vcvtq_n_f16_u16(va, n), a[i] * power(-n)) \
+    TESTE(vcvth_n_f16_s16_##n, float16_t, float16_t, int16_t, int16_t, vcvth_n_f16_s16(va, n), a[i] * power(-n)) \
+    TESTE(vcvtq_n_s16_f16_##n, int16x8_t, int16_t, float16x8_t, float16_t, vcvtq_n_s16_f16(va, n), CONVERTED(int16_t, a[i] * power(n))) \
+    TESTE(vcvt_n_u16_f16_##n, uint16x4_t, uint16_t, float16x4_t, float16_t, vcvt_n_u16_f16(va, n), CONVERTED(uint16_t, a[i] * power(n))) \
+    FIXED_HALVES_OF_LONG(n)
+
+// (with integers of 32 and 64 bits LLVM's back end uses the instructions for those of 16, so that a machine is of no use here.
+// vcvth_n_s16_f16 is left out: clang asks for 32 bits and drops 16 of them, so that the limits of 16 are not in the IR.)
+#ifdef MAIN
+#define FIXED_HALVES_OF_LONG(n)
+#else
+#define FIXED_HALVES_OF_LONG(n) \
+    TESTE(vcvth_n_f16_s32_##n, float16_t, float16_t, int32_t, int32_t, vcvth_n_f16_s32(va, n), a[i] * power(-n)) \
+    TESTE(vcvth_n_f16_u64_##n, float16_t, float16_t, uint64_t, uint64_t, vcvth_n_f16_u64(va, n), a[i] * power(-n)) \
+    TESTE(vcvth_n_s32_f16_##n, int32_t, int32_t, float16_t, float16_t, vcvth_n_s32_f16(va, n), CONVERTED(int32_t, a[i] * power(n))) \
+    TESTE(vcvth_n_u64_f16_##n, uint64_t, uint64_t, float16_t, float16_t, vcvth_n_u64_f16(va, n), CONVERTED(uint64_t, a[i] * power(n)))
+#endif
+
+// Halves as floats and back, which every processor has, and a product and a sum of them rounded once
+#define TESTS_OF_HALF_PRECISION \
+    TEST1(vcvt_f32_f16, float32x4_t, float, float16x4_t, float16_t, a[i]) TEST1(vcvt_f16_f32, float16x4_t, float16_t, float32x4_t, float, a[i]) \
+    TEST1(vcvt_high_f32_f16, float32x4_t, float, float16x8_t, float16_t, a[i + 4]) \
+    TEST2(vcvt_high_f16_f32, float16x8_t, float16_t, float16x4_t, float16_t, float32x4_t, float, *(i < 4 ? &a[i] : (float16_t[]){ b[i - 4] })) \
+    TESTE(vfma_f16, float16x4_t, float16_t, float16x4_t, float16_t, vfma_f16(va, vb, vc), FMA(float16_t, b[i], c[i], a[i])) \
+    TESTE(vfmsq_f16, float16x8_t, float16_t, float16x8_t, float16_t, vfmsq_f16(va, vb, vc), FMA(float16_t, -b[i], c[i], a[i])) \
+    TESTE(vfmah_f16, float16_t, float16_t, float16_t, float16_t, vfmah_f16(va, vb, vc), FMA(float16_t, b[i], c[i], a[i])) \
+    FIXED_HALVES(1) FIXED_HALVES(9) FIXED_HALVES(16)
+
 #define TESTS_OF_ANY_FLOATS \
     TRUTHS(cage, >=) TRUTHS(cagt, >) TRUTHS(cale, <=) TRUTHS(calt, <) \
     ANY(mulx, (va, vb), FMULX) ANY(recps, (va, vb), FRECPS) ANY(rsqrts, (va, vb), FRSQRTS) \
@@ -604,7 +667,7 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
 
 #define TESTS \
     TESTS_OF_INTEGERS TESTS_OF_PAIRS TESTS_OF_SHIFTS TESTS_OF_HALVES TESTS_OF_PRODUCTS TESTS_OF_TABLES TESTS_OF_MEMORY TESTS_OF_FLOATS TESTS_OF_CONVERSIONS \
-    TESTS_OF_ANY_FLOATS
+    TESTS_OF_ANY_FLOATS TESTS_OF_HALF_PRECISION
 
 TESTS
 
@@ -616,12 +679,12 @@ TESTS
 #undef TABLE
 #undef MEMORY
 #define TEST(name, result, R, one, A, two, B, three, C, call, expected) ENTRY(name, sizeof(one), sizeof(two), sizeof(three), sizeof(result), INTEGERS, INTEGERS)
-#define KIND(A) (sizeof(A) == 4 ? SINGLES : DOUBLES_)
+#define KIND(A) (sizeof(A) == 2 ? HALVES_ : sizeof(A) == 4 ? SINGLES : DOUBLES_)
 #define TESTF(name, result, R, one, A, count, expected) ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND(A), KIND(R))
 #define TESTC(name, result, R, one, A, way) ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND(A), INTEGERS)
-#define KIND_OF(A, singles, doubles) _Generic((A){0}, float: singles, double: doubles, default: INTEGERS)
+#define KIND_OF(A, halves, singles, doubles) _Generic((A){0}, float16_t: halves, float: singles, double: doubles, default: INTEGERS)
 #define TESTE(name, result, R, one, A, call, expected) \
-    ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND_OF(A, ANY_SINGLES, ANY_DOUBLES), KIND_OF(R, SINGLES, DOUBLES_))
+    ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND_OF(A, ANY_HALVES, ANY_SINGLES, ANY_DOUBLES), KIND_OF(R, HALVES_, SINGLES, DOUBLES_))
 #define TABLE(name, tables, size, result, call, otherwise) ENTRY(name, sizeof(tables), sizeof(result), sizeof(result), sizeof(result), PLACES, INTEGERS)
 #define MEMORY(name, e, t, length, call, expected) ENTRY(name, sizeof(t), sizeof(t), 0, length * sizeof(e), INTEGERS, INTEGERS)
 
@@ -630,6 +693,13 @@ static const struct test tests[] = { TESTS };
 static int is_same(const struct test *test, const void *made, const void *right)
 {
     if (test->result == INTEGERS) return !memcmp(made, right, test->size);
+    for (int at = 0; at < test->size && test->result == HALVES_; at += 2)
+    {
+        float16_t f, g;
+        memcpy(&f, (char *)made + at, 2), memcpy(&g, (char *)right + at, 2);
+        if (memcmp(&f, &g, 2) && (f == f || g == g)) return 0;
+    }
+    if (test->result == HALVES_) return 1;
     for (int at = 0; at < test->size; at += test->result == SINGLES ? 4 : 8)
     {
         // (one that is no number is as good as another)
@@ -656,6 +726,8 @@ int failures(char *names, int room)
                 fill(operands[k], sizeof operands[k]);
                 for (int i = 0; i < 16 && test->operands == SINGLES; i++) ((float *)operands[k])[i] = single_of(next() >> 32);
                 for (int i = 0; i < 8 && test->operands == DOUBLES_; i++) ((double *)operands[k])[i] = single_of(next() >> 32);
+                for (int i = 0; i < 40 && test->operands == HALVES_; i++) ((float16_t *)operands[k])[i] = half_of(next() >> 32);
+                for (int i = 0; i < 40 && test->operands == ANY_HALVES; i++) if (next() >> 63) ((float16_t *)operands[k])[i] = half_of(next() >> 32);
                 for (int i = 0; i < 16 && test->operands == ANY_SINGLES; i++) if (next() >> 62) ((float *)operands[k])[i] = single_of(next() >> 32);
                 for (int i = 0; i < 8 && test->operands == ANY_DOUBLES; i++) if (next() >> 63) ((double *)operands[k])[i] = single_of(next() >> 32);
                 for (int i = 0; i < 16 && test->operands == PLACES && k == 1 && round % 3; i++) operands[k][i] &= 0x3F;
