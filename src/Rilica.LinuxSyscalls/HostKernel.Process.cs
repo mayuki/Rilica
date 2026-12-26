@@ -41,8 +41,9 @@ internal static unsafe partial class HostKernel
         const uint OnLinux = 0x5413, OnMacOS = 0x40087468;
         WindowSize size = default;
         int result = s_isLinux ? ioctl(descriptor, OnLinux, &size)
-            : s_isMacOS ? ioctl(descriptor, OnMacOS, 0, 0, 0, 0, 0, 0, &size)
-            : -1;
+            : !s_isMacOS ? -1
+            : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? ioctl(descriptor, OnMacOS, 0, 0, 0, 0, 0, 0, &size)
+            : ioctl(descriptor, OnMacOS, &size);
         return result == -1 ? default : (size.Rows, size.Columns);
     }
 
@@ -72,7 +73,7 @@ internal static unsafe partial class HostKernel
     [LibraryImport("libc", SetLastError = true)]
     private static partial int ioctl(int descriptor, nuint request, void* argument);
 
-    // (what a function takes without naming it is on the stack there, behind the registers for what it names)
+    // (what a function takes without naming it is on the stack on Apple's Arm64, behind the registers for what it names)
     [LibraryImport("libc", SetLastError = true)]
     private static partial int ioctl(int descriptor, nuint request, nint c, nint d, nint e, nint f, nint g, nint h, void* argument);
 #pragma warning restore IDE1006
