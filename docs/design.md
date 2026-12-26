@@ -304,7 +304,9 @@ rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dl
   `DefaultDllImportSearchPaths`), which would be said of the program's code too, or be lost. Neither the runtime nor the
   hosts have any of these. An assembly for Rulidot's host is not linked so: it is merged with parts of Rulidot's.
 - **What is not found** is what is looked for by its name when the program runs: a type that only reflection asks for is
-  there if `--public-type` names it. Nothing in the runtime and the hosts does so.
+  there if `--public-type` names it. So it is with a type that only the value of an attribute names
+  (`[Handler(typeof(X))]`): the attribute is there and `X` is not, which matters to whoever reads the attribute by
+  reflection. Nothing in the runtime and the hosts does either; a host of one's own may.
 - **The lines** in a PDB are the program's. The methods of the runtime and the host are in a stack trace by their names.
 
 **Why not ILRepack**, which merges Rulidot's kernels? It works: the same three files make an assembly of 296,448 bytes
