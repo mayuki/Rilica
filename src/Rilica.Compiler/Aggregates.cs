@@ -319,7 +319,7 @@ internal sealed class Aggregates(int widestVector)
         _ => new ConstantZero { Type = type },
     };
 
-    /// <summary>An element of a constant array that the IR has as bytes: an integer, a <c>float</c> or a <c>double</c>.</summary>
+    /// <summary>An element of a constant array that the IR has as bytes: an integer, or a number of floating point of up to 64 bits.</summary>
     private static Constant Scalar(IRType type, ReadOnlySpan<byte> bytes)
     {
         ulong bits = 0;
@@ -331,6 +331,7 @@ internal sealed class Aggregates(int widestVector)
         return type switch
         {
             IntType => new ConstantInt { Type = type, Value = bits },
+            FloatType { Bits: 16 } => new ConstantFloat { Type = type, Value = (double)BitConverter.UInt16BitsToHalf((ushort)bits) },
             FloatType { Bits: 32 } => new ConstantFloat { Type = type, Value = BitConverter.UInt32BitsToSingle((uint)bits) },
             FloatType { Bits: 64 } => new ConstantFloat { Type = type, Value = BitConverter.UInt64BitsToDouble(bits) },
             _ => throw new CompileException($"a constant array of {type} is not supported"),

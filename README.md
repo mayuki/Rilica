@@ -47,8 +47,11 @@ from.
   `Rilica.LinuxSyscalls` is a small host of the Linux system calls the library makes (files, memory, clocks, the
   standard streams). `printf`, `malloc`, stdio on files and directories, `qsort`, `strtod`, the functions of
   `<math.h>` and `<complex.h>` and `atexit` work, and on Linux sockets, pipes, `poll`, `epoll` and `eventfd`: nginx
-  serves HTTP so. Threads, signals, `setjmp` and processes do not yet, and a program that calls them is told so when
-  it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
+  serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function that
+  called `setjmp` catches, which takes microseconds
+  ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads,
+  signals and processes do not work yet, and a program that calls them is told so when it is compiled. C++ without
+  exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
@@ -195,10 +198,11 @@ assembly, a function that it does not have is an error of the compilation; witho
 runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1` for the module
 `wasi_snapshot_preview1`, and the host a `WasiHost`, whose `Preopen` gives the program a directory.
 
-Such a program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a `RootDirectory`.
+Such a program has the network where `linux.HasNetwork` is set (on Linux, for now), and no files without a
+`RootDirectory`.
 
-A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning, and one of what the library
-does not have (`setjmp`) an error; `--unsupported-calls error` or `ignore` makes all of them errors or none.
+A call of something that cannot work with musl here (`fork`, `pthread_create`) is a warning;
+`--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:

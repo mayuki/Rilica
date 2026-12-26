@@ -45,21 +45,21 @@ public class ProblemReportTests
     [Fact]
     public void ReportsATypeThatIsNotSupportedWhereverItIs()
     {
-        // A number of 16 bits, in a signature, in a body, in a call: the functions that have nothing of it are not named
+        // A number of 8 bits for the exponent and 7 for the digits, in a signature, in a body, in a call: the functions that
+        // have nothing of it are not named
         var error = Assert.Throws<CompileException>(() => CompiledProgram.Build(
             """
-            typedef _Float16 half;
-            __attribute__((noinline)) half twice(half v) { return v + v; }
-            long narrow(half *v) { return twice(*v); }
+            __attribute__((noinline)) __bf16 same(__bf16 v) { return v; }
+            void moves(__bf16 *to, __bf16 *from) { *to = same(*from); }
             long fine(long v) { return v + 1; }
-            extern half host(half v);
-            long asks(void) { half v = 3; return host(v); }
+            extern long host(__bf16 v);
+            long asks(__bf16 *v) { return host(*v); }
             """,
-            new CompiledProgram.Options { Triple = Clang.TripleAArch64 }));
+            new CompiledProgram.Options { Triple = Clang.TripleAArch64, ClangOptions = ["-march=armv8.2-a+bf16"] }));
 
-        Assert.Contains(error.Problems, p => p.Function == "twice" && p.Message.Contains("half"));
-        Assert.Contains(error.Problems, p => p.Function == "narrow" && p.Message.Contains("half"));
-        Assert.Contains(error.Problems, p => p.Function == "asks" && p.Message.Contains("half"));
+        Assert.Contains(error.Problems, p => p.Function == "same" && p.Message.Contains("bfloat"));
+        Assert.Contains(error.Problems, p => p.Function == "moves" && p.Message.Contains("bfloat"));
+        Assert.Contains(error.Problems, p => p.Function == "asks" && p.Message.Contains("bfloat"));
         Assert.DoesNotContain(error.Problems, p => p.Function == "fine");
     }
 

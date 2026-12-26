@@ -78,7 +78,9 @@ public static class Libcalls
         return type switch
         {
             "f64" => name,
-            "f32" => name + "f",
+
+            // (a number of 16 bits is a float to them: FunctionLowering.HalfPromotion)
+            "f32" or "f16" => name + "f",
             "f128" => name + "l",
             _ => null,
         };

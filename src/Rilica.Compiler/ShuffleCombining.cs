@@ -251,7 +251,7 @@ internal sealed class ShuffleCombining : FunctionRewriting
     /// <summary>The bytes of a vector whose elements are whole bytes, and 0 for any other type.</summary>
     private static int SizeOf(IRType type) => ElementSizeOf(type) * ((type as VectorType)?.Count ?? 0);
 
-    private static int ElementSizeOf(IRType type) => type is VectorType { Element: IntType { Bits: 8 or 16 or 32 or 64 } or FloatType { Bits: 32 or 64 } } vector
+    private static int ElementSizeOf(IRType type) => type is VectorType { Element: IntType { Bits: 8 or 16 or 32 or 64 } or FloatType { Bits: 16 or 32 or 64 } } vector
         ? CilTypes.BitsOf(CilTypes.LaneOf(vector.Element)!.Value) / 8
         : 0;
 

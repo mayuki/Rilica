@@ -86,6 +86,7 @@ internal sealed partial class FunctionCompiler
         _addressBase = new Value?[count];
         _displacement = new long[count];
         _omittedConstant = new long[count];
+        FindJumps();
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -163,6 +164,7 @@ internal sealed partial class FunctionCompiler
 
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
+        BeginJumps();
         var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
@@ -221,6 +223,7 @@ internal sealed partial class FunctionCompiler
         }
 
         CheckKeptOffsets();
+        EndJumps();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
@@ -607,6 +610,7 @@ internal sealed partial class FunctionCompiler
             prologue.StoreLocal(_maskLocal);
         }
 
+        EmitNoJump(prologue);
         if (_module.UsesHostAddresses)
         {
             EmitFrameOnThreadStack(prologue);
@@ -899,7 +903,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (constant is ConstantFloat real && type != CilType.I128)
+        if (constant is ConstantFloat real && type is CilType.R4 or CilType.R8)
         {
             if (type == CilType.R4)
             {
@@ -939,6 +943,16 @@ internal sealed partial class FunctionCompiler
                 _il.Emit(ILOpCode.Add);
             }
 
+            return;
+        }
+
+        if (linked.IsLessAddress)
+        {
+            long start = EmitBase(linked with { Number = UInt128.Zero });
+            _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
+            _il.Emit(ILOpCode.Neg);
+            EmitInteger(linked.Number - (UInt128)(Int128)start, type);
+            _il.Emit(ILOpCode.Add);
             return;
         }
 
@@ -1426,6 +1440,12 @@ internal sealed partial class FunctionCompiler
         if (_part != 0)
         {
             EmitReturnFromPart(instruction);
+            return;
+        }
+
+        if (HasJumps)
+        {
+            EmitReturnAfterJumps(instruction);
             return;
         }
 

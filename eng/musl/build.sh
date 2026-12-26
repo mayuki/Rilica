@@ -128,7 +128,7 @@ cp "$work"/include/bits/*.h "$sysroot/include/bits/"
 # clang takes such an attribute on the first declaration of a function only, and for C it has declared the functions it
 # knows itself before any header does. Those are declared under another name that stands for the same symbol.
 unsupported="$here/unsupported.txt"
-known="setjmp _setjmp sigsetjmp longjmp _longjmp siglongjmp vfork"
+known="vfork"
 headers="$(awk '/^[ \t]/ { print $1 }' "$unsupported" | sort -u)"
 for header in $headers; do
     awk -v header="$header" -v known="$known" '

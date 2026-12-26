@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Rilica.Linker;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -69,6 +70,24 @@ public abstract class FileLockTests : IDisposable
     private string FilePath => Path.Combine(_directory, "data");
 
     protected long Call(string name, params object[] arguments) => _program.Call<long>(name, [.. arguments.Select(static a => (object)Convert.ToInt64(a))]);
+
+    /// <summary>
+    /// Asks for a lock that an open file had until its last descriptor was closed, until it is free. A process that another test
+    /// starts at that moment has copies of all descriptors of this one, from when it is made to when its own program begins, and
+    /// the lock with them.
+    /// </summary>
+    private static void AssertSoon<T>(T expected, Func<T> ask)
+    {
+        var waited = Stopwatch.StartNew();
+        var answer = ask();
+        while (!Equals(expected, answer) && waited.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Thread.Sleep(1);
+            answer = ask();
+        }
+
+        Assert.Equal(expected, answer);
+    }
 
     public void Dispose()
     {
@@ -180,7 +199,7 @@ public abstract class FileLockTests : IDisposable
         // Those of the open file are there as long as it is
         Assert.Equal($"{Again}", other.Ask("lock r 5 1"));
         Assert.Equal(0, Call("close_file"));
-        Assert.Equal("0", other.Ask("lock r 5 1"));
+        AssertSoon("0", () => other.Ask("lock r 5 1"));
     }
 
     private const long Shared = 1, Exclusive = 2, AtOnce = 4, Free = 8;
@@ -218,7 +237,7 @@ public abstract class FileLockTests : IDisposable
         Assert.Equal(0, Call("take_whole", 1, Free));
         Assert.Equal(0, program.Call<long>("take_whole", 0L, Exclusive | AtOnce));
         Assert.Equal(0, program.Call<long>("close_file"));
-        Assert.Equal(0, Call("take_whole", 0, Exclusive | AtOnce));
+        AssertSoon(0, () => Call("take_whole", 0, Exclusive | AtOnce));
 
         Assert.Equal(-(long)LinuxErrno.Invalid, Call("take_whole", 0, 3));
         Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("whole_of", 77));
@@ -237,7 +256,7 @@ public abstract class FileLockTests : IDisposable
         Assert.Equal(0, Call("take_whole", 1, Exclusive));
         Assert.Equal($"{Again}", other.Ask($"whole x {Shared | AtOnce}"));
         Assert.Equal(0, Call("close_second"));
-        Assert.Equal("0", other.Ask($"whole x {Shared | AtOnce}"));
+        AssertSoon("0", () => other.Ask($"whole x {Shared | AtOnce}"));
     }
 
     [Fact]

@@ -21,6 +21,7 @@ namespace Rilica.Compiler;
 /// which clang makes of a table of strings for AArch64) becomes the load and the addition, and what
 /// <c>arm_neon.h</c> has an intrinsic of LLVM's for becomes what every target has. The first of some truth values
 /// that holds (<c>llvm.experimental.cttz.elts.*</c>) becomes the lowest bit of them as an integer.</item>
+/// <item>What is computed of floating point of 16 bits (<c>half</c>) is computed of floats, and rounded.</item>
 /// </list>
 /// The function compiler sees none of these. A function that has none is not touched: the pair that an overflow
 /// intrinsic or a <c>cmpxchg</c> results in is not of them where its elements are only taken out of it, since the
@@ -77,6 +78,7 @@ internal sealed partial class FunctionLowering
         }
 
         var lowering = new FunctionLowering(module, function);
+        HalfPromotion.Run(lowering);
         if (lowering.IsNeeded())
         {
             lowering.Run();
