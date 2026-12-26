@@ -1096,7 +1096,7 @@ zlib's times by the length of the data are in [programs-benchmark.md](programs-b
 | Instruction | What it is here |
 |---|---|
 | `yield`, `wfe`, `isb` | `Ops.Pause`: `yield` on Arm64, `pause` on x64, elsewhere nothing |
-| `sev`, `sevl`, the other hints of `arm_acle.h` | Nothing |
+| `sev`, `sevl`, the other hints of `arm_acle.h` | No instruction |
 | `dmb`, `dsb`, of any kind | The full barrier, as `fence seq_cst` ([Atomic operations](#atomic-operations)) |
 | `mrs x0, tpidr_el0`, `llvm.thread.pointer` | The thread pointer of musl |
 
@@ -1108,6 +1108,12 @@ processors of Arm's.
 A loop reads what it waits for again after each of them. The C compiler sees to that, with a load that is as any other,
 and the JIT would take the load out of the loop, which then never ends. So `Ops.Pause` has a barrier for loads besides
 (`Volatile.ReadBarrier`), which is no instruction on x64 and `dmb ishld` on Arm64.
+
+The same goes for a loop that has no more than a barrier for the C compiler in it (`__asm__("" ::: "memory")`, or a hint
+that is no instruction here). That is the barrier for loads by itself, but only where any thread may call the program:
+with addresses of the host, and no state in an object (`ModuleCompiler.KeepsCompilerBarriers`). Elsewhere it is nothing.
+A kernel has thousands of them, and reads what other threads write with volatile loads, which the JIT keeps where they
+are. An empty template that only hides a value, and does not say that memory changes, is nothing everywhere.
 
 The thread pointer is what musl's `__get_tp` returns, by a function of the sysroot (`__rilica_get_tp`) that the linker
 takes from the library when the program has either of the two. It is another one for each thread, stays the same as long

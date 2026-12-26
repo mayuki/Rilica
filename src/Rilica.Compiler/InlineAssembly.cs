@@ -5,7 +5,10 @@ namespace Rilica.Compiler;
 
 internal enum InlineAssemblyKind
 {
-    /// <summary>Nothing happens: a barrier that only keeps the C compiler from optimizing across it.</summary>
+    /// <summary>
+    /// Nothing happens: a barrier that only keeps the C compiler from optimizing across it, or an instruction that wakes
+    /// threads which sleep in <c>wfe</c>, where none does.
+    /// </summary>
     Nothing,
 
     /// <summary>The result is the input (hiding a value from the C compiler's optimizer).</summary>
@@ -72,17 +75,11 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             // Outputs begin with '=', an indirect one with "=*"; an input that is tied to an output is its number
             string[] constraints = asm.Constraints.Split(',', StringSplitOptions.RemoveEmptyEntries);
             bool hasTiedInput = constraints.Any(static c => c.Length > 0 && char.IsAsciiDigit(c[0]));
-            if (hasTiedInput && constraints.Any(static c => c.StartsWith("=*", StringComparison.Ordinal)))
-            {
-                return new InlineAssembly(InlineAssemblyKind.StoreIdentity);
-            }
-
-            if (hasTiedInput && constraints.Any(static c => c.StartsWith('=')))
-            {
-                return new InlineAssembly(InlineAssemblyKind.Identity);
-            }
-
-            return new InlineAssembly(InlineAssemblyKind.Nothing);
+            var kind =
+                hasTiedInput && constraints.Any(static c => c.StartsWith("=*", StringComparison.Ordinal)) ? InlineAssemblyKind.StoreIdentity :
+                hasTiedInput && constraints.Any(static c => c.StartsWith('=')) ? InlineAssemblyKind.Identity :
+                InlineAssemblyKind.Nothing;
+            return new InlineAssembly(kind) { IsBarrier = constraints.Contains("~{memory}") };
         }
 
         // "$0" is the operand; clang writes "%0" in C as "$0" in the IR
@@ -107,7 +104,8 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             return new InlineAssembly(InlineAssemblyKind.ThreadPointer);
         }
 
-        return TryParseWait(asm) is { } kind ? new InlineAssembly(kind) : TryParseChecksum(asm);
+        // (clang takes no load across such an instruction, whether it was told that memory changes or not)
+        return TryParseWait(asm) is { } wait ? new InlineAssembly(wait) { IsBarrier = true } : TryParseChecksum(asm);
     }
 
     /// <summary>

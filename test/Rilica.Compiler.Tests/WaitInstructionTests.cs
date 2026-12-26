@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Reflection;
 using Rilica.Linker;
 using Rilica.Runtime;
 using Rilica.TestSupport;
@@ -69,11 +71,55 @@ public class WaitInstructionTests
     [InlineData("__builtin_arm_sev();")]
     [InlineData("__builtin_arm_sevl();")]
     [InlineData("__builtin_arm_nop();")]
-    public void ASignalToThoseThatWaitIsNothingSinceNoneSleeps(string signal)
+    [InlineData("""__asm__ volatile("" ::: "memory");""")]
+    [InlineData("""__asm__ volatile("" : "+r" (value) :: "memory");""")]
+    public void WhatIsNoInstructionIsABarrierForTheJitWhereSeveralThreadsMayCall(string barrier)
     {
-        using var program = Build($"int signal(int value) {{ {signal} return value + 1; }}");
-        Assert.Empty(CallsOf(program, "signal"));
-        Assert.Equal(6, program.Call<int>("signal", 5));
+        // (no thread sleeps in wfe, so sev has none to wake)
+        string source = $"int pass(int value) {{ {barrier} return value + 1; }}";
+        using var program = Build(source);
+        Assert.Equal([nameof(Ops.ReadBarrier)], CallsOf(program, "pass"));
+        Assert.Equal(6, program.Call<int>("pass", 5));
+
+        using var isolated = Build(source, AddressModel.Isolated);
+        Assert.Empty(CallsOf(isolated, "pass"));
+        Assert.Equal(6, isolated.Call<int>("pass", 5));
+    }
+
+    [Theory]
+    [InlineData("""__asm__("" : "+r" (value));""")]
+    [InlineData("""__asm__ volatile("" : "+r" (value));""")]
+    [InlineData("""__asm__ volatile("" :: "r" (value));""")]
+    public void HidingAValueFromTheCompilerIsNoBarrier(string hiding)
+    {
+        using var program = Build($"int pass(int value) {{ {hiding} return value + 1; }}");
+        Assert.Empty(CallsOf(program, "pass"));
+        Assert.Equal(6, program.Call<int>("pass", 5));
+    }
+
+    [Fact]
+    public void ABarrierKeepsItsPlaceAmongTheLoadsAroundIt()
+    {
+        // The value that passes through the barrier was read before it, and the other is read after it
+        using var program = Build(
+            """
+            int first, second;
+            int both(void)
+            {
+                int early = first;
+                __asm__ volatile("" : "+r" (early) :: "memory");
+                return second * 100 + early;
+            }
+            """);
+
+        var body = program.Type("F0").GetMethod("both")!;
+        byte[] code = body.GetMethodBody()!.GetILAsByteArray()!;
+        const byte Call = 0x28, LoadInt32 = 0x4A;
+        int barrier = Enumerable.Range(0, code.Length - 4).First(i => code[i] == Call && BitConverter.ToInt32(code, i + 1) >> 24 == 0x0A &&
+            body.Module.ResolveMethod(BitConverter.ToInt32(code, i + 1))!.Name == nameof(Ops.ReadBarrier));
+        Assert.Contains(LoadInt32, code[..barrier]);
+        Assert.Contains(LoadInt32, code[(barrier + 5)..]);
+        Assert.Equal(0, program.Call<int>("both"));
     }
 
     [Theory]
@@ -96,13 +142,23 @@ public class WaitInstructionTests
     }
 
     [Theory]
-    [InlineData("""__asm__ volatile("yield" ::: "memory");""")]
-    [InlineData("""__asm__ volatile("isb" ::: "memory");""")]
-    [InlineData("""__asm__ volatile("wfe");""")]
-    [InlineData("""__asm__ volatile("dmb ishld" ::: "memory");""")]
-    [InlineData("__builtin_arm_yield();")]
-    public void WhatALoopWaitsForIsReadAgainInEachTurn(string wait)
+    [InlineData("""__asm__ volatile("yield" ::: "memory");""", true)]
+    [InlineData("""__asm__ volatile("isb" ::: "memory");""", true)]
+    [InlineData("""__asm__ volatile("wfe");""", true)]
+    [InlineData("""__asm__ volatile("dmb ishld" ::: "memory");""", false)]
+    [InlineData("__builtin_arm_yield();", true)]
+    [InlineData("""__asm__ volatile("" ::: "memory");""", false)]
+    [InlineData("""__asm__ volatile("" : "+r" (turns) :: "memory");""", false)]
+    [InlineData("""__asm__ volatile("" : "+m" (turns) :: "memory");""", false)]
+    [InlineData("""__asm__ volatile("sev" ::: "memory");""", false)]
+    [InlineData("__builtin_arm_nop();", false)]
+    [InlineData("__atomic_signal_fence(__ATOMIC_SEQ_CST);", false)]
+    public void WhatALoopWaitsForIsReadAgainInEachTurn(string wait, bool isPause)
     {
+        // Without optimizations the runtime's method is a call that stays one, across which the JIT takes no load anyway
+        bool isOptimized = typeof(Ops).Assembly.GetCustomAttribute<DebuggableAttribute>() is not { IsJITOptimizerDisabled: true };
+        Assert.SkipUnless(isOptimized || !isPause, "A Debug build of Rilica.Runtime does not show whether Ops.Pause has its barrier.");
+
         // The load is a plain one, which the C compiler keeps in the loop for the sake of the instruction. The JIT is not
         // to take it out of the loop either: the thread would wait for ever. (The variable is not static. clang 22 knows
         // of such a one that yield does not write it, and takes the load out itself.)

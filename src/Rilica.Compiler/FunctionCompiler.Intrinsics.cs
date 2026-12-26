@@ -92,11 +92,16 @@ internal sealed partial class FunctionCompiler
                 return;
 
             // What __yield, __wfe and the others of arm_acle.h are: as inline assembly they are other instructions
-            // (InlineAssembly). The rest of the hints is nothing on a processor that does not know them
+            // (InlineAssembly). The rest of the hints is nothing on a processor that does not know them. The C compiler
+            // takes no load across any
             case "aarch64.hint":
                 if (arguments[0] is ConstantInt { ZExtValue: YieldHint or WaitForEventHint })
                 {
                     Ops("Pause", CilType.Void);
+                }
+                else if (_module.KeepsCompilerBarriers)
+                {
+                    EmitCompilerBarrier();
                 }
 
                 return;

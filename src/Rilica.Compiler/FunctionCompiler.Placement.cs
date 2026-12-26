@@ -205,11 +205,12 @@ internal sealed partial class FunctionCompiler
                     case InlineAsm asm:
                         return InlineAssembly.Parse(asm) switch
                         {
-                            { Kind: InlineAssemblyKind.Identity or InlineAssemblyKind.MultiplyAndAdd } => Effects.None,
+                            { Kind: InlineAssemblyKind.Identity } identity when !IsCompilerBarrier(identity) => Effects.None,
+                            { Kind: InlineAssemblyKind.MultiplyAndAdd } => Effects.None,
                             { Kind: InlineAssemblyKind.Checksum, IsBarrier: false } => Effects.None,
                             { Kind: InlineAssemblyKind.GlobalGet } => Effects.Reads,
 
-                            // A barrier is nothing in the code, and is there so that nothing moves across it
+                            // A barrier may be nothing in the code, and is there so that nothing moves across it
                             _ => Effects.Reads | Effects.Writes,
                         };
 
