@@ -265,13 +265,14 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        // (of the numbers after the last one that is open Linux looks at none)
+        // (Linux looks at no number that its table of descriptors has no place for, and that has 64 at least)
+        const int Word = 64;
         lock (_lock)
         {
-            count = Math.Min(count, _descriptors.Count);
+            count = Math.Min(count, Math.Max(_descriptors.Count + Word - 1, Word) / Word * Word);
         }
 
-        int size = (int)((count + 63) / 64 * 8);
+        int size = (int)((count + Word - 1) / Word * sizeof(long));
         Span<byte> read = SetAt(readable), write = SetAt(writable), other = SetAt(exceptional);
         var entries = new List<HostKernel.PollEntry>();
         for (int i = 0; i < count; i++)

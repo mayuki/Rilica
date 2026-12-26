@@ -468,6 +468,9 @@ internal static class DescriptorPrograms
                 before = milliseconds();
                 time = (struct timeval){ 0, 30000 };
                 CHECK(select(0, NULL, NULL, NULL, &time) == 0 && milliseconds() - before >= 29);
+                SETS();
+                FD_SET(60, &in);
+                FAILS(select(61, &in, NULL, NULL, NULL), EBADF);
                 CHECK(close(file) == 0 && dup2(p[0], 40) == 40);
                 SETS();
                 FD_SET(file, &in);
