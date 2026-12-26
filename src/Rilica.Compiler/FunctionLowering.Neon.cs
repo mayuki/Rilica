@@ -1,0 +1,643 @@
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+/// <remarks>
+/// <para>The intrinsics of LLVM's for the vectors of AArch64 (<c>llvm.aarch64.neon.*</c>). clang makes plain instructions
+/// of most of <c>arm_neon.h</c>; what it leaves as an intrinsic is what no instruction of the IR is by itself: sums that
+/// stay in their range, halves of sums, shifts by a count that may be negative, results of half the bits, structures of
+/// vectors in memory, tables.</para>
+/// <para>Each is made of plain instructions here, as Arm's manual describes it for an element, for a vector and for a
+/// number by itself alike. One is left as an intrinsic for the compiler, because the runtime has it: the bytes of one
+/// vector by the numbers in another (<see cref="OneTable"/>).</para>
+/// </remarks>
+internal sealed partial class FunctionLowering
+{
+    // (some of those for a number by itself are under the other name)
+    private const string NeonPrefix = "llvm.aarch64.neon.", ScalarPrefix = "llvm.aarch64.sisd.";
+
+    /// <summary>The bytes of a vector that another has the places of, and zero for a place that there is not.</summary>
+    internal const string OneTable = "aarch64.neon.tbl1";
+
+    private static readonly HashSet<string> s_neon =
+    [
+        // Element by element
+        "smax", "smin", "umax", "umin", "fmax", "fmin", "fmaxnm", "fminnm", "abs", "sabd", "uabd", "fabd", "cls",
+        "sqadd", "uqadd", "sqsub", "uqsub", "suqadd", "usqadd", "sqabs", "sqneg",
+        "shadd", "uhadd", "srhadd", "urhadd", "shsub", "uhsub",
+        "sshl", "ushl", "srshl", "urshl", "sqshl", "uqshl", "sqrshl", "uqrshl", "sqshlu", "vsli", "vsri",
+        "smull", "umull", "sqdmull", "sqdmulls.scalar", "pmul", "pmull",
+        "sqdmulh", "sqdmulh.lane", "sqdmulh.laneq", "sqrdmulh", "sqrdmulh.lane", "sqrdmulh.laneq",
+        "sqxtn", "uqxtn", "sqxtun", "scalar.sqxtn", "scalar.uqxtn", "scalar.sqxtun",
+        "rshrn", "sqshrn", "uqshrn", "sqshrun", "sqrshrn", "uqrshrn", "sqrshrun", "raddhn", "rsubhn", "addhn", "subhn",
+        "fcvtzs", "fcvtzu", "fcvtns", "fcvtnu", "fcvtas", "fcvtau", "fcvtms", "fcvtmu", "fcvtps", "fcvtpu",
+        "facge", "facgt", "fmulx", "frecps", "frsqrts", "frecpe", "frsqrte", "frecpx", "urecpe", "ursqrte",
+        "fcvtxn", "vcvtfxs2fp", "vcvtfxu2fp", "vcvtfp2fxs", "vcvtfp2fxu",
+
+        // Of pairs, and of all elements
+        "addp", "faddp", "smaxp", "sminp", "umaxp", "uminp", "fmaxp", "fminp", "fmaxnmp", "fminnmp", "saddlp", "uaddlp",
+        "saddv", "uaddv", "saddlv", "uaddlv", "smaxv", "sminv", "umaxv", "uminv",
+        "faddv", "fmaxv", "fminv", "fmaxnmv", "fminnmv",
+
+        "tbl1", "tbl2", "tbl3", "tbl4", "tbx1", "tbx2", "tbx3", "tbx4",
+
+        // Memory
+        "ld2", "ld3", "ld4", "ld2r", "ld3r", "ld4r", "ld2lane", "ld3lane", "ld4lane", "ld1x2", "ld1x3", "ld1x4",
+        "st2", "st3", "st4", "st2lane", "st3lane", "st4lane", "st1x2", "st1x3", "st1x4",
+    ];
+
+    /// <summary>Whether an intrinsic of LLVM's for the vectors of AArch64 is one that is made of others here.</summary>
+    private static bool IsNeon(string intrinsic) =>
+        (intrinsic.StartsWith(NeonPrefix, StringComparison.Ordinal) || intrinsic.StartsWith(ScalarPrefix, StringComparison.Ordinal)) &&
+        s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
+
+    /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
+    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
+    {
+        string operation = FunctionCompiler.BaseName(name)["aarch64.neon.".Length..];
+        var on = new Computation(this, call, code);
+        var operands = MapAll(call.Operands);
+        if (operation.StartsWith("ld", StringComparison.Ordinal))
+        {
+            return LoadStructures(on, operation, call.Type, operands);
+        }
+
+        if (operation.StartsWith("st", StringComparison.Ordinal))
+        {
+            StoreStructures(on, operation, operands);
+            return [];
+        }
+
+        if (operation.StartsWith("tb", StringComparison.Ordinal))
+        {
+            return [LookUp(on, operation, operands)];
+        }
+
+        var a = operands[0];
+        var b = operands.Length > 1 ? operands[1] : a;
+        bool isSigned = operation[0] == 's';
+        int bits = BitsOf(a.Type);
+        return [operation switch
+        {
+            "smax" or "smin" or "umax" or "umin" => on.Call(operation, a, b),
+            "abs" => on.Call("abs", a, new ConstantInt { Type = _int1, Value = 0 }),
+            "sabd" => on.Do(Opcode.Sub, on.Call("smax", a, b), on.Call("smin", a, b)),
+            "uabd" => on.Do(Opcode.Sub, on.Call("umax", a, b), on.Call("umin", a, b)),
+            "fabd" => on.Call("fabs", on.Do(Opcode.FSub, a, b)),
+            "cls" => CountSigns(),
+
+            // (the numbered ones take a number before what is none, the others give what is none)
+            "fmax" or "fmin" or "fmaxnm" or "fminnm" => on.Call(NameOfFloat(operation), a, b),
+
+            "sqadd" or "uqadd" => on.Call(isSigned ? "sadd.sat" : "uadd.sat", a, b),
+            "sqsub" or "uqsub" => on.Call(isSigned ? "ssub.sat" : "usub.sat", a, b),
+            "sqneg" => on.Call("ssub.sat", on.Number(a.Type, 0), a),
+            "sqabs" => on.Call("smax", a, on.Call("ssub.sat", on.Number(a.Type, 0), a)),
+            "suqadd" => AddUnsigned(),
+            "usqadd" => on.If(
+                IntPredicate.Slt, b, on.Number(b.Type, 0), on.Call("usub.sat", a, on.Do(Opcode.Sub, on.Number(b.Type, 0), b)), on.Call("uadd.sat", a, b)),
+
+            // Half of a sum: what both have, and half of what one has (which of two bits is the carry's)
+            "shadd" or "uhadd" => on.Do(Opcode.Add, on.Do(Opcode.And, a, b), Half(on.Do(Opcode.Xor, a, b))),
+            "srhadd" or "urhadd" => on.Do(Opcode.Sub, on.Do(Opcode.Or, a, b), Half(on.Do(Opcode.Xor, a, b))),
+            "shsub" or "uhsub" => on.Do(
+                Opcode.Sub,
+                on.Do(Opcode.Sub, Half(a), Half(b)),
+                on.Do(Opcode.And, on.Do(Opcode.And, on.Do(Opcode.Xor, a, on.Number(a.Type, UInt128.MaxValue)), b), on.Number(a.Type, 1))),
+
+            "sshl" or "ushl" or "srshl" or "urshl" or "sqshl" or "uqshl" or "sqrshl" or "uqrshl" => ShiftBySigned(on, operation, a, b),
+            "sqshlu" => ShiftBySigned(on, "uqshl", on.Call("smax", a, on.Number(a.Type, 0)), b),
+            "vsli" or "vsri" => ShiftAndInsert(),
+
+            "smull" or "umull" => on.Do(Opcode.Mul, Widen(a, isSigned), Widen(b, isSigned)),
+            "sqdmull" or "sqdmulls.scalar" => DoubleProduct(),
+            "sqdmulh" or "sqrdmulh" => HighHalfOfProduct(b),
+            "sqdmulh.lane" or "sqdmulh.laneq" or "sqrdmulh.lane" or "sqrdmulh.laneq" => HighHalfOfProduct(
+                Shuffle(code, call, b, null, [.. Enumerable.Repeat(ConstantOf(name, operands[2]), CountOf(a))])),
+            "pmul" => ProductOfBits(a, b),
+            "pmull" => ProductOfBits(Widen(a, isSigned: false), Widen(b, isSigned: false)),
+
+            "sqxtn" or "uqxtn" or "sqxtun" => Narrow(on, a, call.Type, isSigned, operation.EndsWith("un", StringComparison.Ordinal)),
+            "scalar.sqxtn" or "scalar.uqxtn" or "scalar.sqxtun" => Narrow(on, a, call.Type, operation[7] == 's', operation.EndsWith("un", StringComparison.Ordinal)),
+            "rshrn" => on.Cast(Opcode.Trunc, ShiftRight(on, a, ConstantOf(name, b), isSigned: false, rounds: true), call.Type),
+            "sqshrn" or "uqshrn" or "sqshrun" or "sqrshrn" or "uqrshrn" or "sqrshrun" => Narrow(
+                on,
+                ShiftRight(on, a, ConstantOf(name, b), isSigned, rounds: operation[2] == 'r'),
+                call.Type,
+                isSigned,
+                operation.EndsWith("un", StringComparison.Ordinal)),
+            "addhn" or "raddhn" or "subhn" or "rsubhn" => HighHalfOfSum(),
+
+            "fcvtzs" or "fcvtzu" or "fcvtns" or "fcvtnu" or "fcvtas" or "fcvtau" or "fcvtms" or "fcvtmu" or "fcvtps" or "fcvtpu" => ToIntegers(),
+
+            "facge" or "facgt" => on.Cast(
+                Opcode.SExt, on.Compare(operation == "facge" ? FloatPredicate.Oge : FloatPredicate.Ogt, on.Call("fabs", a), on.Call("fabs", b)), call.Type),
+            "fmulx" => ProductOrTwo(on, a, b),
+            "frecps" or "frsqrts" => StepOf(on, a, b, isRoot: operation == "frsqrts"),
+            "frecpe" or "frsqrte" => EstimateOf(on, a, isRoot: operation == "frsqrte"),
+            "urecpe" or "ursqrte" => EstimateOfDigits(on, a, isRoot: operation == "ursqrte"),
+            "frecpx" => PowerFor(on, a),
+            "fcvtxn" => RoundedToOdd(on, a, call.Type),
+            "vcvtfxs2fp" or "vcvtfxu2fp" or "vcvtfp2fxs" or "vcvtfp2fxu" => WithFixedPoint(
+                on, a, call.Type, ConstantOf(name, b), isSigned: operation.Contains("fxs", StringComparison.Ordinal)),
+
+            "addp" or "faddp" => OfPairs(on, operation, a, b),
+            "smaxp" or "sminp" or "umaxp" or "uminp" or "fmaxp" or "fminp" or "fmaxnmp" or "fminnmp" => OfPairs(on, operation, a, b),
+            "saddlp" or "uaddlp" => SumOfHalves(),
+            "saddv" or "uaddv" => AsWideAsResult(on.Reduce("add", a)),
+            "smaxv" or "sminv" or "umaxv" or "uminv" => AsWideAsResult(on.Reduce(operation[..^1], a)),
+            "saddlv" or "uaddlv" => AsWideAsResult(on.Reduce("add", Widen(a, isSigned))),
+            "faddv" or "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" => OfAll(on, operation, a),
+
+            _ => throw new CompileException($"the intrinsic '{name}' is not supported"),
+        }];
+
+        Value Half(Value of) => on.Do(isSigned ? Opcode.AShr : Opcode.LShr, of, on.Number(of.Type, 1));
+
+        Value Widen(Value of, bool isSigned) => on.Cast(isSigned ? Opcode.SExt : Opcode.ZExt, of, WithBits(of.Type, 2 * BitsOf(of.Type)));
+
+        Value AsWideAsResult(Value value) =>
+            value.Type.IntegerBits == call.Type.IntegerBits ? value : on.Cast(isSigned ? Opcode.SExt : Opcode.ZExt, value, call.Type);
+
+        // How many bits below the highest are as it is: the zeros above the others, once those are made zeros
+        Value CountSigns()
+        {
+            var signs = on.Do(Opcode.Xor, a, on.Do(Opcode.AShr, a, on.Number(a.Type, (uint)bits - 1)));
+            return on.Do(Opcode.Sub, on.Call("ctlz", signs, new ConstantInt { Type = _int1, Value = 0 }), on.Number(a.Type, 1));
+        }
+
+        // A signed number and one without a sign: counted from the least there is, both are without one
+        Value AddUnsigned()
+        {
+            var least = on.Number(a.Type, UInt128.One << (bits - 1));
+            return on.Do(Opcode.Xor, on.Call("uadd.sat", on.Do(Opcode.Xor, a, least), b), least);
+        }
+
+        // The elements of the second shifted, and where that leaves nothing of them, the bits of the first
+        Value ShiftAndInsert()
+        {
+            int by = ConstantOf(name, operands[2]);
+            if (by == bits)
+            {
+                return a;
+            }
+
+            bool left = operation == "vsli";
+            var ones = UInt128.MaxValue >> (128 - bits);
+            var kept = on.Do(Opcode.And, a, on.Number(a.Type, ~(left ? ones << by : ones >> by)));
+            return on.Do(Opcode.Or, kept, on.Do(left ? Opcode.Shl : Opcode.LShr, b, on.Number(b.Type, (uint)by)));
+        }
+
+        // (twice the product of the least number with itself is one more than there is)
+        Value DoubleProduct()
+        {
+            var product = on.Do(Opcode.Mul, Widen(a, isSigned: true), Widen(b, isSigned: true));
+            return on.Call("sadd.sat", product, product);
+        }
+
+        Value HighHalfOfProduct(Value by)
+        {
+            var product = on.Do(Opcode.Mul, Widen(a, isSigned: true), Widen(by, isSigned: true));
+            if (operation[2] == 'r')
+            {
+                product = on.Do(Opcode.Add, product, on.Number(product.Type, UInt128.One << (bits - 2)));
+            }
+
+            var high = on.Do(Opcode.AShr, product, on.Number(product.Type, (uint)bits - 1));
+            return on.Cast(Opcode.Trunc, on.Call("smin", high, on.Number(high.Type, (UInt128.One << (bits - 1)) - 1)), a.Type);
+        }
+
+        // Polynomials whose coefficients are bits: the first by each power that the second has
+        Value ProductOfBits(Value first, Value second)
+        {
+            Value? product = null;
+            for (int power = 0; power < bits; power++)
+            {
+                // (all ones for a bit that is set)
+                var has = on.Do(Opcode.And, on.Do(Opcode.LShr, second, on.Number(second.Type, (uint)power)), on.Number(second.Type, 1));
+                var part = on.Do(
+                    Opcode.And, on.Do(Opcode.Shl, first, on.Number(first.Type, (uint)power)), on.Do(Opcode.Sub, on.Number(second.Type, 0), has));
+                product = product is null ? part : on.Do(Opcode.Xor, product, part);
+            }
+
+            return product!;
+        }
+
+        Value HighHalfOfSum()
+        {
+            var sum = on.Do(operation.EndsWith("addhn", StringComparison.Ordinal) ? Opcode.Add : Opcode.Sub, a, b);
+            if (operation[0] == 'r')
+            {
+                sum = on.Do(Opcode.Add, sum, on.Number(sum.Type, UInt128.One << ((bits / 2) - 1)));
+            }
+
+            return on.Cast(Opcode.Trunc, on.Do(Opcode.LShr, sum, on.Number(sum.Type, (uint)bits / 2)), call.Type);
+        }
+
+        // The nearest integer in the direction that the name has, or the furthest there is
+        Value ToIntegers()
+        {
+            var whole = operation[4] switch
+            {
+                'n' => on.Call("roundeven", a),
+                'a' => on.Call("round", a),
+                'm' => on.Call("floor", a),
+                'p' => on.Call("ceil", a),
+                _ => a,
+            };
+            return Append(code, call, IntrinsicOf(operation[^1] == 's' ? "fptosi.sat" : "fptoui.sat", call.Type, [whole]));
+        }
+
+        // The two elements that are the halves of one of twice the bits, the first the lower
+        Value SumOfHalves()
+        {
+            var both = on.Cast(Opcode.BitCast, a, call.Type);
+            var half = on.Number(both.Type, (uint)bits);
+            return isSigned
+                ? on.Do(Opcode.Add, on.Do(Opcode.AShr, both, half), on.Do(Opcode.AShr, on.Do(Opcode.Shl, both, half), half))
+                : on.Do(Opcode.Add, on.Do(Opcode.LShr, both, half), on.Do(Opcode.And, both, on.Number(both.Type, (UInt128.One << bits) - 1)));
+        }
+    }
+
+    // ---- Shifts ----
+
+    /// <summary>
+    /// Elements shifted to the left by the count that the lowest byte of another vector's is, and to the right where that
+    /// is negative.
+    /// </summary>
+    private Value ShiftBySigned(Computation on, string operation, Value value, Value by)
+    {
+        bool isSigned = operation[0] == 's', saturates = operation[1] == 'q', rounds = operation.Contains("rshl", StringComparison.Ordinal);
+        int bits = BitsOf(value.Type);
+        if ((by is ConstantInt number ? number.ZExtValue : FunctionCompiler.SplatConstant(by)) is { } known)
+        {
+            int count = (sbyte)known;
+            if (count == 0)
+            {
+                return value;
+            }
+
+            if (count < 0 && -count <= bits)
+            {
+                return ShiftRight(on, value, -count, isSigned, rounds);
+            }
+
+            if (count > 0 && count < bits)
+            {
+                var to = on.Number(value.Type, (uint)count);
+                var made = on.Do(Opcode.Shl, value, to);
+                return saturates ? Saturated(made, on.Do(isSigned ? Opcode.AShr : Opcode.LShr, made, to), value) : made;
+            }
+        }
+
+        // A count for all elements is computed once, and shifts them all by one instruction, which has no count of all
+        // the bits: two shifts then make that. Where each element has its own, a shift gives what a count of all the bits
+        // or more leaves (Rilica.Runtime.Ops.VectorShiftLeft and those after it)
+        bool isUniform = value.Type is not VectorType || FunctionCompiler.IsSplat(by);
+        var counts = by.Type is VectorType && isUniform ? on.ElementOf(by, 0) : by;
+        var type = counts.Type;
+        if (bits > 8)
+        {
+            var rest = on.Number(type, (uint)bits - 8);
+            counts = on.Do(Opcode.AShr, on.Do(Opcode.Shl, counts, rest), rest);
+        }
+
+        // A negative count is one of more than all the bits to a shift, which leaves nothing: that of the opposite count
+        // is the result then, and nothing itself otherwise (or the sign)
+        if (!isUniform && !saturates && !rounds)
+        {
+            var toLeft = on.Do(Opcode.Shl, value, counts);
+            var toRight = on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Do(Opcode.Sub, on.Number(type, 0), counts));
+            return isSigned ? on.If(IntPredicate.Slt, counts, on.Number(type, 0), toRight, toLeft) : on.Do(Opcode.Or, toLeft, toRight);
+        }
+
+        // One of the two is zero, and shifts nothing. More than one bit further than all of them is no different
+        var zero = on.Number(type, 0);
+        var left = on.If(IntPredicate.Slt, counts, zero, zero, counts);
+        var right = on.If(IntPredicate.Slt, counts, zero, on.Do(Opcode.Sub, zero, counts), zero);
+        right = on.Call("umin", right, on.Number(type, (uint)bits + (isSigned ? 0u : 1u)));
+
+        var shifted = Shift(isSigned ? Opcode.AShr : Opcode.LShr, value, right);
+        if (rounds)
+        {
+            // (the highest bit that is lost, where there is one)
+            var isRight = on.If(IntPredicate.Eq, right, zero, zero, on.Number(type, 1));
+            var lost = Shift(Opcode.LShr, value, on.Do(Opcode.Sub, right, isRight));
+            shifted = on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, isUniform ? ForAll(isRight) : isRight));
+        }
+
+        var result = Shift(Opcode.Shl, shifted, left);
+        return saturates ? Saturated(result, Shift(isSigned ? Opcode.AShr : Opcode.LShr, result, left), shifted) : result;
+
+        Value ForAll(Value count) => value.Type is VectorType ? on.Splat(count, value.Type) : count;
+
+        Value Shift(Opcode shift, Value of, Value count)
+        {
+            if (!isUniform)
+            {
+                return on.Do(shift, of, count);
+            }
+
+            var first = on.Call("umin", count, on.Number(type, (uint)bits - 1));
+            var made = on.Do(shift, of, ForAll(first));
+            return shift == Opcode.AShr
+                ? made
+                : on.Do(shift, made, ForAll(on.Call("umin", on.Do(Opcode.Sub, count, first), on.Number(type, (uint)bits - 1))));
+        }
+
+        // What was shifted to the left, where shifting it back gives what it was, and otherwise the furthest number there is
+        Value Saturated(Value made, Value back, Value was)
+        {
+            var most = on.Number(was.Type, UInt128.MaxValue >> (128 - bits + (isSigned ? 1 : 0)));
+            var furthest = isSigned ? on.Do(Opcode.Xor, on.Do(Opcode.AShr, was, on.Number(was.Type, (uint)bits - 1)), most) : most;
+            return on.If(IntPredicate.Eq, back, was, made, furthest);
+        }
+    }
+
+    /// <summary>Elements shifted to the right by a constant from 1 to all their bits, down or to the nearest.</summary>
+    private static Value ShiftRight(Computation on, Value value, int by, bool isSigned, bool rounds)
+    {
+        int bits = BitsOf(value.Type);
+        var shifted = by < bits ? on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Number(value.Type, (uint)by))
+            : isSigned ? on.Do(Opcode.AShr, value, on.Number(value.Type, (uint)bits - 1)) : on.Number(value.Type, 0);
+        if (!rounds)
+        {
+            return shifted;
+        }
+
+        var lost = by == 1 ? value : on.Do(Opcode.LShr, value, on.Number(value.Type, (uint)by - 1));
+        return on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, on.Number(value.Type, 1)));
+    }
+
+    /// <summary>Elements with half the bits, or the furthest number that those have.</summary>
+    private static Value Narrow(Computation on, Value value, IRType to, bool isSigned, bool toUnsigned)
+    {
+        int bits = BitsOf(to);
+        if (isSigned)
+        {
+            // (a negative number is a great one without a sign)
+            var least = toUnsigned ? 0 : UInt128.MaxValue << (bits - 1);
+            value = on.Call("smax", value, on.Number(value.Type, least));
+        }
+
+        var most = (UInt128.One << (isSigned && !toUnsigned ? bits - 1 : bits)) - 1;
+        return on.Cast(Opcode.Trunc, on.Call(isSigned ? "smin" : "umin", value, on.Number(value.Type, most)), to);
+    }
+
+    // ---- Pairs ----
+
+    /// <summary>What an operation makes of each two elements that follow each other, of the first vector and then of the second.</summary>
+    private Value OfPairs(Computation on, string operation, Value first, Value second)
+    {
+        int count = CountOf(first);
+        Value Every(int odd) => Shuffle(on.Code, on.At, first, second, [.. Enumerable.Range(0, count).Select(i => (2 * i) + odd)]);
+        Value even = Every(0), odd = Every(1);
+        return operation switch
+        {
+            "addp" => on.Do(Opcode.Add, even, odd),
+            "faddp" => on.Do(Opcode.FAdd, even, odd),
+            _ => on.Call(operation[0] == 'f' ? NameOfFloat(operation[..^1]) : operation[..^1], even, odd),
+        };
+    }
+
+    /// <summary>What an operation makes of all elements: of each two, and of what that makes again.</summary>
+    private Value OfAll(Computation on, string operation, Value vector)
+    {
+        string pairs = operation[..^1] + "p";
+        for (int count = CountOf(vector); count > 1; count /= 2)
+        {
+            vector = OfPairs(on, pairs, vector, vector);
+        }
+
+        return on.ElementOf(vector, 0);
+    }
+
+    private static string NameOfFloat(string operation) => operation switch
+    {
+        "fmax" => "maximum",
+        "fmin" => "minimum",
+        "fmaxnm" => "maxnum",
+        _ => "minnum",
+    };
+
+    // ---- Tables ----
+
+    /// <summary>
+    /// The bytes that others give the places of, in up to four vectors that follow each other. A place that there is not
+    /// gives zero (<c>tbl</c>) or the byte there is (<c>tbx</c>).
+    /// </summary>
+    private Value LookUp(Computation on, string operation, Value[] operands)
+    {
+        bool keeps = operation.StartsWith("tbx", StringComparison.Ordinal);
+        var tables = operands[(keeps ? 1 : 0)..^1];
+        var places = operands[^1];
+        int count = CountOf(places), all = CountOf(tables[0]);
+        var wide = count == all ? places : Shuffle(on.Code, on.At, places, null, [.. Enumerable.Range(0, all).Select(i => i < count ? i : -1)]);
+
+        // Of each table what it has, which is zero for a place in another
+        Value? found = null;
+        foreach (var (i, table) in tables.Index())
+        {
+            var within = i == 0 ? wide : on.Do(Opcode.Sub, wide, on.Number(wide.Type, (uint)(i * all)));
+            var bytes = on.Call(OneTable, table, within);
+            found = found is null ? bytes : on.Do(Opcode.Or, found, bytes);
+        }
+
+        var result = count == all ? found! : Shuffle(on.Code, on.At, found!, null, [.. Enumerable.Range(0, count)]);
+        return keeps ? on.If(IntPredicate.Ult, places, on.Number(places.Type, (uint)(tables.Length * all)), result, operands[0]) : result;
+    }
+
+    // ---- Structures in memory ----
+
+    /// <summary>
+    /// Loads of two to four vectors: structures of as many elements, the first of each to one vector, the second to another
+    /// (<c>ld2</c>); one structure to a place of the vectors (<c>ld2lane</c>) or to all of them (<c>ld2r</c>); and vectors
+    /// that follow each other (<c>ld1x2</c>).
+    /// </summary>
+    private Value[] LoadStructures(Computation on, string operation, IRType type, Value[] operands)
+    {
+        var address = operands[^1];
+        if (operation.StartsWith("ld1x", StringComparison.Ordinal) || operation.Length == 3)
+        {
+            var vectors = LoadLeaves(on.Code, on.At, type, address, 0, 1, isVolatile: false);
+            return operation.Length == 3 ? Deinterleave(on.Code, on.At, vectors) : vectors;
+        }
+
+        var made = new Value[operation[2] - '0'];
+        for (int i = 0; i < made.Length; i++)
+        {
+            var vector = (VectorType)((StructType)type).Elements[i];
+            var element = Load(on.Code, on.At, vector.Element, address, i * BitsOf(vector) / 8, 1, isVolatile: false);
+            made[i] = operation[3] == 'r' ? on.Splat(element, vector) : on.With(operands[i], element, operands[^2]);
+        }
+
+        return made;
+    }
+
+    /// <summary>The stores that are the opposite of those loads.</summary>
+    private void StoreStructures(Computation on, string operation, Value[] operands)
+    {
+        var address = operands[^1];
+        if (operation.EndsWith("lane", StringComparison.Ordinal))
+        {
+            for (int i = 0; i < operands.Length - 2; i++)
+            {
+                Store(on.Code, on.At, on.ElementOf(operands[i], operands[^2]), address, i * BitsOf(operands[i].Type) / 8, 1);
+            }
+
+            return;
+        }
+
+        var vectors = operands[..^1];
+        if (operation.Length == 3)
+        {
+            vectors = Interleave(on.Code, on.At, vectors);
+        }
+
+        for (int i = 0; i < vectors.Length; i++)
+        {
+            Store(on.Code, on.At, vectors[i], address, i * vectors[i].Type.Size, 1);
+        }
+    }
+
+    /// <summary>
+    /// Of vectors that follow each other, the first element and each that is their number after it, the second and those
+    /// after that, and so on. With four, the ones at even places of those at even places are the first.
+    /// </summary>
+    private Value[] Deinterleave(List<Instruction> code, Instruction at, Value[] vectors)
+    {
+        int ways = vectors.Length, count = CountOf(vectors[0]);
+        if (ways == 1 || count == 1)
+        {
+            return vectors;
+        }
+
+        if (ways % 2 != 0)
+        {
+            return [.. Enumerable.Range(0, ways).Select(way => Gather(
+                code, at, ((VectorType)vectors[0].Type).Element, count,
+                [.. Enumerable.Range(0, count).Select(i => (vectors[((i * ways) + way) / count], ((i * ways) + way) % count))]))];
+        }
+
+        Value[] Half(int odd) => Deinterleave(code, at, [.. vectors.Chunk(2).Select(pair =>
+            Shuffle(code, at, pair[0], pair[1], [.. Enumerable.Range(0, count).Select(i => (2 * i) + odd)]))]);
+        Value[] even = Half(0), odd = Half(1);
+        return [.. even.Zip(odd, static (first, second) => (Value[])[first, second]).SelectMany(static both => both)];
+    }
+
+    /// <summary>The first element of each vector, then the second of each, and so on, in as many vectors.</summary>
+    private Value[] Interleave(List<Instruction> code, Instruction at, Value[] vectors)
+    {
+        int ways = vectors.Length, count = CountOf(vectors[0]);
+        if (ways == 1 || count == 1)
+        {
+            return vectors;
+        }
+
+        if (ways % 2 != 0)
+        {
+            return [.. Enumerable.Range(0, ways).Select(vector => Gather(
+                code, at, ((VectorType)vectors[0].Type).Element, count,
+                [.. Enumerable.Range(vector * count, count).Select(i => (vectors[i % ways], i / ways))]))];
+        }
+
+        // The ones at even places by themselves and the others, and then an element of the one and of the other in turns
+        Value[] even = Interleave(code, at, [.. vectors.Where(static (_, i) => i % 2 == 0)]);
+        Value[] odd = Interleave(code, at, [.. vectors.Where(static (_, i) => i % 2 != 0)]);
+        return [.. even.Zip(odd).SelectMany(pair => (Value[])[InTurns(pair, 0), InTurns(pair, count / 2)])];
+
+        Value InTurns((Value First, Value Second) pair, int from) =>
+            Shuffle(code, at, pair.First, pair.Second, [.. Enumerable.Range(0, count).Select(i => from + (i / 2) + (i % 2 * count))]);
+    }
+
+    // ---- What the instructions are made with ----
+
+    private static int BitsOf(IRType type) => FunctionCompiler.ElementBits(type is VectorType vector ? vector.Element : type);
+
+    /// <summary>The type with integers of so many bits as its elements, or as itself.</summary>
+    private static IRType WithBits(IRType type, int bits) =>
+        type is VectorType vector ? Aggregates.VectorOf(IntegerOf(bits), vector.Count) : IntegerOf(bits);
+
+    private static int ConstantOf(string intrinsic, Value value) =>
+        value is ConstantInt constant ? (int)constant.ZExtValue : throw new CompileException($"the intrinsic '{intrinsic}' by no constant is not supported");
+
+    /// <summary>Appends instructions for one that is replaced, of vectors or of numbers by themselves.</summary>
+    private readonly struct Computation(FunctionLowering lowering, Instruction at, List<Instruction> code)
+    {
+        public Instruction At => at;
+
+        public List<Instruction> Code => code;
+
+        public Value Do(Opcode op, Value first, Value second) =>
+            Append(code, at, new Instruction { Type = first.Type, Op = op, Operands = [first, second] });
+
+        /// <summary>An intrinsic that gives what is of the type of its first operand.</summary>
+        public Value Call(string name, params Value[] operands) => Append(code, at, lowering.IntrinsicOf(name, operands[0].Type, operands));
+
+        public Value Cast(Opcode op, Value value, IRType to) => Append(code, at, new Instruction { Type = to, Op = op, Operands = [value] });
+
+        /// <summary>For each element one of two, by how two others compare.</summary>
+        public Value If(IntPredicate predicate, Value first, Value second, Value then, Value otherwise) => Select(
+            Append(code, at, new ICmpInst { Type = TruthsOf(first), Op = Opcode.ICmp, Predicate = predicate, Operands = [first, second] }), then, otherwise);
+
+        public Value If(FloatPredicate predicate, Value first, Value second, Value then, Value otherwise) =>
+            Select(Compare(predicate, first, second), then, otherwise);
+
+        public Value Compare(FloatPredicate predicate, Value first, Value second) =>
+            Append(code, at, new FCmpInst { Type = TruthsOf(first), Op = Opcode.FCmp, Predicate = predicate, Operands = [first, second] });
+
+        public Value Select(Value holds, Value then, Value otherwise) =>
+            Append(code, at, new Instruction { Type = then.Type, Op = Opcode.Select, Operands = [holds, then, otherwise] });
+
+        private IRType TruthsOf(Value compared) =>
+            compared.Type is VectorType vector ? Aggregates.VectorOf(lowering._int1, vector.Count) : lowering._int1;
+
+        /// <summary>The bits of floating point as integers.</summary>
+        public Value Bits(Value value) => Copied(value, WithBits(value.Type, BitsOf(value.Type)));
+
+        /// <summary>The same bits as another type.</summary>
+        public Value Copied(Value value, IRType to) => Cast(Opcode.BitCast, value, to);
+
+        /// <summary>A number of floating point as all elements of a type.</summary>
+        public Value Float(IRType type, double value)
+        {
+            var number = new ConstantFloat { Type = type is VectorType { Element: var each } ? each : type, Value = value };
+            return type is VectorType vector ? new ConstantAggregate { Type = type, Elements = [.. Enumerable.Repeat(number, vector.Count)] } : number;
+        }
+
+        /// <summary>The lowest bits of a number, as all elements of a type.</summary>
+        public Value Number(IRType type, UInt128 value)
+        {
+            var element = type is VectorType { Element: var each } ? each : type;
+            var number = new ConstantInt { Type = element, Value = value & (UInt128.MaxValue >> (128 - element.IntegerBits)) };
+            return type is VectorType vector
+                ? new ConstantAggregate { Type = type, Elements = [.. Enumerable.Repeat(number, vector.Count)] }
+                : number;
+        }
+
+        public Value ElementOf(Value vector, int place) => ElementOf(vector, lowering.Int64(place));
+
+        public Value ElementOf(Value vector, Value place) => lowering.Element(code, at, vector, place);
+
+        /// <summary>A vector with another element at a place.</summary>
+        public Value With(Value vector, Value element, Value place) =>
+            Append(code, at, new Instruction { Type = vector.Type, Op = Opcode.InsertElement, Operands = [vector, element, place] });
+
+        /// <summary>A vector whose elements are all a number.</summary>
+        public Value Splat(Value element, IRType type)
+        {
+            var one = With(new ConstantUndef { Type = type, IsPoison = true }, element, lowering.Int64(0));
+            return Append(code, at, new ShuffleVectorInst
+            {
+                Type = type,
+                Op = Opcode.ShuffleVector,
+                Mask = new int[CountOf(one)],
+                Operands = [one, new ConstantUndef { Type = type, IsPoison = true }],
+            });
+        }
+
+        /// <summary>What an operation makes of all elements, in no order that is told.</summary>
+        public Value Reduce(string operation, Value vector) => Append(
+            code, at, lowering.Intrinsic($"{ReductionPrefix}{operation}.{SuffixOf(vector.Type)}", ((VectorType)vector.Type).Element, [vector]));
+    }
+}

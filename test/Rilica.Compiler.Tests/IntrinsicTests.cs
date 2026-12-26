@@ -141,6 +141,34 @@ public class IntrinsicTests
         Assert.False(program.Linked.Definitions.ContainsKey("cos"));
     }
 
+    /// <summary>What clang makes of <c>sincos</c> since its version 21.</summary>
+    [Fact]
+    public void TheSineAndTheCosineOfANumberAreThoseOfTheLibraryOrOfTheHost()
+    {
+        const string Source =
+            """
+            declare { double, double } @llvm.sincos.f64(double)
+            define double @both(double %x) {
+              %r = call { double, double } @llvm.sincos.f64(double %x)
+              %s = extractvalue { double, double } %r, 0
+              %c = extractvalue { double, double } %r, 1
+              %d = fsub double %s, %c
+              ret double %d
+            }
+            """;
+        using var alone = Build(Source);
+        Assert.Equal(Math.Sin(0.75) - Math.Cos(0.75), alone.Call<double>("both", 0.75));
+
+        var options = new CompiledProgram.Options { Triple = Clang.Triple32 };
+        options.Archives.Add(
+        [
+            Clang.CompileToModule("double sin(double x) { return x + 1000; }", Clang.Triple32, ["-O2", "-fno-builtin"]),
+            Clang.CompileToModule("double cos(double x) { return x * 2; }", Clang.Triple32, ["-O2", "-fno-builtin"]),
+        ]);
+        using var linked = Build(Source, options);
+        Assert.Equal(1003 - 6, linked.Call<double>("both", 3.0));
+    }
+
     [Fact]
     public void AFunctionOfALibraryOfLongDoublesIsNotCompiledWithoutTheLibrary()
     {
@@ -308,6 +336,57 @@ public class IntrinsicTests
         Assert.Equal(-1, program.Call<long>("s128", -1L, 1L));
         Assert.Equal(1, program.Call<long>("s128", 1L, -1L));
         Assert.Equal(0, program.Call<long>("s128", -1L, -1L));
+    }
+
+    /// <summary>What clang makes of <c>modf</c> since its version 21: the fraction and the integer of a number, both with its sign.</summary>
+    [Fact]
+    public void ANumberIsPartedIntoItsFractionAndItsInteger()
+    {
+        using var program = Build("""
+            declare { double, double } @llvm.modf.f64(double)
+            declare { float, float } @llvm.modf.f32(float)
+            declare { fp128, fp128 } @llvm.modf.f128(fp128)
+            define double @fraction(double %x) { %r = call { double, double } @llvm.modf.f64(double %x) %v = extractvalue { double, double } %r, 0 ret double %v }
+            define double @integer(double %x) { %r = call { double, double } @llvm.modf.f64(double %x) %v = extractvalue { double, double } %r, 1 ret double %v }
+            define float @fraction_f(float %x) { %r = call { float, float } @llvm.modf.f32(float %x) %v = extractvalue { float, float } %r, 0 ret float %v }
+            define float @integer_f(float %x) { %r = call { float, float } @llvm.modf.f32(float %x) %v = extractvalue { float, float } %r, 1 ret float %v }
+            define double @fraction_l(double %x) {
+              %wide = fpext double %x to fp128
+              %r = call { fp128, fp128 } @llvm.modf.f128(fp128 %wide)
+              %part = extractvalue { fp128, fp128 } %r, 0
+              %v = fptrunc fp128 %part to double
+              ret double %v
+            }
+            define double @integer_l(double %x) {
+              %wide = fpext double %x to fp128
+              %r = call { fp128, fp128 } @llvm.modf.f128(fp128 %wide)
+              %part = extractvalue { fp128, fp128 } %r, 1
+              %v = fptrunc fp128 %part to double
+              ret double %v
+            }
+            """);
+
+        (double Value, double Fraction, double Integer)[] cases =
+        [
+            (2.5, 0.5, 2), (-2.5, -0.5, -2), (0.25, 0.25, 0), (-0.25, -0.25, -0.0), (3, 0, 3), (-3, -0.0, -3), (0, 0, 0), (-0.0, -0.0, -0.0),
+            (double.PositiveInfinity, 0, double.PositiveInfinity), (double.NegativeInfinity, -0.0, double.NegativeInfinity),
+            (double.NaN, double.NaN, double.NaN),
+        ];
+        foreach (var (value, fraction, integer) in cases)
+        {
+            foreach (string kind in (string[])["", "_l"])
+            {
+                AssertSame(fraction, program.Call<double>("fraction" + kind, value));
+                AssertSame(integer, program.Call<double>("integer" + kind, value));
+            }
+
+            AssertSame(fraction, program.Call<float>("fraction_f", (float)value));
+            AssertSame(integer, program.Call<float>("integer_f", (float)value));
+        }
+
+        // (a zero has a sign, which an equality does not see)
+        static void AssertSame(double expected, double actual) =>
+            Assert.Equal((expected, double.IsNaN(expected) || double.IsNegative(expected)), (actual, double.IsNaN(actual) || double.IsNegative(actual)));
     }
 
     [Fact]

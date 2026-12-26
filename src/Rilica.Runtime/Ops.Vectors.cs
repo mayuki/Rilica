@@ -1,4 +1,3 @@
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
@@ -47,9 +46,7 @@ public static unsafe partial class Ops
 
     /// <summary>
     /// An operation of two vectors, element by element: the divisions and remainders of integers (0 to 3: unsigned
-    /// and signed quotient, unsigned and signed remainder), the shifts by a count of each element's own (4 to 6:
-    /// left, right, right with the sign; a count of all the bits or more shifts every bit out) and the remainder of
-    /// floating point numbers (7).
+    /// and signed quotient, unsigned and signed remainder) and the remainder of floating point numbers (7).
     /// </summary>
     public static void VectorBinary(nint left, nint right, nint result, int operation, int lane, int count)
     {
@@ -63,9 +60,6 @@ public static unsafe partial class Ops
                 1 => (ulong)(SignExtend(a, bits) / SignExtend(b, bits)),
                 2 => a % b,
                 3 => (ulong)(SignExtend(a, bits) % SignExtend(b, bits)),
-                4 => b >= (ulong)bits ? 0 : a << (int)b,
-                5 => b >= (ulong)bits ? 0 : a >> (int)b,
-                6 => (ulong)(SignExtend(a, bits) >> (int)Math.Min(b, (ulong)bits - 1)),
                 7 when lane == LaneSingle => BitConverter.SingleToUInt32Bits(
                     BitConverter.UInt32BitsToSingle((uint)a) % BitConverter.UInt32BitsToSingle((uint)b)),
                 7 => BitConverter.DoubleToUInt64Bits(BitConverter.UInt64BitsToDouble(a) % BitConverter.UInt64BitsToDouble(b)),
@@ -76,9 +70,8 @@ public static unsafe partial class Ops
     }
 
     /// <summary>
-    /// An operation of one vector, element by element: the number of bits set (0), of zeros above the highest bit set
-    /// (1) and below the lowest (2), the bytes in the opposite order (3), the bits in the opposite order (4), and the
-    /// nearest whole number, the one further from zero of two that are as near (5).
+    /// An operation of one vector, element by element: the bits in the opposite order (4), and the nearest whole number,
+    /// the one further from zero of two that are as near (5).
     /// </summary>
     public static void VectorUnary(nint vector, nint result, int operation, int lane, int count)
     {
@@ -89,18 +82,6 @@ public static unsafe partial class Ops
             ulong value;
             switch (operation)
             {
-                case 0:
-                    value = (ulong)BitOperations.PopCount(a);
-                    break;
-                case 1:
-                    value = (ulong)(BitOperations.LeadingZeroCount(a) - (64 - bits));
-                    break;
-                case 2:
-                    value = a == 0 ? (ulong)bits : (ulong)BitOperations.TrailingZeroCount(a);
-                    break;
-                case 3:
-                    value = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(a) >> (64 - bits);
-                    break;
                 case 4:
                     value = 0;
                     for (int bit = 0; bit < bits; bit++)

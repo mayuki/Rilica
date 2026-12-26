@@ -122,6 +122,14 @@ public class LinkerTests
     public void KnowsTheFunctionThatAnIntrinsicIsACallOf(string intrinsic, string? function) =>
         Assert.Equal(function, Libcalls.NameOf(intrinsic));
 
+    [Theory]
+    [InlineData("llvm.sincos.f64", "sin", "cos")]
+    [InlineData("llvm.sincos.f128", "sinl", "cosl")]
+    [InlineData("llvm.sin.f32", "sinf")]
+    [InlineData("llvm.sqrt.f64")]
+    public void KnowsTheFunctionsThatAnIntrinsicStandsFor(string intrinsic, params string[] functions) =>
+        Assert.Equal(functions, Libcalls.NamesOf(intrinsic));
+
     [Fact]
     public void RefusesModulesOfTwoTargets()
     {
