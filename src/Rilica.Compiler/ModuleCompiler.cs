@@ -187,6 +187,9 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public bool HasAtomics => Options.Atomics || (UsesHostAddresses && !HoldsLock);
 
+    /// <summary>Whether any thread may run the program at any time, as threads that it starts itself do.</summary>
+    public bool RunsOnSeveralThreads => InitializesItself && !HoldsLock;
+
     /// <summary>
     /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
     /// they are used. A pointer of 32 bits reaches nothing outside what a guarded memory reserves, and is used as
@@ -828,6 +831,7 @@ internal sealed partial class ModuleCompiler
         }
 
         var @base = once.Run is null ? null : AddBaseProperty(module);
+        DefineCallsByRegisters(module);
 
         Writer.AssignHandles();
         PrepareImportTokens();
@@ -842,6 +846,7 @@ internal sealed partial class ModuleCompiler
         EmitFill(importsFill, Program.Imports.Select(import => ((FunctionTarget)import, ImportToken(import))));
         EmitExports(_exportMethods);
         EmitFunctionPointers(initialize);
+        EmitCallsByRegisters();
         if (stateConstructor is not null)
         {
             EmitStateConstructor(stateConstructor);
@@ -1197,7 +1202,7 @@ internal sealed partial class ModuleCompiler
     {
         il.LoadConstant(index);
         il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
-        il.LoadConstant(TypeId(Lower(target.Type)));
+        il.LoadConstant(TypeIdInTable(Lower(target.Type)));
         il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
     }
 

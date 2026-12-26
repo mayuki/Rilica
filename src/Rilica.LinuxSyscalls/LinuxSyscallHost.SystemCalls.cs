@@ -5,15 +5,17 @@ public sealed partial class LinuxSyscallHost
 {
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
-    /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), and where the thread's stack is
-    /// (<c>RILICA_STACK_BOUNDS</c>).
+    /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), where the thread's stack is (<c>RILICA_STACK_BOUNDS</c>),
+    /// and to start a thread (<c>RILICA_START_THREAD</c>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
-        // What waits for other threads, for other processes or for time to pass does not keep the threads from the host.
-        // It uses nothing of the host's that another call changes.
+        EndWithProgram();
+
+        // What waits for other threads, for other processes or for time to pass does not keep the threads from the host,
+        // and neither does what is asked often. It uses nothing of the host's that another call changes.
         switch (number)
         {
             case 25 when b is GetLock or SetLock or SetLockAndWait or GetOpenFileLock or SetOpenFileLock or SetOpenFileLockAndWait: // fcntl
@@ -26,11 +28,23 @@ public sealed partial class LinuxSyscallHost
                 return Futex(a, b, c, d);
             case 101: // nanosleep
                 return SleepFor(clock: 1, flags: 0, a);
+            case 113: // clock_gettime
+                return GetClock(a, b);
             case 115: // clock_nanosleep
                 return SleepFor(a, b, c);
             case 124: // sched_yield
                 Thread.Yield();
                 return 0;
+            case 130: // tkill
+                return SignalThread(a, b);
+            case 131: // tgkill
+                return a == _processId ? SignalThread(b, c) : Error(LinuxErrno.NoProcess);
+            case 178: // gettid
+                return ThreadId;
+            case StackBounds:
+                return GetStackBounds(a);
+            case NewThread:
+                return StartThread(a, b, c);
         }
 
         if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
@@ -40,18 +54,33 @@ public sealed partial class LinuxSyscallHost
 
         lock (_lock)
         {
+            // (nothing is done for a program that has ended while the thread waited)
+            EndWithProgram();
             return Answer(number, a, b, c, d, e, f);
         }
     }
 
+    /// <summary>Ends the thread that asks where its program has ended.</summary>
+    private void EndWithProgram()
+    {
+        if (CurrentThread is { Group.HasEnded: true })
+        {
+            throw new ThreadExitException(0);
+        }
+    }
+
     /// <summary>
-    /// The calls that are for a descriptor of the system's own, or make one, or wait for some: null for any other. They
-    /// too may wait, for another thread or for the other end of a socket.
+    /// The calls that are for a descriptor of the system's own, or make one, or wait for some, and those that read the
+    /// standard input: null for any other. They too may wait, for another thread or for the other end of a socket.
     /// </summary>
     private long? AnswerOfTheSystem(long number, long a, long b, long c, long d, long e, long f)
     {
         switch (number)
         {
+            case 63 when GetStandardStream(a) is { } standard: // read
+                return Read(standard, b, c);
+            case 65 when GetStandardStream(a) is { } standard: // readv
+                return ReadVector(standard, b, c);
             case 63 when GetSystemDescriptor(a) is { } open: // read
                 return Transfer(open, b, c, write: false);
             case 64 when GetSystemDescriptor(a) is { } open: // write
@@ -221,12 +250,12 @@ public sealed partial class LinuxSyscallHost
 
             // The process and its thread
             case 93: // exit
+                throw new ThreadExitException((int)(a & 0xff));
             case 94: // exit_group
                 throw new LinuxExitException((int)(a & 0xff));
             case 172: // getpid
                 return _processId;
             case 96: // set_tid_address
-            case 178: // gettid
                 return ThreadId;
             case 173: // getppid
                 return 0;
@@ -242,22 +271,20 @@ public sealed partial class LinuxSyscallHost
                 return _user.EffectiveGroup;
             case 129: // kill (0 and -1: every process of the program's, which is it)
                 return a is 0 or -1 || a == _processId ? Kill(b) : Error(LinuxErrno.NoProcess);
-            case 130: // tkill
-                return a == ThreadId ? Kill(b) : Error(LinuxErrno.NoProcess);
-            case 131: // tgkill
-                return a == _processId && b == ThreadId ? Kill(c) : Error(LinuxErrno.NoProcess);
             case 134: // rt_sigaction
                 return SetSignalAction(a, b, c, d);
             case 135: // rt_sigprocmask
                 return SetSignalMask(a, b, c, d);
+            case 123: // sched_getaffinity
+                return GetProcessors(a, b, c);
+            case 167 when a is SetName or GetName: // prctl
+                return a == SetName ? SetThreadName(b) : GetThreadName(b);
             case 160: // uname
                 return GetSystemName(a);
             case 261: // prlimit64
                 return Limits(a, b, c, d);
 
             // Time and random bytes
-            case 113: // clock_gettime
-                return GetClock(a, b);
             case 114: // clock_getres
                 return GetClockResolution(a, b);
             case 278: // getrandom
@@ -265,8 +292,6 @@ public sealed partial class LinuxSyscallHost
 
             case ThreadArea:
                 return AllocateThreadArea(a);
-            case StackBounds:
-                return GetStackBounds(a);
             case NotStarted when a != 0:
                 throw new InvalidOperationException(
                     "A program with main, or a library that was started for one thread, was called on another thread: only a library that is linked with crt1-reactor.o and whose pointers are addresses of the host (--address-model host) is one for several.");

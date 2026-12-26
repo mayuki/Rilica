@@ -504,4 +504,54 @@ public unsafe class HostAddressTests
 
         Assert.Equal((from[0], (byte)0x5A, (byte)0x5A, from[4899]), (to[0], to[1], to[4998], to[4999]));
     }
+
+    /// <summary>What a C library asks for a function that its host is to run on a thread of its own.</summary>
+    private const string FunctionForItsHost =
+        """
+        long address_of(void (*function)(void *)) __asm__("rilica.method.address");
+        static long sum;
+        static void add(void *number) { __atomic_fetch_add(&sum, *(long *)number, __ATOMIC_SEQ_CST); }
+        long method(void) { return address_of(add); }
+        long total(void) { return sum; }
+        """;
+
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.TripleAArch64)]
+    public void GivesItsHostAFunctionToCallOnAnyThread(string triple)
+    {
+        using var program = Build(FunctionForItsHost.Replace("long", "long long"), triple);
+        var function = (delegate*<long, void>)program.Call<long>("method");
+        Assert.True(function is not null);
+
+        var threads = Enumerable.Range(1, 8).Select(i => new Thread(() =>
+        {
+            long number = i;
+            function((long)&number);
+        })).ToArray();
+        Array.ForEach(threads, static thread => thread.Start());
+        Array.ForEach(threads, static thread => thread.Join());
+        Assert.Equal(36, program.Call<long>("total"));
+    }
+
+    [Fact]
+    public void GivesItsHostNoFunctionWhereOneThreadRunsTheProgram()
+    {
+        // A memory of its own, with the stack that one thread has in it, or a state for each instance
+        using var isolated = CompiledProgram.Build(FunctionForItsHost, new CompiledProgram.Options { Triple = Clang.TripleAArch64 });
+        Assert.Equal(0, isolated.Call<long>("method"));
+        using var instance = Build(FunctionForItsHost, Clang.TripleAArch64, StateMode.Instance);
+        Assert.Equal(0, instance.Call<long>("method"));
+
+        // A register that is a variable of all threads
+        using var register = Build(
+            """
+            long address_of(void (*function)(void *)) __asm__("rilica.method.address");
+            long get(void) __asm__("rilica.global.get.mine");
+            static void nothing(void *argument) { }
+            long method(void) { return address_of(nothing) + get(); }
+            """,
+            Clang.TripleAArch64);
+        Assert.Equal(0, register.Call<long>("method"));
+    }
 }

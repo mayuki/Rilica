@@ -23,8 +23,12 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// A program starts no process and no thread, and there are no signals: a handler is taken and never called. A system
-/// call that is not here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// A program starts no process, and there are no signals: a handler is taken and never called. A system call that is not
+/// here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// </para>
+/// <para>
+/// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
+/// program that is run (<see cref="Run"/>) end with it, and those of a library when the host is disposed.
 /// </para>
 /// <para>
 /// Other processes may have the files open that the program has. On Linux (x64 and Arm64) its locks on them
@@ -34,9 +38,10 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// </para>
 /// <para>
 /// Several threads may make system calls of one host, as libraries that share <see cref="Default"/> do, and one library
-/// that several threads call (one whose pointers are addresses of the host). The host answers one at a time, so that a
-/// read of the standard input keeps the others waiting; but a sleep, a wait for another thread (a futex, which a mutex
-/// of the C library waits on), one for a lock on a file, and what is done with sockets and pipes do not.
+/// that several threads call or that starts some (one whose pointers are addresses of the host). The host answers one at
+/// a time, so that a read of a file keeps the others waiting; but a sleep, a wait for another thread (a futex, which a
+/// mutex of the C library waits on), one for a lock on a file, a read of the standard input, the clocks, and what is
+/// done with sockets and pipes do not.
 /// </para>
 /// <para>
 /// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
@@ -101,6 +106,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     private LinuxSyscallHost(ProgramMemory memory)
     {
         _memory = memory;
+        _threadsOfLibraries = new ThreadGroup(this);
         _started = _time.GetTimestamp();
         _descriptors =
         [
@@ -199,7 +205,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// call it at the same time.
     /// </summary>
     /// <remarks>(A thread sleeps for whole milliseconds and leaves a fraction out, where a program is not to go on before its time.)</remarks>
-    public Action<TimeSpan> Sleep { get; set; } = static time => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds)));
+    public Action<TimeSpan> Sleep { get; set; } = s_sleep;
+
+    private static readonly Action<TimeSpan> s_sleep = static time => Thread.Sleep(TimeSpan.FromMilliseconds(Math.Ceiling(time.TotalMilliseconds)));
 
     /// <summary>What is told of the system calls that are not here, once for each: a line of the process's standard error, until it is set.</summary>
     public Action<string> Log { get; set; } = Console.Error.WriteLine;
@@ -252,30 +260,68 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// returns the code the program ended with: what its <c>main</c> returned or it passed to <c>exit</c>, or 128 and
     /// the number of the signal it ended itself by (134 for <c>abort</c>).
     /// </summary>
+    /// <remarks>
+    /// The calling thread is the program's first one. Threads that the program starts end with it, whichever thread ends it:
+    /// one that waits for another or for a time to pass at once, any other at its next system call, which may be after this
+    /// has returned. So this returns no sooner than the calling thread comes to a system call, or back from one (a read of
+    /// the standard input, a wait for a connection). What goes wrong in a thread is an exception of this one here.
+    /// </remarks>
     /// <param name="start">The start, which takes the address of the arguments, the environment and the auxiliary vector.</param>
     public int Run(Action<long> start)
     {
         using var scope = Enter();
+        var previous = t_thread;
+        var first = new ProgramThread(new ThreadGroup(this), IsTheProcess ? _processId : NumberOf(Environment.CurrentManagedThreadId));
+        first.Group.Add(first);
+        t_thread = first;
         try
         {
             start(WriteInitialBlock());
-            return 0;
+            first.Group.End(0);
+        }
+        catch (ThreadExitException exit)
+        {
+            // (the others go on, unless it is their end that has ended this one)
+            return first.Group.WaitForEnd(exit.ExitCode);
         }
         catch (LinuxExitException exit)
         {
-            return exit.ExitCode;
+            first.Group.End(exit.ExitCode);
         }
         finally
         {
-            foreach (var descriptor in _descriptors)
+            first.Group.End(0);
+            t_thread = previous;
+            FlushStandardStreams();
+        }
+
+        return first.Group.WaitForEnd(0);
+    }
+
+    /// <summary>
+    /// Has the streams that the caller set write what they keep. The system's own keep nothing, and a thread of the program
+    /// may be stuck in a write to one of them for as long as nobody reads.
+    /// </summary>
+    private void FlushStandardStreams()
+    {
+        for (int i = 0; i < _descriptors.Count; i++)
+        {
+            if (_descriptors[i] is StreamDescriptor { IsOfTheSystem: false, Stream: { CanWrite: true } stream })
             {
-                if (descriptor is StreamDescriptor { Stream: { CanWrite: true } stream })
+                // (another thread may be in its last write yet)
+                lock (_lock)
                 {
                     stream.Flush();
                 }
             }
         }
     }
+
+    /// <summary>
+    /// Whether the program is all of the process that it is in, which ends with it. It is no library, and no other program
+    /// runs it inside of itself.
+    /// </summary>
+    internal bool IsTheProcess { get; set; }
 
     /// <summary>
     /// Starts a library, a program without <c>main</c>: calls the exported <c>_initialize</c> of <c>crt1-reactor.o</c>
@@ -318,6 +364,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _isDisposed, true))
+        {
+            return;
+        }
+
+        _threadsOfLibraries.End(0);
         foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is not StreamDescriptor).Distinct())
         {
             descriptor?.Dispose();
@@ -330,8 +382,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         SystemDescriptors.Dispose();
-        _memory.Dispose();
+
+        // (the memory is there for as long as a thread is that has not come to its end yet)
+        EndUse();
     }
+
+    private bool _isDisposed;
 
     private static long Error(LinuxErrno errno) => -(long)errno;
 
@@ -503,15 +559,29 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return seconds < 0 || nanoseconds is < 0 or >= NanosecondsPerSecond ? null : (Int128)seconds * NanosecondsPerSecond + nanoseconds;
     }
 
-    private void WaitFor(Int128 nanoseconds)
+    /// <summary>Has the thread wait for a time to pass: false when another thread ended the wait.</summary>
+    private bool WaitFor(Int128 nanoseconds)
     {
+        var waits = Sleep == s_sleep ? CurrentThread?.Waits : null;
+
         // (in parts of no more than a thread can sleep for)
         while (nanoseconds > 0)
         {
             var part = Int128.Min(nanoseconds, (Int128)int.MaxValue * 1_000_000);
-            Sleep(TimeSpan.FromTicks((long)((part + 99) / 100)));
+            var time = TimeSpan.FromTicks((long)((part + 99) / 100));
+            if (waits is null)
+            {
+                Sleep(time);
+            }
+            else if (!waits.Sleep(time))
+            {
+                return false;
+            }
+
             nanoseconds -= part;
         }
+
+        return true;
     }
 
     private long SleepFor(long clock, long flags, long request)
@@ -522,8 +592,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        WaitFor((flags & Absolute) != 0 ? time - now : time);
-        return 0;
+        return WaitFor((flags & Absolute) != 0 ? time - now : time) ? 0 : Error(LinuxErrno.Interrupted);
     }
 
     private long GetRandom(long buffer, long length)
@@ -540,7 +609,25 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     /// <summary>What the program set for each signal (<c>struct sigaction</c> as the kernel has it), to tell it again.</summary>
     private readonly byte[]?[] _signalActions = new byte[]?[SignalCount + 1];
-    private long _signalMask;
+
+    /// <summary>The signals that the thread says it does not take. (Those that call a library have them in common.)</summary>
+    private long SignalMask
+    {
+        get => CurrentThread?.SignalMask ?? _signalMaskOfCallers;
+        set
+        {
+            if (CurrentThread is { } thread)
+            {
+                thread.SignalMask = value;
+            }
+            else
+            {
+                _signalMaskOfCallers = value;
+            }
+        }
+    }
+
+    private long _signalMaskOfCallers;
 
     private long SetSignalAction(long signal, long action, long previous, long maskSize)
     {
@@ -572,20 +659,20 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        long before = _signalMask;
+        long before = SignalMask;
         if (mask != 0)
         {
             long value = _memory.ReadInt64(mask);
             switch (how)
             {
                 case Block:
-                    _signalMask |= value;
+                    SignalMask |= value;
                     break;
                 case Unblock:
-                    _signalMask &= ~value;
+                    SignalMask &= ~value;
                     break;
                 case Set:
-                    _signalMask = value;
+                    SignalMask = value;
                     break;
                 default:
                     return Error(LinuxErrno.Invalid);
@@ -630,12 +717,6 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     /// <summary>
-    /// Whether the program is all of the process that it is in, which ends with it. It is no library, and no other program
-    /// runs it inside of itself.
-    /// </summary>
-    internal bool IsTheProcess { get; set; }
-
-    /// <summary>
     /// What a call answers that found the other end of a pipe or of a socket closed: the error, or nothing any more where
     /// the program is a process, which the signal for it (<c>SIGPIPE</c>) ends (<c>yes | head</c>), and has not said that
     /// this is to be ignored, or kept from it. (It is told the error where it has a handler, which the host does not call.)
@@ -652,7 +733,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             _ => false,
         };
         bool isDefault = _signalActions[Pipe] is not { } action || BinaryPrimitives.ReadInt64LittleEndian(action) == 0;
-        return IsTheProcess && isSent && isDefault && (_signalMask & (1L << (Pipe - 1))) == 0
+        return IsTheProcess && isSent && isDefault && (SignalMask & (1L << (Pipe - 1))) == 0
             ? throw new LinuxExitException(128 + Pipe)
             : Error(LinuxErrno.BrokenPipe);
     }

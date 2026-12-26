@@ -10,6 +10,9 @@ internal sealed partial class ModuleCompiler
     /// <summary>The attributes that clang makes of C's <c>warning("...")</c> and <c>error("...")</c>.</summary>
     private const string WarningMark = "dontcall-warn", ErrorMark = "dontcall-error";
 
+    /// <summary>What a mark begins with that is true only of a program that one thread runs (<c>eng/musl/unsupported.txt</c>).</summary>
+    private const string OneThreadOnly = "[one thread] ";
+
     /// <summary>
     /// Tells every call of a function that its header marks as one not to call, and every call that must be a tail call
     /// and passes a variable that is gone by then. LLVM leaves the first to the code generator of a target, which sees
@@ -54,6 +57,16 @@ internal sealed partial class ModuleCompiler
                 if ((error ?? called.GetAttribute(WarningMark)) is not { } message)
                 {
                     continue;
+                }
+
+                if (message.StartsWith(OneThreadOnly, StringComparison.Ordinal))
+                {
+                    if (RunsOnSeveralThreads)
+                    {
+                        continue;
+                    }
+
+                    message = message[OneThreadOnly.Length..];
                 }
 
                 if (error is not null || Options.UnsupportedCalls == UnsupportedCalls.Error)
