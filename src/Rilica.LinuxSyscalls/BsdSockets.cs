@@ -57,6 +57,24 @@ internal abstract unsafe class BsdSockets : SystemSockets
     }
 
     /// <summary>
+    /// Copies an address of Linux', and answers its length. One of the internet is as long as those of its family are then:
+    /// Linux takes a longer one too (room for any address), which macOS refuses, and one of IPv6 that is a little shorter.
+    /// </summary>
+    protected static int CopyAddress(ReadOnlySpan<byte> address, Span<byte> room)
+    {
+        const int InternetSize = 16, Internet6Size = 28;
+        int size = (address.Length < sizeof(ushort) ? FamilyUnspecified : BinaryPrimitives.ReadUInt16LittleEndian(address)) switch
+        {
+            FamilyInternet => InternetSize,
+            FamilyInternet6 => Internet6Size,
+            _ => address.Length,
+        };
+        room[..size].Clear();
+        address[..Math.Min(address.Length, size)].CopyTo(room);
+        return size;
+    }
+
+    /// <summary>
     /// Makes an address of the system's one of Linux', which has the same bytes but for its family, and answers its length:
     /// a path has one zero after it, and one that is none has no bytes.
     /// </summary>

@@ -193,6 +193,7 @@ internal static class DescriptorPrograms
                 CHECK(polled(c, POLLOUT, 5000) == POLLOUT && getsockopt(c, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0 && length == 4);
                 CHECK(connect(c, (struct sockaddr *)&at, sizeof at) == 0 || errno == EISCONN);
                 FAILS(connect(c, (struct sockaddr *)&at, sizeof at), EISCONN);
+                FAILS(connect(c, (struct sockaddr *)&at, 8), EISCONN);
                 CHECK(polled(s, POLLIN, 5000) == POLLIN);
                 int a = accept4(s, NULL, NULL, SOCK_NONBLOCK);
                 CHECK(a >= 0 && fcntl(a, F_GETFL) == (O_RDWR | O_NONBLOCK) && fcntl(a, F_GETFD) == 0);
@@ -245,7 +246,9 @@ internal static class DescriptorPrograms
                 length = sizeof is;
                 CHECK(setsockopt(s, SOL_SOCKET, SO_LINGER, &linger, sizeof linger) == 0 && getsockopt(s, SOL_SOCKET, SO_LINGER, &is, &length) == 0);
                 CHECK(length == sizeof is && is.l_onoff == 1 && is.l_linger == 5);
-                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 0 && listen(s, 1) == 0 && GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 1);
+                struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 0 && bind(s, (struct sockaddr *)&at, sizeof at) == 0 && listen(s, 1) == 0);
+                CHECK(GET(s, SOL_SOCKET, SO_ACCEPTCONN) == 1);
                 FAILS(SET(s, SOL_SOCKET, 9999, 1), ENOPROTOOPT);
                 FAILS(getsockopt(s, SOL_SOCKET, 9999, &value, &length), ENOPROTOOPT);
                 FAILS(setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, -1), EINVAL);
@@ -272,6 +275,19 @@ internal static class DescriptorPrograms
                 CHECK(bind(b, (struct sockaddr *)&two, sizeof two) == 0 && getsockname(b, (struct sockaddr *)&two, &length) == 0);
                 FAILS(recv(b, buffer, 64, 0), EAGAIN);
                 FAILS(send(a, "x", 1, 0), EDESTADDRREQ);
+
+                /* An address is given with its length: with room for any other is as good, and with less than its own is not */
+                struct sockaddr_storage any = { 0 };
+                memcpy(&any, &two, sizeof two);
+                CHECK(sendto(a, "any", 3, 0, (struct sockaddr *)&any, sizeof any) == 3 && polled(b, POLLIN, 5000) == POLLIN && recv(b, buffer, 64, 0) == 3);
+                FAILS(sendto(a, "x", 1, 0, (struct sockaddr *)&two, 8), EINVAL);
+                FAILS(connect(a, (struct sockaddr *)&two, 8), EINVAL);
+                int other_one = socket(AF_INET, SOCK_DGRAM, 0);
+                FAILS(bind(other_one, (struct sockaddr *)&one, 8), EINVAL);
+                any.ss_family = AF_INET6;
+                FAILS(bind(other_one, (struct sockaddr *)&any, sizeof(struct sockaddr_in6)), EAFNOSUPPORT);
+                FAILS(connect(other_one, (struct sockaddr *)&any, sizeof(struct sockaddr_in6)), EAFNOSUPPORT);
+                close(other_one);
 
                 /* Each message is one, and what there is no room for is gone */
                 CHECK(sendto(a, "first", 5, 0, (struct sockaddr *)&two, sizeof two) == 5 && sendto(a, "", 0, 0, (struct sockaddr *)&two, sizeof two) == 0);
@@ -309,7 +325,9 @@ internal static class DescriptorPrograms
             """
             int main(void)
             {
+                /* (for the loopback alone, so that no firewall asks) */
                 struct sockaddr_in6 at = { .sin6_family = AF_INET6 }, from;
+                CHECK(inet_pton(AF_INET6, "::ffff:127.0.0.1", &at.sin6_addr) == 1);
                 socklen_t length = sizeof at;
                 int off = 0, s = socket(AF_INET6, SOCK_STREAM, 0);
                 if (s < 0 && errno == EAFNOSUPPORT) return 0;

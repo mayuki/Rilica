@@ -366,6 +366,22 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         // ---- Addresses and connections ----
 
+        /// <summary>What is wrong with an address that the program names, as far as its length and its family tell.</summary>
+        private LinuxErrno CheckAddress(ReadOnlySpan<byte> address)
+        {
+            // (an address of IPv6 may end before the interface that it is of)
+            const int InternetSize = 16, LeastInternet6Size = 24;
+            int least = Family switch
+            {
+                SystemSockets.FamilyInternet => InternetSize,
+                SystemSockets.FamilyInternet6 => LeastInternet6Size,
+                _ => sizeof(ushort),
+            };
+            return address.Length < least ? LinuxErrno.Invalid
+                : BinaryPrimitives.ReadUInt16LittleEndian(address) == Family ? LinuxErrno.None
+                : Family == SystemSockets.FamilyUnix ? LinuxErrno.Invalid : LinuxErrno.FamilyNotSupported;
+        }
+
         /// <summary>Has a socket have a name that the system chooses, which Linux gives where one is needed.</summary>
         private bool BindToAny()
         {
@@ -377,6 +393,12 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         public override long Bind(ReadOnlySpan<byte> address)
         {
+            var errno = CheckAddress(address);
+            if (errno != LinuxErrno.None)
+            {
+                return -(long)errno;
+            }
+
             long result = sockets.Bind(handle, address);
             _isBound |= result >= 0;
             return result;
@@ -464,9 +486,15 @@ internal sealed unsafe partial class EmulatedDescriptors
                 return -(long)LinuxErrno.Invalid;
             }
 
+            var errno = family == SystemSockets.FamilyUnspecified ? LinuxErrno.None : CheckAddress(address);
             long result;
             if (!IsStream)
             {
+                if (errno != LinuxErrno.None)
+                {
+                    return -(long)errno;
+                }
+
                 result = sockets.Connect(handle, address);
                 if (family == SystemSockets.FamilyUnspecified)
                 {
@@ -497,6 +525,11 @@ internal sealed unsafe partial class EmulatedDescriptors
 
             if (!wasBegun)
             {
+                if (errno != LinuxErrno.None)
+                {
+                    return -(long)errno;
+                }
+
                 lock (Lock)
                 {
                     if (_error != LinuxErrno.None)
@@ -526,7 +559,7 @@ internal sealed unsafe partial class EmulatedDescriptors
                 }
             }
 
-            var errno = Owner.WaitFor(this, HostKernel.PollOutput, IsNonBlocking && wasBegun ? TimeSpan.Zero : SendTime);
+            errno = Owner.WaitFor(this, HostKernel.PollOutput, IsNonBlocking && wasBegun ? TimeSpan.Zero : SendTime);
             if (errno != LinuxErrno.None)
             {
                 return -(long)(errno != LinuxErrno.Again ? errno : wasBegun && IsNonBlocking ? LinuxErrno.Already : LinuxErrno.InProgress);
@@ -718,6 +751,11 @@ internal sealed unsafe partial class EmulatedDescriptors
             if (_endedWriting)
             {
                 return -(long)LinuxErrno.BrokenPipe;
+            }
+
+            if (message.NameLength > 0 && CheckAddress(new ReadOnlySpan<byte>(message.Name, message.NameLength)) is not LinuxErrno.None and var wrong)
+            {
+                return -(long)wrong;
             }
 
             while (true)

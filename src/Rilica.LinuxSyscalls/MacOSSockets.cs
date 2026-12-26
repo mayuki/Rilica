@@ -68,18 +68,18 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
 
     // ---- Addresses ----
 
-    /// <summary>Makes an address of Linux' one of the system's, whose family is one byte, after one for the length.</summary>
-    private ReadOnlySpan<byte> ToSystem(ReadOnlySpan<byte> address, Span<byte> room)
+    /// <summary>Makes an address of Linux' one of the system's, whose family is one byte, after one for the length, and answers its length.</summary>
+    private int ToSystem(ReadOnlySpan<byte> address, Span<byte> room)
     {
-        address.CopyTo(room);
-        if (address.Length >= sizeof(ushort))
+        int size = CopyAddress(address, room);
+        if (size >= sizeof(ushort))
         {
             int family = SystemFamilyOf(MemoryMarshal.Read<ushort>(address));
-            room[0] = (byte)address.Length;
+            room[0] = (byte)size;
             room[1] = family < 0 ? byte.MaxValue : (byte)family;
         }
 
-        return room[..address.Length];
+        return size;
     }
 
     private int ToLinux(Span<byte> address, int length) => ToLinux(address, length, address.Length > 1 ? address[1] : 0);
@@ -92,10 +92,10 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
         }
 
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var named = ToSystem(address, room);
-        fixed (byte* start = named)
+        int size = ToSystem(address, room);
+        fixed (byte* start = room)
         {
-            return Answer(bind(socket, start, named.Length));
+            return Answer(bind(socket, start, size));
         }
     }
 
@@ -127,10 +127,10 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
         }
 
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var named = ToSystem(address, room);
-        fixed (byte* start = named)
+        int size = ToSystem(address, room);
+        fixed (byte* start = room)
         {
-            int result = connect(socket, start, named.Length);
+            int result = connect(socket, start, size);
 
             // (the attempt goes on)
             return IsInterrupted(result) ? -(long)LinuxErrno.InProgress : Answer(result);
@@ -162,13 +162,13 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
         }
 
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var address = ToSystem(to, room);
-        fixed (byte* name = address)
+        int size = ToSystem(to, room);
+        fixed (byte* name = room)
         {
             var header = new MessageHeader
             {
                 Name = message.Name is null ? null : name,
-                NameLength = address.Length,
+                NameLength = size,
                 Buffers = message.Buffers,
                 BufferCount = (int)message.BufferCount,
             };

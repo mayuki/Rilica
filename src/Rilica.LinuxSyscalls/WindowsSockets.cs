@@ -135,33 +135,32 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
 
     // ---- Addresses ----
 
-    /// <summary>Makes an address of Linux' one of the system's, whose families have other numbers.</summary>
+    /// <summary>Makes an address of Linux' one of the system's, whose families have other numbers, and answers its length.</summary>
     /// <param name="ofPeer">
     /// Whether it is one to send to: the address of no interface (0.0.0.0) is that of this machine there, and refused by
     /// Windows.
     /// </param>
-    private ReadOnlySpan<byte> ToSystem(ReadOnlySpan<byte> address, Span<byte> room, bool ofPeer)
+    private int ToSystem(ReadOnlySpan<byte> address, Span<byte> room, bool ofPeer)
     {
         const int AddressAt = 4, Address6At = 8, Address6Size = 16;
-        address.CopyTo(room);
-        room = room[..address.Length];
-        if (address.Length < sizeof(ushort))
+        int size = CopyAddress(address, room);
+        if (size < sizeof(ushort))
         {
-            return room;
+            return size;
         }
 
         int family = MemoryMarshal.Read<ushort>(address);
         MemoryMarshal.Write(room, (ushort)SystemFamilyOf(family));
-        if (ofPeer && family == FamilyInternet && room.Length >= AddressAt + sizeof(int) && MemoryMarshal.Read<int>(room[AddressAt..]) == 0)
+        if (ofPeer && family == FamilyInternet && MemoryMarshal.Read<int>(room[AddressAt..]) == 0)
         {
             (room[AddressAt], room[AddressAt + 3]) = (127, 1);
         }
-        else if (ofPeer && family == FamilyInternet6 && room.Length >= Address6At + Address6Size && !room.Slice(Address6At, Address6Size).ContainsAnyExcept((byte)0))
+        else if (ofPeer && family == FamilyInternet6 && !room.Slice(Address6At, Address6Size).ContainsAnyExcept((byte)0))
         {
             room[Address6At + Address6Size - 1] = 1;
         }
 
-        return room;
+        return size;
     }
 
     private int ToLinux(Span<byte> address, int length) =>
@@ -175,10 +174,10 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
         }
 
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var named = ToSystem(address, room, ofPeer: false);
-        fixed (byte* start = named)
+        int size = ToSystem(address, room, ofPeer: false);
+        fixed (byte* start = room)
         {
-            long answer = Answer(bind(socket, start, named.Length));
+            long answer = Answer(bind(socket, start, size));
             return answer < 0 && PathOf(address) is { } path && !Directory.Exists(Path.GetDirectoryName(path)) ? -(long)LinuxErrno.NoEntry : answer;
         }
     }
@@ -224,10 +223,10 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
         }
 
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var named = ToSystem(address, room, ofPeer: true);
-        fixed (byte* start = named)
+        int size = ToSystem(address, room, ofPeer: true);
+        fixed (byte* start = room)
         {
-            long result = Answer(connect(socket, start, named.Length));
+            long result = Answer(connect(socket, start, size));
             if (result >= 0)
             {
                 TellOfLostMessages(socket, MemoryMarshal.Read<ushort>(address) is FamilyInternet or FamilyInternet6);
@@ -285,12 +284,12 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
         const long Most = 1 << 20;
         Convert(ref message, buffers, Most);
         Span<byte> room = stackalloc byte[MaximumAddress];
-        var address = ToSystem(new ReadOnlySpan<byte>(message.Name, message.NameLength), room, ofPeer: true);
+        int size = ToSystem(new ReadOnlySpan<byte>(message.Name, message.NameLength), room, ofPeer: true);
         fixed (SystemBuffer* first = buffers)
         {
-            fixed (byte* name = address)
+            fixed (byte* name = room[..size])
             {
-                if (WSASendTo(socket, first, (uint)count, out uint sent, (uint)flags & (OutOfBand | DoNotRoute), name, address.Length, 0, 0) == 0)
+                if (WSASendTo(socket, first, (uint)count, out uint sent, (uint)flags & (OutOfBand | DoNotRoute), name, size, 0, 0) == 0)
                 {
                     return sent;
                 }

@@ -2192,7 +2192,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line. The
   standard input is read as the program asks for it, without .NET's `Console` between, which would wait for a whole line
-  and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it.
+  and keep what the program did not take: one that waits for the next character (`poll`) would not be told of it. How
+  much there is to read of it is not told (`FIONREAD`: `ENOTTY`).
 
 A function's address is its number in the function table here, and small: the first of a program is 1, which is
 also `SIG_IGN`.
