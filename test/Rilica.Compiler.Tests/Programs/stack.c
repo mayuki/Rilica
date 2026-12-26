@@ -131,6 +131,24 @@ static __attribute__((noinline)) long long aligned_to_a_page(int depth, long lon
     return below + sum(page, 3) + small[4] + ((unsigned long long)page % 4096) + ((unsigned long long)small % 16);
 }
 
+// How far a function's frame is from another: a program ends a recursion by it before the stack does (1), and not only
+// when it has gone as deep as it was asked to (0)
+static __attribute__((noinline)) int nest(const char *start, long long room, int left)
+{
+    long long frame[8];
+    const char *here = __builtin_frame_address(0);
+    fill(frame, 8, left);
+    if ((here < start ? start - here : here - start) > room) return 1;
+    return left == 0 ? 0 : nest(start, room, left - 1) + (frame[3] == 1);
+}
+
+// The frame is where the program's variables are, whose addresses a program compares with it
+static __attribute__((noinline)) int is_near(const char *variable)
+{
+    const char *here = __builtin_frame_address(0);
+    return (here < variable ? variable - here : here - variable) < 100000;
+}
+
 static __attribute__((noinline)) void out_parameters(long long in, long long *doubled, int *low, char *sign)
 {
     *doubled = in * 2;
@@ -153,6 +171,8 @@ void run(void)
     emit(nested(9, 4));
     emit(aligned_of_any_size(20, 6));
     emit(aligned_to_a_page(5, 7));
+    emit(nest(__builtin_frame_address(0), 5000, 1000));
+    emit(is_near(&sign));
     // The stack is where it was: a second pass gives what the first gave
     emit(variable(17, 3) - variable(17, 3) + deep(10, 1) - deep(10, 1));
 }

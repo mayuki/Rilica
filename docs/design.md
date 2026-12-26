@@ -1015,6 +1015,11 @@ in memory, in one area for all the calls of a function:
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
 size known only at run time, keeps the stack pointer of entry to restore it.
 
+`__builtin_frame_address(0)` is the stack pointer. Programs compare it with the address of a variable or with another
+frame's, to end a recursion before the stack does. With addresses of the host it is the address of a local of the method,
+which holds zero: a program that follows the chain of frames ends there. The frames of the functions that called this one
+and the addresses they return to are not known, and are null.
+
 **With addresses of the host the frame is on the thread's own stack** (`FunctionCompiler.Frame.cs`), and there is no
 stack pointer. It is one local variable of the method, of a type that is only a size (`Frame48`), and an address in it
 is the local's address and a constant (`ldloca`, `conv.u`), which the JIT makes one operand of the instruction that
