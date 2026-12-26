@@ -33,8 +33,9 @@ internal static class CalleesBeforeLoops
             return;
         }
 
+        // (a pointer that is one of two functions is compared with them, KnownPointers)
         var calls = function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>()
-            .Where(static call => call is { IsMustTail: false, Callee: Argument or Instruction }).ToList();
+            .Where(call => call is { IsMustTail: false, Callee: Argument or Instruction } && module.CalleesOf(call) is null).ToList();
         if (calls.Count == 0)
         {
             return;

@@ -428,10 +428,15 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
                 if (truncate("/file", 100) || link("/file", "/hard") || stat("/hard", &b) || b.st_size != 100) return 6;
                 if (flock(fd, LOCK_EX | LOCK_NB) || flock(fd, LOCK_UN)) return 7;
 
+                // All is the program's user's, who can give it to nobody else
+                if (getgroups(0, NULL) || chown("/file", getuid(), getgid()) || fchown(fd, -1, getgid()) || fchownat(fd, "", getuid(), -1, AT_EMPTY_PATH)) return 9;
+                if (chown("/file", 0, -1) != -1 || errno != EPERM || fchown(fd, -1, 0) != -1 || errno != EPERM) return 10;
+                if (symlink("none", "/link") || lchown("/link", getuid(), -1) || chown("/link", getuid(), -1) != -1 || errno != ENOENT) return 11;
+
                 // (what a copy of a file asks for after its mode and its times, and goes on without where there are none)
                 errno = 0;
                 if (listxattr("/file", NULL, 0) != -1 || errno != ENOTSUP || fsetxattr(fd, "user.name", "value", 5, 0) != -1 || errno != ENOTSUP) return 8;
-                return unlink("/file") || unlink("/hard");
+                return unlink("/file") || unlink("/hard") || unlink("/link");
             }
             """, model);
         program.Host.RootDirectory = _directory;

@@ -259,6 +259,36 @@ public unsafe class CalleesBeforeLoopsTests
         Assert.Equal(43, program.Call<int>("run", (nint)pointers, 21));
     }
 
+    /// <summary>A variable that holds one of two functions (<c>KnownPointers</c>): the call compares, and nothing is looked up.</summary>
+    [Fact]
+    public void APointerThatIsOneOfTwoFunctionsIsNotLookedUp()
+    {
+        using var program = Build("""
+            @chosen = internal global ptr @twice, align 8
+            define void @choose() {
+              store ptr @next, ptr @chosen, align 8
+              ret void
+            }
+            define i32 @run(i32 %x) {
+              %f = load ptr, ptr @chosen, align 8
+              br label %loop
+            loop:
+              %i = phi i32 [ 0, %0 ], [ %i1, %loop ]
+              %y = phi i32 [ %x, %0 ], [ %z, %loop ]
+              %z = call i32 %f(i32 %y)
+              %i1 = add i32 %i, 1
+              %more = icmp slt i32 %i1, 3
+              br i1 %more, label %loop, label %end
+            end:
+              ret i32 %z
+            }
+            """);
+        Assert.Equal((0, 0, 0), CodeOf(program));
+        Assert.Equal(40, program.Call<int>("run", 5));
+        program.Call("choose");
+        Assert.Equal(8, program.Call<int>("run", 5));
+    }
+
     [Fact]
     public void WithAMemoryOfItsOwnTheCallLooksUp()
     {

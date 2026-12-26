@@ -90,6 +90,12 @@ internal sealed partial class FunctionCompiler
     private void EmitIndirectCall(CallInst call)
     {
         var signature = _module.LowerStrictly(call.FunctionType);
+        if (_module.CalleesOf(call) is [var one, var other] && !IsTailCall(call))
+        {
+            EmitCallOfTwo(call, signature, one, other);
+            return;
+        }
+
         int typeId = _module.TypeId(signature);
         if (call.Callee is CallInst { Callee: Function { Name: "llvm." + CalleesBeforeLoops.Callee } })
         {
@@ -181,6 +187,29 @@ internal sealed partial class FunctionCompiler
         EmitValue(call.Callee);
         _il.Emit(ILOpCode.Conv_i);
         _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), _module.ArgumentCount(signature) + 1, signature.Return == CilType.Void ? 0 : 1);
+        EmitCallResult(call, signature.Return);
+    }
+
+    /// <summary>Calls one of two functions by its name, after a look at which of them the pointer is.</summary>
+    private void EmitCallOfTwo(CallInst call, FunctionSignature signature, DefinedFunction one, DefinedFunction other)
+    {
+        var isOne = _il.DefineLabel();
+        var end = _il.DefineLabel();
+        int arguments = _module.ArgumentCount(signature), results = signature.Return == CilType.Void ? 0 : 1;
+        EmitArguments(call, _module.Lowered(call.FunctionType));
+        EmitStateArgument();
+        EmitValue(call.Callee);
+        EmitConvert(_module.PointerType, CilType.I4, signed: false);
+        _il.LoadConstant(one.TableIndex);
+        _il.Branch(ILOpCode.Beq, isOne);
+
+        _il.EmitToken(ILOpCode.Call, _module.MethodToken(other), arguments, results);
+        _il.Branch(ILOpCode.Br, end);
+
+        _il.MarkLabel(isOne);
+        _il.EmitToken(ILOpCode.Call, _module.MethodToken(one), arguments, results);
+
+        _il.MarkLabel(end);
         EmitCallResult(call, signature.Return);
     }
 

@@ -793,14 +793,50 @@ for that of the turn before, so that a processor which could add four vectors at
 and not what processors the code runs on: `vector.max` goes from 1.64 to 0.98 on the M4, and `webp.scale` from 1.36 to 1.31 (as
 Native AOT 1.18 to 1.14). `vector.count` goes from 0.54 to 0.57 under the JIT and the mean of SQLite's paths from 1.13 to 1.15,
 which is little more than what two runs differ by; the other paths of `image`, `vector`, `webp` and zlib stay. `vector.sum`
-stays at 2.0: machine code adds its bytes by an instruction for products of four (`udot`) besides, and takes twice as long
-itself without either of the two.
+needs the next change as well.
+
+**Loops that add everything up** take `udot` now too, though clang was not told that there is one
+([design.md](design.md#vectors)). `vector.sum` runs 10.3 million instructions in its loop on Arm64 for 36.8 million before and 23.5
+million of the machine's program, which is compiled for any AArch64. On x64 it takes 0.73 of the time under the JIT, and as Native
+AOT 0.58 of the time for 0.38 of the instructions. On the M4 it goes from 2.05 to 1.86, and to 1.01 with `-mtune=apple-m1`:
+a turn is hardly more than two `udot`, each of which waits for that of the turn before, and four at a turn take no longer. Machine
+code takes twice as long itself without either of the two. No other path of the programs is such a loop. Others in C, over 16 Ki
+elements on the x64 machine, by how long they take of what they took, the least of three runs with vectors of 256 and of 128
+bits:
+
+| | 256 | 128 |
+|---|---:|---:|
+| Bytes, in 32 bits | 0.49 | 0.30 |
+| Bytes, in 64 bits | 0.23 | 0.14 |
+| Bytes with a sign | 0.45 | 0.29 |
+| Shorts with a sign | 0.84 | 0.58 |
+| Absolute differences of bytes | 0.20 | 0.15 |
+| Squares of differences of bytes | 0.46 | 0.34 |
+| Products of shorts | 0.65 | 0.58 |
+| Products of bytes | 0.66 | 0.52 |
+| Products of bytes with a sign | 0.56 | 0.47 |
+
+**Calls through pointers.** `VP8Decimate` calls libwebp's transformations through pointers, and each such call found the method
+in the program's table, and asked whether there is one and whether its type is the right one: about ten instructions, and a
+jump through a pointer. libwebp sets most of its pointers to one function, whichever processor of AArch64 runs it, and those
+calls are of that function now ([design.md](design.md#calls)). As Native AOT on x64, by the instructions of
+one pass:
+
+| | Instructions | Reads | Mispredicted jumps |
+|---|---:|---:|---:|
+| `webp.lossy.encode` | 0.92 | 0.88 | 0.87 |
+| `webp.lossy.decode` | 0.94 | 0.89 | 0.90 |
+| `webp.lossless.encode` | 0.98 | 0.96 | 0.99 |
+| `webp.lossless.decode` | 0.98 | 0.96 | 0.99 |
+
+In time that is 0.98 of what the program took there, which is hardly more than two runs differ by. On an Apple M4, as multiples
+of native code's time, `webp.lossy.encode` goes from 1.33 to 1.30 under the JIT and from 1.32 to 1.30 as Native AOT, where
+`webp.lossless.encode` goes from 1.19 to 1.16 and `webp.lossy.decode` from 1.22 to 1.20. Under the JIT `webp.lossless.encode` went
+from 1.18 to 1.20, about as much as its runs differ by; the others take as long as before. None of the other
+programs has such a pointer: SQLite's are in structures that are copied as a whole.
 
 What is left there, by how much more it runs:
 
-- **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
-  finds the method in the program's table, asks whether there is one and whether its type is the right one: about seven
-  instructions more than a jump.
 - **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
   assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
 - **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
