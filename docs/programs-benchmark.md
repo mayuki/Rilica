@@ -759,9 +759,9 @@ by those of `native`. Before is Rilica `d486d6b`:
 | Program | Instructions before | Instructions | Reads before | Reads | Writes before | Writes |
 |---|---:|---:|---:|---:|---:|---:|
 | zlib | 1.44 | 1.33 | 1.28 | 1.29 | 1.10 | 1.10 |
-| Zstandard | 1.40 | 1.36 | 1.47 | 1.39 | 2.06 | 1.93 |
-| LZ4 | 1.32 | 1.25 | 1.62 | 1.44 | 3.01 | 2.60 |
-| bzip2 | 1.34 | 1.20 | 1.11 | 1.08 | 1.47 | 1.40 |
+| Zstandard | 1.40 | 1.37 | 1.47 | 1.44 | 2.06 | 1.99 |
+| LZ4 | 1.32 | 1.25 | 1.62 | 1.37 | 3.01 | 2.45 |
+| bzip2 | 1.34 | 1.21 | 1.11 | 1.09 | 1.47 | 1.45 |
 | SQLite (mean of its paths) | 1.53 | 1.48 | 1.40 | 1.38 | 1.87 | 1.77 |
 
 In time, by nine runs of both beside each other, Native AOT takes 0.97 of what it took on the mean of the 23 paths

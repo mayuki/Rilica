@@ -73,6 +73,30 @@ public unsafe class ValuesAtUsesTests
           ret i32 %r2
         }
 
+        ; Two tables in a structure, each read by an index at two places, and a field between them
+        define i32 @tables(ptr %state, i64 %i, i64 %j) {
+          %first = getelementptr inbounds i8, ptr %state, i64 8
+          %second = getelementptr inbounds i8, ptr %state, i64 32
+          %a = getelementptr inbounds i16, ptr %first, i64 %i
+          %b = load i16, ptr %a, align 2
+          %is = icmp ugt i16 %b, 9
+          br i1 %is, label %more, label %end
+        more:
+          %c = getelementptr inbounds i16, ptr %first, i64 %j
+          %d = load i16, ptr %c, align 2
+          %e = getelementptr inbounds i16, ptr %second, i64 %j
+          %f = load i16, ptr %e, align 2
+          %g = add i16 %d, %f
+          br label %end
+        end:
+          %h = phi i16 [ %b, %0 ], [ %g, %more ]
+          %k = getelementptr inbounds i16, ptr %second, i64 %i
+          %l = load i16, ptr %k, align 2
+          %m = add i16 %h, %l
+          %r = zext i16 %m to i32
+          ret i32 %r
+        }
+
         ; The next place is the loop's, is read, and is what remains after it
         define i64 @length(ptr %text) {
         entry:
@@ -205,6 +229,31 @@ public unsafe class ValuesAtUsesTests
             for (int i = 0; i < expected.Length; i++)
             {
                 Assert.Equal(expected[i], program.Call<int>("row", (nint)p, (nint)(p + i)));
+            }
+        }
+    }
+
+    [Fact]
+    public void AnAddressThatAnIndexIsAddedToIsKept()
+    {
+        // The start of a table in a structure: AArch64 has an address of a register and an index, and none with a constant too
+        using var program = Build();
+        Assert.Equal(2, MethodCode.Of(program, "tables").CountOf(OpCodes.Ldarg_0));
+        short[] state = new short[24];
+        for (int i = 0; i < 8; i++)
+        {
+            (state[4 + i], state[16 + i]) = ((short)(i * 3), (short)(1000 * i));
+        }
+
+        fixed (short* p = state)
+        {
+            for (long i = 0; i < 8; i++)
+            {
+                for (long j = 0; j < 8; j++)
+                {
+                    int first = (int)i * 3;
+                    Assert.Equal((first > 9 ? ((int)j * 3) + (1000 * (int)j) : first) + (1000 * (int)i), program.Call<int>("tables", (nint)p, i, j));
+                }
             }
         }
     }

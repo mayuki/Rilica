@@ -1302,9 +1302,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
   register is there with the whole, and the last is one `lea`. Between its place and its uses each took a register, or went
   to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate registers
-  (CodeGenPrepare). A value that is called stays, and what several phis take from one block is computed there once. bzip2
-  runs an eighth fewer instructions to compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's
-  own it is not done: an address that several accesses are near of is masked once for all of them there.
+  (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
+  in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
+  four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
+  compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
+  several accesses are near of is masked once for all of them there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where

@@ -12,6 +12,10 @@ namespace Rilica.Compiler;
 /// the JIT holds it in a register, or keeps it on the stack where it has none left: in the loops of a compressor much of what
 /// is written to memory was that. The back ends of LLVM move such values to their uses for the same reason (CodeGenPrepare).
 /// What a value is computed from is held longer for it, which is most often held there already.</para>
+/// <para>A pointer that an index is added to stays, as the start of a table in a structure is. AArch64 loads from a pointer and
+/// an index or from a pointer and a constant, and not from all three: what was one instruction became four in LZ4's search for
+/// a match. x64 has such an address, and the loops of LZ4 read and write memory less there as well where the pointer is kept.
+/// </para>
 /// <para>Within a block each use has its own too. Sharing one there was tried: it is as many instructions or more.</para>
 /// <para>Only where a pointer is an address of the host. In a memory of the program's own an address that several accesses
 /// are near of is made once for all of them (<c>FunctionCompiler.KeptOffsets</c>).</para>
@@ -61,7 +65,7 @@ internal sealed class ValuesAtUses
             {
                 var value = block.Instructions[i];
                 if (IsCheap(value) && !_called.Contains(value) && _users.TryGetValue(value, out var users) &&
-                    !(users is [var only] && only.Parent == block && only is not PhiInst))
+                    !(users is [var only] && only.Parent == block && only is not PhiInst) && !IsIndexed(value, users))
                 {
                     CopyToUses(value, users);
                 }
@@ -134,6 +138,10 @@ internal sealed class ValuesAtUses
         GetElementPtrInst address => IsNear(address),
         _ => false,
     };
+
+    /// <summary>Whether a value is a pointer that one of its uses adds an index to.</summary>
+    private static bool IsIndexed(Instruction value, List<Instruction> users) =>
+        value is GetElementPtrInst && users.Any(user => user is GetElementPtrInst address && address.Operands[0] == value && !IsNear(address));
 
     private static bool IsNear(GetElementPtrInst address) => address.Type is PointerType && !FunctionCompiler.OffsetOf(address).HasVariable;
 
