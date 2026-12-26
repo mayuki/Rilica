@@ -375,8 +375,8 @@ dotnet program.dll ARGUMENTS
   - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
     UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
     macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
-    program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls all the same, so a file with such a name is not found
-    by it.
+    program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls
+    all the same, so a file with such a name is not found by it.
   - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
     ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
     size.
@@ -2310,8 +2310,8 @@ numbers of some flags of `open`.
 
 What is not simply passed on:
 
-- **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as
-  such a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
+- **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
+  a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
   without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
   (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
