@@ -545,7 +545,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
-    /// <summary>The limits of the process: none, and none can be set.</summary>
+    /// <summary>The limits of the process: none, and none can be set but that on descriptors.</summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
         if (process is not (0 or ProcessId))
@@ -558,14 +558,28 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
+        const long Descriptors = 7;
+        var (limit, highest) = resource == Descriptors ? (_descriptorLimit, _highestDescriptorLimit) : (ulong.MaxValue, ulong.MaxValue);
         if (changed != 0)
         {
-            return Error(LinuxErrno.NotPermitted);
+            ulong newLimit = (ulong)_memory.ReadInt64(changed), newHighest = (ulong)_memory.ReadInt64(changed + 8);
+            if (newLimit > newHighest)
+            {
+                return Error(LinuxErrno.Invalid);
+            }
+
+            if (resource != Descriptors || newHighest > highest)
+            {
+                return Error(LinuxErrno.NotPermitted);
+            }
+
+            (_descriptorLimit, _highestDescriptorLimit) = (newLimit, newHighest);
         }
 
         if (previous != 0)
         {
-            _memory.GetSpan(previous, 16).Fill(0xff);
+            _memory.WriteInt64(previous, (long)limit);
+            _memory.WriteInt64(previous + 8, (long)highest);
         }
 
         return 0;

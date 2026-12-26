@@ -175,6 +175,10 @@ public sealed partial class LinuxSyscallHost
                 return Transfer(a, [(b, c)], d, write: false);
             case 68: // pwrite64
                 return Transfer(a, [(b, c)], d, write: true);
+            case 69: // preadv
+                return TransferVector(a, b, c, write: false, at: d);
+            case 70: // pwritev
+                return TransferVector(a, b, c, write: true, at: d);
             case 78: // readlinkat
                 return ReadLink(a, b, c, d);
             case 79: // newfstatat

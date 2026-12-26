@@ -214,7 +214,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/time.h>
         #include <sys/timerfd.h>
         #include <sys/times.h>
-        #include <sys/uio.h>
         #include <sys/wait.h>
 
         extern char **environ;
@@ -239,7 +238,6 @@ public sealed class UnsupportedCallTests : IDisposable
             struct timespec moment = { 0, 1 }, now;
             struct timeval now_too;
             struct itimerval interval = { { 0, 0 }, { 0, 0 } };
-            struct iovec vector = { buffer, 1 };
             struct statfs fs;
             struct statvfs vfs;
             struct rusage usage;
@@ -280,7 +278,7 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(fchdir, directory);
             FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
             FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
-            FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs); FAILS(preadv, file, &vector, 1, 0); FAILS(pwritev, file, &vector, 1, 0);
+            FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs);
 
             LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);
             FAILS(setitimer, ITIMER_REAL, &interval, NULL); FAILS(getitimer, ITIMER_REAL, &interval); FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);

@@ -261,6 +261,15 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        lock (_lock)
+        {
+            if ((ulong)FirstFree(0) >= _descriptorLimit)
+            {
+                // (the connection is left where it is, until there is a number for it)
+                return Error(LinuxErrno.TooManyOpenFiles);
+            }
+        }
+
         Span<byte> bytes = stackalloc byte[MaximumAddress];
         long result = HostKernel.Accept(socket.Handle, bytes, out int size, (flags & OpenNonBlocking) != 0, out var accepted);
         if (result < 0)

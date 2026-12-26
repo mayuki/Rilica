@@ -27,6 +27,12 @@ public sealed partial class LinuxSyscallHost
     /// <summary>How many descriptors a program can have, which is as many as Linux gives a process at most.</summary>
     private const int MaximumDescriptors = 1 << 20;
 
+    /// <summary>
+    /// The number that no descriptor of the program's reaches (<c>RLIMIT_NOFILE</c>), and how far it may raise that. It
+    /// has no limit until it sets itself one.
+    /// </summary>
+    private ulong _descriptorLimit = ulong.MaxValue, _highestDescriptorLimit = ulong.MaxValue;
+
     /// <summary>What each descriptor is of. Several may be of one, which the program has opened once.</summary>
     private readonly List<Descriptor?> _descriptors;
 
@@ -128,10 +134,34 @@ public sealed partial class LinuxSyscallHost
 
     private Descriptor? Get(long descriptor) => (ulong)descriptor < (ulong)_descriptors.Count ? _descriptors[(int)descriptor] : null;
 
-    /// <summary>The first descriptor that is free, from a number on, for what is open.</summary>
-    private int Allocate(Descriptor descriptor, bool closeOnExecute, int from = 0)
+    /// <summary>
+    /// The first descriptor that is free, from a number on, for what is open. Where the program has set itself a limit
+    /// (<c>RLIMIT_NOFILE</c>) and is there, it gets an error, and what is open is closed.
+    /// </summary>
+    private long Allocate(Descriptor descriptor, bool closeOnExecute, int from = 0)
     {
-        int number = Allocate(descriptor, from);
+        int number = FirstFree(from);
+        if ((ulong)number >= _descriptorLimit)
+        {
+            if (!_descriptors.Contains(descriptor))
+            {
+                descriptor.Dispose();
+            }
+
+            return Error(LinuxErrno.TooManyOpenFiles);
+        }
+
+        while (_descriptors.Count <= number)
+        {
+            _descriptors.Add(null);
+        }
+
+        _descriptors[number] = descriptor;
+        if (from <= _lowestFree)
+        {
+            _lowestFree = number + 1;
+        }
+
         if (closeOnExecute)
         {
             _closedOnExecute.Add(number);
@@ -140,27 +170,11 @@ public sealed partial class LinuxSyscallHost
         return number;
     }
 
-    private int Allocate(Descriptor descriptor, int from)
+    private int FirstFree(int from)
     {
-        while (_descriptors.Count < from)
-        {
-            _descriptors.Add(null);
-        }
-
-        int free = _descriptors.IndexOf(null, Math.Min(Math.Max(from, _lowestFree), _descriptors.Count));
-        if (free < 0)
-        {
-            free = _descriptors.Count;
-            _descriptors.Add(null);
-        }
-
-        _descriptors[free] = descriptor;
-        if (from <= _lowestFree)
-        {
-            _lowestFree = free + 1;
-        }
-
-        return free;
+        from = Math.Max(from, _lowestFree);
+        int free = from < _descriptors.Count ? _descriptors.IndexOf(null, from) : -1;
+        return free >= 0 ? free : Math.Max(from, _descriptors.Count);
     }
 
     // ---- Paths ----
@@ -404,7 +418,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>One more descriptor of what one is of: the first that is free from a number on (<c>dup</c>, <c>F_DUPFD</c>).</summary>
     private long Duplicate(long descriptor, int from, bool closeOnExecute) =>
         Get(descriptor) is not { } open ? Error(LinuxErrno.BadDescriptor)
-        : from is < 0 or >= MaximumDescriptors ? Error(LinuxErrno.Invalid)
+        : (ulong)from >= Math.Min(MaximumDescriptors, _descriptorLimit) ? Error(LinuxErrno.Invalid)
         : Another(open, out var another) is < 0 and var error ? error
         : Allocate(another, closeOnExecute, from);
 
@@ -430,7 +444,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        if (Get(descriptor) is not { } open || to is < 0 or >= MaximumDescriptors)
+        if (Get(descriptor) is not { } open || (ulong)to >= Math.Min(MaximumDescriptors, _descriptorLimit))
         {
             return Error(LinuxErrno.BadDescriptor);
         }
@@ -561,7 +575,7 @@ public sealed partial class LinuxSyscallHost
         return total;
     }
 
-    private long TransferVector(long descriptor, long vectors, long count, bool write)
+    private long TransferVector(long descriptor, long vectors, long count, bool write, long? at = null)
     {
         if (count is < 0 or > 1024)
         {
@@ -574,7 +588,7 @@ public sealed partial class LinuxSyscallHost
             buffers[i] = (_memory.ReadInt64(vectors + i * 16), _memory.ReadInt64(vectors + i * 16 + 8));
         }
 
-        return Transfer(descriptor, buffers, null, write);
+        return Transfer(descriptor, buffers, at, write);
     }
 
     /// <summary>

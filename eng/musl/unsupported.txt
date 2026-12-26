@@ -42,7 +42,6 @@ warning: it always fails, since the host does not have the system call
     fcntl.h posix_fallocate fallocate
     sys/statfs.h statfs fstatfs
     sys/statvfs.h statvfs fstatvfs
-    sys/uio.h preadv pwritev
 
 warning: it calls its function as one of another type, which is a trap here; nftw works
     ftw.h ftw

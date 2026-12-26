@@ -48,7 +48,7 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>Gives the program a number for what the system has made.</summary>
     /// <param name="flags">Those that all calls have which make a descriptor (<c>O_CLOEXEC</c>).</param>
-    private int Allocate(SafeFileHandle handle, SystemKind kind, long flags, SocketName? name = null)
+    private long Allocate(SafeFileHandle handle, SystemKind kind, long flags, SocketName? name = null)
     {
         lock (_lock)
         {
@@ -64,8 +64,19 @@ public sealed partial class LinuxSyscallHost
         lock (_lock)
         {
             bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
-            BinaryPrimitives.WriteInt32LittleEndian(written, Allocate(new SystemDescriptor(first, kind), closeOnExecute));
-            BinaryPrimitives.WriteInt32LittleEndian(written[sizeof(int)..], Allocate(new SystemDescriptor(second, kind), closeOnExecute));
+            long one = Allocate(new SystemDescriptor(first, kind), closeOnExecute), other = Allocate(new SystemDescriptor(second, kind), closeOnExecute);
+            if (other < 0)
+            {
+                if (one >= 0)
+                {
+                    Close(one);
+                }
+
+                return other;
+            }
+
+            BinaryPrimitives.WriteInt32LittleEndian(written, (int)one);
+            BinaryPrimitives.WriteInt32LittleEndian(written[sizeof(int)..], (int)other);
         }
 
         return 0;

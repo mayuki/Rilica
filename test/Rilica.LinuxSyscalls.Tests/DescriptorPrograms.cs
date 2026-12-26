@@ -660,6 +660,14 @@ internal static class DescriptorPrograms
                 CHECK(lseek(copy, 5, SEEK_SET) == 5 && (at = 1) && sendfile(copy, file, &at, 299999) == 299999 && at == 300000 && lseek(copy, 0, SEEK_CUR) == 300004);
                 CHECK(pread(copy, got, 300000, 5) == 299999 && !memcmp(got, content + 1, 299999));
 
+                /* Several buffers at a place of the call's own */
+                struct iovec parts[] = { { "abc", 3 }, { "", 0 }, { "defg", 4 } }, into[] = { { got, 2 }, { got + 10, 100 } };
+                CHECK(pwritev(copy, parts, 3, 300010) == 7 && lseek(copy, 0, SEEK_CUR) == 300004 && lseek(copy, 0, SEEK_END) == 300017);
+                CHECK(preadv(copy, into, 2, 300010) == 7 && !memcmp(got, "ab", 2) && !memcmp(got + 10, "cdefg", 5));
+                CHECK(preadv(copy, into, 2, 300017) == 0);
+                FAILS(preadv(copy, into, 2, -1), EINVAL);
+                FAILS(preadv(ends[0], into, 2, 0), ESPIPE);
+
                 CHECK(close(p[0]) == 0 && (at = 0) == 0 && signal(SIGPIPE, SIG_IGN) != SIG_ERR);
                 FAILS(sendfile(p[1], file, &at, 10), EPIPE);
                 at = -1;
@@ -673,6 +681,38 @@ internal static class DescriptorPrograms
                 FAILS(sendfile(copy, file, NULL, 10), EBADF);
                 CHECK((copy = open("copy", O_WRONLY | O_APPEND)) >= 0);
                 FAILS(sendfile(copy, file, NULL, 10), EINVAL);
+                return 0;
+            }
+            """,
+        ["limit"] =
+            """
+            #include <sys/resource.h>
+            int main(void)
+            {
+                /* A server that has no descriptor left takes no connection, and takes it when it has one */
+                struct rlimit before, limit, now;
+                struct sockaddr_in at;
+                int s = listener(&at, SOCK_NONBLOCK), c = socket(AF_INET, SOCK_STREAM, 0), p[2];
+                CHECK(s >= 0 && c == s + 1 && connect(c, (struct sockaddr *)&at, sizeof at) == 0 && polled(s, POLLIN, 5000) == POLLIN);
+                CHECK(getrlimit(RLIMIT_NOFILE, &before) == 0 && before.rlim_cur > 16);
+                limit = (struct rlimit) { c + 1, before.rlim_max };
+                CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0 && getrlimit(RLIMIT_NOFILE, &now) == 0 && now.rlim_cur == c + 1 && now.rlim_max == before.rlim_max);
+                FAILS(accept(s, NULL, NULL), EMFILE);
+                FAILS(dup(s), EMFILE);
+                FAILS(open("file", O_RDWR | O_CREAT, 0644), EMFILE);
+                FAILS(eventfd(0, 0), EMFILE);
+                FAILS(fcntl(s, F_DUPFD, c + 1), EINVAL);
+                FAILS(dup2(s, c + 1), EBADF);
+                CHECK(dup2(s, 0) == 0);
+                limit.rlim_cur++;
+                CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+                FAILS(pipe(p), EMFILE);
+                CHECK(accept(s, NULL, NULL) == c + 1);
+                FAILS(accept(s, NULL, NULL), EMFILE);
+                CHECK(close(c) == 0);
+                FAILS(accept(s, NULL, NULL), EAGAIN);
+                limit = (struct rlimit) { 10, 9 };
+                FAILS(setrlimit(RLIMIT_NOFILE, &limit), EINVAL);
                 return 0;
             }
             """,
