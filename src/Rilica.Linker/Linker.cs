@@ -37,7 +37,7 @@ public sealed class LinkOptions
     public long DefaultBase { get; set; } = 0x10000;
 
     /// <summary>
-    /// The size of the stack the default layout reserves after the data; null: 1 MiB. A program with addresses of the
+    /// The size of the stack the default layout reserves before the data; null: 1 MiB. A program with addresses of the
     /// host has its variables on the stack of the thread that runs it, and none is reserved for it, unless it has code
     /// that names the stack pointer (what LLVM compiled to WebAssembly).
     /// </summary>
@@ -953,12 +953,20 @@ public sealed class Linker
         return false;
     }
 
+    /// <summary>
+    /// The layout of a program that brings no script. The stack is before the data and not after it: it grows downwards, and
+    /// one that is too small would write over the data and go on.
+    /// </summary>
     /// <param name="named">The sections that are to lie in one piece each, for the program asks for their bounds.</param>
     private LinkerScript DefaultScript(IEnumerable<string> named) => ScriptParser.Parse(
         $$"""
         SECTIONS
         {
           . = {{_options.DefaultBase}};
+          __stack_low = .;
+          . = . + {{StackSize()}};
+          __stack_high = .;
+          {{_options.StackPointerSymbol}} = .;
           __dso_handle = .;
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
@@ -968,10 +976,6 @@ public sealed class Linker
           .other : { *(*) }
           __data_end = .;
           . = ALIGN(16);
-          __stack_low = .;
-          . = . + {{StackSize()}};
-          __stack_high = .;
-          {{_options.StackPointerSymbol}} = .;
           __heap_base = .;
           . = ALIGN(65536);
           __heap_end = .;
