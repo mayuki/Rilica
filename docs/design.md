@@ -1009,11 +1009,18 @@ in memory, in one area for all the calls of a function:
 
 - **Variadic calls.** The caller stores the variadic arguments one after the other, each aligned as its type, and
   passes the address of the first as one more argument; `va_start` stores that address. This is what LLVM's
-  WebAssembly back end does, which the callee's `va_arg` code (lowered by clang already) is made for.
+  WebAssembly back end does, which the callee's `va_arg` code (lowered by clang already) is made for. Without any it
+  passes null, which a callee can read in a memory of its own. With addresses of the host there are always 64 bytes to
+  read, as [for AArch64](#aggregates-and-the-calling-convention-of-aarch64).
 - **Structures by value.** The caller passes the address of a copy.
 
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
 size known only at run time, keeps the stack pointer of entry to restore it.
+
+`__builtin_frame_address(0)` is the stack pointer. Programs compare it with the address of a variable or with another
+frame's, to end a recursion before the stack does. With addresses of the host it is the address of a local of the method,
+which holds zero: a program that follows the chain of frames ends there. The frames of the functions that called this one
+and the addresses they return to are not known, and are null.
 
 **With addresses of the host the frame is on the thread's own stack** (`FunctionCompiler.Frame.cs`), and there is no
 stack pointer. It is one local variable of the method, of a type that is only a size (`Frame48`), and an address in it
@@ -1068,8 +1075,10 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
   value aligned to 16 at a multiple of 16, a structure as it is in memory. The address of the first is one more
   argument, the last. `va_start` fills the 32 bytes of AArch64's `va_list` so that there are no registers left to
   read from (`__gr_offs` and `__vr_offs` are 0): the code that clang makes of `va_arg` then takes every argument
-  from the stack. `va_copy` copies the 32 bytes. A variable argument marked `byval` is reported as not compiled;
-  clang makes none for this target.
+  from the stack. `va_copy` copies the 32 bytes. The caller has room for at least 64 bytes, however little it passes:
+  a function of AArch64 saves the eight registers for arguments before it reads the first, and may read those that
+  nothing was passed in, as musl's `fcntl` and `syscall` do. A variable argument marked `byval` is reported as not
+  compiled; clang makes none for this target.
 - **Constrained operations** (`llvm.experimental.constrained.*`, of code compiled with `-frounding-math` or for
   `#pragma STDC FENV_ACCESS`) are the plain ones. The rounding is always to the nearest, and which floating-point
   exceptions an operation raised is not observable: `fetestexcept` says none, and musl's `fesetround` for a target
@@ -1240,8 +1249,10 @@ A variable of the program's state that is no part of its memory: the stack point
 flags. They are static fields of `State`. The program names them in three ways, all found before code is
 generated: module-level assembly (`.globaltype current, i64`), inline assembly (`global.get current`,
 `global.set current`: what `arch/wasm` has), and calls of `rilica.global.get.NAME` and `rilica.global.set.NAME`.
-Other inline assembly is the empty templates of C (a barrier, hiding a value from the optimizer) and a few instructions
-[of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error.
+Other inline assembly is the empty templates of C and a few instructions
+[of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error. An empty template is a
+barrier, or hides values from the optimizer: each output, a result or in memory, has the value of the input that is tied
+to it, wherever that is among the operands. An output without one has no value that anything says, and is an error.
 
 ### Atomic operations
 

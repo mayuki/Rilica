@@ -84,6 +84,8 @@ public class WaitInstructionTests
     [InlineData("__builtin_arm_nop();")]
     [InlineData("""__asm__ volatile("" ::: "memory");""")]
     [InlineData("""__asm__ volatile("" : "+r" (value) :: "memory");""")]
+    [InlineData("""int other = value; __asm__ volatile("" : "+r" (value), "+r" (other) :: "memory");""")]
+    [InlineData("""int other = value; __asm__ volatile("" : "+r" (value), "+r" (other), "+m" (value) :: "memory");""")]
     public void WhatIsNoInstructionIsABarrierForTheJitWhereSeveralThreadsMayCall(string barrier)
     {
         // (no thread sleeps in wfe, so sev has none to wake)
@@ -101,6 +103,7 @@ public class WaitInstructionTests
     [InlineData("""__asm__("" : "+r" (value));""")]
     [InlineData("""__asm__ volatile("" : "+r" (value));""")]
     [InlineData("""__asm__ volatile("" :: "r" (value));""")]
+    [InlineData("""int other = value; __asm__ volatile("" : "+r" (value), "+r" (other));""")]
     public void HidingAValueFromTheCompilerIsNoBarrier(string hiding)
     {
         using var program = Build($"int pass(int value) {{ {hiding} return value + 1; }}");
@@ -108,17 +111,19 @@ public class WaitInstructionTests
         Assert.Equal(6, program.Call<int>("pass", 5));
     }
 
-    [Fact]
-    public void ABarrierKeepsItsPlaceAmongTheLoadsAroundIt()
+    [Theory]
+    [InlineData("""__asm__ volatile("" : "+r" (early) :: "memory");""")]
+    [InlineData("""int other = 1; __asm__ volatile("" : "+r" (early), "+r" (other) :: "memory");""")]
+    public void ABarrierKeepsItsPlaceAmongTheLoadsAroundIt(string assembly)
     {
         // The value that passes through the barrier was read before it, and the other is read after it
         using var program = Build(
-            """
+            $$"""
             int first, second;
             int both(void)
             {
                 int early = first;
-                __asm__ volatile("" : "+r" (early) :: "memory");
+                {{assembly}}
                 return second * 100 + early;
             }
             """);
@@ -239,6 +244,8 @@ public class WaitInstructionTests
     [InlineData("""__asm__ volatile("yield" :: "r" (value));""", "yield")]
     [InlineData("""__asm__ volatile("msr tpidr_el0, %0" :: "r" ((long)value));""", "msr tpidr_el0")]
     [InlineData("""long now; __asm__ volatile("mrs %0, cntvct_el0" : "=r" (now)); value += now;""", "cntvct_el0")]
+    [InlineData("""int other; __asm__ volatile("" : "=r" (other)); value += other;""", "(constraints: =r)")]
+    [InlineData("""int other; __asm__ volatile("" : "+r" (value), "=r" (other)); value += other;""", "(constraints: =r,=r,0)")]
     public void AnythingElseIsReported(string assembly, string named)
     {
         var error = Assert.Throws<CompileException>(() => Build($"int wait(int value) {{ {assembly} return value + 1; }}"));

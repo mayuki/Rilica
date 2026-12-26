@@ -183,7 +183,27 @@ internal sealed partial class FunctionCompiler
                 EmitInteger(arguments[1] is ConstantInt { IsZero: false } ? UInt128.Zero : UInt128.MaxValue, type);
                 break;
 
+            case "frameaddress" when arguments[0] is ConstantInt { IsZero: true }:
+                // A program compares it with the addresses of variables and of other frames, to end a recursion before the
+                // stack does: it is a place on the stack that the program's variables are on
+                if (_module.UsesHostAddresses)
+                {
+                    // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                    int place = NewLocal(CilType.I8);
+                    _il.LoadConstant(0L);
+                    _il.StoreLocal(place);
+                    EmitLocalAddress(place);
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+                else
+                {
+                    EmitLoadState(_module.StackPointer.Field);
+                }
+
+                break;
+
             case "frameaddress" or "returnaddress" or "addressofreturnaddress":
+                // (nothing is known of the functions that called this one, and null is where a chain of frames ends)
                 EmitInteger(UInt128.Zero, type);
                 break;
 
