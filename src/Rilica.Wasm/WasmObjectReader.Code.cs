@@ -142,12 +142,12 @@ public static partial class WasmObjectReader
                         break;
                     }
 
-                    case 0x10 or 0x23 or 0x24:
+                    case 0x10 or 0x12 or 0x23 or 0x24:
                         operation.Relocation = RelocationAt(reader.Position);
                         operation.Operand = reader.ReadIndex();
                         break;
 
-                    case 0x11:
+                    case 0x11 or 0x13:
                         // The type, then the table: a program has one table of functions
                         operation.Operand = reader.ReadIndex();
                         reader.ReadIndex();
@@ -390,7 +390,9 @@ public static partial class WasmObjectReader
                 ? (int)operation.Operand
                 : throw new WasmObjectException($"function '{_function.Name}': the local {operation.Operand}, where it has {_locals.Length}");
 
-            private CallInst Call(Value callee, FunctionType type, params Value[] arguments) => Append(new CallInst
+            private CallInst Call(Value callee, FunctionType type, params Value[] arguments) => Call(callee, type, arguments, isTail: false);
+
+            private CallInst Call(Value callee, FunctionType type, Value[] arguments, bool isTail) => Append(new CallInst
             {
                 Type = type.Return,
                 Op = Opcode.Call,
@@ -398,7 +400,24 @@ public static partial class WasmObjectReader
                 FunctionType = type,
                 Operands = arguments,
                 ArgumentAttributes = new ParameterAttributes[arguments.Length],
+                IsTailCall = isTail,
+                IsMustTail = isTail,
             });
+
+            /// <summary>Calls a function with the arguments on the stack, and for a tail call returns what it returned.</summary>
+            private void CallOrReturnCall(Value callee, FunctionType type, bool isTail)
+            {
+                var call = Call(callee, type, PopArguments(type), isTail);
+                if (isTail)
+                {
+                    Append(Opcode.Ret, _typesOf.Void, type.Return.IsVoid ? [] : [call]);
+                    _current = null;
+                }
+                else if (!type.Return.IsVoid)
+                {
+                    Push(call);
+                }
+            }
 
             private CallInst CallIntrinsic(string name, IRType result, IRType[] parameters, params Value[] arguments)
             {
@@ -687,30 +706,20 @@ public static partial class WasmObjectReader
                         Jump(_frames[0]);
                         break;
 
-                    case 0x10:
+                    case 0x10 or 0x12:
                     {
                         Value callee = operation.Relocation is { } known ? _owner._symbolValues[known.SymbolIndex] : _owner._functions[(int)operation.Operand];
                         var type = callee is Function target ? target.FunctionType : _owner.TypeOfFunction(_owner._symbols[operation.Relocation!.Value.SymbolIndex].Index);
-                        var call = Call(callee, type, PopArguments(type));
-                        if (!type.Return.IsVoid)
-                        {
-                            Push(call);
-                        }
-
+                        CallOrReturnCall(callee, type, isTail: code == 0x12);
                         break;
                     }
 
-                    case 0x11:
+                    case 0x11 or 0x13:
                     {
                         // A function's address is its number in the table, which is what a pointer to it is
                         var type = _owner.TypeOfShape((int)operation.Operand);
                         var callee = Append(Opcode.IntToPtr, _typesOf.Pointer, AsAddress(Pop()));
-                        var call = Call(callee, type, PopArguments(type));
-                        if (!type.Return.IsVoid)
-                        {
-                            Push(call);
-                        }
-
+                        CallOrReturnCall(callee, type, isTail: code == 0x13);
                         break;
                     }
 

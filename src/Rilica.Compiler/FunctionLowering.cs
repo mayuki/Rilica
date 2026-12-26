@@ -160,7 +160,7 @@ internal sealed partial class FunctionLowering
         {
             foreach (var instruction in block.Instructions)
             {
-                if (instruction is CallInst call && call.Callee is not InlineAsm && IsLoweredCall(call))
+                if (instruction is CallInst { IsMustTail: false } call && call.Callee is not InlineAsm && IsLoweredCall(call))
                 {
                     _roomSize = Math.Max(_roomSize, RoomOf(call).Size);
                     _roomAlign = Math.Max(_roomAlign, AlignOfRoom(call));
@@ -299,7 +299,9 @@ internal sealed partial class FunctionLowering
                 var code = _code[instruction] = [];
                 var leaves = LeavesOf(value);
                 bool isInMemory = _aggregates.ReturnsInMemory(_function.FunctionType);
-                if (isInMemory)
+
+                // (what a call that must be a tail call returns is where this function's result is to be)
+                if (isInMemory && value is not CallInst { IsMustTail: true })
                 {
                     StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, AlignOfResult(value.Type), isVolatile: false);
                 }
@@ -677,7 +679,8 @@ internal sealed partial class FunctionLowering
 
         if (isInMemory)
         {
-            Pass(Address(code, call, _room!, resultOffset));
+            // (a call that must be a tail call has the type of this function, and its result is this one's)
+            Pass(call.IsMustTail ? _function.Arguments[0] : Address(code, call, _room!, resultOffset));
         }
 
         // The arguments as the callee takes them. A call of another type (C allows it) may pass fewer or others:
@@ -702,7 +705,8 @@ internal sealed partial class FunctionLowering
 
         if (hasList)
         {
-            Pass(_room!);
+            // (a function with variable arguments that must make a tail call passes on its own)
+            Pass(call.IsMustTail ? _function.Arguments[^1] : _room!);
         }
         else
         {
@@ -728,6 +732,7 @@ internal sealed partial class FunctionLowering
             Operands = [.. operands],
             ArgumentAttributes = [.. attributes],
             IsTailCall = false,
+            IsMustTail = call.IsMustTail,
         });
 
         if (call.Type.IsVoid)
@@ -737,7 +742,10 @@ internal sealed partial class FunctionLowering
 
         if (isInMemory)
         {
-            return LoadLeaves(code, call, call.Type, _room!, resultOffset, 16, isVolatile: false);
+            // (nothing is after a tail call: the return, which is all that uses its result, does not look at it)
+            return call.IsMustTail
+                ? _aggregates.LeavesOf(new ConstantZero { Type = call.Type })
+                : LoadLeaves(code, call, call.Type, _room!, resultOffset, 16, isVolatile: false);
         }
 
         if (!_aggregates.IsSplit(call.Type))

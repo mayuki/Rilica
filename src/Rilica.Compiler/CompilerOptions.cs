@@ -64,7 +64,8 @@ public enum InlinedLines
 
 /// <summary>
 /// What a call of a function is that its declaration says cannot be called: one that the program's header marked
-/// (clang's attributes <c>warning</c> and <c>error</c>, the IR's <c>dontcall-warn</c> and <c>dontcall-error</c>).
+/// (clang's attributes <c>warning</c> and <c>error</c>, the IR's <c>dontcall-warn</c> and <c>dontcall-error</c>). A call
+/// that must be a tail call and passes the address of a variable of the caller is taken for one with a warning.
 /// </summary>
 public enum UnsupportedCalls
 {

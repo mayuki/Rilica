@@ -246,6 +246,12 @@ public sealed class CallInst : Instruction
 
     public bool IsTailCall { get; init; }
 
+    /// <summary>
+    /// The program depends on it that the caller's frame is given up before the callee runs (<c>musttail</c>). A
+    /// <c>ret</c> of the result follows.
+    /// </summary>
+    public bool IsMustTail { get; init; }
+
     /// <summary>The name of the intrinsic called (<c>llvm.memcpy.p0.p0.i64</c>), or null.</summary>
     public string? IntrinsicName => Callee is Function { IsIntrinsic: true } f ? f.Name : null;
 }

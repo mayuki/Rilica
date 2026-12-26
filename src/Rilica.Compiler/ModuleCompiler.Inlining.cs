@@ -34,6 +34,23 @@ internal sealed partial class ModuleCompiler
         _compiling?.Calls.Add(_inliningPositions[callee]);
     }
 
+    /// <summary>
+    /// Notes a tail call in the function being compiled, which the JIT inlines nowhere for it. It inlines nothing at the
+    /// call either: a callee that is known has a copy that is not inlined.
+    /// </summary>
+    public void NoteTailCall(Function? callee = null)
+    {
+        if (_compiling is not null)
+        {
+            _compiling.IsNever = true;
+        }
+
+        if (callee is not null)
+        {
+            _inlining[_inliningPositions[callee]].Facts.IsAddressTaken = true;
+        }
+    }
+
     /// <summary>Notes the bytes that the function being compiled has on the stack of the thread.</summary>
     public void NoteFrame(long size)
     {

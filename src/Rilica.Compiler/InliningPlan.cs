@@ -77,10 +77,13 @@ internal sealed class InliningFunction
     /// <summary>The functions it calls by name, by their positions: one for each call, in the order of the code.</summary>
     public List<int> Calls { get; } = [];
 
-    /// <summary>The program says not to inline it (<c>noinline</c>), or that it seldom runs (<c>cold</c>).</summary>
-    public bool IsNever { get; init; }
+    /// <summary>
+    /// The program says not to inline it (<c>noinline</c>), or that it seldom runs (<c>cold</c>), or it makes a tail call,
+    /// for which the JIT does not.
+    /// </summary>
+    public bool IsNever { get; set; }
 
-    /// <summary>It is called through a pointer or by the host as well: there is a copy of it that is not inlined.</summary>
+    /// <summary>It is called through a pointer, by the host or by a tail call as well: there is a copy of it that is not inlined.</summary>
     public bool IsAddressTaken { get; set; }
 
     public InliningDecision Decision { get; set; }
