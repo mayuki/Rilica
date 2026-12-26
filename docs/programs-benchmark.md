@@ -420,7 +420,7 @@ functions, of integers and pointers, and of 256 and 512 bits among them. All fiv
 they make on Wasmtime. Three runs of `rilica` and `wasmtime`, each with and without: an assembly takes 1.01 of
 its time at the geometric mean, and the module on Wasmtime 1.01 of its own. Nothing in them is a loop that
 vectors carry. The one path that differs in both is `lz4.decompress`, 1.19 and 1.18 of its time with vectors, so
-by what clang makes of it and not by how it is run.
+by what clang makes of it and not by how it is run: its checksum, as below.
 
 **With vectors, for AArch64.** clang makes vectors for AArch64 without being asked, and among them some of more
 than 512 bits, which an assembly computes in parts ([design.md](design.md#vectors)). Three runs of `native`,
@@ -442,11 +442,37 @@ the host's, as geometric means, and the paths that vectors change by more than a
 
 - **Loops of arithmetic take a quarter of their time**, and less than the host's where the JIT has 512 bits for what
   clang compiled to 128 for x86-64 (`vector.sum`, `count` and `max`: 0.48, 0.38 and 0.64).
-- **The libraries take the time that they took.** LZ4's decompression is slower with vectors, as it is for WebAssembly
-  with `-msimd128`, on Wasmtime too. Why is not looked into.
+- **The libraries take the time that they took.** LZ4's decompression is slower with vectors, by its checksum (below).
 - Every subject made the same of every path. With `DOTNET_EnableAVX512=0` an assembly with vectors still takes 0.03 to
   0.71 of its time without them in `vector`, and 0.85 to 1.21 in the libraries. Arm64 is not measured: .NET has 128 bits
   there, and computes wider vectors by halves.
+
+**LZ4's decompression with vectors is slower by its checksum.** The driver's frames have a checksum of what was
+compressed (XXH32), which compression and decompression compute over the whole input. Its loop has four independent
+sums, each multiplied by a constant in every turn, and clang puts the four into a `<4 x i32>`. A turn cannot begin
+before the multiplication of the last has ended, and `vpmulld` takes 10 cycles on this Xeon where `imul` takes 3.
+`musl --address-model host` with LZ4's files compiled in one way or the other, four or five rounds in turns, the least
+time of a pass:
+
+| `lz4.c`, `lz4frame.c`, `lz4hc.c` | `xxhash.c` | `lz4.decompress` |
+|---|---|---:|
+| Without vectors | Without | 6.0 ms |
+| With | With | 7.3 ms |
+| With | Without (`-fno-slp-vectorize`) | 6.1 ms |
+| Without | With | 7.2 ms |
+
+- **It is the same everywhere that clang does so.** For wasm32 with `-msimd128` a pass takes 8.0 ms, and 6.7 with this
+  file compiled without (6.6 with no vectors at all). For the host clang does it as well, by `pmuludq` where there is no
+  SSE4.1: 6.5 ms, and 5.6 with `-fno-slp-vectorize` (6.8 and 5.6 with `-mavx2`). That is why the assembly without
+  vectors was faster than the host's code.
+- **The compiler does nothing about it.** The code of the loop is what the loop says. In C, on the same input, the
+  loop takes 1.8 ms with four `imul` and 2.9 with `vpmulld`. With two `vpmuludq` for it, or a rotation in one
+  instruction, it takes 2.6 at best. And it depends on the processor: `vpmulld` takes 3 cycles on Zen 3 and 4
+  ([uops.info](https://uops.info/html-instr/VPMULLD_XMM_XMM_XMM.html)), and an assembly does not know where it will run.
+- **What a program can do**: compile `xxhash.c` with `-fno-slp-vectorize`, or use a newer xxHash than the 0.6.5 that
+  LZ4 1.10.0 comes with. Version 0.8.2 keeps the loop from being vectorized, for AArch64 and WebAssembly too, and says
+  why where it does so. In LZ4's place for its own it gives 6.1 ms. A frame has no checksum unless it is asked for
+  (`contentChecksumFlag`), and `LZ4_decompress_safe` computes none.
 
 **How far the numbers go.** The machine is a virtual one, and a path takes one of two times on it for seconds at
 a stretch, in every subject (Zstandard's decompression 10 or 15 ms compiled for the host). The least of seven
