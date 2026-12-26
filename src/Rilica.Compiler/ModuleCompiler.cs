@@ -679,6 +679,7 @@ internal sealed partial class ModuleCompiler
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     VectorNarrowing.Run(target.Function);
                     NarrowComputations.Run(target.Function);
+                    ElementSums.Run(target.Function);
                     PointLanes.Run(target.Function);
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
