@@ -114,7 +114,7 @@ internal sealed partial class FunctionLowering
         StoreInst => _aggregates.IsSplit(instruction.Operands[0].Type),
         InsertValueInst => true,
         ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || _aggregates.IsSplit(extract.Type),
-        CallInst { Callee: InlineAsm } => false,
+        CallInst { Callee: InlineAsm asm } => instruction.Type is StructType && InlineAssembly.TryParse(asm) is { Results.Length: > 1 },
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
             IsNeon(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
@@ -485,6 +485,9 @@ internal sealed partial class FunctionLowering
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
                 return LowerNeon(call, name, code);
 
+            case CallInst { Callee: InlineAsm asm } call when IsNeededBy(call):
+                return LowerTemplate(call, InlineAssembly.Parse(asm), code);
+
             case CallInst { Callee: not InlineAsm } call when IsLoweredCall(call):
                 return LowerCall(call, code);
 
@@ -552,6 +555,34 @@ internal sealed partial class FunctionLowering
 
     private static string NameOf(Instruction instruction) =>
         instruction is CallInst { IntrinsicName: { } name } ? $"the intrinsic '{name}'" : $"the instruction '{instruction.Op}'";
+
+    /// <summary>
+    /// An empty template of several results: each is the input that is tied to it. What the template stores is stored, and
+    /// that memory changes there is said by a template of its own.
+    /// </summary>
+    private Value[] LowerTemplate(CallInst call, InlineAssembly template, List<Instruction> code)
+    {
+        foreach (var (address, source) in template.Stores)
+        {
+            Store(code, call, Map(call.Operands[source]), Map(call.Operands[address]), 0, 1);
+        }
+
+        if (template.IsBarrier)
+        {
+            var type = new FunctionType { Return = _void, Params = [] };
+            Append(code, call, new CallInst
+            {
+                Type = _void,
+                Op = Opcode.Call,
+                FunctionType = type,
+                Callee = new InlineAsm { Type = _pointer, AsmString = "", Constraints = "~{memory}", HasSideEffects = true, FunctionType = type },
+            });
+        }
+
+        return [.. template.Results.SelectMany(result => PartsOf(call.Operands[result.Source]))];
+
+        Value[] PartsOf(Value value) => _aggregates.IsSplit(value.Type) ? LeavesOf(value) : [Map(value)];
+    }
 
     // ---- Calls ----
 

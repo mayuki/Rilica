@@ -1,3 +1,4 @@
+using System.Globalization;
 using Rilica.IR;
 using Rilica.Linker;
 
@@ -11,10 +12,12 @@ internal enum InlineAssemblyKind
     /// </summary>
     Nothing,
 
-    /// <summary>The result is the input (hiding a value from the C compiler's optimizer).</summary>
+    /// <summary>Each result is an input (hiding a value from the C compiler's optimizer).</summary>
     Identity,
 
-    /// <summary>The input is stored through the pointer that is the first argument.</summary>
+    /// <summary>
+    /// The same, where inputs are stored through pointers that are arguments as well: a variable that is hidden in memory.
+    /// </summary>
     StoreIdentity,
 
     /// <summary>The result is a register global.</summary>
@@ -41,10 +44,22 @@ internal enum InlineAssemblyKind
     ThreadPointer,
 }
 
+/// <summary>
+/// An output of an empty template: which argument of the call is its address, if it is in memory, and which one is the
+/// input that is tied to it, whose value it has then. Each is -1 where there is none.
+/// </summary>
+internal readonly record struct HiddenValue(int Address, int Source);
+
 /// <summary>What a piece of inline assembly does, and the register global it names if it names one.</summary>
 internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = null)
 {
     public bool IsGet => Kind == InlineAssemblyKind.GlobalGet;
+
+    /// <summary>The results of an empty template, in their order. Several are taken apart before a function is compiled.</summary>
+    public HiddenValue[] Results { get; private init; } = [];
+
+    /// <summary>What is stored, of <see cref="InlineAssemblyKind.StoreIdentity"/>.</summary>
+    public HiddenValue[] Stores { get; private init; } = [];
 
     /// <summary>The instruction, of <see cref="InlineAssemblyKind.Checksum"/>.</summary>
     public string? Instruction { get; private init; }
@@ -72,14 +87,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
         string[] words = asm.AsmString.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
         {
-            // Outputs begin with '=', an indirect one with "=*"; an input that is tied to an output is its number
-            string[] constraints = asm.Constraints.Split(',', StringSplitOptions.RemoveEmptyEntries);
-            bool hasTiedInput = constraints.Any(static c => c.Length > 0 && char.IsAsciiDigit(c[0]));
-            var kind =
-                hasTiedInput && constraints.Any(static c => c.StartsWith("=*", StringComparison.Ordinal)) ? InlineAssemblyKind.StoreIdentity :
-                hasTiedInput && constraints.Any(static c => c.StartsWith('=')) ? InlineAssemblyKind.Identity :
-                InlineAssemblyKind.Nothing;
-            return new InlineAssembly(kind) { IsBarrier = constraints.Contains("~{memory}") };
+            return TryParseEmpty(asm);
         }
 
         // "$0" is the operand; clang writes "%0" in C as "$0" in the IR
@@ -106,6 +114,45 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
 
         // (clang takes no load across such an instruction, whether it was told that memory changes or not)
         return TryParseWait(asm) is { } wait ? new InlineAssembly(wait) { IsBarrier = true } : TryParseChecksum(asm);
+    }
+
+    /// <summary>
+    /// Reads the constraints of an empty template: the operands in the order of their numbers, the outputs first. An
+    /// output begins with '='. One in memory ("=*") takes an argument of the call, its address, and any other is a
+    /// result. An input takes an argument, and is tied to an output where it is that one's number ("+r" of C is an
+    /// output and such an input, which clang puts after all others). What is in memory and is read there ("*m", "*0")
+    /// stays as it is.
+    /// </summary>
+    private static InlineAssembly? TryParseEmpty(InlineAsm asm)
+    {
+        var outputs = new List<HiddenValue>();
+        int argument = 0;
+        string[] constraints = asm.Constraints.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string constraint in constraints.Where(static c => !c.StartsWith('~')))
+        {
+            if (constraint.StartsWith('='))
+            {
+                outputs.Add(new HiddenValue(constraint.StartsWith("=*", StringComparison.Ordinal) ? argument++ : -1, Source: -1));
+                continue;
+            }
+
+            if (int.TryParse(constraint, NumberStyles.None, CultureInfo.InvariantCulture, out int output) && output < outputs.Count)
+            {
+                outputs[output] = outputs[output] with { Source = argument };
+            }
+
+            argument++;
+        }
+
+        HiddenValue[] results = [.. outputs.Where(static o => o.Address < 0)], stores = [.. outputs.Where(static o => o is { Address: >= 0, Source: >= 0 })];
+        if (Array.Exists(results, static r => r.Source < 0))
+        {
+            // Nothing says what such a result is
+            return null;
+        }
+
+        var kind = stores.Length > 0 ? InlineAssemblyKind.StoreIdentity : results.Length > 0 ? InlineAssemblyKind.Identity : InlineAssemblyKind.Nothing;
+        return new InlineAssembly(kind) { Results = results, Stores = stores, IsBarrier = constraints.Contains("~{memory}") };
     }
 
     /// <summary>

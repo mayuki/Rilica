@@ -451,30 +451,31 @@ internal sealed partial class FunctionCompiler
         switch (parsed.Kind)
         {
             case InlineAssemblyKind.Nothing:
-                if (!call.Type.IsVoid)
-                {
-                    throw new CompileException($"empty inline assembly with a result (constraints: {asm.Constraints})");
-                }
-
                 EmitCompilerBarrier(parsed);
                 break;
 
             case InlineAssemblyKind.Identity:
-                EmitValue(call.Operands[^1]);
+                EmitValue(call.Operands[parsed.Results[0].Source]);
                 EmitCompilerBarrier(parsed);
                 StoreResult(call);
                 break;
 
             case InlineAssemblyKind.StoreIdentity:
-            {
-                // The output is in memory, at the address that is the first argument; the input is tied to it
-                var value = call.Operands[^1];
-                EmitAddress(call.Operands[0]);
-                EmitValue(value);
-                EmitStoreToAddress(value.Type, 1, isVolatile: false);
+                foreach (var (address, source) in parsed.Stores)
+                {
+                    EmitAddress(call.Operands[address]);
+                    EmitValue(call.Operands[source]);
+                    EmitStoreToAddress(call.Operands[source].Type, 1, isVolatile: false);
+                }
+
                 EmitCompilerBarrier(parsed);
+                if (parsed.Results is [var result])
+                {
+                    EmitValue(call.Operands[result.Source]);
+                    StoreResult(call);
+                }
+
                 break;
-            }
 
             case InlineAssemblyKind.GlobalGet:
                 EmitLoadState(_module.GetRegisterGlobal(parsed.Global!).Field);
