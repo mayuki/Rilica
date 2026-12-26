@@ -54,13 +54,34 @@ public sealed record OutputSectionRange(string Name, long Address, long Size);
 public sealed record FunctionExport(string Name, FunctionTarget Target);
 
 /// <summary>An address made known to the host under a name.</summary>
-public sealed record AddressExport(string Name, long Address);
+public sealed record AddressExport(string Name, long Address)
+{
+    /// <summary>Whether it is that of a thread-local variable (<see cref="LinkedValue.IsThreadLocal"/>).</summary>
+    public bool IsThreadLocal { get; init; }
+}
+
+/// <summary>
+/// What each thread's variables begin as: the part of the program's data that has the thread-local variables, which is
+/// nobody's own. A thread's are a copy of it, in which a variable is where it is here.
+/// </summary>
+/// <param name="Address">Where it is, a multiple of <paramref name="Align"/>.</param>
+/// <param name="InitializedSize">The bytes to copy. What comes after them is zero.</param>
+/// <param name="Size">The bytes that a thread has.</param>
+/// <param name="Align">The greatest alignment of a variable.</param>
+public sealed record ThreadLocalTemplate(long Address, long InitializedSize, long Size, int Align);
 
 /// <summary>
 /// The value of a constant of a linked program: a number, or with <see cref="AddressModel.Host"/> an address of the
 /// program's data, which is the number and the place where the data is.
 /// </summary>
-public readonly record struct LinkedValue(UInt128 Number, bool IsAddress);
+public readonly record struct LinkedValue(UInt128 Number, bool IsAddress)
+{
+    /// <summary>
+    /// Whether the address is that of a thread-local variable: the number is then where the variable is in
+    /// <see cref="LinkedProgram.ThreadLocals"/>, and each thread has another address there.
+    /// </summary>
+    public bool IsThreadLocal { get; init; }
+}
 
 /// <summary>
 /// A linked program: the modules with every symbol resolved, an address for every variable, a number for every
@@ -117,6 +138,9 @@ public sealed class LinkedProgram
     public IReadOnlyList<FunctionExport> FunctionExports { get; internal set; } = [];
     public IReadOnlyList<AddressExport> AddressExports { get; internal set; } = [];
 
+    /// <summary>The program's thread-local variables; null for one that has none.</summary>
+    public ThreadLocalTemplate? ThreadLocals { get; internal set; }
+
     /// <summary>The first address after everything the layout placed.</summary>
     public long MemoryEnd { get; internal set; }
 
@@ -147,12 +171,18 @@ public sealed class LinkedProgram
     internal bool TryGetAddress(GlobalVariable definition, out long address) => _addresses.TryGetValue(definition, out address);
 
     /// <summary>The address of a data symbol or of a symbol of the script, by name.</summary>
-    public bool TryGetSymbolAddress(string name, out long address)
+    public bool TryGetSymbolAddress(string name, out long address) => TryGetSymbolAddress(name, out address, out _);
+
+    /// <inheritdoc cref="TryGetSymbolAddress(string, out long)"/>
+    /// <param name="isThreadLocal">Whether it is that of a thread-local variable (<see cref="LinkedValue.IsThreadLocal"/>).</param>
+    public bool TryGetSymbolAddress(string name, out long address, out bool isThreadLocal)
     {
+        isThreadLocal = false;
         if (Definitions.TryGetValue(name, out var definition))
         {
             if (definition is GlobalVariable variable)
             {
+                isThreadLocal = variable.IsThreadLocal && AddressModel == AddressModel.Host;
                 return _addresses.TryGetValue(variable, out address);
             }
 
@@ -171,7 +201,9 @@ public sealed class LinkedProgram
                     return false;
                 }
 
-                address = (long)(ulong)Evaluate(alias).Number;
+                var value = Evaluate(alias);
+                address = (long)(ulong)value.Number;
+                isThreadLocal = value.IsThreadLocal;
                 return true;
             }
         }
@@ -211,5 +243,10 @@ public sealed class LinkedProgram
 
     /// <summary>Writes the bytes of a constant of a type, as it lies in memory.</summary>
     /// <param name="addresses">Gets the offset of every word of 64 bits written that is an address (<see cref="LinkedValue.IsAddress"/>).</param>
-    public void WriteBytes(Constant constant, Span<byte> destination, ICollection<int> addresses) => _evaluator.Write(constant, destination, 0, addresses);
+    /// <param name="ofThread">
+    /// Gets that of every such word that is the address of a thread-local variable. Without it those are an error: an
+    /// initial value cannot say which thread's variable it means.
+    /// </param>
+    public void WriteBytes(Constant constant, Span<byte> destination, ICollection<int> addresses, ICollection<int>? ofThread = null) =>
+        _evaluator.Write(constant, destination, 0, addresses, ofThread);
 }

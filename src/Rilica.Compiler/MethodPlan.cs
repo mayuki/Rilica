@@ -64,105 +64,8 @@ internal sealed class MethodPlan
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
-        var successors = new int[count][];
-        for (int b = 0; b < count; b++)
-        {
-            successors[b] = [.. SuccessorsOf(blocks[b].Terminator).Select(static s => s.Index).Distinct()];
-        }
-
-        // The blocks that are reached, each after a block that leads to it
-        var order = new List<int>(count);
-        var numberOf = new int[count];
-        Array.Fill(numberOf, -1);
-        var visited = new bool[count];
-        var stack = new Stack<(int Block, int Next)>();
-        var postorder = new List<int>(count);
-        stack.Push((0, 0));
-        visited[0] = true;
-        while (stack.Count > 0)
-        {
-            var (block, next) = stack.Pop();
-            if (next < successors[block].Length)
-            {
-                stack.Push((block, next + 1));
-                int successor = successors[block][next];
-                if (!visited[successor])
-                {
-                    visited[successor] = true;
-                    stack.Push((successor, 0));
-                }
-            }
-            else
-            {
-                postorder.Add(block);
-            }
-        }
-
-        for (int i = postorder.Count - 1; i >= 0; i--)
-        {
-            numberOf[postorder[i]] = order.Count;
-            order.Add(postorder[i]);
-        }
-
-        var predecessors = new List<int>[count];
-        for (int b = 0; b < count; b++)
-        {
-            predecessors[b] = [];
-        }
-
-        foreach (int b in order)
-        {
-            foreach (int successor in successors[b])
-            {
-                predecessors[successor].Add(b);
-            }
-        }
-
-        // The block that every way to a block leads through last (Cooper, Harvey and Kennedy)
-        var dominator = new int[count];
-        Array.Fill(dominator, -1);
-        dominator[0] = 0;
-        for (bool changed = true; changed;)
-        {
-            changed = false;
-            for (int i = 1; i < order.Count; i++)
-            {
-                int block = order[i], found = -1;
-                foreach (int predecessor in predecessors[block])
-                {
-                    if (dominator[predecessor] < 0)
-                    {
-                        continue;
-                    }
-
-                    found = found < 0 ? predecessor : Common(found, predecessor);
-                }
-
-                if (found != dominator[block])
-                {
-                    dominator[block] = found;
-                    changed = true;
-                }
-            }
-        }
-
-        int Common(int a, int b)
-        {
-            while (a != b)
-            {
-                while (numberOf[a] > numberOf[b])
-                {
-                    a = dominator[a];
-                }
-
-                while (numberOf[b] > numberOf[a])
-                {
-                    b = dominator[b];
-                }
-            }
-
-            return a;
-        }
+        var dominators = new Dominators(function);
+        var order = dominators.Order;
 
         // What a block and all it dominates come to
         var total = new ILMeasure[count];
@@ -175,7 +78,7 @@ internal sealed class MethodPlan
 
         for (int i = order.Count - 1; i >= 1; i--)
         {
-            total[dominator[order[i]]] += total[order[i]];
+            total[dominators[order[i]]] += total[order[i]];
         }
 
         bool Fits(ILMeasure measure) => !IsPast(limits, measure, measure.Instructions * bytesPerInstruction, share);
@@ -185,7 +88,7 @@ internal sealed class MethodPlan
         for (int i = 1; i < order.Count; i++)
         {
             int block = order[i];
-            if (Fits(total[block] + s_partCost) && !Fits(total[dominator[block]] + s_partCost) &&
+            if (Fits(total[block] + s_partCost) && !Fits(total[dominators[block]] + s_partCost) &&
                 total[block].Instructions >= limits.SmallestPart)
             {
                 candidates.Add(block);
@@ -225,13 +128,13 @@ internal sealed class MethodPlan
         var partOf = new int[count];
         foreach (int block in order)
         {
-            partOf[block] = partOfEntry.TryGetValue(block, out int own) ? own : block == 0 ? 0 : partOf[dominator[block]];
+            partOf[block] = partOfEntry.TryGetValue(block, out int own) ? own : block == 0 ? 0 : partOf[dominators[block]];
         }
 
         // A block that nothing reaches is in the function's method, and may name a block in the middle of a part
         for (int b = 0; b < count; b++)
         {
-            foreach (int successor in successors[b])
+            foreach (int successor in dominators.Successors[b])
             {
                 if (partOf[successor] != partOf[b] && partOf[successor] != 0 && entries[partOf[successor]] != successor)
                 {
@@ -250,12 +153,4 @@ internal sealed class MethodPlan
             Reserve = reserve,
         };
     }
-
-    private static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch
-    {
-        BranchInst branch => branch.IsConditional ? [branch.TrueTarget, branch.FalseTarget!] : [branch.TrueTarget],
-        SwitchInst @switch => @switch.Cases.Select(static c => c.Target).Append(@switch.DefaultTarget),
-        IndirectBrInst indirect => indirect.Destinations,
-        _ => [],
-    };
 }

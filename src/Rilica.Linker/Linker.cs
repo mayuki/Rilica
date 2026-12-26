@@ -309,6 +309,7 @@ public sealed class Linker
             Imports = imports,
             OutputSections = layout.Sections,
             Chunks = placed,
+            ThreadLocals = FindThreadLocals(addresses),
             MemoryEnd = end,
             PointerBits = pointerBits,
             Target = target,
@@ -785,7 +786,13 @@ public sealed class Linker
                     continue;
                 }
 
+                // (what makes a section's variables a thread's own is a flag of the section, which its name need not say)
                 string section = SectionOf(variable);
+                if (variable is { IsThreadLocal: true, Section: not null } && _options.AddressModel == AddressModel.Host)
+                {
+                    section = ".tdata." + section;
+                }
+
                 InputChunk? chunk;
                 if (variable.Section is null)
                 {
@@ -806,6 +813,41 @@ public sealed class Linker
         }
 
         return chunks;
+    }
+
+    /// <summary>
+    /// Where the thread-local variables are, which the default layout places one after another: those that are zero at
+    /// first after the others.
+    /// </summary>
+    private static ThreadLocalTemplate? FindThreadLocals(Dictionary<GlobalVariable, long> addresses)
+    {
+        long start = long.MaxValue, initialized = 0, end = 0;
+        int align = 1;
+        foreach (var (variable, address) in addresses)
+        {
+            if (!variable.IsThreadLocal)
+            {
+                continue;
+            }
+
+            long after = address + variable.ValueType.Size;
+            start = Math.Min(start, address);
+            end = Math.Max(end, after);
+            align = Math.Max(align, variable.Align);
+            if (!IsZeroOrUndefined(variable.Initializer!))
+            {
+                initialized = Math.Max(initialized, after);
+            }
+        }
+
+        if (start == long.MaxValue)
+        {
+            return null;
+        }
+
+        // A variable is as aligned in a copy as here, where the copy begins at a multiple of what any of them asks
+        start -= start % align;
+        return new ThreadLocalTemplate(start, Math.Max(initialized - start, 0), end - start, align);
     }
 
     private static long AlignUp(long value, long align) => align <= 1 ? value : (value + align - 1) / align * align;
@@ -1119,11 +1161,11 @@ public sealed class Linker
                 }
             }
 
-            if (program.TryGetSymbolAddress(name, out long address))
+            if (program.TryGetSymbolAddress(name, out long address, out bool isThreadLocal))
             {
                 if (seen.Add(name))
                 {
-                    addresses.Add(new AddressExport(name, address));
+                    addresses.Add(new AddressExport(name, address) { IsThreadLocal = isThreadLocal });
                 }
 
                 return true;

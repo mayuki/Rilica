@@ -158,6 +158,7 @@ internal sealed partial class FunctionCompiler
         PlanAddresses();
         Analyze();
         PlanKeptOffsets();
+        PlanThreadLocals();
 
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
@@ -179,6 +180,7 @@ internal sealed partial class FunctionCompiler
 
             _il.MarkLabel(_labels[block.Index]);
             BeginKeptOffsets(block, isChecked: !failed);
+            BeginThreadLocals(block);
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
@@ -903,20 +905,21 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        var (value, isAddress) = _program.Evaluate(constant);
-        if (isAddress)
+        var linked = _program.Evaluate(constant);
+        if (linked.IsAddress)
         {
-            _il.LoadLocal(MemoryLocal);
+            long offset = EmitBase(linked);
             _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
-            if (value != UInt128.Zero)
+            if (offset != 0)
             {
-                EmitInteger(value, type);
+                EmitInteger((ulong)offset, type);
                 _il.Emit(ILOpCode.Add);
             }
 
             return;
         }
 
+        var value = linked.Number;
         int bits = constant.Type.IntegerBits;
         if (signExtend && bits is > 0 and < 128 && (value >> (bits - 1) & 1) != 0)
         {
@@ -1200,10 +1203,9 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (pointer is Constant constant && _program.Evaluate(constant) is (var address, true))
+        if (pointer is Constant constant && _program.Evaluate(constant) is { IsAddress: true } address)
         {
-            _il.LoadLocal(MemoryLocal);
-            EmitAddToAddress((long)(ulong)address + displacement);
+            EmitAddToAddress(EmitBase(address) + displacement);
             return;
         }
 

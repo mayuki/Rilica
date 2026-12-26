@@ -455,6 +455,21 @@ public static unsafe partial class Ops
         return (nint)memory;
     }
 
+    /// <summary>
+    /// Makes the thread-local variables of a program for the thread that calls it: a copy of what every thread's begin
+    /// as, which is in the program's data with its addresses relocated, and zeros after it. Returns the copy's address,
+    /// which stays the thread's until it has ended (<see cref="ThreadMemory"/>).
+    /// </summary>
+    /// <param name="template">What to copy.</param>
+    /// <param name="size">The size of the variables, with those that are zero at first.</param>
+    /// <param name="alignment">What the address is to be a multiple of, a power of two.</param>
+    public static nint CreateThreadLocals(nint template, long initializedSize, long size, long alignment)
+    {
+        void* memory = ThreadMemory.AllocateZeroed(checked((nuint)size), checked((nuint)alignment));
+        Buffer.MemoryCopy((void*)template, memory, size, initializedSize);
+        return (nint)memory;
+    }
+
     // ---- Atomic operations: the old value is returned ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
