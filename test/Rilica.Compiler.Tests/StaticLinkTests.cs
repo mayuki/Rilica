@@ -636,6 +636,7 @@ public sealed class StaticLinkTests
 
     // ---- The lines of the source ----
 
+    // (noinline: the JIT may put a function into the export of its name, whose frame has no line)
     [Theory]
     [InlineData(DebugInformation.Portable)]
     [InlineData(DebugInformation.Embedded)]
@@ -650,7 +651,7 @@ public sealed class StaticLinkTests
                 sum += describe(-1, 0, 0);
                 return sum * 3;
             }
-            long outer(long v) {
+            __attribute__((noinline)) long outer(long v) {
                 return inner(v) +
                     inner(v + 1);
             }
