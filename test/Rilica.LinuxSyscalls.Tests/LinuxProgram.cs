@@ -108,23 +108,16 @@ internal sealed class LinuxProgram : IDisposable
     /// A library whose pointers are addresses of the host and that starts itself (<see cref="LibraryStart"/>): nothing
     /// was done with it but to load it.
     /// </summary>
-    public static CompiledProgram BuildSelfStarting(string source, params string[] exports) => BuildSelfStarting(source, hostMalloc: false, [], exports);
+    public static CompiledProgram BuildSelfStarting(string source, params string[] exports) => BuildSelfStarting(source, muslMalloc: false, [], exports);
 
     /// <inheritdoc cref="BuildSelfStarting(string, string[])"/>
-    /// <param name="hostMalloc">Whether its <c>malloc</c> is the host's (<c>malloc-host.o</c>) in place of musl's.</param>
-    public static CompiledProgram BuildSelfStarting(string source, bool hostMalloc, string[] clangOptions, params string[] exports) => CompileWithLibc(
-        source, hostMalloc ? ["crt1-reactor.o", HostMalloc] : ["crt1-reactor.o"], ["_initialize", .. exports], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, options =>
+    /// <param name="muslMalloc">Whether its <c>malloc</c> is musl's (<c>malloc-musl.o</c>), and not the host's.</param>
+    public static CompiledProgram BuildSelfStarting(string source, bool muslMalloc, string[] clangOptions, params string[] exports) => CompileWithLibc(
+        source, muslMalloc ? ["crt1-reactor.o", "malloc-musl.o"] : ["crt1-reactor.o"], ["_initialize", .. exports], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, options =>
         {
             Bind(options);
             options.Start = new ImportBinding(typeof(LibraryStart).Assembly.GetName().Name!, typeof(LibraryStart).FullName!);
         });
-
-    /// <summary>A program linked with musl whose <c>malloc</c> is the host's, which <see cref="Run"/> starts.</summary>
-    public static LinuxProgram BuildWithHostMalloc(string source, AddressModel model) =>
-        new(CompileWithLibc(source, ["crt1.o", HostMalloc], ["_start_c"], [], model, new WarningLog(), initialize: true, Bind));
-
-    /// <summary>The object of the sysroot that takes the place of musl's <c>malloc</c>.</summary>
-    private const string HostMalloc = "malloc-host.o";
 
     private static LinuxProgram BuildWithLibc(
         string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)

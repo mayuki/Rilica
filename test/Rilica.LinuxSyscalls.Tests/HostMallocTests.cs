@@ -5,8 +5,8 @@ using Rilica.TestSupport;
 namespace Rilica.LinuxSyscalls.Tests;
 
 /// <summary>
-/// A library whose <c>malloc</c> is .NET's <see cref="NativeMemory"/> (<c>malloc-host.o</c> of the sysroot) in place of
-/// musl's.
+/// The <c>malloc</c> of a program whose pointers are addresses of the host: .NET's <see cref="NativeMemory"/>
+/// (<c>eng/musl/src/host</c>) in place of musl's, unless the program has its own or asks for musl's.
 /// </summary>
 [Collection(typeof(DefaultHostCollection))]
 public sealed class HostMallocTests : IDisposable
@@ -33,7 +33,7 @@ public sealed class HostMallocTests : IDisposable
     /// that none of them sets <c>errno</c>.)
     /// </summary>
     private static CompiledProgram Build(string source, params string[] exports) =>
-        LinuxProgram.BuildSelfStarting(Heading + source, hostMalloc: true, ["-fno-builtin"], exports);
+        LinuxProgram.BuildSelfStarting(Heading + source, muslMalloc: false, ["-fno-builtin"], exports);
 
     [Fact]
     public void AllocatesAsCHasIt()
@@ -176,10 +176,8 @@ public sealed class HostMallocTests : IDisposable
         Assert.Equal(0, library.Call<int>("functions"));
 
         // (the library is left with none of musl's own that a call of the program's could reach)
-        string[] functions = [.. library.Linked.Definitions.Where(d => d.Value is IR.Function f && library.Linked.ResolveFunction(f) is not null).Select(static d => d.Key)];
-        Assert.Contains("malloc", functions);
-        Assert.Contains("__rilica_malloc", library.Linked.Imports.Select(static i => i.ImportName));
-        Assert.Empty(functions.Intersect(["__libc_malloc", "__libc_malloc_impl", "__libc_free", "__libc_realloc", "__malloc_alloc_meta"]));
+        Assert.True(HasHostMalloc(library.Linked));
+        Assert.False(HasMuslMalloc(library.Linked));
     }
 
     [Fact]
@@ -205,6 +203,10 @@ public sealed class HostMallocTests : IDisposable
             }
             """, "both");
         Assert.Equal(0, library.Call<int>("both"));
+
+        // (what musl's own came with is a weak malloc, which was there before anything asked for free)
+        Assert.True(HasMuslMalloc(library.Linked));
+        Assert.All(["malloc", "free"], name => Assert.Contains("(host_", library.Linked.Definitions[name].Parent.Name));
     }
 
     [Fact]
@@ -331,14 +333,118 @@ public sealed class HostMallocTests : IDisposable
     public void IsForAProgramWithAddressesOfTheHost()
     {
         const string Program = """int main(void) { char *p = strdup("text"); int length = strlen(p); free(p); return length; }""";
-        using (var program = LinuxProgram.BuildWithHostMalloc(Heading + Program, AddressModel.Host))
+        using (var program = LinuxProgram.BuildWithLibc(Heading + Program, AddressModel.Host))
         {
+            Assert.True(HasHostMalloc(program.Program.Linked));
             Assert.Equal(4, program.Run());
         }
 
-        using var isolated = LinuxProgram.BuildWithHostMalloc(Heading + Program, AddressModel.Isolated);
-        var error = Assert.Throws<InvalidOperationException>(() => isolated.Run());
-        Assert.Contains("malloc-host.o", error.Message);
-        Assert.Contains("--address-model host", error.Message);
+        // A block of the process's has no address in the memory of the program's own
+        using var isolated = LinuxProgram.BuildWithLibc(Heading + Program, AddressModel.Isolated);
+        Assert.False(HasHostMalloc(isolated.Program.Linked));
+        Assert.True(HasMuslMalloc(isolated.Program.Linked));
+        Assert.Equal(4, isolated.Run());
     }
+
+    [Fact]
+    public void IsMuslsWhereThatIsLinked()
+    {
+        using var library = LinuxProgram.BuildSelfStarting(
+            Heading + """
+            int blocks(void)
+            {
+                char *copy = strdup("text"), *p = calloc(10, 10), *q = aligned_alloc(4096, 100);
+                if (strcmp(copy, "text") || p[99] || (uintptr_t)q % 4096 || malloc_usable_size(p) != 100 || malloc_usable_size(q) != 100) return 1;
+                if (!(p = realloc(p, 100000)) || malloc_usable_size(p) != 100000 || p[99]) return 2;
+                void *r;
+                if (posix_memalign(&r, 64, 10) || !(r = reallocarray(r, 10, 20)) || malloc_usable_size(r) != 200) return 3;
+                free(copy), free(p), free(q), free(r);
+                return 0;
+            }
+            """, muslMalloc: true, ["-fno-builtin"], "blocks");
+        Assert.Equal(0, library.Call<int>("blocks"));
+        Assert.False(HasHostMalloc(library.Linked));
+        Assert.True(HasMuslMalloc(library.Linked));
+    }
+
+    [Fact]
+    public void IsTheProgramsOwnWhereItHasOne()
+    {
+        // All of it, from a room of the program's
+        using var library = Build(
+            """
+            static _Alignas(64) char room[1 << 20];
+            static size_t used;
+            static int given, taken;
+            static int is_own(void *p) { return (char *)p >= room && (char *)p < room + sizeof room; }
+            void *aligned_alloc(size_t align, size_t n)
+            {
+                used = (used + 16 + align - 1) & -align;
+                char *p = room + used;
+                ((size_t *)p)[-1] = n;
+                used += n;
+                given++;
+                return p;
+            }
+            void *malloc(size_t n) { return aligned_alloc(16, n); }
+            void *calloc(size_t m, size_t n) { return memset(malloc(m * n), 0, m * n); }
+            void *realloc(void *p, size_t n) { return p ? memcpy(malloc(n), p, ((size_t *)p)[-1] < n ? ((size_t *)p)[-1] : n) : malloc(n); }
+            void free(void *p) { taken += !!p; }
+            size_t malloc_usable_size(void *p) { return ((size_t *)p)[-1]; }
+
+            int own(void)
+            {
+                char *copy = strdup("a copy"), *printed;
+                void *p, *q = memalign(64, 10);
+                if (!is_own(copy) || strcmp(copy, "a copy") || given != 2) return 1;
+                if (asprintf(&printed, "%d", 12) != 2 || !is_own(printed) || posix_memalign(&p, 64, 10) || !is_own(p) || !is_own(q)) return 2;
+                if (!is_own(p = reallocarray(p, 10, 10)) || malloc_usable_size(p) != 100) return 3;
+                taken = 0;
+                free(copy), free(printed), free(p);
+                return taken == 3 ? 0 : 4;
+            }
+            """, "own");
+        Assert.False(HasHostMalloc(library.Linked));
+        Assert.Equal(0, library.Call<int>("own"));
+    }
+
+    [Fact]
+    public void GivesNothingToAFreeThatIsTheProgramsAlone()
+    {
+        // A program with malloc and free of its own, which it had from C alone: the other functions take from that
+        // malloc what they can, and there are none of the host's blocks that its free would be given
+        const string Source =
+            """
+            static _Alignas(16) char room[1 << 16];
+            static size_t used;
+            static int is_own(void *p) { return (char *)p >= room && (char *)p < room + sizeof room; }
+            void *malloc(size_t n) { char *p = room + used; used += (n + 15) & -16; memset(p, 'x', n); return p; }
+            void free(void *p) { if (p && !is_own(p)) __builtin_trap(); }
+
+            int parts(void)
+            {
+                char *p = calloc(10, 10), *q = realloc(NULL, 10), *r = aligned_alloc(16, 10), *copy = strdup("text");
+                if (!is_own(p) || !is_own(q) || !is_own(r) || !is_own(copy)) return 1;
+                for (int i = 0; i < 100; i++) if (p[i]) return 2;
+                void *s = &s;
+                errno = 0;
+                if (aligned_alloc(64, 10) || errno != ENOMEM || posix_memalign(&s, 64, 10) != ENOMEM) return 3;
+                errno = 0;
+                if (calloc(SIZE_MAX, 2) || errno != ENOMEM) return 4;
+                free(p), free(q), free(r), free(copy);
+                return 0;
+            }
+
+            // (nobody but the program knows how large its block is)
+            void *moved(void) { return realloc(malloc(10), 20); }
+            """;
+        using var library = Build(Source, "parts", "moved");
+        Assert.False(HasHostMalloc(library.Linked));
+        Assert.Equal(0, library.Call<int>("parts"));
+        Assert.ThrowsAny<Exception>(() => library.Call<nint>("moved"));
+    }
+
+    private static bool HasHostMalloc(LinkedProgram program) => program.Imports.Any(static i => i.ImportName == "__rilica_malloc");
+
+    private static bool HasMuslMalloc(LinkedProgram program) => program.Definitions.ContainsKey("__libc_malloc_impl");
 }

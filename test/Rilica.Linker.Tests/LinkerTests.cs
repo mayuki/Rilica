@@ -551,6 +551,60 @@ public class LinkerTests
     }
 
     [Fact]
+    public void TakesAMemberThatIsForTheAddressModelBeforeOthersAndNoneForAnother()
+    {
+        // A library may have a function twice: for every program, and for one whose pointers are addresses of the host.
+        // The first one's comes with something else that the program needs, and is weak (musl's malloc)
+        const string Mark = """__asm__(".ident \"rilica.address-model=host\"");""";
+        LinkedProgram Link(AddressModel model, string own = "")
+        {
+            var linker = new Linker(new LinkOptions { AddressModel = model });
+            linker.Add(Clang.CompileToModule($"extern int first(void), both(void), last(void); int use(void) {{ return first() + both() + last(); }} {own}"));
+            linker.AddArchive(
+            [
+                Clang.CompileToModule("int first(void) { return 1; } __attribute__((weak)) int both(void) { return 2; }"),
+                Clang.CompileToModule("int last(void) { return 3; }"),
+                Clang.CompileToModule($"{Mark} extern int host(void); int both(void) {{ return host(); }}"),
+                Clang.CompileToModule($"{Mark} int last(void) {{ return 4; }}"),
+            ]);
+            linker.AddArchive([Clang.CompileToModule($"{Mark} int first(void) {{ return 5; }}")]);
+            return linker.Link();
+        }
+
+        string ModelOf(LinkedProgram program, string function) => program.Definitions[function].Parent.ModuleAsm;
+
+        var any = Link(AddressModel.Isolated);
+        Assert.Equal(3, any.Modules.Count);
+        Assert.All(any.Modules, static module => Assert.Empty(module.ModuleAsm));
+        Assert.Empty(any.Imports);
+
+        // (the archives stay in their order)
+        var host = Link(AddressModel.Host);
+        Assert.Empty(ModelOf(host, "first"));
+        Assert.NotEmpty(ModelOf(host, "both"));
+        Assert.NotEmpty(ModelOf(host, "last"));
+        Assert.Equal("host", Assert.Single(host.Imports).ImportName);
+
+        // What the program defines is the program's, if weakly
+        foreach (string weak in (string[])["", "__attribute__((weak)) "])
+        {
+            var own = Link(AddressModel.Host, $"{weak}int both(void) {{ return 6; }}");
+            Assert.Same(own.Modules[0], own.Definitions["both"].Parent);
+            Assert.Empty(own.Imports);
+        }
+    }
+
+    [Fact]
+    public void RefusesAnObjectThatIsForAnotherAddressModel()
+    {
+        var module = Clang.CompileToModule("""__asm__(".ident \"rilica.address-model=host\""); int both(void) { return 1; }""");
+        var error = Assert.Throws<LinkException>(() => new Linker().Add(module));
+        Assert.Contains("--address-model host", error.Message);
+        new Linker(new LinkOptions { AddressModel = AddressModel.Host }).Add(module);
+        Assert.Throws<LinkException>(() => new Linker().Add(Clang.CompileToModule("""__asm__(".ident \"rilica.address-model=other\"");""")));
+    }
+
+    [Fact]
     public void TakesWhatTwoArchivesDefineFromTheFirstOfThem()
     {
         // A library before the C library that has another printf: the first archive to define a name is where the

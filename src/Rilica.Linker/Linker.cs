@@ -102,6 +102,7 @@ public sealed class Linker
     private readonly ILogger _logger;
     private readonly List<Module> _modules = [];
     private readonly List<List<Module>> _archives = [];
+    private readonly HashSet<Module> _members = [];
     private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
 
     public Linker(LinkOptions? options = null, ILogger? logger = null)
@@ -120,6 +121,12 @@ public sealed class Linker
     /// <summary>Adds a module that is part of the program whatever refers to it.</summary>
     public void Add(Module module)
     {
+        if (!IsForThisModel(module))
+        {
+            throw new LinkException(
+                $"{module.Name} is for a program that is linked with --address-model {ModelOf(module).ToString()!.ToLowerInvariant()}, and this one is not");
+        }
+
         AddAssemblyAliases(module);
         _modules.Add(module);
         AddSymbols(module);
@@ -166,10 +173,41 @@ public sealed class Linker
     }
 
     /// <summary>
-    /// Adds the members of an archive: a member becomes part of the program only when it defines a symbol that the
-    /// program refers to and does not define.
+    /// The address model a module says it is for, by a line of module-level assembly
+    /// (<c>__asm__(".ident \"rilica.address-model=host\"")</c>, which an assembler puts among an object's comments); null
+    /// for one that says nothing, which is for every program.
     /// </summary>
-    public void AddArchive(IEnumerable<Module> members) => _archives.Add([.. members]);
+    private static AddressModel? ModelOf(Module module)
+    {
+        const string Mark = "\"rilica.address-model=";
+        if (!module.ModuleAsm.Contains(Mark, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        foreach (string line in module.ModuleAsm.Split('\n'))
+        {
+            string[] words = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (words is [".ident", var text] && text.StartsWith(Mark, StringComparison.Ordinal))
+            {
+                return Enum.TryParse<AddressModel>(text[Mark.Length..].TrimEnd('"'), ignoreCase: true, out var model)
+                    ? model
+                    : throw new LinkException($"{module.Name}: '{line.Trim()}' names no address model");
+            }
+        }
+
+        return null;
+    }
+
+    private bool IsForThisModel(Module module) => ModelOf(module) is not { } model || model == _options.AddressModel;
+
+    /// <summary>
+    /// Adds the members of an archive: a member becomes part of the program only when it defines a symbol that the
+    /// program refers to and does not define. One that says it is for another address model than the program's is as if it
+    /// were not there, and one that is for the program's comes before those that are for any.
+    /// </summary>
+    public void AddArchive(IEnumerable<Module> members) =>
+        _archives.Add([.. members.Where(IsForThisModel).OrderBy(static member => ModelOf(member) is null)]);
 
     public LinkedProgram Link()
     {
@@ -462,16 +500,22 @@ public sealed class Linker
                 var member = pending[i];
                 bool needed = AllValues(member).Any(value =>
                     IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
-                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.Definition is null && symbol.IsReferenced &&
-                    first[value.Name!] == member);
+                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.IsReferenced &&
+                    (symbol.Definition is null || TakesThePlaceOf(member, symbol)) && first[value.Name!] == member);
                 if (needed)
                 {
                     pending.RemoveAt(i--);
+                    _members.Add(member);
                     Add(member);
                     changed = true;
                 }
             }
         }
+
+        // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
+        // which of the two was asked for first, that one for something else, would decide otherwise
+        bool TakesThePlaceOf(Module member, Symbol symbol) =>
+            symbol.IsWeak && _members.Contains(symbol.Definition!.Parent) && ModelOf(member) is not null && ModelOf(symbol.Definition.Parent) is null;
     }
 
     // ---- Constructors ----

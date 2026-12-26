@@ -14,7 +14,7 @@
 #   eng/bench/programs.sh native rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 #   eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
 #   eng/bench/programs.sh native musl "nosimd=musl -march=armv8-a+nosimd"
-#   eng/bench/programs.sh native "musl --address-model host" "host-malloc=musl --address-model host malloc-host.o"
+#   eng/bench/programs.sh native "musl --address-model host" "musl-malloc=musl --address-model host malloc-musl.o"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
 # A SUBJECT is a way to compile the drivers and to run them:
@@ -29,8 +29,8 @@
 #                      Defaults to --whole-functions because the JIT's size limits do not apply
 #   musl               for Linux on AArch64 with musl (eng/musl/build.sh, once, before), to an assembly by this
 #                      checkout's rilica, which samples/MuslRun runs. After --address-model host its pointers are
-#                      addresses of the process, as those of a library that .NET code calls; with malloc-host.o
-#                      after that, its malloc is .NET's in place of musl's
+#                      addresses of the process, as those of a library that .NET code calls, and its malloc is
+#                      .NET's; with malloc-musl.o after that, it is musl's
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
 #                      wasmtime) or on Node.js (NODE, default node)
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
@@ -302,7 +302,7 @@ for name in "${programs[@]}"; do
         mkdir -p "$work/build/rilica/${labels[s]}"
         read -r -a words <<< "${compiles[s]}"
         # (an object of the sysroot is named without its directory)
-        words=("${words[@]/#malloc-host.o/$musl/lib/malloc-host.o}")
+        words=("${words[@]/#malloc-musl.o/$musl/lib/malloc-musl.o}")
         "${tools[s]}/cli/rilica" compile "$directory"/*.bc "$musl/lib/crt1.o" "$musl/lib/libc.a" --export _start_c \
           --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
           --reference "${tools[s]}/musl/Rilica.LinuxSyscalls.dll" "${words[@]}" \
