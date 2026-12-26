@@ -263,8 +263,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         ArgumentException => LinuxErrno.Invalid,
 
         // (an error that .NET has no exception of its own for carries the system's number: a full disk, a pipe that is closed)
-        IOException { HResult: > 0 and < 134 } when OperatingSystem.IsLinux() => (LinuxErrno)exception.HResult,
-        IOException => LinuxErrno.IO,
+        IOException => HostKernel.ErrnoOf(exception.HResult) ?? LinuxErrno.IO,
         _ => null,
     };
 

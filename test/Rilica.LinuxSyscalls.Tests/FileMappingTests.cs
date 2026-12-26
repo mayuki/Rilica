@@ -28,6 +28,7 @@ public sealed class FileMappingTests : IDisposable
         long resize(long fd, long length) { return CALL(46, fd, length, 0, 0, 0); }
         long write_at(long fd, long place, long value) { char c = (char)value; return CALL(68, fd, &c, 1, place, 0); }
         long read_into_it(long fd, long place) { return CALL(67, fd, at + place, 1, 0, 0); }
+        long write_from_it(long fd, long place) { return CALL(68, fd, at + place, 1, place, 0); }
         """;
 
     private const long Page = 4096, ReadOnly = 1, ReadWrite = 3, Shared = 1, Private = 2;
@@ -37,7 +38,7 @@ public sealed class FileMappingTests : IDisposable
 
     public FileMappingTests()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Files are mapped on Linux only.");
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         File.WriteAllText(FilePath, new string('a', (int)Page) + "bcd");
         _program = LinuxProgram.BuildFreestanding(Source, AddressModel.Host);
         _program.Host.RootDirectory = _directory;
@@ -46,7 +47,9 @@ public sealed class FileMappingTests : IDisposable
     private string FilePath => Path.Combine(_directory, "data");
 
     /// <summary>How many mappings of the file the process has.</summary>
-    private int Mappings => File.ReadLines("/proc/self/maps").Count(line => line.EndsWith(FilePath, StringComparison.Ordinal));
+    private int Mappings => OperatingSystem.IsMacOS()
+        ? MacOSRegions.Files().Count(path => path.EndsWith(FilePath, StringComparison.Ordinal))
+        : File.ReadLines("/proc/self/maps").Count(line => line.EndsWith(FilePath, StringComparison.Ordinal));
 
     private long Call(string name, params object[] arguments) =>
         _program.Call<long>(name, [.. arguments.Select(static a => a is string ? a : (object)Convert.ToInt64(a))]);
@@ -89,6 +92,11 @@ public sealed class FileMappingTests : IDisposable
         file = Open("data", 0);
         Assert.Equal(1, Call("read_into_it", file, 6));
         Assert.Equal($"{(int)'a'}", other.Ask("get u 6"));
+
+        // The other way too, from the very place that is written to
+        file = Open("data", 2);
+        Assert.Equal(1, Call("write_from_it", file, 5));
+        Assert.Equal($"{(int)'X'}", other.Ask("get u 5"));
     }
 
     [Fact]
@@ -123,9 +131,40 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(('X', 'a'), (Call("get", 0), Call("get", 1)));
         Assert.Equal((byte)'a', File.ReadAllBytes(FilePath)[0]);
 
-        // What the program drops is the file's again, and not zero as with memory of its own
+        // What the program drops is the file's again, and not zero as with memory of its own. (macOS drops nothing that
+        // was written, and the program is told so)
+        bool drops = !OperatingSystem.IsMacOS();
+        Assert.Equal(drops ? 0 : -(long)LinuxErrno.Invalid, Call("drop", 0, Page));
+        Assert.Equal(drops ? 'a' : 'X', Call("get", 0));
+
+        // Of a file that is shared nothing is lost by it
+        file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, Page, ReadWrite, Shared, 0));
+        Call("put", 0, 'Y');
         Assert.Equal(0, Call("drop", 0, Page));
-        Assert.Equal('a', Call("get", 0));
+        Assert.Equal('Y', Call("get", 0));
+    }
+
+    [Fact]
+    public void AreAccessedAsAskedPageByPage()
+    {
+        // (the pages of the system may be larger: what one page may be written to is no less than the program asked for
+        // any of its own in it)
+        File.WriteAllBytes(FilePath, new byte[8 * Page]);
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 6 * Page, ReadOnly, Shared, Page));
+        Assert.Equal(0, Call("protect", Page, Page, ReadWrite));
+        Call("put", Page, 'X');
+        Assert.Equal(0, Call("protect", 0, 6 * Page, ReadWrite));
+        Assert.Equal(0, Call("protect", 2 * Page, Page, ReadOnly));
+        Assert.Equal(0, Call("protect", 4 * Page, Page, 0));
+        foreach (long page in (long[])[0, 1, 3, 5])
+        {
+            Call("put", page * Page, 'Y');
+            Assert.Equal((byte)'Y', File.ReadAllBytes(FilePath)[(int)((page + 1) * Page)]);
+        }
+
+        Assert.Equal(0, Call("get", 2 * Page));
     }
 
     [Fact]

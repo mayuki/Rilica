@@ -196,7 +196,7 @@ public abstract class HostTests(AddressModel model) : IDisposable
     public void TellsWhichFileAPathOrADescriptorIsOf()
     {
         // A database finds by it that two paths are of one file, whose locks it must not lose by closing one of them
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The number of a file is of its path where the system is not asked.");
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         string file = Path.Combine(_directory, "file");
         File.WriteAllText(file, "text");
         File.WriteAllText(Path.Combine(_directory, "other"), "text");
@@ -246,7 +246,26 @@ public abstract class HostTests(AddressModel model) : IDisposable
         using var process = new OtherProcess(file);
         string[] expected = process.Ask("stat").Split(' ');
         Assert.Equal(0, program.Call<long>("check"));
-        Assert.Equal((expected[0], expected[1]), ($"{program.Call<long>("device")}", $"{program.Call<long>("number")}"));
+        ulong device = (ulong)program.Call<long>("device");
+        Assert.Equal(
+            (expected[0], expected[1], expected[2]),
+            ($"{((device >> 8) & 0xfff) | ((device >> 32) & ~0xffful)}", $"{(device & 0xff) | ((device >> 12) & ~0xfful)}", $"{program.Call<long>("number")}"));
+    }
+
+    [Fact]
+    public void TellsTheErrorsOfTheSystemByTheNumbersOfLinux()
+    {
+        // (ELOOP, of which .NET has no exception of its own)
+        Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
+        File.CreateSymbolicLink(Path.Combine(_directory, "round"), "round");
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static char stat[128];
+            long status(void) { return CALL(79, HERE, "round", stat, 0, 0); }
+            long make(void) { return open_at("round", 0102); }
+            """, model);
+        program.Host.RootDirectory = _directory;
+        Assert.Equal((-40, -40), (program.Call<long>("status"), program.Call<long>("make")));
     }
 
     private sealed class Clock : TimeProvider

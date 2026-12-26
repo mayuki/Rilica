@@ -253,7 +253,23 @@ public sealed partial class LinuxSyscallHost
             options.UnixCreateMode = (UnixFileMode)(permissions & 0x1ff);
         }
 
-        return Allocate(new FileDescriptor(new FileStream(hostPath, options)) { Append = (flags & OpenAppend) != 0 });
+        FileStream stream;
+        if (HostKernel.OpensFiles)
+        {
+            long result = HostKernel.Open(hostPath, mode, options.Access, (int)(permissions & 0x1ff), out var handle);
+            if (result < 0)
+            {
+                return result;
+            }
+
+            stream = new FileStream(handle, options.Access, options.BufferSize);
+        }
+        else
+        {
+            stream = new FileStream(hostPath, options);
+        }
+
+        return Allocate(new FileDescriptor(stream) { Append = (flags & OpenAppend) != 0 });
     }
 
     /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
@@ -327,7 +343,17 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Invalid);
             }
 
-            var buffer = _memory.GetSpan(address, (int)Math.Min(length, MaximumTransfer - total));
+            var given = _memory.GetSpan(address, (int)Math.Min(length, MaximumTransfer - total));
+            var buffer = given;
+            if (handle is not null && _memory.MustBeCopied(address, given.Length))
+            {
+                buffer = new byte[given.Length];
+                if (write)
+                {
+                    given.CopyTo(buffer);
+                }
+            }
+
             int done = buffer.Length;
             if (at is { } place)
             {
@@ -347,6 +373,11 @@ public sealed partial class LinuxSyscallHost
             else if (buffer.Length > 0)
             {
                 done = stream.Read(buffer);
+            }
+
+            if (!write && buffer != given)
+            {
+                buffer[..done].CopyTo(given);
             }
 
             total += done;
@@ -547,7 +578,7 @@ public sealed partial class LinuxSyscallHost
 
         bool asks = command is GetLock or GetOpenFileLock;
         var memory = _memory.GetSpan(argument, Unsafe.SizeOf<HostKernel.FileLock>());
-        if (!HostKernel.IsLinux)
+        if (!HostKernel.HasLocks)
         {
             // Where the locks are not the system's, the program gets every one it asks for and finds none held: a file
             // that another process writes at the same time is not safe

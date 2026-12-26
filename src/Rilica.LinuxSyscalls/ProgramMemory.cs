@@ -19,6 +19,12 @@ internal abstract class ProgramMemory : IDisposable
     /// </summary>
     public abstract Span<byte> GetSpan(long address, int length);
 
+    /// <summary>
+    /// Whether a file is not to be read into these bytes, or written from them, by the operating system itself: another
+    /// buffer goes between.
+    /// </summary>
+    public virtual bool MustBeCopied(long address, int length) => false;
+
     /// <summary>Reads a string that a zero byte ends, as UTF-8, and no more than so many bytes of it.</summary>
     public abstract string ReadCString(long address, int maximumLength);
 

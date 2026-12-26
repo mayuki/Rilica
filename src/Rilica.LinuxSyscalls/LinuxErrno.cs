@@ -22,12 +22,18 @@ public enum LinuxErrno
     NotTerminal = 25,
     NotSeekable = 29,
     Range = 34,
+    Deadlock = 35,
     NameTooLong = 36,
+    NoLocks = 37,
     NotImplemented = 38,
     NotEmpty = 39,
+    TooManyLinks = 40,
     Overflow = 75,
+    IllegalSequence = 84,
     NotSupported = 95,
     TimedOut = 110,
+    Stale = 116,
+    Quota = 122,
 }
 
 /// <summary>The program ended itself: <c>exit</c>, or a signal that ends a process (C's <c>abort</c>).</summary>
