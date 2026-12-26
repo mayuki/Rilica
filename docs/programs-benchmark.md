@@ -835,6 +835,22 @@ had been:
   with the one of .NET.
 - **The sign of a byte**, which SQLite asks for with each byte of a number in a row, took two instructions.
 
+On Arm64 zlib's search for a match had one thing more. It goes from place to place by a table (`cur = prev[cur & mask]`), and
+each load waits for the one before. Arm64's instruction for a load extends an index and scales it, but the JIT left that to an
+instruction before the load, which every turn waits for as well. The load does it now
+([design.md](design.md#where-values-are-held)). On an Apple M4 (.NET 11.0.0, medians of seven runs, divided by `native`'s):
+
+| | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|
+| `zlib.deflate.9` | 1.23 | 0.99 | 1.23 | 1.01 |
+| `zlib.deflate.6` | 1.09 | 0.96 | 1.09 | 0.96 |
+| `zlib.deflate.1` | 1.11 | 1.10 | 1.07 | 1.06 |
+| `zlib.inflate` | 1.02 | 1.02 | 1.06 | 1.06 |
+
+They run 0.945 and 0.966 of the instructions that they ran on Arm64, so what the time was lost to is the wait and not the
+number of instructions. LZ4 and bzip2 have a few such loads too and take as long as before. On x64 `zlib.deflate.9` runs 0.956
+of the instructions as Native AOT, by a copy fewer, in the same time.
+
 What is left:
 
 - **Values on the stack.** Where a loop has more values than there are registers, the JIT writes more of them to the stack
