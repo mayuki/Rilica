@@ -1394,7 +1394,7 @@ are the functions of a `double`, as in wasi-libc.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
-`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process that is alone. It is named after what
+`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process that starts no others. It is named after what
 it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit compiles. It has the
 shape of the host of WASI: a static method that the program is compiled to call
 (`--import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls`) and that finds its `LinuxSyscallHost` by the
@@ -1437,7 +1437,7 @@ thread, and a `LinuxSyscallHost.Run` that returns the exit code.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread. The host answers one at a time, files among them: two threads that read two files take turns for as long as
   each read lasts, and one that waits in a read (of the standard input) has the others wait. What is there to wait is
-  answered beside the others: a sleep, `sched_yield`, and a futex.
+  answered beside the others: a sleep, `sched_yield`, a futex, and a lock on a file.
 - **A futex** is what musl's locks wait on: `FUTEX_WAIT` returns when another thread wakes the address, when its time is
   over, or at once where the word is not what the thread saw there, and between that look and the wait no wake is missed
   (`AtomicWaiters`, which has the threads that wait by the address, and is the wait of WebAssembly's threads as well). A
@@ -1451,9 +1451,20 @@ thread, and a `LinuxSyscallHost.Run` that returns the exit code.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
   stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
-  sandbox against a directory that has links out of it. A lock on a range of a file (`fcntl` with `F_SETLK`) is
-  given, and none is found held: the program is the only process there is. It keeps out no process of the host that
-  has the same file open, so a database (SQLite locks its file so) is not to be shared with one.
+  sandbox against a directory that has links out of it. On Linux `stat` says of a file what the system does (`statx`),
+  but for its owner, who is the program's user: the device and the number of a file are its own, so that a program finds
+  that two paths are of one file, and `lstat` tells a link. Elsewhere, and with a glibc before 2.28, the number is made
+  of the path and a link is not told.
+- **Locks on files** (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK`, and the three of an open file, `F_OFD_SETLK` and so
+  on) are the operating system's on Linux (x64 and Arm64), against every other process that has the file open, in both
+  address models. A SQLite database can so be written at the same time by a program here, by another and by native
+  SQLite, with a rollback journal. A thread that waits for a lock does not have the others
+  wait: one of them may have to give it up. The locks are as POSIX has them. All threads of the process have them
+  together, so that two copies of SQLite in one process (one of them native, or two libraries that each have their own)
+  do not keep each other from a file. And they end when any descriptor of the file is closed in the process: SQLite
+  knows that of its own, and the host opens no file besides, but C# code that opens and closes the database's file while
+  it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those of a native one. On other systems every lock is
+  given and none is found held, which is right only while no other process writes the file. `flock` is not there.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
   would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
@@ -1471,10 +1482,9 @@ also `SIG_IGN`.
 
 - **For a program with addresses of the host**: several threads that run it at once where it has a thread-local
   variable, which take turns today, and destructors of a thread's keys when a thread of the caller's ends. Files on
-  Windows for a library that starts itself. Locks on files that other processes see: the host gives every lock that is
-  asked for, which is right while nobody else has the file open, and with the process's files somebody may (a SQLite
-  database that two processes use). A file that is mapped (`mmap`), which SQLite's write-ahead log needs
-  (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
+  Windows for a library that starts itself. On macOS and Windows, locks on files that other processes see: the host
+  gives every lock that is asked for, which is right while no other process has the file open. A file that is mapped
+  (`mmap`), which SQLite's write-ahead log needs (`PRAGMA journal_mode=WAL`: the first access after it is an I/O error).
 
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the

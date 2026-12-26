@@ -191,6 +191,63 @@ public abstract class HostTests(AddressModel model) : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
     }
 
+    [Fact]
+    public void TellsWhichFileAPathOrADescriptorIsOf()
+    {
+        // A database finds by it that two paths are of one file, whose locks it must not lose by closing one of them
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The number of a file is of its path where the system is not asked.");
+        string file = Path.Combine(_directory, "file");
+        File.WriteAllText(file, "text");
+        File.WriteAllText(Path.Combine(_directory, "other"), "text");
+        File.CreateSymbolicLink(Path.Combine(_directory, "symbolic"), "file");
+        using (var ln = System.Diagnostics.Process.Start("ln", [file, Path.Combine(_directory, "hard")]))
+        {
+            ln.WaitForExit();
+        }
+
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static char buffer[1024];
+            struct entry { unsigned long number; long next; unsigned short size; unsigned char type; char name[]; };
+            struct stat { unsigned long device, number; unsigned mode, links, user, group; unsigned long rdev, pad; long size; int block, pad2; long blocks; long times[6]; int unused[2]; };
+            static struct stat s, by_descriptor;
+            static int is(const char *path, long flags) { return !CALL(79, HERE, path, &s, flags, 0) && s.device == by_descriptor.device && s.number == by_descriptor.number; }
+            static int same(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
+
+            long check(void)
+            {
+                long fd = open_at("file", 2);
+                if (CALL(80, fd, &by_descriptor, 0, 0, 0) || by_descriptor.links != 2 || by_descriptor.size != 4 || (by_descriptor.mode & 0170000) != 0100000) return 1;
+                if (!is("file", 0) || !is("hard", 0) || !is("symbolic", 0) || is("other", 0)) return 2;
+
+                // (AT_SYMLINK_NOFOLLOW: what lstat of a C library asks)
+                if (is("symbolic", 0x100) || (s.mode & 0170000) != 0120000 || s.size != 4 || !is("hard", 0x100)) return 3;
+
+                long directory = open_at("/", 0), length = CALL(61, directory, buffer, sizeof buffer, 0, 0);
+                int entries = 0;
+                for (long at = 0; at < length;)
+                {
+                    struct entry *e = (struct entry *)(buffer + at);
+                    if (CALL(79, HERE, same(e->name, "..") ? "/" : e->name, &s, 0x100, 0) || e->number != s.number) return 4;
+                    entries++;
+                    at += e->size;
+                }
+
+                // The descriptor is the file's whatever becomes of its names
+                if (entries != 6 || CALL(276, HERE, "file", HERE, "renamed", 0) || !is("renamed", 0)) return 5;
+                if (CALL(35, HERE, "renamed", 0, 0, 0) || CALL(35, HERE, "hard", 0, 0, 0) || CALL(80, fd, &s, 0, 0, 0)) return 6;
+                return s.number == by_descriptor.number && s.links == 0 ? 0 : 7;
+            }
+            unsigned long device(void) { return by_descriptor.device; }
+            unsigned long number(void) { return by_descriptor.number; }
+            """, model);
+        program.Host.RootDirectory = _directory;
+        using var process = new OtherProcess(file);
+        string[] expected = process.Ask("stat").Split(' ');
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal((expected[0], expected[1]), ($"{program.Call<long>("device")}", $"{program.Call<long>("number")}"));
+    }
+
     private sealed class Clock : TimeProvider
     {
         public long Ticks { get; set; }

@@ -1,0 +1,236 @@
+using Rilica.Linker;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>
+/// The locks that a program has on ranges of a file (<c>fcntl</c>), against another process that has the file open:
+/// they are the operating system's, so that a database is safe with both.
+/// </summary>
+public abstract class FileLockTests : IDisposable
+{
+    private const string Source =
+        """
+        struct flock { short type, whence; long start, length; int process; };
+        static struct flock lock;
+        static long file, second;
+
+        static long ask(long fd, long command, long type, long start, long length)
+        {
+            lock = (struct flock){ (short)type, 0, start, length, 0 };
+            return CALL(25, fd, command, &lock, 0, 0);
+        }
+
+        long open_file(long flags) { return file = open_at("data", flags); }
+        long open_second(void) { return second = open_at("data", 2); }
+        long close_file(void) { return close_it(file); }
+        long close_second(void) { return close_it(second); }
+        long take(long type, long start, long length) { return ask(file, 6, type, start, length); }
+        long wait_for(long type, long start, long length) { return ask(file, 7, type, start, length); }
+        long look(long type, long start, long length) { return ask(file, 5, type, start, length); }
+        long take_own(long is_second, long type, long start, long length) { return ask(is_second ? second : file, 37, type, start, length); }
+        long wait_own(long is_second, long type, long start, long length) { return ask(is_second ? second : file, 38, type, start, length); }
+        long look_own(long is_second, long type, long start, long length) { return ask(is_second ? second : file, 36, type, start, length); }
+        long found_type(void) { return lock.type; }
+        long found_start(void) { return lock.start; }
+        long found_length(void) { return lock.length; }
+        long found_process(void) { return lock.process; }
+        long go_to(long place) { return CALL(62, file, place, 0, 0, 0); }
+        long from_here(long command, long type) { lock = (struct flock){ (short)type, 1, 2, 4, 0 }; return CALL(25, file, command, &lock, 0, 0); }
+        long found_whence(void) { return lock.whence; }
+        long from_the_end(long type) { lock = (struct flock){ (short)type, 2, -4, 4, 0 }; return CALL(25, file, 6, &lock, 0, 0); }
+        long wrong(long fd, long type) { return ask(fd, 6, type, 0, 1); }
+        long nowhere(void) { return CALL(25, file, 6, -8, 0, 0); }
+        long touch(void) { char c; return CALL(67, file, &c, 1, 0, 0); }
+        """;
+
+    protected const long Read = 0, Write = 1, Unlock = 2, Again = -(long)LinuxErrno.Again;
+
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-locks-").FullName;
+    private readonly LinuxProgram _program;
+
+    protected FileLockTests(AddressModel model)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The locks of files are the operating system's on Linux only.");
+        File.WriteAllText(FilePath, "0123456789");
+        _program = LinuxProgram.BuildFreestanding(Source, model);
+        _program.Host.RootDirectory = _directory;
+        Assert.InRange(Call("open_file", 2), 3, 100);
+    }
+
+    private string FilePath => Path.Combine(_directory, "data");
+
+    protected long Call(string name, params object[] arguments) => _program.Call<long>(name, [.. arguments.Select(static a => (object)Convert.ToInt64(a))]);
+
+    public void Dispose()
+    {
+        _program?.Dispose();
+        Directory.Delete(_directory, recursive: true);
+    }
+
+    [Fact]
+    public void AreSeenByAnotherProcess()
+    {
+        using var other = new OtherProcess(FilePath);
+
+        // Two may read, and none may write then
+        Assert.Equal(0, Call("take", Read, 100, 10));
+        Assert.Equal("0", other.Ask("lock r 100 10"));
+        Assert.Equal($"r 100 10 {Environment.ProcessId}", other.Ask("who w 105 1"));
+        Assert.Equal($"{Again}", other.Ask("lock w 109 5"));
+        Assert.Equal(Again, Call("take", Write, 100, 10));
+
+        // Beside the range the file is free
+        Assert.Equal("0", other.Ask("lock w 110 5"));
+        Assert.Equal(0, Call("take", Write, 90, 10));
+
+        // A reader becomes the writer once it is the only one left, and gives a part of its range back
+        Assert.Equal("0", other.Ask("lock u 100 10"));
+        Assert.Equal(0, Call("take", Write, 100, 10));
+        Assert.Equal($"{Again}", other.Ask("lock r 100 1"));
+        Assert.Equal(0, Call("take", Unlock, 100, 5));
+        Assert.Equal("0", other.Ask("lock r 100 5"));
+        Assert.Equal($"w 105 5 {Environment.ProcessId}", other.Ask("who r 100 10"));
+    }
+
+    [Fact]
+    public void OfAnotherProcessAreSeen()
+    {
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal("0", other.Ask("lock w 4 2"));
+        Assert.Equal("0", other.Ask("lock r 1073741826 510"));
+
+        Assert.Equal(Again, Call("take", Read, 0, 0));
+        Assert.Equal(0, Call("look", Read, 0, 0));
+        Assert.Equal((Write, 4, 2, other.Id), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
+        Assert.Equal(0, Call("look", Write, 1073741900, 1));
+        Assert.Equal((Read, 1073741826, 510, other.Id), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
+
+        // What is not in the way is as it was asked for, but for the kind
+        Assert.Equal(0, Call("look", Read, 1073741900, 1));
+        Assert.Equal((Unlock, 1073741900, 1), (Call("found_type"), Call("found_start"), Call("found_length")));
+    }
+
+    [Fact]
+    public async Task AreWaitedFor()
+    {
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal("0", other.Ask("lock w 0 10"));
+        var waiting = Task.Run(() => Call("wait_for", Write, 5, 10), TestContext.Current.CancellationToken);
+        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(200, TestContext.Current.CancellationToken)));
+        Assert.Equal("0", other.Ask("lock u 0 10"));
+        Assert.Equal(0, await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+
+        // And the other process waits for the program's
+        other.Tell("wait r 14 1");
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal(0, Call("take", Unlock, 0, 0));
+        Assert.Equal("0", other.Read());
+    }
+
+    [Fact]
+    public void EndWhereAnyDescriptorOfTheFileIsClosed()
+    {
+        // (as POSIX has it, and as a database knows)
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal(0, Call("take", Write, 0, 1));
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal($"{Again}", other.Ask("lock r 0 1"));
+        Assert.Equal(0, Call("close_second"));
+        Assert.Equal("0", other.Ask("lock r 0 1"));
+    }
+
+    [Fact]
+    public void AreNotLostByWhatElseIsDoneWithTheFile()
+    {
+        // Nothing that the host does for a program opens the file once more and closes it, which would end its locks
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            struct flock { short type, whence; long start, length; int process; } lock = { 1, 0, 0, 1, 0 };
+            static char buffer[4096];
+            long use(void)
+            {
+                long fd = open_at("used", 0102), directory = open_at("/", 0);
+                if (fd < 0 || directory < 0) return 1;
+                if (CALL(25, fd, 6, &lock, 0, 0)) return 2;
+                if (CALL(79, HERE, "used", buffer, 0, 0) || CALL(80, fd, buffer, 0, 0, 0)) return 3;
+                if (CALL(48, HERE, "used", 0, 0, 0) || CALL(61, directory, buffer, 4096, 0, 0) <= 0) return 4;
+                if (write_to(fd, "text") != 4 || CALL(46, fd, 2, 0, 0, 0) || CALL(82, fd, 0, 0, 0, 0)) return 5;
+                if (CALL(62, fd, 0, 0, 0, 0) || read_from(fd, buffer, 9) != 2) return 6;
+                if (CALL(78, HERE, "used", buffer, 9, 0) != -22) return 7;
+                if (CALL(276, HERE, "used", HERE, "renamed", 0)) return 8;
+                return CALL(25, fd, 4, 02000, 0, 0);
+            }
+            """, _program.Program.Linked.AddressModel);
+        program.Host.RootDirectory = _directory;
+        Assert.Equal(0, program.Call<long>("use"));
+        using var other = new OtherProcess(Path.Combine(_directory, "renamed"));
+        Assert.Equal($"{Again}", other.Ask("lock r 0 1"));
+    }
+
+    [Fact]
+    public void OfAnOpenFileAreItsOwn()
+    {
+        // (F_OFD_SETLK: two descriptors of one program that opened the file each are as two processes)
+        using var other = new OtherProcess(FilePath);
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal(0, Call("take_own", 0, Write, 0, 10));
+        Assert.Equal(Again, Call("take_own", 1, Read, 9, 1));
+        Assert.Equal($"{Again}", other.Ask("lock r 0 1"));
+        Assert.Equal(0, Call("look_own", 1, Read, 9, 1));
+        Assert.Equal((Write, 0, 10, -1), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
+    }
+
+    [Fact]
+    public void BeginAtTheEndOfTheFileOrWhereTheProgramIsInIt()
+    {
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal(0, Call("from_the_end", Write));
+        Assert.Equal($"w 6 4 {Environment.ProcessId}", other.Ask("who w 0 0"));
+        Assert.Equal(0, Call("take", Unlock, 0, 0));
+
+        // (lockf of the C library locks from the place that the next read is from)
+        Assert.Equal(20, Call("go_to", 20));
+        Assert.Equal(0, Call("from_here", 6, Write));
+        Assert.Equal($"w 22 4 {Environment.ProcessId}", other.Ask("who w 0 0"));
+        Assert.Equal(0, Call("from_here", 5, Write));
+        Assert.Equal((Unlock, 1, 2), (Call("found_type"), Call("found_whence"), Call("found_start")));
+        Assert.Equal(0, Call("take", Unlock, 0, 0));
+        Assert.Equal("0", other.Ask("lock r 25 1"));
+        Assert.Equal(0, Call("from_here", 5, Write));
+        Assert.Equal((Read, 0, 25), (Call("found_type"), Call("found_whence"), Call("found_start")));
+    }
+
+    [Fact]
+    public void AreOfTheKindThatTheFileIsOpenFor()
+    {
+        Assert.Equal(-(long)LinuxErrno.Fault, Call("nowhere"));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("wrong", 3, 7));
+        Assert.Equal(-(long)LinuxErrno.Invalid, Call("wrong", 1, Read));
+        Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("wrong", 77, Read));
+        Assert.Equal(0, Call("close_file"));
+        Assert.InRange(Call("open_file", 0), 3, 100);
+        Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("take", Write, 0, 1));
+        Assert.Equal(0, Call("take", Read, 0, 1));
+    }
+}
+
+/// <summary>The same with a memory of the program's own.</summary>
+public sealed class IsolatedFileLockTests() : FileLockTests(AddressModel.Isolated);
+
+/// <summary>The same with pointers that are addresses of the host.</summary>
+public sealed class HostAddressFileLockTests() : FileLockTests(AddressModel.Host)
+{
+    [Fact]
+    public async Task AreWaitedForWithoutKeepingOtherThreadsFromTheHost()
+    {
+        // (one of them has to give back what is waited for)
+        Assert.InRange(Call("open_second"), 3, 100);
+        Assert.Equal(0, Call("take_own", 0, Write, 0, 10));
+        var waiting = Task.Run(() => Call("wait_own", 1, Write, 5, 10), TestContext.Current.CancellationToken);
+        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(200, TestContext.Current.CancellationToken)));
+        Assert.Equal(1, Call("touch"));
+        Assert.Equal(0, Call("take_own", 0, Unlock, 0, 10));
+        Assert.Equal(0, await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        Assert.Equal(Again, Call("take_own", 0, Write, 5, 1));
+    }
+}
