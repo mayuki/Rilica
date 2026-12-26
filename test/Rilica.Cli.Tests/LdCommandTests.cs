@@ -97,7 +97,7 @@ public sealed class LdCommandTests : IDisposable
         File.Delete(second);
         File.Delete(script);
         string assemblyPath = At("program.dll");
-        Assert.Equal(0, CompileCommand.Run(LinkBundle.Read(bundle), new CompilerOptions { AssemblyName = "program" }, assemblyPath, NullLogger.Instance));
+        Assert.Equal(0, CompileCommand.Run(LinkBundle.Read(bundle), new CompilerOptions { AssemblyName = "program" }, executable: null, assemblyPath, NullLogger.Instance));
 
         var context = new AssemblyLoadContext("bundle", isCollectible: true);
         try

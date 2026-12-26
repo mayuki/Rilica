@@ -58,27 +58,32 @@ public static class MuslSysroot
     public static Module Compile(string source, params string[] options) => CompileFile(source, "program.c", options);
 
     /// <summary>Compiles a program whose language is that of its file's name.</summary>
-    public static Module CompileFile(string source, string fileName, params string[] options) => ModuleLoader.Load(
-        Clang.Run(
-            source,
-            fileName,
-            [
-                "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
-                "-O2", "-emit-llvm", .. options,
-            ],
-            Clang.TripleAArch64),
-        fileName);
+    public static Module CompileFile(string source, string fileName, params string[] options) =>
+        ModuleLoader.Load(CompileToBitcode(source, fileName, options), fileName);
+
+    /// <inheritdoc cref="CompileFile"/>
+    public static byte[] CompileToBitcode(string source, string fileName, params string[] options) => Clang.Run(
+        source,
+        fileName,
+        [
+            "-nostdinc", "-isystem", System.IO.Path.Combine(Path!, "include"), "-isystem", s_clangHeaders.Value,
+            "-O2", "-emit-llvm", .. options,
+        ],
+        Clang.TripleAArch64);
+
+    /// <summary>The path of a file beside the library (<c>libc.a</c>, <c>crt1.o</c>).</summary>
+    public static string PathOf(string name) => System.IO.Path.Combine(Path!, "lib", name);
 
     /// <summary>
     /// Reads an object that is beside the library: the start of a program (<c>crt1.o</c>) or of a library, which has no
     /// <c>main</c> (<c>crt1-reactor.o</c>), or musl's <c>malloc</c> where the host's would be (<c>malloc-musl.o</c>).
     /// </summary>
-    public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(System.IO.Path.Combine(Path!, "lib", name)), name);
+    public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(PathOf(name)), name);
 
     /// <summary>Reads the members of the library, as the tool does: all at once.</summary>
     public static Module[] ReadLibrary()
     {
-        var members = Archive.Read(System.IO.Path.Combine(Path!, "lib", "libc.a"));
+        var members = Archive.Read(PathOf("libc.a"));
         var modules = new Module[members.Count];
         Parallel.For(0, members.Count, i => modules[i] = ModuleLoader.Load(members[i].Data.Span, $"libc.a({members[i].Name})"));
         return modules;

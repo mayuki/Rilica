@@ -34,6 +34,17 @@ internal sealed record LoadedInput(InputSource Source, List<Module> Modules, Lis
 /// <summary>Reads the members of inputs: bitcode, IR as text, and the objects an assembler makes.</summary>
 internal static class InputFiles
 {
+    /// <summary>
+    /// What the program of the inputs is for: the first of its modules tells. (That all are for the same is the linker's to
+    /// say, which also refuses what is not supported.)
+    /// </summary>
+    public static ProgramTarget TargetOf(IEnumerable<LoadedInput> inputs) =>
+        inputs.OrderBy(static input => input.Source is { IsArchive: true, WholeArchive: false })
+            .SelectMany(static input => input.Modules)
+            .Where(static module => module.TargetTriple.Length > 0)
+            .Select(static module => ProgramTargets.Of(module.TargetTriple))
+            .FirstOrDefault() ?? ProgramTarget.Wasm;
+
     /// <summary>The name of the one module that LLVM links the modules of a program into.</summary>
     public const string LinkedModuleName = "lto.o";
 

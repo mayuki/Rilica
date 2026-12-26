@@ -108,8 +108,8 @@ internal sealed partial class ModuleCompiler
             }
         }
 
-        CheckStart();
         CheckMain();
+        CheckStart();
         CheckCallbackSlots();
         CheckStaticLink();
         Aggregates = options.WidestVector is 128 or 256 or 512

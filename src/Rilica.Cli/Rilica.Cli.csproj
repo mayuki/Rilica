@@ -28,4 +28,10 @@
     <ProjectReference Include="..\Rilica.Wasm\Rilica.Wasm.csproj" />
   </ItemGroup>
 
+  <!-- What the compile command puts into the assembly of an executable: files beside the tool, which refers to none of them -->
+  <ItemGroup>
+    <ProjectReference Include="..\Rilica.Runtime\Rilica.Runtime.csproj;..\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj;..\Rilica.Wasi\Rilica.Wasi.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="Content" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
