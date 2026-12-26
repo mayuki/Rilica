@@ -784,12 +784,16 @@ What is left:
 - **Values on the stack.** Where a loop has more values than there are registers, the JIT writes more of them to the stack
   than clang does, and copies more between registers. Three ways of helping it were tried on LZ4: a local for each value,
   the inner loop as a method of its own, and values that a loop does not use kept in memory while it runs. None wrote less,
-  and the best took 0.97 of the time, so none is there.
+  and the best took 0.97 of the time. The last is there for bzip2 under the JIT (below).
 - **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
   text, against glibc's.
-- **bzip2 under the JIT** takes as long as before to compress, with a ninth fewer instructions: how the JIT arranges the
-  code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
-  and now.
+
+**bzip2 under the JIT** took as long as before to compress with all this, and 0.89 of the time without the JIT's counts
+(`DOTNET_TieredPGO=0`). It sorts a block in one function of several loops, which the JIT compiles while it runs, by the counts
+of the first loop alone. The values of the first had the registers, and those of the loops that take the time were on the
+stack. Values that a loop has no use for are kept in memory while it runs now
+([design.md](design.md#where-values-are-held)), and it takes about 0.9 of the time (0.85 to 0.94 in four series of 11 to 25 runs).
+The other programs take as long as before by the JIT: LZ4 1.01, SQLite 1.00, Zstandard 0.99, zlib 1.01.
 
 ## What is not measured
 

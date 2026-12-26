@@ -223,6 +223,12 @@ public sealed class CompilerOptions
     /// <summary>How large a method may be before its function is compiled as several methods.</summary>
     public MethodLimits MethodLimits { get; } = new();
 
+    /// <summary>
+    /// How many values a loop has to use, and how many have to be there that it does not, for these to rest in memory while it
+    /// runs. With nothing asked for, which is for tests, all rest that can, over every loop.
+    /// </summary>
+    internal (int Used, int Resting) LeastValuesForRest { get; set; } = (20, 6);
+
     /// <summary>The number of functions a generated class holds.</summary>
     public int FunctionsPerClass { get; set; } = 2048;
 

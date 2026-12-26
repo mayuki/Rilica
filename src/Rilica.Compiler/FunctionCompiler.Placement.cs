@@ -550,6 +550,11 @@ internal sealed partial class FunctionCompiler
             _slots[tracked[v]] = slotsOf[united[v]];
         }
 
+        if (!IsSplit && _module.UsesHostAddresses && _module.Options.MethodLimits.Split)
+        {
+            PlanRests(tracked, united, slotsOf, lastRead, liveIn);
+        }
+
         if (IsSplit)
         {
             // What a local holds where a block begins is asked where the function's methods meet

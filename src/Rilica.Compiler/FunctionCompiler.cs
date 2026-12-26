@@ -1456,7 +1456,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (Follows(block, branch.TrueTarget) && !HasPhis(branch.FalseTarget!))
+        if (Follows(block, branch.TrueTarget) && !HasCopies(branch.FalseTarget!))
         {
             // The true target is the block that follows: one jump, to the other target where the condition does not
             // hold, in place of a jump over a jump. The true target's phis are assigned on the way that falls into it
@@ -1465,7 +1465,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (!HasPhis(branch.TrueTarget))
+        if (!HasCopies(branch.TrueTarget))
         {
             EmitJumpIf(branch.Operands[0], true, LabelOf(branch.TrueTarget));
             EmitEdge(block, branch.FalseTarget!);
@@ -1661,7 +1661,8 @@ internal sealed partial class FunctionCompiler
         return true;
     }
 
-    private static bool HasPhis(BasicBlock block) => block.Instructions[0] is PhiInst;
+    /// <summary>Whether something may have to be done on a way into a block: phis assigned, or values put to rest or read back.</summary>
+    private bool HasCopies(BasicBlock block) => block.Instructions[0] is PhiInst || _hasRests.Contains(block.Index);
 
     /// <summary>
     /// Goes from a block to a successor: assigns the successor's phis their values for this edge, then jumps, unless
@@ -1669,6 +1670,7 @@ internal sealed partial class FunctionCompiler
     /// </summary>
     private void EmitEdge(BasicBlock from, BasicBlock to, bool alwaysJump = false)
     {
+        EmitRests(from, to);
         EmitPhiCopies(from, to);
         if (alwaysJump || !Follows(from, to))
         {
@@ -1679,7 +1681,7 @@ internal sealed partial class FunctionCompiler
     /// <summary>The label a branch to a successor goes to: the successor itself, or code that assigns its phis first.</summary>
     private ILLabel EdgeLabel(BasicBlock from, BasicBlock to, List<(ILLabel Label, BasicBlock To)> stubs)
     {
-        if (!HasPhis(to))
+        if (!HasCopies(to))
         {
             return LabelOf(to);
         }

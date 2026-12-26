@@ -1351,6 +1351,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
+- **In memory over a loop.** Values that a loop has no use for, and that are needed again after it, are written to memory on
+  the way into the loop and read on the ways out of it (`PlanRests`), so that they have no register to keep meanwhile. A
+  function that is called seldom and runs long is compiled while it runs (on-stack replacement), at the first of its loops
+  that has turned often, and with counts of that loop alone. To the JIT the loops that come later are then code that is
+  never run: the values of the first keep their registers, and those of the loop that takes the time are read from the
+  stack and written back at every turn. bzip2 sorts its blocks in such a function, and compresses in about 0.9 of the time
+  with this. It is done with addresses of the host, for loops with others in them that use 20 values or more, where six or
+  more of other loops rest: a loop that is entered often and turns a few times loses more by it than it gains. Not with
+  `--whole-functions`, which is for compiling ahead: without counts all loops weigh the same there, and LZ4 took 1.04 of the
+  time with it.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
   the ways meet, and each edge would copy its value to the phi's local. A phi and a value it takes are held in
   one local instead where neither is needed while the other is written, and so on for all that each is held
