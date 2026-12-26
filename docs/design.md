@@ -485,13 +485,15 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | `float`, `double` | The same of `float` or `double` |
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
-| More than 512 bits | Several, of 512 bits but for the last |
+| More bits than the widest vector (`--widest-vector`, 256) | Several, of so many bits but for the last |
 | `i128`, `fp128`, and wider integers of whole bytes | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
   (a reduction, the bits of a mask, a load or a store) looks at the vector's own elements only. A load reads the
-  vector's bytes and no more, and a store writes those.
+  vector's bytes and no more, and a store writes those, in moves of the sizes that a processor has: 48 bytes are 32 and
+  16, and 12 are 8 and 4. (They went through a local with a block copy before. The processor then waits for the pieces
+  that were written to it before it can read them as one, which was most of the time of a loop over pixels.)
 - **The elements have no sign**; an operation that has one (a comparison, a shift to the right, a division, a
   widening) sees the same bits as signed elements (`As`), which costs no instruction.
 - **A vector of `i1`** has its elements as wide as those the comparison compared, since that is what
@@ -505,9 +507,24 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of the container's width is `GetLower`,
   `GetUpper`, `ToVector256Unsafe` and the like. What has an operator is the operator: `Vector128.Add` and the others
   that do the same are ordinary methods that the JIT has to inline, and in a method with hundreds of them it stops at
-  its limit and calls the rest, while it has the operators' code by itself. A shuffle to a vector of another width
-  (every fourth byte of `<64 x i8>`) is made for each 128 bits of the result, by a `Vector128.Shuffle` of each 128 bits
-  of the operands that it has elements of: every processor has that as an instruction.
+  its limit and calls the rest, while it has the operators' code by itself.
+- **A shuffle** is made for each 128 bits of its result, by what a processor has as one instruction where the places are
+  such (`ShufflePlan`, `Ops.VectorShuffles.cs`): the elements of two vectors in turns (`punpckl`, `zip1`), every other
+  one (`packuswb` of masked elements, `uzp1`), those of a transposition, a stretch out of two vectors behind each other
+  (`palignr`, `ext`), halves (`shufps`), a choice by place. Any other is a `Vector128.Shuffle` by constant places of each
+  128 bits that it has elements of, and their union. Before that `ShuffleCombining` makes one of several that follow each
+  other. An intrinsic of `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with
+  bitcasts between them, and a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles
+  behind each other for the bytes that they take, of two vectors at most, and leaves them where the one is no fewer
+  instructions.
+- **What the IR says with wider elements** (`VectorIdioms`, `Ops.VectorProducts.cs`). The IR has no operation for the
+  product of two vectors of 16 bits as one of 32: it is a `mul` of two that were widened, for which x64 takes two
+  multiplications of 32 bits, ten cycles each. Such a product is found and made of those of 16 bits (`pmullw` and
+  `pmulhw`, or `pmaddwd`; `smull` on Arm64), and so are the higher halves of products (`pmulhw`), the rounded ones of
+  AArch64 (`vqdmulh`, `vqrdmulh`), and elements cut in half with saturation, which are a least, a greatest and a
+  truncation in the IR (`packsswb`, `packuswb`, `sqxtun`).
+- **Elements cut to a half, a quarter or an eighth** out of a vector of more than 128 bits are a helper
+  (`Ops.VectorCuts.cs`): one instruction with AVX-512, and the runtime's `Narrow` of the halves without.
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
   and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
@@ -526,34 +543,44 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   ends at an element it looks for, and `--lto` runs that one whichever clang compiled the program) is the number of
   trailing zeros of the mask as an integer.
 
-- **A vector of more than 512 bits** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
+- **A vector of more bits than the widest that the program is compiled for** (`<16 x i64>`, which the vectorizer makes of a loop over bytes with indices of 64
   bits at a width of 16, and `<64 x i64>` where it takes 64 bytes at once) is taken apart before its function is
   compiled (`FunctionLowering`), so that nothing after knows of it. It is there as the leaves of an aggregate are: for
-  a parameter, a result, a load, a store, a phi and a `select` as a whole there is one for each 512 bits. What computes
+  a parameter, a result, a load, a store, a phi and a `select` as a whole there is one for each 256 bits. What computes
   each element from the same element of its operands is done in stretches of as many elements as the widest of them has
-  in 512 bits: `zext <64 x i8> to <64 x i64>` is eight times one of 8 elements, each of a part of the one vector that
+  in 256 bits: `zext <32 x i8> to <32 x i64>` is eight times one of 4 elements, each of a part of the one vector that
   the bytes are, and the `trunc` back puts eight parts together. A comparison of wide vectors makes its truth values in
   the same stretches, and they stay so for a `select` of vectors as wide, for `and`, `or` and `xor` of them, for their
   bits as an integer and for a reduction; one vector is made of them only where something else wants it. A shuffle
-  takes, for each 512 bits of its result, what it names of two operands' parts at a time. A reduction combines the parts
+  takes, for each 256 bits of its result, what it names of two operands' parts at a time. A reduction combines the parts
   element by element and then reduces one, but for sums of floating point in order. An element at an index that is no
   constant is looked up in each part and chosen. A function without such a vector is not touched.
 
+- **The widest vector** is an option (`--widest-vector`, `CompilerOptions.WidestVector`): 128, 256 or 512 bits. The IR's
+  own widths say little about the machine. clang makes vectors of AArch64's 128 bits, and wider ones appear where a loop
+  widens its elements (`<16 x i8>` to `<16 x i32>`), as several registers to its back end. The runtime computes an
+  operation of a width that the processor has not by a call for each, with the vectors in memory, and that is several
+  times slower than narrower vectors would be. So the width that is best is the processor's own:
+
+  | The assembly runs | |
+  |---|---|
+  | Under the JIT on x64 | 256, the default. A processor without AVX-512 calls methods for 512 bits: 256 take 0.87 times as long there, over the paths of `image` and over those of `vector` ([programs-benchmark.md](programs-benchmark.md)). One with AVX-512 gains by 512 in sums of bytes and loses in products, and over all paths there is no difference (0.99 and 1.04 times). 128 take 1.2 to 1.3 times as long |
+  | Compiled ahead (Native AOT) on x64 | 128, since there are no more unless the SDK is told so (`IlcInstructionSet`): 0.76 times as long as 512 over the paths of `image`, 0.92 over those of libwebp |
+  | On Arm64 | 128, which is what that has |
+
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
 loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`, `<8 x half>`), those whose
-length is the processor's (`<vscale x 4 x i32>`), and of more than 512 bits what the intrinsics do that are not by
+length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
 elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
 
 What is known and not done:
 
-- **A width is as the IR has it.** A vector of 256 or 512 bits is that type on every machine. Where the
-  processor has only 128 the JIT computes it by halves, which costs little by elements, and much in a `Shuffle`
-  across the halves and somewhat in a `ConditionalSelect`; the compiler could emit those two by halves itself.
+- **The width is one for the assembly**, and it is chosen when the program is compiled, not where it runs.
 - **A load of every fourth byte** (a loop over pixels of four bytes) is taken apart by clang's vectorizer for
   WebAssembly into sixteen loads of a byte with their addresses out of a vector of indices, which is slower than
   the loop of scalars, on Wasmtime and on Node.js too ([programs-benchmark.md](programs-benchmark.md)).
-- **Compiled ahead**, the widths that are fast are those of the processor the code was compiled for
-  (`IlcInstructionSet`), which was not measured.
+- **Sums of products** (`pmaddwd` of elements in turns for `a * b + c * d`), and products of the upper halves of two vectors
+  beside those of the lower (`smull2`), for which x64 has the two multiplications once.
 
 ### Memory
 
@@ -1028,7 +1055,7 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 Assembly of AArch64 is not compiled, but for single instructions that libraries write so: `umaddl` (a product of 32 bits
 by 32 added to 64), which xxHash has, those for a CRC (below), which zlib has, and those by which threads wait for each
 other and know themselves (below), which mimalloc has.
-clang vectorizes for AArch64 by itself, also to vectors of more than 512 bits ([Vectors](#vectors)), and no option is
+clang vectorizes for AArch64 by itself, also to vectors of more bits than a processor has ([Vectors](#vectors)), and no option is
 needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
 that computes little by loops, while loops of arithmetic take several times as long without
 ([programs-benchmark.md](programs-benchmark.md)). A plain `char` is unsigned, as everywhere on AArch64.

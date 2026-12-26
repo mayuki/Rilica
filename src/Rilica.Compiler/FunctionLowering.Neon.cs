@@ -197,6 +197,11 @@ internal sealed partial class FunctionLowering
 
         Value HighHalfOfProduct(Value by)
         {
+            if (a.Type is VectorType { Size: <= 16 } && bits == 16)
+            {
+                return on.Call(operation[2] == 'r' ? VectorIdioms.RoundedHigh : VectorIdioms.DoubledHigh, a, by);
+            }
+
             var product = on.Do(Opcode.Mul, Widen(a, isSigned: true), Widen(by, isSigned: true));
             if (operation[2] == 'r')
             {

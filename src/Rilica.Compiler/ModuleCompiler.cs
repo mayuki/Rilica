@@ -110,6 +110,9 @@ internal sealed partial class ModuleCompiler
 
         CheckStart();
         CheckCallbackSlots();
+        Aggregates = options.WidestVector is 128 or 256 or 512
+            ? new Aggregates(options.WidestVector)
+            : throw new CompileException($"the widest vector has 128, 256 or 512 bits, and not {options.WidestVector}");
 
         UnusedLowMemory = options.UnusedLowMemory ?? UnusedLowMemoryOf(program);
         _pointer = new PointerType { Bits = program.PointerBits, Size = program.PointerBits / 8, StoreSize = program.PointerBits / 8, Align = program.PointerBits / 8 };
@@ -250,6 +253,9 @@ internal sealed partial class ModuleCompiler
     /// that every instance on a memory sees it grow.
     /// </summary>
     public FieldDef? MemoryObjectField { get; private set; }
+
+    /// <summary>What the values of the program that are no values of the runtime are taken apart as.</summary>
+    public Aggregates Aggregates { get; }
 
     /// <summary>The method that says how many bytes a memory has.</summary>
     public int MemorySizeGetter => Writer.GetMemberReference(MemoryType, "get_Size", Signature.Method(SigType.Int64, [], hasThis: true));
@@ -632,6 +638,8 @@ internal sealed partial class ModuleCompiler
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     FunctionLowering.Lower(this, target.Function);
+                    VectorIdioms.Run(target.Function);
+                    ShuffleCombining.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);

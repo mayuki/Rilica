@@ -38,6 +38,7 @@ internal sealed partial class FunctionLowering
     private readonly ModuleCompiler _module;
     private readonly LinkedProgram _program;
     private readonly Function _function;
+    private readonly Aggregates _aggregates;
     private readonly PointerType _pointer;
     private readonly IntType _int1 = new() { Bits = 1, Size = 1, StoreSize = 1, Align = 1 };
     private readonly IntType _int8 = new() { Bits = 8, Size = 1, StoreSize = 1, Align = 1 };
@@ -63,6 +64,7 @@ internal sealed partial class FunctionLowering
         _module = module;
         _program = module.Program;
         _function = function;
+        _aggregates = module.Aggregates;
         _pointer = function.Parent.PointerType;
     }
 
@@ -108,10 +110,10 @@ internal sealed partial class FunctionLowering
 
     private bool IsNeededBy(Instruction instruction) => instruction switch
     {
-        LoadInst or PhiInst => Aggregates.IsSplit(instruction.Type),
-        StoreInst => Aggregates.IsSplit(instruction.Operands[0].Type),
+        LoadInst or PhiInst => _aggregates.IsSplit(instruction.Type),
+        StoreInst => _aggregates.IsSplit(instruction.Operands[0].Type),
         InsertValueInst => true,
-        ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || Aggregates.IsSplit(extract.Type),
+        ExtractValueInst extract => extract.Indices.Length != 1 || extract.Operands[0].Type is not StructType || _aggregates.IsSplit(extract.Type),
         CallInst { Callee: InlineAsm } => false,
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
@@ -137,7 +139,7 @@ internal sealed partial class FunctionLowering
         }
 
         var type = CalleeTypeOf(call);
-        return Aggregates.IsSplit(call.Type) || Array.Exists(call.Operands, static o => Aggregates.IsSplit(o.Type)) ||
+        return _aggregates.IsSplit(call.Type) || Array.Exists(call.Operands, o => _aggregates.IsSplit(o.Type)) ||
             !ReferenceEquals(_module.Lowered(type), type);
     }
 
@@ -245,7 +247,7 @@ internal sealed partial class FunctionLowering
     private void LowerParameters()
     {
         var type = _function.FunctionType;
-        int index = Aggregates.ReturnsInMemory(type) ? 1 : 0;
+        int index = _aggregates.ReturnsInMemory(type) ? 1 : 0;
         var arguments = new List<Argument>();
         if (index == 1)
         {
@@ -254,7 +256,7 @@ internal sealed partial class FunctionLowering
 
         foreach (var argument in _function.Arguments)
         {
-            var leaves = Aggregates.LeavesOf(argument.Type);
+            var leaves = _aggregates.LeavesOf(argument.Type);
             var values = new Value[leaves.Count];
             for (int i = 0; i < values.Length; i++)
             {
@@ -263,7 +265,7 @@ internal sealed partial class FunctionLowering
                     Type = leaves[i].Type,
                     Index = index++,
                     Name = argument.Name is { Length: > 0 } name && leaves.Count > 1 ? $"{name}.{i}" : argument.Name,
-                    Attributes = Aggregates.IsSplit(argument.Type) ? default : argument.Attributes,
+                    Attributes = _aggregates.IsSplit(argument.Type) ? default : argument.Attributes,
                 };
                 arguments.Add(leaf);
                 values[i] = leaf;
@@ -285,18 +287,18 @@ internal sealed partial class FunctionLowering
     {
         switch (instruction)
         {
-            case StoreInst store when Aggregates.IsSplit(store.Operands[0].Type):
+            case StoreInst store when _aggregates.IsSplit(store.Operands[0].Type):
             {
                 var code = _code[instruction] = [];
                 StoreLeaves(code, store, store.Operands[0].Type, LeavesOf(store.Operands[0]), Map(store.Operands[1]), 0, store.Align, store.IsVolatile);
                 break;
             }
 
-            case { Op: Opcode.Ret, Operands: [var value] } when Aggregates.IsSplit(value.Type):
+            case { Op: Opcode.Ret, Operands: [var value] } when _aggregates.IsSplit(value.Type):
             {
                 var code = _code[instruction] = [];
                 var leaves = LeavesOf(value);
-                bool isInMemory = Aggregates.ReturnsInMemory(_function.FunctionType);
+                bool isInMemory = _aggregates.ReturnsInMemory(_function.FunctionType);
                 if (isInMemory)
                 {
                     StoreLeaves(code, instruction, value.Type, leaves, _function.Arguments[0], 0, AlignOfResult(value.Type), isVolatile: false);
@@ -340,7 +342,7 @@ internal sealed partial class FunctionLowering
                     // (one value is made of it where something asks for that)
                     MaskOf(instruction);
                 }
-                else if (Aggregates.IsSplit(instruction.Type) || IsReplaced(instruction))
+                else if (_aggregates.IsSplit(instruction.Type) || IsReplaced(instruction))
                 {
                     LeavesOf(instruction);
                 }
@@ -365,7 +367,7 @@ internal sealed partial class FunctionLowering
     /// <summary>What stands for a value that is not split.</summary>
     private Value Map(Value value) => value switch
     {
-        _ when Aggregates.IsSplit(value.Type) => value,
+        _ when _aggregates.IsSplit(value.Type) => value,
         Argument argument => _arguments[argument][0],
         Instruction instruction when IsReplaced(instruction) => LeavesOf(instruction)[0],
         _ => value,
@@ -384,12 +386,12 @@ internal sealed partial class FunctionLowering
             case Argument argument:
                 return _arguments[argument];
             case Constant constant:
-                return Aggregates.LeavesOf(constant);
+                return _aggregates.LeavesOf(constant);
             case Instruction instruction:
                 if (!_leaves.TryGetValue(instruction, out var leaves))
                 {
                     // (Code that is not reached may have a value that is made of itself: it has no value then)
-                    _leaves[instruction] = Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
+                    _leaves[instruction] = _aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
                     if (IsMaskInStretches(instruction))
                     {
                         var stretches = MaskOf(instruction);
@@ -409,7 +411,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] Compute(Instruction instruction, List<Instruction> code)
     {
-        var types = Aggregates.LeavesOf(instruction.Type);
+        var types = _aggregates.LeavesOf(instruction.Type);
         switch (instruction)
         {
             case LoadInst load:
@@ -430,14 +432,14 @@ internal sealed partial class FunctionLowering
             case InsertValueInst insert:
             {
                 Value[] leaves = [.. LeavesOf(insert.Operands[0])];
-                var (first, _, _) = Aggregates.Element(insert.Type, insert.Indices);
-                (Aggregates.IsSplit(insert.Operands[1].Type) ? LeavesOf(insert.Operands[1]) : [Map(insert.Operands[1])]).CopyTo(leaves, first);
+                var (first, _, _) = _aggregates.Element(insert.Type, insert.Indices);
+                (_aggregates.IsSplit(insert.Operands[1].Type) ? LeavesOf(insert.Operands[1]) : [Map(insert.Operands[1])]).CopyTo(leaves, first);
                 return leaves;
             }
 
             case ExtractValueInst extract:
             {
-                var (first, count, _) = Aggregates.Element(extract.Operands[0].Type, extract.Indices);
+                var (first, count, _) = _aggregates.Element(extract.Operands[0].Type, extract.Indices);
                 return LeavesOf(extract.Operands[0])[first..(first + count)];
             }
 
@@ -512,10 +514,10 @@ internal sealed partial class FunctionLowering
         // are taken out of it where it is
         Keep(instruction);
         code.Add(instruction);
-        if (instruction.Type is not StructType structure || Array.Exists(structure.Elements, Aggregates.IsSplit))
+        if (instruction.Type is not StructType structure || Array.Exists(structure.Elements, _aggregates.IsSplit))
         {
             _module.Report(_function, $"{NameOf(instruction)} of type {instruction.Type} is not supported", instruction.Line);
-            return Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
+            return _aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type });
         }
 
         return MakeEach(i => new ExtractValueInst { Type = types[i].Type, Op = Opcode.ExtractValue, Indices = [i], Operands = [instruction] });
@@ -536,7 +538,7 @@ internal sealed partial class FunctionLowering
     private void Keep(Instruction instruction)
     {
         instruction.Operands = MapAll(instruction.Operands);
-        if (Array.Find(instruction.Operands, static operand => operand.Type is VectorType or IntType && Aggregates.IsSplit(operand.Type)) is { } wide)
+        if (Array.Find(instruction.Operands, operand => operand.Type is VectorType or IntType && _aggregates.IsSplit(operand.Type)) is { } wide)
         {
             _module.Report(_function, $"{NameOf(instruction)} with an operand of type {wide.Type} is not supported", instruction.Line);
         }
@@ -564,17 +566,17 @@ internal sealed partial class FunctionLowering
         }
 
         offset = AlignUp(offset, 16);
-        long result = Aggregates.ReturnsInMemory(type) ? type.Return.Size : 0;
+        long result = _aggregates.ReturnsInMemory(type) ? type.Return.Size : 0;
 
         // (a call of another type than the function's reads its own result there)
-        return (offset, result == 0 ? offset : offset + Math.Max(result, Aggregates.IsSplit(call.Type) ? call.Type.Size : 0));
+        return (offset, result == 0 ? offset : offset + Math.Max(result, _aggregates.IsSplit(call.Type) ? call.Type.Size : 0));
     }
 
     /// <summary>What the room of a call is aligned to: 16 where something in it is, and otherwise 8 as every slot.</summary>
     private int AlignOfRoom(CallInst call)
     {
         var type = CalleeTypeOf(call);
-        bool isWide = (Aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (Aggregates.IsSplit(call.Type) && call.Type.Align >= 16);
+        bool isWide = (_aggregates.ReturnsInMemory(type) && type.Return.Align >= 16) || (_aggregates.IsSplit(call.Type) && call.Type.Align >= 16);
         for (int i = type.Params.Length; !isWide && i < call.Operands.Length; i++)
         {
             isWide = call.Operands[i].Type.Align >= 16;
@@ -603,7 +605,7 @@ internal sealed partial class FunctionLowering
         var type = CalleeTypeOf(call);
         var lowered = _module.Lowered(type);
         bool hasList = Aggregates.HasListParameter(type, _program.Target);
-        bool isInMemory = Aggregates.ReturnsInMemory(type);
+        bool isInMemory = _aggregates.ReturnsInMemory(type);
         var (resultOffset, _) = RoomOf(call);
         var operands = new List<Value>();
         var attributes = new List<ParameterAttributes>();
@@ -638,14 +640,14 @@ internal sealed partial class FunctionLowering
         {
             var parameter = type.Params[i];
             var value = i < call.Operands.Length ? call.Operands[i] : null;
-            if (!Aggregates.IsSplit(parameter) && value is not null && !Aggregates.IsSplit(value.Type))
+            if (!_aggregates.IsSplit(parameter) && value is not null && !_aggregates.IsSplit(value.Type))
             {
                 Pass(Map(value), AttributesOf(i));
                 continue;
             }
 
-            var leaves = value is null ? [] : Aggregates.IsSplit(value.Type) ? LeavesOf(value) : [Map(value)];
-            var wanted = Aggregates.LeavesOf(parameter);
+            var leaves = value is null ? [] : _aggregates.IsSplit(value.Type) ? LeavesOf(value) : [Map(value)];
+            var wanted = _aggregates.LeavesOf(parameter);
             for (int leaf = 0; leaf < wanted.Count; leaf++)
             {
                 Pass(leaf < leaves.Length ? leaves[leaf] : Aggregates.Zero(wanted[leaf].Type));
@@ -662,7 +664,7 @@ internal sealed partial class FunctionLowering
             // stored there; a value that is split is among neither, and is reported if it is all the same)
             for (int i = type.Params.Length; i < call.Operands.Length; i++)
             {
-                if (type.IsVarArg || !Aggregates.IsSplit(call.Operands[i].Type))
+                if (type.IsVarArg || !_aggregates.IsSplit(call.Operands[i].Type))
                 {
                     Pass(Map(call.Operands[i]), AttributesOf(i));
                 }
@@ -673,7 +675,7 @@ internal sealed partial class FunctionLowering
         var made = Append(code, call, new CallInst
         {
             // The value is of the callee's own type where the call's is split, and the call's otherwise
-            Type = isInMemory ? _void : Aggregates.IsSplit(call.Type) ? lowered.Return : call.Type,
+            Type = isInMemory ? _void : _aggregates.IsSplit(call.Type) ? lowered.Return : call.Type,
             Op = Opcode.Call,
             Callee = Map(call.Callee),
             FunctionType = lowered,
@@ -692,13 +694,13 @@ internal sealed partial class FunctionLowering
             return LoadLeaves(code, call, call.Type, _room!, resultOffset, 16, isVolatile: false);
         }
 
-        if (!Aggregates.IsSplit(call.Type))
+        if (!_aggregates.IsSplit(call.Type))
         {
             return [made];
         }
 
         // Of a function of one leaf, that; of one that returns something else, what there is
-        var results = Aggregates.LeavesOf(new ConstantZero { Type = call.Type });
+        var results = _aggregates.LeavesOf(new ConstantZero { Type = call.Type });
         if (returnsScalar && results.Length > 0 && CilTypes.Of(results[0].Type) == CilTypes.Of(lowered.Return))
         {
             return [made, .. results[1..]];
@@ -719,7 +721,7 @@ internal sealed partial class FunctionLowering
             return;
         }
 
-        if (Aggregates.IsSplit(value.Type))
+        if (_aggregates.IsSplit(value.Type))
         {
             StoreLeaves(code, call, value.Type, LeavesOf(value), _room!, offset, 8, isVolatile: false);
             return;
@@ -817,7 +819,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] LoadLeaves(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
     {
-        var leaves = Aggregates.LeavesOf(type);
+        var leaves = _aggregates.LeavesOf(type);
         var values = new Value[leaves.Count];
         for (int i = 0; i < values.Length; i++)
         {
@@ -829,7 +831,7 @@ internal sealed partial class FunctionLowering
 
     private void StoreLeaves(List<Instruction> code, Instruction at, IRType type, Value[] values, Value address, long offset, int align, bool isVolatile)
     {
-        var leaves = Aggregates.LeavesOf(type);
+        var leaves = _aggregates.LeavesOf(type);
         for (int i = 0; i < values.Length; i++)
         {
             Store(code, at, values[i], address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);

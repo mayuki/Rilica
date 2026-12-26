@@ -18,7 +18,9 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | LZ4 | 1.10.0 | compression as it is by default and at level 9 (the high-compression half), decompression, in the frame format |
 | bzip2 | 1.0.8 | compression in blocks of 900 kB, decompression |
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
+| libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
+| What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
 A driver ([eng/bench/programs](../eng/bench/programs), one file for a library and `bench.h` for what they share)
 is a C program of the standard library and `clock_gettime` alone, so the same file is compiled for the host and
@@ -35,7 +37,8 @@ what the library recommends), and keep their contexts between passes where the l
 function of the library is called many times in a pass, and a runtime with tiers has it compiled in full within
 the warm-up. Their input is the tar file of Zstandard's release followed by wasi-libc's archive of objects:
 11.8 MB of C, text and code. The slowest levels are given the first megabytes of it (zlib 9 and bzip2 four,
-Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numbers and touches no file.
+Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numbers and touches no file. The image of
+`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise.
 
 The libraries are not in the repository. The script fetches each as its release and checks the archive's SHA-256,
 and what it fetched and what clang made of it stays in `artifacts/bench/programs`.
@@ -52,13 +55,14 @@ A subject is a way to compile the drivers and to run them:
 | `native` | The C compiled for the host by the same clang at `-O2`: what the C costs with nothing in between |
 | `rilica` | Compiled for `wasm32-wasip1` to bitcode, linked with wasi-libc and compiled to an assembly by `rilica compile`, which [samples/WasiRun](../samples/WasiRun) runs on the latest .NET runtime installed |
 | `r2r` | The same assembly and the host that runs it, published with their code compiled ahead beside their CIL ([eng/bench/programs/r2r](../eng/bench/programs/r2r), ReadyToRun): the runtime starts with that code, counts in it, and its JIT compiles again what runs often |
-| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program. |
+| `aot` | The program and its [host](../eng/bench/programs/aot) published together with Native AOT for speed. The benchmark passes `--whole-functions` to Rilica by default because no JIT will compile this program, and `--widest-vector 128` unless the SDK is told of the processor's vectors (`-p:IlcInstructionSet=...`; [design.md](design.md), Vectors). |
 | `musl` | The same C compiled for Linux on AArch64 and linked with musl (`eng/musl/build.sh`, once, before), which [samples/MuslRun](../samples/MuslRun) runs: a program of 64 bits with a memory of its own. After `--address-model host` its pointers are addresses of the process, as a library's are that .NET code calls ([design.md](design.md), Addresses of the host) |
+| `musl-aot` | The program for Linux on AArch64 with `--address-model host` and its [host](../eng/bench/programs/musl-aot), published together with Native AOT as `aot` is |
 | `wasmtime`, `node` | The same C compiled for `wasm32-wasip1` and linked to a module of WebAssembly by wasm-ld with wasi-sdk's `libc.a`, on Wasmtime or on Node.js: what a runtime of WebAssembly makes of the same program of 32 bits |
 | a directory | As `rilica`, by another checkout of Rilica: a worktree of the commit before a change |
 
-After `rilica`, `r2r`, `aot`, `musl` or a directory, an option of `rilica compile` or a variable of the runtime makes one
-more subject, as does after `r2r` and `aot` a property for the SDK that publishes them (`-p:NAME=VALUE`), and
+After `rilica`, `r2r`, `aot`, `musl`, `musl-aot` or a directory, an option of `rilica compile` or a variable of the runtime makes one
+more subject, as does after `r2r`, `aot` and `musl-aot` a property for the SDK that publishes them (`-p:NAME=VALUE`), and
 `LABEL=` names it:
 
 ```sh
@@ -69,6 +73,7 @@ eng/bench/programs.sh rilica "nopgo=rilica DOTNET_TieredPGO=0"
 eng/bench/programs.sh --programs sqlite native rilica aot "split=aot --whole-functions=false"
 eng/bench/programs.sh rilica r2r aot "aot-v3=aot -p:IlcInstructionSet=x86-64-v3"
 eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
+eng/bench/programs.sh --programs webp,image native "musl --address-model host" musl-aot
 ```
 
 The `rilica` and `r2r` subjects keep the usual JIT limits. Use `"split=aot --whole-functions=false"`
@@ -673,6 +678,68 @@ tables:
 - **The single byte** takes a nanosecond more, for the count of the words that are not there.
 - From an address that is not aligned the bytes before the first word are looked up one by one (2.5 ns each), as they are
   with the tables: 0.17 to 1.01 times the tables' time from 4 bytes on.
+
+### Images, for AArch64 on x64
+
+`webp` and `image` were added to see at the level of machine code what an assembly does more than the host's own program,
+and `vector` measured again. The drivers are compiled for Linux on AArch64 with `--address-model host`, and run by the JIT
+(`musl --address-model host`) and as Native AOT (`musl-aot`). Before is Rilica `fcb00d0`. The median of five runs, each
+divided by one of `native` beside it, on a Xeon with AVX-512 (Emerald Rapids), clang 18.1.3 and .NET 11.0.1:
+
+| Path | `native` | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|---:|
+| `image.blur` | 0.91 ms | 0.71 | 0.61 | 3.44 | 0.85 |
+| `image.edges` | 1.46 ms | 0.62 | 0.58 | 1.78 | 1.12 |
+| `image.median` | 0.48 ms | 2.59 | 2.59 | 2.49 | 2.38 |
+| `image.resize` | 3.91 ms | 1.20 | 1.28 | 1.23 | 1.16 |
+| `image.equalize` | 0.76 ms | 1.33 | 1.24 | 1.33 | 1.23 |
+| `image.ycc` | 5.28 ms | 1.43 | 0.41 | 1.29 | 0.69 |
+| `image.turn` | 1.81 ms | 1.09 | 1.04 | 1.09 | 1.04 |
+| Geometric mean of `image` | | 1.16 | 0.94 | 1.66 | 1.13 |
+| `webp.lossy.encode` | 50.31 ms | 1.78 | 1.36 | 1.80 | 1.33 |
+| `webp.lossy.decode` | 2.86 ms | 1.80 | 1.52 | 7.33 | 1.57 |
+| `webp.lossless.encode` | 71.19 ms | 1.49 | 1.49 | 1.57 | 1.60 |
+| `webp.lossless.decode` | 3.15 ms | 1.34 | 1.26 | 1.36 | 1.34 |
+| `webp.scale` | 2.73 ms | 1.84 | 1.64 | 4.14 | 2.12 |
+| Geometric mean of `webp` | | 1.64 | 1.45 | 2.59 | 1.57 |
+| `vector.sum` | 1.22 ms | 0.48 | 0.74 | 1.44 | 1.68 |
+| `vector.count` | 2.71 ms | 0.28 | 0.38 | 0.94 | 1.00 |
+| `vector.upper` | 1.02 ms | 0.94 | 0.89 | 0.98 | 0.95 |
+| `vector.max` | 0.56 ms | 0.68 | 0.68 | 0.68 | 0.66 |
+| `vector.mix` | 0.49 ms | 1.21 | 1.01 | 1.51 | 1.06 |
+| `vector.blend` | 2.01 ms | 0.86 | 0.35 | 0.55 | 0.44 |
+| `vector.gray` | 0.71 ms | 0.74 | 0.51 | 0.58 | 0.45 |
+| `vector.saxpy` | 0.63 ms | 0.98 | 1.04 | 1.00 | 0.97 |
+| `vector.length` | 0.47 ms | 0.99 | 0.96 | 0.96 | 0.98 |
+| `vector.matrix` | 0.83 ms | 1.31 | 1.34 | 1.26 | 1.27 |
+| Geometric mean of `vector` | | 0.78 | 0.73 | 0.94 | 0.88 |
+
+What the time had been spent on, by samples of both programs' machine code:
+
+- **Shuffles.** libwebp's intrinsics for NEON turn matrices and put halves of vectors together. Each `shufflevector` was a
+  shuffle by places in memory, and one of two vectors three instructions. `ITransform` was 1,485 bytes of code with those,
+  and is 633 now; the host's version with SSE2 has 869.
+- **Products of 16 bits** were computed in 32, by an instruction of ten cycles, and so were the rounded higher halves that
+  a quantizer is made of.
+- **Vectors of 256 and 512 bits under Native AOT**, which are calls of methods there: 7.3 times the host's time for a
+  decompressed image, most of it in the conversion of its colours. `--widest-vector 128` has none
+  ([design.md](design.md#vectors)).
+- **Vectors of 48 bytes**, which is 16 points of three colours, went through memory in pieces of other sizes than they
+  were read in.
+
+What is left:
+
+- **Other algorithms.** The host's `native` is not always the same C: `webp.scale` and `webp.lossless.encode` have loops
+  with SSE2 in libwebp where the version for AArch64 has only C.
+- **`image.median`** is a loop of least and greatest over 16 points at a time, and 14 points of each row by themselves.
+  Those are numbers of 8 bits compared one by one with a jump each, which a processor cannot foretell: 73% of the time.
+  The host has conditional moves for them, which the JIT does not make in a loop.
+- **`vector.sum` and `vector.count`** gained by 512 bits, which `--widest-vector 512` still gives where there is AVX-512.
+- **The compressors and SQLite** are as before (JIT 0.96 to 1.29 on the mean of each, by the same runs): their code is of
+  numbers one by one.
+
+An address that several loads share (`table[i].bits`, `table[i].value`) was tried as an address of each, which is no
+instruction of its own on x64: 1 to 3% fewer instructions were run over seven programs, and no path took less time.
 
 ## What is not measured
 

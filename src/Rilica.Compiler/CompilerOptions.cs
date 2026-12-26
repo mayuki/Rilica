@@ -189,6 +189,16 @@ public sealed class CompilerOptions
     public UnsupportedCalls UnsupportedCalls { get; set; }
 
     /// <summary>
+    /// The bits of the widest vector that is a value of the runtime (<c>Vector128</c>, <c>Vector256</c> or
+    /// <c>Vector512</c>): one of the program that has more is several. The runtime has operations of a width that the
+    /// processor has not as calls of methods, which are several times slower than narrower vectors, and Native AOT takes
+    /// x64 to have vectors of 128 bits unless it is told of more. So 128 is for an assembly that is compiled ahead or runs
+    /// on Arm64, 256 (the default) for the JIT on x64, and 512 where that has AVX-512 and the program's own loops are
+    /// that wide.
+    /// </summary>
+    public int WidestVector { get; set; } = 256;
+
+    /// <summary>
     /// Whether a value that is used once is computed where it is used and kept on the evaluation stack. Off, every
     /// value has a local: for looking into the compiler, not for use.
     /// </summary>
