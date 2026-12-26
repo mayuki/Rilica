@@ -1115,6 +1115,10 @@ with addresses of the host, and no state in an object (`ModuleCompiler.KeepsComp
 A kernel has thousands of them, and reads what other threads write with volatile loads, which the JIT keeps where they
 are. An empty template that only hides a value, and does not say that memory changes, is nothing everywhere.
 
+On macOS, a process that runs child processes while a thread waits in such a loop may stop for ever, by a fault of .NET
+([dotnet/runtime#134669](https://github.com/dotnet/runtime/issues/134669)) that a loop in C# has as well: the signal by
+which a garbage collection stops a thread that makes no call is lost when a child process ends at that moment.
+
 The thread pointer is what musl's `__get_tp` returns, by a function of the sysroot (`__rilica_get_tp`) that the linker
 takes from the library when the program has either of the two. It is another one for each thread, stays the same as long
 as the thread lives, and is never 0, since a thread that is new to the library joins it there. What lies at that address
