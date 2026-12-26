@@ -73,6 +73,14 @@ internal sealed class FusedOperations : FunctionRewriting
         s_methods[HighByTwice + ".sub"] = new("VectorMultiplyHighByTwiceAndSubtract", true, true);
         s_methods[HighOfOthers] = new("VectorMultiplyHighOfOthers", true, true);
         s_methods[HighOfOthers + ".add"] = new("VectorMultiplyHighOfOthersAndAdd", true, true);
+        AddSum(ElementSums.Bytes, "VectorSumOfBytes");
+        AddSum(ElementSums.SignedBytes, "VectorSumOfBytes", isSigned: true);
+        AddSum(ElementSums.Bytes + ElementSums.To64, "VectorSumOfBytesTo64");
+        AddSum(ElementSums.Differences, "VectorSumOfDifferences");
+        AddSum(ElementSums.Differences + ElementSums.To64, "VectorSumOfDifferencesTo64");
+        AddSum(ElementSums.ByteProducts, "VectorSumOfByteProducts");
+        AddSum(ElementSums.SignedByteProducts, "VectorSumOfByteProducts", isSigned: true);
+        AddSum(ElementSums.Products, "VectorSumOfProductPairs", isSigned: true);
 
         // (where a method takes a vector of 256 bits as well, that one is another of the same name)
         static void Add(string name, string method, bool sameName = false)
@@ -86,6 +94,12 @@ internal sealed class FusedOperations : FunctionRewriting
             }
 
             string Named(string part) => method.Contains("{0}", StringComparison.Ordinal) ? string.Format(null, method, part) : method + part;
+        }
+
+        static void AddSum(string name, string method, bool isSigned = false)
+        {
+            s_methods[name] = new(method, isSigned, isSigned);
+            s_methods[name + ElementSums.Added] = new(method + "AndAdd", isSigned, isSigned);
         }
     }
 
