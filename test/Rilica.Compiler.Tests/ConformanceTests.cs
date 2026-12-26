@@ -289,7 +289,7 @@ public class ConformanceTests
     }
 
     private static readonly string[] s_programsAsObjects =
-        ["addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "conditions.c", "control.c", "floats.c", "memory.c", "phi.c", "relocations.c", "reuse.c", "stack.c"];
+        ["addresses.c", "aliases.c", "arithmetic.c", "atomics.c", "calls.c", "conditions.c", "control.c", "floats.c", "memory.c", "phi.c", "relocations.c", "reuse.c", "stack.c", TailCalls];
 
     public static TheoryData<string, string> ObjectsWithHostAddresses()
     {

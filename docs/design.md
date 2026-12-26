@@ -95,7 +95,9 @@ build need no change for them, and a library is linked as it is:
   `rilica.global.get.NAME` or `rilica.global.set.NAME`. A call through the table is a call through a pointer: a
   function's address is its number in the table for both.
 - The instructions are those of WebAssembly 1.0, the sign extensions, the conversions that do not trap and the
-  copying and filling of memory: what clang's back end writes of C and C++ for the features it has by default.
+  copying and filling of memory, which is what clang's back end writes of C and C++ for the features it has by default,
+  and the calls that return (`return_call`, `return_call_indirect`), which it writes with `-mtail-call`: each is a call
+  that [must be a tail call](#calls-that-must-be-tail-calls).
   WebAssembly's meaning is kept where the IR's is less: the count of a shift is taken modulo the width, the
   remainder of a division by -1 is zero, the smaller and the larger of two numbers with a fraction are the IR's
   `minimum` and `maximum`. A conversion to an integer of a number that the integer cannot hold does not trap, as it
@@ -1070,8 +1072,8 @@ frame on the program's own stack is given back before it.
   `DOTNET_JITMinOpts=1`: it jumps where the callee's arguments take no more of the stack than the caller's, and those of
   a `musttail` call are of the caller's types. Where it cannot jump, the runtime makes the call once the method has
   returned, which is slower: in a method with `localloc`, which is a function with a variable of a size known only at run
-  time and addresses of the host. **Native AOT makes an ordinary call there**, and a long chain of such functions
-  overflows the stack.
+  time and addresses of the host, and for a `return_call` of WebAssembly whose callee takes more of the stack. **Native
+  AOT makes an ordinary call there**, and a long chain of such functions overflows the stack.
 - **A call that is only marked `tail` has no prefix.** The program does not depend on it, and the JIT inlines no method
   that has the prefix. The inlining plan counts a function with a `musttail` call as one that is never inlined.
 - **What a function was given goes on**: the address of its result in memory, and the list of its variable arguments,

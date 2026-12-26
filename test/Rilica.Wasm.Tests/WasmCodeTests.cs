@@ -215,6 +215,43 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
         	call_indirect	(i32) -> (i32)
         	end_function
 
+        	# Calls that return, by name in an if and through the table, with code behind them that is never run. Each
+        	# function takes other parameters than the one it calls
+        	.globl	count_down
+        count_down:
+        	.functype	count_down (i32, i32) -> (i32)
+        	local.get	0
+        	if
+        	local.get	0
+        	i32.const	1
+        	i32.sub
+        	i64.const	1
+        	i64.const	2
+        	i64.const	3
+        	i64.const	4
+        	i64.const	5
+        	i64.const	6
+        	i64.const	7
+        	local.get	1
+        	return_call	count_down_with
+        	i32.const	7
+        	local.set	1
+        	end_if
+        	local.get	1
+        	end_function
+
+        count_down_with:
+        	.functype	count_down_with (i32, i64, i64, i64, i64, i64, i64, i64, i32) -> (i32)
+        	local.get	0
+        	local.get	8
+        	local.get	7
+        	i32.wrap_i64
+        	i32.add
+        	i32.const	count_down
+        	return_call_indirect	(i32, i32) -> (i32)
+        	i32.const	7
+        	end_function
+
         	# The count of a shift is taken modulo the width, and so is a rotation's
         	.globl	shifts
         shifts:
@@ -357,7 +394,7 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
     {
         public CompiledProgram Program { get; } = CompiledProgram.Build(
         [
-            WasmObjectReader.Read(Clang.Run(Assembly, "input.S", ["-Wa,--no-type-check"], Clang.Triple32), "input.S"),
+            WasmObjectReader.Read(Clang.Run(Assembly, "input.S", ["-mtail-call", "-Wa,--no-type-check"], Clang.Triple32), "input.S"),
             Clang.CompileToModule(C, Clang.Triple32, []),
         ]);
 
@@ -446,6 +483,9 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
         Assert.Equal(42, _program.Call<int>("apply", _program.Call<int>("address_of_thrice"), 14));
     }
 
+    [Fact]
+    public void ACallThatReturnsGivesUpItsFrame() => Assert.Equal(7_000_003, _program.Call<int>("count_down", 1_000_000, 3));
+
     [Theory]
     [InlineData(0x12345678, 4, 1168869992)]
     [InlineData(0x12345678, 36, 1168869992)]
@@ -511,7 +551,7 @@ public sealed class WasmCodeTests : IClassFixture<WasmCodeTests.Compiled>
     public void TranslatesEveryFunction()
     {
         // A function that is not translated is one instruction that is not supported
-        var module = WasmObjectReader.Read(Clang.Run(Assembly, "input.S", ["-Wa,--no-type-check"], Clang.Triple32), "input.S");
+        var module = WasmObjectReader.Read(Clang.Run(Assembly, "input.S", ["-mtail-call", "-Wa,--no-type-check"], Clang.Triple32), "input.S");
         Assert.DoesNotContain(module.Functions, f => f.Blocks.Any(b => b.Instructions.Any(i => i is UnsupportedInst)));
     }
 }
