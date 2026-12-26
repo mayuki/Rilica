@@ -1599,11 +1599,14 @@ that declares a listed function by itself before it includes the header is not c
 `longjmp` and `vfork`, which clang for C declares itself, are declared under another name with the symbol's (`__asm__`)
 and a macro. What the host learns goes from the list: a test calls every function of it and says which works.
 
-Where musl has a function in C as well as in assembly (`memcpy`, `sqrt`, `fma`), it is the C that is compiled. All
-of the library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`. A `long double`
-has 128 bits, and musl's `printf` and `strtod` compute every number as one, in software (Values, above): converting
-a `double` takes about ten microseconds. Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl`
-are the functions of a `double`, as in wasi-libc.
+Where musl has a function in C as well as in assembly (`sqrt`, `fma`), it is the C that is compiled, but for `memcpy`,
+`memmove` and `memset`: those are .NET's, as clang makes them of a call in a program (Blocks, above). The library is
+compiled without clang knowing its functions, so `fwrite` and the others call its own; the C of `memcpy` takes about 38
+instructions for a few bytes, in jumps that a processor guesses wrong. All of the library is compiled without a report;
+what stays undefined in it is `setjmp` and `longjmp`. A `long double` has 128 bits, and musl's `printf` and `strtod`
+compute every number as one, in software (Values, above): converting a `double` takes about ten microseconds. Its
+`sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
+wasi-libc.
 
 ### A `malloc` that is .NET's
 

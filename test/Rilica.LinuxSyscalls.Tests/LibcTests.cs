@@ -130,6 +130,44 @@ public abstract class LibcTests(AddressModel model) : IDisposable
             """));
     }
 
+    /// <summary>The functions of the library, which clang is kept from putting its own in place of.</summary>
+    [Fact]
+    public void CopiesAndFillsBlocksOfAnySizeAnywhere() => Assert.Equal(
+        "39300 blocks, 0 wrong\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <string.h>
+            enum { Size = 300 };
+            static unsigned char expected[Size], block[Size];
+            static int blocks, wrong;
+            static void start(void) { for (int i = 0; i < Size; i++) expected[i] = block[i] = i * 7 + 1; }
+            static void check(void *result, void *to) { blocks++; wrong += result != to || memcmp(expected, block, Size) != 0; }
+            int main(void)
+            {
+                for (int from = 0; from < 10; from++)
+                    for (int to = 0; to < 10; to++)
+                        for (int size = 0; size <= 130; size++)
+                        {
+                            /* (one after the other, and over each other from either side) */
+                            start();
+                            for (int i = 0; i < size; i++) expected[140 + to + i] = block[from + i];
+                            check(memcpy(block + 140 + to, block + from, size), block + 140 + to);
+                            start();
+                            unsigned char kept[130];
+                            for (int i = 0; i < size; i++) kept[i] = block[from * 5 + i];
+                            for (int i = 0; i < size; i++) expected[to * 5 + i] = kept[i];
+                            check(memmove(block + to * 5, block + from * 5, size), block + to * 5);
+                            start();
+                            for (int i = 0; i < size; i++) expected[to + i] = (unsigned char)(from * 99);
+                            check(memset(block + to, from * 99 + 256, size), block + to);
+                        }
+                printf("%d blocks, %d wrong\n", blocks, wrong);
+                return 0;
+            }
+            """,
+            "-fno-builtin"));
+
     [Fact]
     public void UsesFilesAndDirectories()
     {
