@@ -28,6 +28,8 @@ var exportsIfDefined = new Option<string[]>("--export-if-defined") { Description
 var exportAll = new Option<bool>("--export-all") { Description = "Make every function that is not local to its module known to the host" };
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
 var references = new Option<string[]>("--reference") { Description = "An assembly that --import or --start names the types of: an import that its type does not have is an error then, and not an exception when the function that calls it is first run" };
+var staticLink = new Option<bool>("--static-link") { Description = "Put what the program uses of Rilica.Runtime and of the assemblies of --reference into its own assembly, which then needs no other file: only the types and methods that are used, and as internal ones, so that the assembly shows the program's exports alone. Rilica.Runtime.dll is taken from beside the assemblies of --reference where it is none of them" };
+var publicTypes = new Option<string[]>("--public-type") { Description = "With --static-link: a type (NAMESPACE.TYPE) of the assemblies that are put into the program's that stays public, with the types that its public members name (Rilica.LinuxSyscalls.LinuxSyscallHost, to give the program's host another standard output or root directory)" };
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
 var widestVector = new Option<int>("--widest-vector") { DefaultValueFactory = static _ => 256, Description = "The bits of the widest vector of the runtime that a vector of the program becomes, 128, 256 or 512; one that has more becomes several. 128 for Native AOT and Arm64, whose vectors have no more (default: 256)" };
 var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
@@ -54,7 +56,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, start, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -124,7 +126,9 @@ compile.SetAction(result =>
         UnusedLowMemory = result.GetValue(unusedLowMemory),
         CallbackSlots = result.GetValue(callbackSlots),
         WidestVector = result.GetValue(widestVector),
+        StaticLink = result.GetValue(staticLink),
     };
+    options.PublicTypes.AddRange(result.GetValue(publicTypes) ?? []);
     options.Inlining.Enabled = !result.GetValue(noInlining);
     options.MethodLimits.Split = !result.GetValue(wholeFunctions);
     switch (result.GetValue(debug))
@@ -227,9 +231,23 @@ compile.SetAction(result =>
 
     try
     {
-        foreach (string reference in result.GetValue(references) ?? [])
+        string[] referencePaths = result.GetValue(references) ?? [];
+        foreach (string reference in referencePaths)
         {
             options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(reference), reference));
+        }
+
+        if (options.StaticLink && !options.References.Exists(reference => reference.Name == options.RuntimeAssemblyName))
+        {
+            // What is beside the host is the runtime that it was built with
+            string runtime = options.RuntimeAssemblyName + ".dll";
+            if (referencePaths.Select(reference => Path.Combine(Path.GetDirectoryName(reference) ?? "", runtime)).FirstOrDefault(File.Exists) is not { } path)
+            {
+                Console.Error.WriteLine($"rilica: error: --static-link needs {runtime}, which is not beside an assembly of --reference: name it by a --reference of its own");
+                return 2;
+            }
+
+            options.References.Add(ReferenceAssembly.Read(File.ReadAllBytes(path), path));
         }
     }
     catch (Exception e) when (e is IOException or UnauthorizedAccessException or CompileException)

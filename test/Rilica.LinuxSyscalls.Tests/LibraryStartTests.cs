@@ -243,23 +243,73 @@ public sealed class LibraryStartTests : IDisposable
         Assert.Equal(1, await other.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public void ALibraryInOneAssemblyHasAHostOfItsOwn()
+    {
+        using CompiledProgram first = LinuxProgram.BuildInOneAssembly(Source, s_exports), second = LinuxProgram.BuildInOneAssembly(Source, s_exports);
+        string path = Path.Combine(_directory, "one.txt");
+        Assert.Equal(0, Save(first, path, "of the first"));
+        Assert.Equal((12L, "of the first"), WithBuffer<long>(second, "load", path));
+        long[] results = new long[4];
+        Parallel.For(0, results.Length, i => results[i] = (i % 2 == 0 ? first : second).Call<long>("turns", 200L, i + 1));
+        Assert.All(results, static result => Assert.Equal(0, result));
+        Assert.Equal((1, 1), (first.Call<int>("constructed"), second.Call<int>("constructed")));
+
+        // The host's own assembly has no part in it, and nobody sees the host
+        Assert.Null(LinuxSyscallHost.Default);
+        Assert.DoesNotContain(first.Assembly.GetReferencedAssemblies(), static name => name.Name!.StartsWith("Rilica", StringComparison.Ordinal));
+        Assert.Equal(
+            ["Callbacks", "Exports", "FunctionPointers"],
+            first.Assembly.GetExportedTypes().Select(static type => type.Name).Order());
+    }
+
+    [Fact]
+    public void TheHostOfALibraryInOneAssemblyIsSetByWhoeverSeesIt()
+    {
+        using var library = LinuxProgram.BuildInOneAssembly(Source, s_exports, typeof(LinuxSyscallHost).FullName!);
+        var user = library.LoadUser(
+            """
+            using Rilica.LinuxSyscalls;
+            using Rilica.Test.Program;
+            public static class User
+            {
+                public static unsafe int Run(string directory)
+                {
+                    var host = new LinuxSyscallHost { RootDirectory = directory };
+                    LinuxSyscallHost.Default = host;
+                    fixed (byte* path = "/own.txt"u8, text = "x"u8)
+                    {
+                        return Exports.save(path, text) == 0 && LinuxSyscallHost.Default == host ? Exports.constructed() : -1;
+                    }
+                }
+            }
+            """);
+
+        Assert.Equal(1, user.GetType("User")!.GetMethod("Run")!.Invoke(null, [_directory]));
+        Assert.Equal("x", File.ReadAllText(Path.Combine(_directory, "own.txt")));
+        Assert.Null(LinuxSyscallHost.Default);
+    }
+
     /// <summary>
     /// A program compiled ahead, with a library: what the assembly has the runtime do by itself (the initializers, the
     /// references by name) is there without a JIT and with what is not used left out.
     /// </summary>
     /// <param name="muslMalloc">Whether the library's <c>malloc</c> is musl's, or .NET's.</param>
+    /// <param name="oneAssembly">Whether the library's assembly is all that the program refers to.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WorksCompiledAhead(bool muslMalloc)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void WorksCompiledAhead(bool muslMalloc, bool oneAssembly)
     {
         byte[] image;
-        using (var library = LinuxProgram.BuildSelfStarting(Source, muslMalloc, [], s_exports))
+        using (var library = oneAssembly ? LinuxProgram.BuildInOneAssembly(Source, s_exports) : LinuxProgram.BuildSelfStarting(Source, muslMalloc, [], s_exports))
         {
             image = library.Image;
         }
 
         File.WriteAllBytes(Path.Combine(_directory, "Rilica.Test.Program.dll"), image);
+        string[] references = oneAssembly ? [] : [typeof(LinearMemory).Assembly.Location, typeof(LinuxSyscallHost).Assembly.Location];
         File.WriteAllText(Path.Combine(_directory, "app.csproj"),
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
@@ -274,8 +324,7 @@ public sealed class LibraryStartTests : IDisposable
               </PropertyGroup>
               <ItemGroup>
                 <Reference Include="Rilica.Test.Program.dll" />
-                <Reference Include="{typeof(LinearMemory).Assembly.Location}" />
-                <Reference Include="{typeof(LinuxSyscallHost).Assembly.Location}" />
+                {string.Concat(references.Select(static path => $"<Reference Include=\"{path}\" />"))}
               </ItemGroup>
             </Project>
             """);

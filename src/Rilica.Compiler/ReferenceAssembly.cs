@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -5,20 +6,25 @@ using System.Reflection.PortableExecutable;
 namespace Rilica.Compiler;
 
 /// <summary>
-/// An assembly that the program's assembly will refer to, as far as the compiler asks: which functions its types have.
-/// The file is read with System.Reflection.Metadata and not loaded.
+/// An assembly that the program's assembly will refer to, or have a part of in itself
+/// (<see cref="CompilerOptions.StaticLink"/>), as far as the compiler asks: which functions its types have. The file is read
+/// with System.Reflection.Metadata and not loaded.
 /// </summary>
 public sealed class ReferenceAssembly
 {
     private readonly Dictionary<string, HashSet<string>> _types;
 
-    private ReferenceAssembly(string name, string path, Dictionary<string, HashSet<string>> types) => (Name, Path, _types) = (name, path, types);
+    private ReferenceAssembly(string name, string path, ImmutableArray<byte> image, Dictionary<string, HashSet<string>> types) =>
+        (Name, Path, Image, _types) = (name, path, image, types);
 
     /// <summary>The assembly's name.</summary>
     public string Name { get; }
 
     /// <summary>What its file is called in messages.</summary>
     public string Path { get; }
+
+    /// <summary>The file, for a program that has what it uses of the assembly in its own (<see cref="CompilerOptions.StaticLink"/>).</summary>
+    internal ImmutableArray<byte> Image { get; }
 
     /// <summary>The names of the public static methods of a public type (<c>Namespace.Type</c>), or null when the assembly has no such type.</summary>
     public IReadOnlySet<string>? FunctionsOf(string typeName) => _types.GetValueOrDefault(typeName);
@@ -31,7 +37,8 @@ public sealed class ReferenceAssembly
     {
         try
         {
-            using var pe = new PEReader([.. image]);
+            ImmutableArray<byte> file = [.. image];
+            using var pe = new PEReader(file);
             var metadata = pe.GetMetadataReader();
             var types = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             foreach (var type in metadata.TypeDefinitions.Select(metadata.GetTypeDefinition))
@@ -51,7 +58,7 @@ public sealed class ReferenceAssembly
                     .ToHashSet(StringComparer.Ordinal);
             }
 
-            return new ReferenceAssembly(metadata.GetString(metadata.GetAssemblyDefinition().Name), path, types);
+            return new ReferenceAssembly(metadata.GetString(metadata.GetAssemblyDefinition().Name), path, file, types);
         }
         catch (Exception e) when (e is BadImageFormatException or InvalidOperationException)
         {

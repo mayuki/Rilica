@@ -186,6 +186,21 @@ public sealed class CompilerOptions
     /// </summary>
     public List<ReferenceAssembly> References { get; } = [];
 
+    /// <summary>
+    /// Whether the assembly has in itself what the program uses of the <see cref="References"/>, and refers to none of them:
+    /// the types, with those of their members that anything comes to, which are internal there. So the program is one file,
+    /// that shows what the program exports and nothing else. <see cref="RuntimeAssemblyName"/> has to be one of the
+    /// references then, and so has the assembly of each type that is named here.
+    /// </summary>
+    public bool StaticLink { get; set; }
+
+    /// <summary>
+    /// Types of the <see cref="References"/> (<c>Namespace.Type</c>) that stay public with <see cref="StaticLink"/>, with all
+    /// of their public members and the types that these name: those by which whoever uses the program says something to its
+    /// host (<c>Rilica.LinuxSyscalls.LinuxSyscallHost</c>), and those that are found by name when the program runs.
+    /// </summary>
+    public List<string> PublicTypes { get; } = [];
+
     /// <summary>What a call of a function that its header marks as one that cannot work is.</summary>
     public UnsupportedCalls UnsupportedCalls { get; set; }
 

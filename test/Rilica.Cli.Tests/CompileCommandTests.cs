@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using Rilica.TestSupport;
@@ -172,6 +173,48 @@ public sealed class CompileCommandTests : IDisposable
         Assert.Equal(1, CompileImports(withMissing: true, "--reference", typeof(Clang).Assembly.Location, "--reference", "WASI"));
         Assert.Equal(1, CompileImports(withMissing: false, "--reference", At("none.dll")));
         Assert.False(File.Exists(At("imports.dll")));
+    }
+
+    [Fact]
+    public void PutsWhatTheProgramUsesIntoItsAssembly()
+    {
+        // The runtime beside the assembly of the reference is taken without being named
+        Assert.Equal(0, CompileImports(withMissing: false, "--reference", "WASI", "--static-link"));
+        var (references, publicTypes) = Shown(At("imports.dll"));
+        Assert.DoesNotContain(references, static name => name.StartsWith("Rilica", StringComparison.Ordinal));
+        Assert.Contains("Exports", publicTypes);
+        Assert.DoesNotContain("WasiHost", publicTypes);
+
+        Assert.Equal(0, CompileImports(withMissing: false, "--reference", "WASI", "--static-link", "--public-type", "Rilica.Wasi.WasiHost"));
+        Assert.Contains("WasiHost", Shown(At("imports.dll")).PublicTypes);
+    }
+
+    [Fact]
+    public void TellsWhatIsMissingForOneAssembly()
+    {
+        string runtime = typeof(Runtime.LinearMemory).Assembly.Location, wasi = typeof(Wasi.WasiSnapshotPreview1).Assembly.Location;
+        Assert.Equal(2, CompileImports(withMissing: false, "--static-link"));
+        Assert.Equal(1, CompileImports(withMissing: false, "--static-link", "--reference", runtime));
+        Assert.Equal(1, CompileImports(withMissing: false, "--static-link", "--reference", "WASI", "--public-type", "Rilica.Wasi.None"));
+        Assert.Equal(1, CompileImports(withMissing: false, "--reference", "WASI", "--public-type", "Rilica.Wasi.WasiHost"));
+
+        // (a host in a directory without the runtime, which is named then)
+        File.Copy(wasi, At("Rilica.Wasi.dll"));
+        Assert.Equal(2, CompileImports(withMissing: false, "--static-link", "--reference", At("Rilica.Wasi.dll")));
+        Assert.False(File.Exists(At("imports.dll")));
+        Assert.Equal(0, CompileImports(withMissing: false, "--static-link", "--reference", At("Rilica.Wasi.dll"), "--reference", runtime));
+    }
+
+    /// <summary>What an assembly refers to, and the types of it that others see.</summary>
+    private static (string[] References, string[] PublicTypes) Shown(string assembly)
+    {
+        using var image = new PEReader(File.OpenRead(assembly));
+        var metadata = image.GetMetadataReader();
+        return (
+            [.. metadata.AssemblyReferences.Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name))],
+            [.. metadata.TypeDefinitions.Select(metadata.GetTypeDefinition)
+                .Where(static type => (type.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.Public)
+                .Select(type => metadata.GetString(type.Name))]);
     }
 
     [Fact]
