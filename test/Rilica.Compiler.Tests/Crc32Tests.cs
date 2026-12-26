@@ -197,6 +197,40 @@ public unsafe class Crc32Tests
         }
     }
 
+    /// <summary>What is tested has 32 bits, and is as much further each turn as is left of the product in those: 0, or 8.</summary>
+    [Theory]
+    [InlineData(0x20000000, 0, 1, false)]
+    [InlineData(0x20000001, 80, 10, true)]
+    public void WhatIsTestedWrapsAroundAtItsOwnWidth(int times, int bound, int turns, bool isAtOnce)
+    {
+        using var program = BuildLoop($$"""
+            define i32 @loop(i32 %sum, ptr %words, i32 %bound) {
+            entry:
+              br label %turn
+            turn:
+              %i = phi i32 [ 0, %entry ], [ %i.next, %turn ]
+              %s = phi i32 [ %sum, %entry ], [ %s.next, %turn ]
+              %place = phi ptr [ %words, %entry ], [ %place.next, %turn ]
+              %data = load i64, ptr %place, align 1
+              %s.next = call i32 @llvm.aarch64.crc32x(i32 %s, i64 %data)
+              %place.next = getelementptr i8, ptr %place, i64 8
+              %i.next = add i32 %i, 8
+              %tested = mul i32 %i.next, {{times}}
+              %again = icmp ult i32 %tested, %bound
+              br i1 %again, label %turn, label %exit
+            exit:
+              ret i32 %s.next
+            }
+            """);
+        Assert.Equal(isAtOnce, IsAtOnce(program, "loop"));
+
+        long[] words = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        fixed (long* first = words)
+        {
+            Assert.Equal(words.Take(turns).Aggregate(3, Ops.Crc32X), program.Call<int>("loop", 3, (nint)first, bound));
+        }
+    }
+
     /// <summary>What is beside a masked pointer may be at the other end of the memory.</summary>
     [Fact]
     public void AMemoryOfTheProgramsOwnIsReadByTheLoop()

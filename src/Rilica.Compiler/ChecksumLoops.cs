@@ -270,6 +270,12 @@ internal sealed class ChecksumLoops
             return null;
         }
 
+        // (a number of 32 bits is only so much further as those bits say: nothing by 1 << 32, and back by 0xFFFFFFF8)
+        if (loop.Tested.Type is IntType { Bits: 32 })
+        {
+            distance = (int)distance;
+        }
+
         bool isUp = distance > 0;
         IntPredicate? isBefore = (loop.GoesOn, isUp) switch
         {
