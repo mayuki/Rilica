@@ -51,6 +51,43 @@ public static unsafe partial class Ops
         Avx512BW.IsSupported ? Avx512BW.MultiplyHigh(left, right)
         : Vector512.Create(VectorMultiplyHigh(left.GetLower(), right.GetLower()), VectorMultiplyHigh(left.GetUpper(), right.GetUpper()));
 
+    /// <summary>The first four higher halves, where there are no others.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighOfFour(Vector128<short> left, Vector128<short> right) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftRightLogicalNarrowingLower(AdvSimd.MultiplyWideningLower(left.GetLower(), right.GetLower()), 16).ToVector128Unsafe()
+        : VectorMultiplyHigh(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorMultiplyHighOfFour(Vector128<ushort> left, Vector128<ushort> right) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftRightLogicalNarrowingLower(AdvSimd.MultiplyWideningLower(left.GetLower(), right.GetLower()), 16).ToVector128Unsafe()
+        : VectorMultiplyHigh(left, right);
+
+    // ---- Those of a product of which one factor is never the least number, which Arm64 has only for twice the product ----
+
+    /// <summary>The higher halves of products with a number that is twice another, which is given as well.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighByTwice(Vector128<short> value, Vector128<short> number, Vector128<short> twice) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyDoublingSaturateHigh(value, number) : VectorMultiplyHigh(value, twice);
+
+    /// <summary>The same where twice the number is 65536 too much for 16 bits: that is the value once more.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighByTwiceAndAdd(Vector128<short> value, Vector128<short> number, Vector128<short> twice) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyDoublingSaturateHigh(value, number) : VectorMultiplyHigh(value, twice) + value;
+
+    /// <summary>The same where twice the number is 65536 too little.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighByTwiceAndSubtract(Vector128<short> value, Vector128<short> number, Vector128<short> twice) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyDoublingSaturateHigh(value, number) : VectorMultiplyHigh(value, twice) - value;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighOfOthers(Vector128<short> left, Vector128<short> right) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftRightArithmetic(AdvSimd.MultiplyDoublingSaturateHigh(left, right), 1) : VectorMultiplyHigh(left, right);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyHighOfOthersAndAdd(Vector128<short> sum, Vector128<short> left, Vector128<short> right) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftRightArithmeticAdd(sum, AdvSimd.MultiplyDoublingSaturateHigh(left, right), 1)
+        : sum + VectorMultiplyHigh(left, right);
+
     // ---- Those of twice the products: sqdmulh and sqrdmulh of AArch64 ----
 
     /// <summary>
@@ -295,6 +332,32 @@ public static unsafe partial class Ops
         Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight, Vector128<short> rights) =>
         Sse2.IsSupported ? Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(left, otherLeft), rights) : VectorSumOfProductsUpper(left, right, otherLeft, otherRight);
 
+    // (added to others: that is one instruction less for Arm64)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsAndAdd(
+        Vector128<int> sum, Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningLowerAndAdd(
+            AdvSimd.MultiplyWideningLowerAndAdd(sum, left.GetLower(), right.GetLower()), otherLeft.GetLower(), otherRight.GetLower())
+        : sum + VectorSumOfProducts(left, right, otherLeft, otherRight);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsAndAdd(
+        Vector128<int> sum, Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight, Vector128<short> rights) =>
+        Sse2.IsSupported ? sum + Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(left, otherLeft), rights)
+        : VectorSumOfProductsAndAdd(sum, left, right, otherLeft, otherRight);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsUpperAndAdd(
+        Vector128<int> sum, Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight) =>
+        AdvSimd.IsSupported ? AdvSimd.MultiplyWideningUpperAndAdd(AdvSimd.MultiplyWideningUpperAndAdd(sum, left, right), otherLeft, otherRight)
+        : sum + VectorSumOfProductsUpper(left, right, otherLeft, otherRight);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorSumOfProductsUpperAndAdd(
+        Vector128<int> sum, Vector128<short> left, Vector128<short> right, Vector128<short> otherLeft, Vector128<short> otherRight, Vector128<short> rights) =>
+        Sse2.IsSupported ? sum + Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(left, otherLeft), rights)
+        : VectorSumOfProductsUpperAndAdd(sum, left, right, otherLeft, otherRight);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<T> Upper<T>(Vector128<T> value) => value.GetUpper().ToVector128Unsafe();
 
@@ -341,6 +404,31 @@ public static unsafe partial class Ops
         : Vector128.Narrow(
             Vector128.Min(Vector128.Max(first, Vector128<int>.Zero), Vector128.Create((int)ushort.MaxValue)).AsUInt32(),
             Vector128.Min(Vector128.Max(second, Vector128<int>.Zero), Vector128.Create((int)ushort.MaxValue)).AsUInt32());
+
+    // (of one vector, whose elements are the lower half of what there is then: the upper one is not looked at)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<sbyte> VectorNarrowSaturated(Vector128<short> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateLower(value).ToVector128Unsafe() : VectorNarrowSaturated(value, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorNarrowSaturated(Vector128<int> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateLower(value).ToVector128Unsafe() : VectorNarrowSaturated(value, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> VectorNarrowSaturated(Vector128<ushort> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateLower(value).ToVector128Unsafe() : VectorNarrowSaturated(value, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorNarrowSaturated(Vector128<uint> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateLower(value).ToVector128Unsafe() : VectorNarrowSaturated(value, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> VectorNarrowToUnsigned(Vector128<short> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateUnsignedLower(value).ToVector128Unsafe() : VectorNarrowToUnsigned(value, value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorNarrowToUnsigned(Vector128<int> value) =>
+        AdvSimd.IsSupported ? AdvSimd.ExtractNarrowingSaturateUnsignedLower(value).ToVector128Unsafe() : VectorNarrowToUnsigned(value, value);
 
     // ---- The elements of the upper half, twice as wide ----
 

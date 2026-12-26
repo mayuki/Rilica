@@ -199,9 +199,9 @@ public abstract unsafe class VectorIdiomTests(int widest)
         var signed = Run<short, int>(count, Code("sext", "sext"), static (a, b) => a * b);
         Assert.Contains(count > 4 && widest == 128 ? "VectorMultiplyWidenedUpper" : method, signed);
 
-        // (without a sign it is less to do for 128 bits only, and one of each kind is none of both)
+        // (without a sign it is less to do for 128 bits only, and for 256 as much; one of each kind is none of both)
         var calls = Run<ushort, uint>(count, Code("zext", "zext"), static (a, b) => (uint)a * b);
-        Assert.Equal(count == 4 || widest == 128, calls.Contains(method));
+        Assert.Equal(Math.Min(32 * count, widest) <= 256, calls.Contains(method));
         Assert.DoesNotContain(method, Run<short, int>(count, Code("sext", "zext"), static (a, b) => a * (ushort)b));
     }
 
@@ -228,9 +228,9 @@ public abstract unsafe class VectorIdiomTests(int widest)
         var calls = Run<short, int>(count, $"%x = sext <{count} x i16> %a to {wide}\n%r = mul {wide} {Repeat(count, 32, by)}, %x", (a, _) => a * by);
         Assert.Equal(isFound, calls.Any(static name => name.StartsWith("VectorMultiplyWidened", StringComparison.Ordinal)));
 
-        // Bytes, which are numbers of 16 bits with a sign as well, and without one: for 128 bits there is a product of those
+        // Bytes, which are numbers of 16 bits with a sign as well, and without one: there is a product of those too
         calls = Run<byte, int>(count, $"%x = zext <{count} x i8> %a to {wide}\n%r = mul {wide} %x, {Repeat(count, 32, by)}", (a, _) => a * by);
-        Assert.Equal(isFound || widest == 128, calls.Any(static name => name.StartsWith("VectorMultiplyWidened", StringComparison.Ordinal)));
+        Assert.Contains(calls, static name => name.StartsWith("VectorMultiplyWidened", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -258,7 +258,7 @@ public abstract unsafe class VectorIdiomTests(int widest)
             Run<ushort, ushort>(count, Code("zext", "lshr"), (a, b) => (ushort)((uint)a * b >> places)),
         ])
         {
-            Assert.Equal(places >= 16, calls.Contains("VectorMultiplyHigh"));
+            Assert.Equal(places >= 16, calls.Any(static name => name is "VectorMultiplyHigh" or "VectorMultiplyHighOfFour"));
         }
     }
 

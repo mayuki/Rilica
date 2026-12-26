@@ -658,11 +658,15 @@ internal sealed partial class ModuleCompiler
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
                     VectorNarrowing.Run(target.Function);
+                    NarrowComputations.Run(target.Function);
+                    PointLanes.Run(target.Function);
+                    VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
                     ShuffleCombining.Run(target.Function);
+                    FusedOperations.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);

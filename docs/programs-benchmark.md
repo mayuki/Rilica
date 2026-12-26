@@ -749,6 +749,62 @@ What is left:
 An address that several loads share (`table[i].bits`, `table[i].value`) was tried as an address of each, which is no
 instruction of its own on x64: 1 to 3% fewer instructions were run over seven programs, and no path took less time.
 
+### Images, on Arm64
+
+The same programs were looked at in what the JIT makes of them for Arm64. There is an emulator that counts each block of
+code (`qemu-aarch64` 9.2 with a plugin), which runs .NET for Arm64 as well as a program of the machine's own; the two are
+made of the same bitcode here, so their functions can be laid side by side. The instructions that one pass of the paths runs,
+with the driver's checks, each divided by those of the program in machine code. Before is Rilica `8193801`:
+
+| | Machine code | JIT before | JIT |
+|---|---:|---:|---:|
+| `webp.lossy.decode` | 660 million | 1.49 | 1.24 |
+| `webp.lossy.encode` | 1,632 million | 1.52 | 1.29 |
+| `webp.scale` | 455 million | 1.23 | 1.12 |
+| all paths of `image` | 832 million | 1.38 | 1.22 |
+| all paths of `vector` | 548 million | 1.22 | 1.12 |
+
+More than half of what libwebp ran more were NEON's operations that the assembly took two to six instructions for, and its
+shuffles. They are one each now, where .NET has the instruction ([design.md](design.md#vectors)). For x64 the code is the
+same but for the points of an image, which are taken apart in fewer steps: `vector.blend` takes 0.79 of the time under the
+JIT and `webp.lossy.decode` 0.89, and the compressors and SQLite run the same instructions as before.
+
+In time, on an Apple M4 (macOS 27.2, .NET 11.0.0, clang 22.1.8), the geometric means of the medians of five runs, each divided
+by one of `native`; the JIT with vectors of 256 bits and Native AOT with 128. The paths of zlib and SQLite are within 2.5% of
+what they were:
+
+| | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|
+| `image` | 1.38 | 1.19 | 1.41 | 1.19 |
+| `vector` | 1.38 | 1.16 | 1.31 | 1.03 |
+| `webp` | 1.35 | 1.23 | 1.32 | 1.19 |
+
+**Computations in 16 bits.** `image.edges` was 1.60 there after that: it subtracts bytes in 32 bits, and so does the machine's
+own program, whose compiler has shorter ways to widen them. Neither needs 32 bits, nor does `image.blur`
+([design.md](design.md#vectors)). In 16 bits the two functions run 0.50 and 0.80 of the instructions on Arm64, 0.63 and
+0.93 of what machine code runs. On x64, with the machine of the tables above, they take 0.50 and 0.49 of the time under the JIT and
+run 0.58 and 0.76 of the instructions as Native AOT. No other path of `image`, `vector` or `webp` runs anything else than before.
+On the M4 `image.edges` takes 0.69 of the time of machine code (1.53 before; as Native AOT 0.75 for 1.60), which makes the mean of
+`image` 1.08 and 1.09. `image.blur` takes as long as before, 1.25 and 1.13, and so does everything else.
+
+**Loops for Apple's processors.** Clang has a loop of vectors take two of them at each turn for an AArch64 that it knows nothing
+of, and four for an Apple M1, which is what `native` is compiled for on a Mac. A sum or a greatest element of each turn waits
+for that of the turn before, so that a processor which could add four vectors at once adds two. `-mtune=apple-m1` changes that
+and not what processors the code runs on: `vector.max` goes from 1.64 to 0.98 on the M4, and `webp.scale` from 1.36 to 1.31 (as
+Native AOT 1.18 to 1.14). `vector.count` goes from 0.54 to 0.57 under the JIT and the mean of SQLite's paths from 1.13 to 1.15,
+which is little more than what two runs differ by; the other paths of `image`, `vector`, `webp` and zlib stay. `vector.sum`
+stays at 2.0: machine code adds its bytes by an instruction for products of four (`udot`) besides, and takes twice as long
+itself without either of the two.
+
+What is left there, by how much more it runs:
+
+- **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
+  finds the method in the program's table, asks whether there is one and whether its type is the right one: about seven
+  instructions more than a jump.
+- **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
+  assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
+- **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
+
 ### The compressors and SQLite
 
 Their code is of numbers one by one, and nothing above changed it. It was looked at in the same way afterwards. Times on
@@ -779,6 +835,22 @@ had been:
   with the one of .NET.
 - **The sign of a byte**, which SQLite asks for with each byte of a number in a row, took two instructions.
 
+On Arm64 zlib's search for a match had one thing more. It goes from place to place by a table (`cur = prev[cur & mask]`), and
+each load waits for the one before. Arm64's instruction for a load extends an index and scales it, but the JIT left that to an
+instruction before the load, which every turn waits for as well. The load does it now
+([design.md](design.md#where-values-are-held)). On an Apple M4 (.NET 11.0.0, medians of seven runs, divided by `native`'s):
+
+| | JIT before | JIT | AOT before | AOT |
+|---|---:|---:|---:|---:|
+| `zlib.deflate.9` | 1.23 | 0.99 | 1.23 | 1.01 |
+| `zlib.deflate.6` | 1.09 | 0.96 | 1.09 | 0.96 |
+| `zlib.deflate.1` | 1.11 | 1.10 | 1.07 | 1.06 |
+| `zlib.inflate` | 1.02 | 1.02 | 1.06 | 1.06 |
+
+They run 0.945 and 0.966 of the instructions that they ran on Arm64, so what the time was lost to is the wait and not the
+number of instructions. LZ4 and bzip2 have a few such loads too and take as long as before. On x64 `zlib.deflate.9` runs 0.956
+of the instructions as Native AOT, by a copy fewer, in the same time.
+
 What is left:
 
 - **Values on the stack.** Where a loop has more values than there are registers, the JIT writes more of them to the stack
@@ -791,11 +863,27 @@ What is left:
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
 
+### Compiled ahead with a measured profile
+
+Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
+it arranges the code, chooses what to inline, and knows the blocks that matter to its register allocation. Without them it
+guesses all of that. No tool makes such a file out of a program that was compiled ahead, but the assembly is the same under
+the JIT, and that can count:
+
+1. The assembly that is to be compiled ahead (`--whole-functions`) is run by the JIT, with counters in every method from its
+   first call: `DOTNET_TieredPGO_InstrumentOnlyHotCode=0`, and no code that replaces the counting one, neither in a loop
+   (`DOTNET_TC_OnStackReplacement=0`) nor after so many calls (`DOTNET_TC_CallCountThreshold=1000000`).
+2. `dotnet-trace collect --providers Microsoft-Windows-DotNETRuntime:0x1E000080018:5` writes the counts to a trace.
+3. `dotnet-pgo create-mibc --trace ... --output program.mibc -r ...` makes the profile of it. The tool is part of the
+   runtime's build and only on its feed (`dotnet11-transport` for .NET 11), not on nuget.org.
+
+With the profile of the paths that are measured, so at the best, zlib runs 2 to 13% fewer instructions, Zstandard 1 to 8%,
+SQLite 4 to 7%, LZ4 4%, `bzip2.compress` 3% more, and the paths of `image` as many as without. On x64 SQLite takes about 0.9
+of the time and zlib 0.97, and Zstandard is between 0.93 and 1.02. It is not a part of the script.
+
 ## What is not measured
 
-- **Compiled ahead with a profile.** Native AOT and ReadyToRun take a profile that was counted in an earlier run
-  (a `.mibc` file), which is not measured, and neither is a program precompiled as one image with the runtime's
-  libraries (composite).
+- **A program precompiled as one image with the runtime's libraries** (composite), and ReadyToRun with a profile.
 - **A kernel with the phis' locals.** Every function with a phi is compiled otherwise than it was, a kernel's as
   well, and a kernel's speed is not measured again yet ([kernel.md](kernel.md), Speed, is of the compiler before).
 - **Instructions counted.** The times do not tell a few percent. `eng/bench/count.c` counts a kernel's paths by
