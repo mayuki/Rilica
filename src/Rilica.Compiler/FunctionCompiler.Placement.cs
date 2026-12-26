@@ -18,7 +18,7 @@ namespace Rilica.Compiler;
 internal sealed partial class FunctionCompiler
 {
     [Flags]
-    private enum Effects
+    internal enum Effects
     {
         None = 0,
 
@@ -154,6 +154,10 @@ internal sealed partial class FunctionCompiler
             case Opcode.Freeze:
                 return user.Type is not StructType;
 
+            // (one that is put together of parts may take the same operand for several)
+            case Opcode.ShuffleVector:
+                return TakesOnce((ShuffleVectorInst)user, operand);
+
             case Opcode.Call:
             {
                 var call = (CallInst)user;
@@ -168,7 +172,9 @@ internal sealed partial class FunctionCompiler
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            || IsChecksum(intrinsic.Name!);
+                            or FunctionLowering.OneTable
+                            || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
+                            || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
 
                     default:
                         // What a call passes in memory is stored into this frame argument by argument: an argument
@@ -237,7 +243,7 @@ internal sealed partial class FunctionCompiler
     /// <summary>Whether an intrinsic neither reads nor writes what others do.</summary>
     internal static bool IsPureIntrinsic(string name) => IntrinsicEffects(name) == Effects.None;
 
-    private static Effects IntrinsicEffects(string name)
+    internal static Effects IntrinsicEffects(string name)
     {
         if (IsIgnoredIntrinsic(name))
         {
@@ -257,7 +263,8 @@ internal sealed partial class FunctionCompiler
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
             ChecksumLoops.Words => Effects.Reads,
-            _ when IsChecksum(name) => Effects.None,
+            FunctionLowering.OneTable => Effects.None,
+            _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
             "stacksave" => Effects.Reads,
             _ => Effects.Reads | Effects.Writes,

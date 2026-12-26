@@ -25,8 +25,8 @@ internal sealed partial class FunctionLowering
     private bool _hasWideIntegers;
 
     /// <summary>True for an integer that is words here, and for a vector of such.</summary>
-    private static bool IsWide(IRType type) =>
-        Aggregates.IsWideInteger(type) || (type is VectorType vector && Aggregates.IsWideInteger(vector.Element) && Aggregates.IsSplit(vector));
+    private bool IsWide(IRType type) =>
+        Aggregates.IsWideInteger(type) || (type is VectorType vector && Aggregates.IsWideInteger(vector.Element) && _aggregates.IsSplit(vector));
 
     /// <summary>Whether an instruction computes an integer that is words here or something of one.</summary>
     private static bool IsOfWideIntegers(Instruction instruction) =>
@@ -37,12 +37,12 @@ internal sealed partial class FunctionLowering
     // ---- A value and its words ----
 
     /// <summary>The leaves of a vector of wide integers as its elements.</summary>
-    private static Value[] InParts(Value[] leaves, IRType element) =>
-        [.. leaves.Chunk(Aggregates.CountOf(element)).Select(each => new Parts { Type = element, Leaves = each })];
+    private Value[] InParts(Value[] leaves, IRType element) =>
+        [.. leaves.Chunk(_aggregates.CountOf(element)).Select(each => new Parts { Type = element, Leaves = each })];
 
     /// <summary>The leaves of values of which each may be split.</summary>
-    private Value[] AsLeaves(Value[] values) => Array.Exists(values, static value => Aggregates.IsSplit(value.Type))
-        ? [.. values.SelectMany(value => Aggregates.IsSplit(value.Type) ? LeavesOf(value) : [value])]
+    private Value[] AsLeaves(Value[] values) => Array.Exists(values, value => _aggregates.IsSplit(value.Type))
+        ? [.. values.SelectMany(value => _aggregates.IsSplit(value.Type) ? LeavesOf(value) : [value])]
         : values;
 
     /// <summary>
@@ -57,7 +57,7 @@ internal sealed partial class FunctionLowering
         }
 
         var leaves = ComputeWide(At(at, instruction), instruction.Operands, code);
-        return Aggregates.IsSplit(instruction.Type) ? new Parts { Type = instruction.Type, Leaves = leaves } : leaves[0];
+        return _aggregates.IsSplit(instruction.Type) ? new Parts { Type = instruction.Type, Leaves = leaves } : leaves[0];
     }
 
     private static ConstantInt Word(ulong value) => new() { Type = s_word, Value = value };
@@ -185,7 +185,7 @@ internal sealed partial class FunctionLowering
                 return [ComputeComparison(compare, operands, code)];
 
             case { Op: Opcode.Trunc } when Aggregates.IsWideInteger(type):
-                return LeavesOfWords(code, instruction, LeavesOf(operands[0])[..Aggregates.CountOf(type)], type);
+                return LeavesOfWords(code, instruction, LeavesOf(operands[0])[.._aggregates.CountOf(type)], type);
 
             case { Op: Opcode.Trunc }:
             {
@@ -200,13 +200,13 @@ internal sealed partial class FunctionLowering
                 bool isSigned = instruction.Op == Opcode.SExt;
                 var words = WordsOf(code, instruction, operands[0], isSigned);
                 var above = isSigned ? Do(code, instruction, Opcode.AShr, words[^1], Word(63)) : Word(0);
-                return LeavesOfWords(code, instruction, [.. words, .. Enumerable.Repeat(above, Aggregates.CountOf(type) - words.Length)], type);
+                return LeavesOfWords(code, instruction, [.. words, .. Enumerable.Repeat(above, _aggregates.CountOf(type) - words.Length)], type);
             }
 
             default:
                 var wide = Aggregates.IsWideInteger(type) ? type : operands.First(static operand => Aggregates.IsWideInteger(operand.Type)).Type;
                 _module.Report(_function, $"{NameOf(instruction)} of {wide} is not supported", instruction.Line);
-                return Aggregates.LeavesOf(new ConstantUndef { Type = type });
+                return _aggregates.LeavesOf(new ConstantUndef { Type = type });
         }
 
         Value Each(Value first, Value second) => first.Type.IntegerBits == 64
@@ -268,7 +268,7 @@ internal sealed partial class FunctionLowering
         {
             if (known >= (ulong)instruction.Type.IntegerBits)
             {
-                return Aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type, IsPoison = true });
+                return _aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type, IsPoison = true });
             }
 
             words = Moved((int)(known / 64));
@@ -372,7 +372,7 @@ internal sealed partial class FunctionLowering
         if (from.Length == 0 || to.Length == 0 || FunctionCompiler.IsMask(cast.Type))
         {
             _module.Report(_function, $"a bitcast from {source.Type} to {cast.Type} is not supported", cast.Line);
-            return Aggregates.LeavesOf(new ConstantUndef { Type = cast.Type });
+            return _aggregates.LeavesOf(new ConstantUndef { Type = cast.Type });
         }
 
         var pieces = Repack(code, cast, PiecesOf(cast, source, code), to);
@@ -390,8 +390,8 @@ internal sealed partial class FunctionLowering
 
         if (to[0] != bits)
         {
-            // Words of several elements each: vectors of 8 of them, and those as vectors of the elements
-            var stretches = Regroup(code, cast, pieces, 1, 8, Aggregates.VectorOf(s_word, pieces.Length));
+            // Words of several elements each: vectors of words, and those as vectors of the elements
+            var stretches = Regroup(code, cast, pieces, 1, _aggregates.WidestVector / 64, Aggregates.VectorOf(s_word, pieces.Length));
             return [.. stretches.Select(stretch => Cast(code, cast, stretch, Aggregates.VectorOf(vector.Element, CountOf(stretch) * (64 / bits))))];
         }
 
@@ -409,14 +409,14 @@ internal sealed partial class FunctionLowering
     /// The widths of the integers that the bits of a type are taken as in a bitcast: words where it is of whole ones, and
     /// otherwise its elements. None for a type that is not taken so.
     /// </summary>
-    private static int[] WidthsOf(IRType type)
+    private int[] WidthsOf(IRType type)
     {
         if (IsWide(type))
         {
-            return [.. Aggregates.LeavesOf(type).Select(static leaf => leaf.Type.IntegerBits)];
+            return [.. _aggregates.LeavesOf(type).Select(static leaf => leaf.Type.IntegerBits)];
         }
 
-        if (type is not VectorType vector || (CilTypes.LaneOf(vector.Element) is null && Aggregates.MostElements(vector.Element) != 1))
+        if (type is not VectorType vector || (CilTypes.LaneOf(vector.Element) is null && _aggregates.MostElements(vector.Element) != 1))
         {
             return [];
         }
@@ -456,7 +456,7 @@ internal sealed partial class FunctionLowering
         }
 
         var words = Aggregates.VectorOf(s_word, (int)(all / 64));
-        var stretches = StretchesOf(code, cast, source, 512 / bits);
+        var stretches = StretchesOf(code, cast, source, _aggregates.WidestVector / bits);
         return Regroup(
             code, cast, [.. stretches.Select(stretch => Append(code, cast, new Instruction
             {
@@ -464,7 +464,7 @@ internal sealed partial class FunctionLowering
                 Op = Opcode.BitCast,
                 Operands = [stretch],
             }))],
-            8, 1, words);
+            _aggregates.WidestVector / 64, 1, words);
     }
 
     /// <summary>The bits of integers, the lowest first, as integers of other widths. None has more than 64.</summary>

@@ -9,33 +9,33 @@ internal readonly record struct AggregateLeaf(IRType Type, long Offset);
 /// <summary>
 /// Arrays and structures as values. The IR has them where a calling convention passes a structure in registers
 /// (<c>[2 x i64]</c>, <c>[4 x float]</c>, <c>{ double, double }</c>); here such a value is its leaves, each a value
-/// of its own. So is a vector of more bits than the runtime has a type for (<c>&lt;16 x i64></c>), whose leaves are
-/// vectors of 512 bits, and one of elements that no vector of the runtime has (<c>&lt;4 x fp128></c>), whose leaves
-/// are its elements. And so is an integer of more than 128 bits (<c>i1024</c>), whose leaves are integers of 64 bits, the
+/// of its own. So is a vector of more bits than the program is compiled to have (<c>&lt;16 x i64></c>;
+/// <see cref="CompilerOptions.WidestVector"/>), whose leaves are vectors of so many, and one of elements that no vector of
+/// the runtime has (<c>&lt;4 x fp128></c>), whose leaves are its elements. And so is an integer of more than 128 bits (<c>i1024</c>), whose leaves are integers of 64 bits, the
 /// lowest first, and of the rest.
 /// </summary>
-internal static class Aggregates
+/// <param name="widestVector">The number of bits of the widest vector that is one value.</param>
+internal sealed class Aggregates(int widestVector)
 {
-    /// <summary>The number of bits of the widest vector that is one value.</summary>
-    private const int WidestVector = 512;
+    public int WidestVector => widestVector;
 
     /// <summary>
     /// True for a type whose values are leaves: an aggregate, or a vector or an integer that is no type of the runtime.
     /// </summary>
-    public static bool IsSplit(IRType type) => type.IsAggregate || IsWideInteger(type) || type is VectorType vector && IsSplit(vector);
+    public bool IsSplit(IRType type) => type.IsAggregate || IsWideInteger(type) || type is VectorType vector && IsSplit(vector);
 
     /// <summary>True for an integer of more bits than the runtime has a type for.</summary>
     public static bool IsWideInteger(IRType type) => type is IntType { Bits: > 128 };
 
-    private static bool IsSplit(VectorType vector) => MostElements(vector.Element) is var most && (most == 1 || vector.Count > most);
+    private bool IsSplit(VectorType vector) => MostElements(vector.Element) is var most && (most == 1 || vector.Count > most);
 
     /// <summary>
-    /// The number of elements of each leaf of a vector that is split, but for the last, which has the rest: what 512
-    /// bits hold, a truth value being a byte. It is a power of two. With 1, a leaf is the element and no vector.
+    /// The number of elements of each leaf of a vector that is split, but for the last, which has the rest: what the
+    /// widest vector holds, a truth value being a byte. It is a power of two. With 1, a leaf is the element and no vector.
     /// </summary>
-    public static int MostElements(IRType element) => element switch
+    public int MostElements(IRType element) => element switch
     {
-        _ when CilTypes.LaneOf(element) is { } lane => WidestVector / CilTypes.BitsOf(lane),
+        _ when CilTypes.LaneOf(element) is { } lane => widestVector / CilTypes.BitsOf(lane),
         IntType { Bits: 128 } or FloatType { Bits: 128 } => 1,
 
         // (in memory, those that are no whole bytes follow each other within a byte)
@@ -61,14 +61,14 @@ internal static class Aggregates
     public static int CountOfStretches(VectorType vector, int length) => (int)(((long)vector.Count + length - 1) / length);
 
     /// <summary>The leaves of a type in the order of their addresses: the type itself where it is not split.</summary>
-    public static List<AggregateLeaf> LeavesOf(IRType type)
+    public List<AggregateLeaf> LeavesOf(IRType type)
     {
         var leaves = new List<AggregateLeaf>();
         Add(type, 0, leaves);
         return leaves;
     }
 
-    private static void Add(IRType type, long offset, List<AggregateLeaf> leaves)
+    private void Add(IRType type, long offset, List<AggregateLeaf> leaves)
     {
         switch (type)
         {
@@ -118,7 +118,7 @@ internal static class Aggregates
     }
 
     /// <summary>The number of leaves of a type.</summary>
-    public static int CountOf(IRType type) => type switch
+    public int CountOf(IRType type) => type switch
     {
         StructType structure => structure.Elements.Sum(CountOf),
         ArrayType array => checked((int)(array.Count * CountOf(array.Element))),
@@ -131,7 +131,7 @@ internal static class Aggregates
     };
 
     /// <summary>Which leaves of a type the element is that a path of indices leads to: the first of them, and how many.</summary>
-    public static (int First, int Count, IRType Type) Element(IRType type, ReadOnlySpan<int> indices)
+    public (int First, int Count, IRType Type) Element(IRType type, ReadOnlySpan<int> indices)
     {
         int first = 0;
         foreach (int index in indices)
@@ -164,7 +164,7 @@ internal static class Aggregates
     /// True for a function whose result is in memory: at an address that its caller passes before the other arguments.
     /// One whose result is a single leaf returns that.
     /// </summary>
-    public static bool ReturnsInMemory(FunctionType type) => IsSplit(type.Return) && CountOf(type.Return) > 1;
+    public bool ReturnsInMemory(FunctionType type) => IsSplit(type.Return) && CountOf(type.Return) > 1;
 
     /// <summary>True for a function whose variable arguments are passed as a parameter more that is not in its type.</summary>
     public static bool HasListParameter(FunctionType type, ProgramTarget target) => type.IsVarArg && target == ProgramTarget.AArch64Linux;
@@ -175,7 +175,7 @@ internal static class Aggregates
     /// arguments are lowered as well, their address after them. The type itself where nothing of it changes, so
     /// that the type of a function that is lowered already stays what it is.
     /// </summary>
-    public static FunctionType Lower(FunctionType type, ProgramTarget target, IRType pointer)
+    public FunctionType Lower(FunctionType type, ProgramTarget target, IRType pointer)
     {
         bool hasList = HasListParameter(type, target);
         if (!hasList && !IsSplit(type.Return) && !Array.Exists(type.Params, IsSplit))
@@ -209,14 +209,14 @@ internal static class Aggregates
     }
 
     /// <summary>The leaves of a constant, as constants of their own.</summary>
-    public static Constant[] LeavesOf(Constant constant)
+    public Constant[] LeavesOf(Constant constant)
     {
         var leaves = new List<Constant>();
         Add(constant, leaves);
         return [.. leaves];
     }
 
-    private static void Add(Constant constant, List<Constant> leaves)
+    private void Add(Constant constant, List<Constant> leaves)
     {
         if (!IsSplit(constant.Type))
         {

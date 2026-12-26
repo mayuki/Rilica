@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A program for Linux on AArch64 with musl that rilica compiled with addresses of the host, with the host that
+       answers its system calls, as one executable compiled ahead (Native AOT):
+       dotnet publish -c Release -p:Program=/path/to/program.dll -o DIRECTORY. The program is compiled with namespace
+       Bench, so that this host names its types. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The SDK's own version, as for the program for WASI (../aot) -->
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <RootNamespace>Rilica.Bench.MuslAot</RootNamespace>
+    <AssemblyName>run</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <OptimizationPreference>Speed</OptimizationPreference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
+    <ProjectReference Include="..\..\..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
+    <Reference Include="$(Program)" />
+  </ItemGroup>
+
+</Project>

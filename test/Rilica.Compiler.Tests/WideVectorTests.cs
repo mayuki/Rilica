@@ -12,7 +12,7 @@ namespace Rilica.Compiler.Tests;
 /// made into, written as IR; the intrinsics of LLVM's for the vectors of AArch64, which the host's clang does not make
 /// of any C; and what is still an error.
 /// </summary>
-public unsafe class WideVectorTests
+public abstract unsafe class WideVectorTests(int widest)
 {
     private const string Header =
         """
@@ -24,8 +24,12 @@ public unsafe class WideVectorTests
     private static Module Read(string ir) => ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + ir), "wide.ll");
 
     /// <summary>A program that is called with addresses of the host, so that a test has its vectors in its own memory.</summary>
-    private static CompiledProgram Build(string ir) =>
-        CompiledProgram.Build([Read(ir)], new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host });
+    private CompiledProgram Build(string ir) =>
+        CompiledProgram.Build([Read(ir)], new CompiledProgram.Options
+        {
+            Link = static options => options.AddressModel = AddressModel.Host,
+            Compile = options => options.WidestVector = widest,
+        });
 
     /// <summary>Calls a function with the address of so many bytes for what it makes, and then of what it takes.</summary>
     private static T[] Made<T>(CompiledProgram program, string function, int count, params byte[][] taken) where T : unmanaged
@@ -541,13 +545,13 @@ public unsafe class WideVectorTests
                   %s = call <16 x i64> @llvm.vector.splice.v16i64(<16 x i64> %v, <16 x i64> %v, i32 3)
                   store <16 x i64> %s, ptr %p
                 """),
-            ("truths_in_memory", "<64 x i1>",
+            ("truths_in_memory", $"<{widest / 8} x i1>",
                 """
                   %v = load <128 x i1>, ptr %p
                   %w = zext <128 x i1> %v to <128 x i8>
                   store <128 x i8> %w, ptr %p
                 """),
-            ("truths_of_numbers", "<8 x double> to <8 x i1>",
+            ("truths_of_numbers", $"<{widest / 64} x double> to <{widest / 64} x i1>",
                 """
                   %v = load <16 x double>, ptr %p
                   %t = fptoui <16 x double> %v to <16 x i1>
@@ -608,3 +612,9 @@ public unsafe class WideVectorTests
             Assert.Contains(each.Message, string.Join('\n', error.Problems.Where(p => p.Function == each.Function).Select(static p => p.Message))));
     }
 }
+
+public class WideVectorTestsWith128Bits() : WideVectorTests(128);
+
+public class WideVectorTestsWith256Bits() : WideVectorTests(256);
+
+public class WideVectorTestsWith512Bits() : WideVectorTests(512);

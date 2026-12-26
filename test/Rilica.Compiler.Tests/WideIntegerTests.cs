@@ -12,7 +12,7 @@ namespace Rilica.Compiler.Tests;
 /// Integers of more than 128 bits, which LLVM's passes make of vectors (a part of <c>&lt;32 x i32></c> is a shift and a
 /// truncation of an <c>i1024</c> to them), against <see cref="BigInteger"/>.
 /// </summary>
-public unsafe class WideIntegerTests
+public abstract unsafe class WideIntegerTests(int widest)
 {
     private const string Header =
         """
@@ -24,8 +24,12 @@ public unsafe class WideIntegerTests
     private static Module Read(string ir) => ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + ir), "wide.ll");
 
     /// <summary>A program that is called with addresses of the host, so that a test has its numbers in its own memory.</summary>
-    private static CompiledProgram Build(string ir) =>
-        CompiledProgram.Build([Read(ir)], new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host });
+    private CompiledProgram Build(string ir) =>
+        CompiledProgram.Build([Read(ir)], new CompiledProgram.Options
+        {
+            Link = static options => options.AddressModel = AddressModel.Host,
+            Compile = options => options.WidestVector = widest,
+        });
 
     /// <summary>Calls a function with the address of so many bytes for what it makes, and then of what it takes.</summary>
     private static byte[] Made(CompiledProgram program, string function, int size, params object[] taken)
@@ -429,3 +433,9 @@ public unsafe class WideIntegerTests
             Assert.Contains(each.Message, string.Join('\n', error.Problems.Where(p => p.Function == each.Function).Select(static p => p.Message))));
     }
 }
+
+public class WideIntegerTestsWith128Bits() : WideIntegerTests(128);
+
+public class WideIntegerTestsWith256Bits() : WideIntegerTests(256);
+
+public class WideIntegerTestsWith512Bits() : WideIntegerTests(512);

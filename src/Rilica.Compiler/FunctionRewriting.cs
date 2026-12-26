@@ -1,0 +1,118 @@
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+/// <summary>
+/// What the passes have in common that put other instructions in the place of some of a function's before it is compiled:
+/// which value stands for which, and what is not needed any more when all are replaced.
+/// </summary>
+internal abstract class FunctionRewriting(Function function)
+{
+    private readonly Dictionary<Value, Value> _replaced = new(ReferenceEqualityComparer.Instance);
+
+    protected Function Function => function;
+
+    protected IEnumerable<Instruction> Instructions => function.Blocks.SelectMany(static block => block.Instructions);
+
+    /// <summary>The value that stands for one: another, or itself.</summary>
+    protected Value Now(Value value) => _replaced.TryGetValue(value, out var now) ? now : value;
+
+    /// <summary>
+    /// Looks at each instruction in turn, puts what is made for one in front of it, and has everything take the new values
+    /// in the end. Until then the function's instructions have the operands that they had.
+    /// </summary>
+    protected void ReplaceEach(Func<Instruction, List<Instruction>, Value?> replacement)
+    {
+        var code = new List<Instruction>();
+        foreach (var block in function.Blocks)
+        {
+            for (int i = 0; i < block.Instructions.Count; i++)
+            {
+                var instruction = block.Instructions[i];
+                code.Clear();
+                if (replacement(instruction, code) is not { } value)
+                {
+                    continue;
+                }
+
+                foreach (var made in code)
+                {
+                    (made.Parent, made.Location) = (block, instruction.Location);
+                }
+
+                _replaced[instruction] = value;
+                block.Instructions.InsertRange(i, code);
+                i += code.Count;
+            }
+        }
+
+        if (_replaced.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var instruction in Instructions)
+        {
+            if (Array.Exists(instruction.Operands, _replaced.ContainsKey))
+            {
+                instruction.Operands = Array.ConvertAll(instruction.Operands, Now);
+            }
+        }
+
+        DropUnused();
+    }
+
+    /// <summary>Takes out what only computes a vector that nothing takes any more, with what that alone was computed from.</summary>
+    private void DropUnused()
+    {
+        var used = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        for (bool isDone = false; !isDone;)
+        {
+            used.Clear();
+            foreach (var instruction in Instructions)
+            {
+                used.UnionWith(instruction.Operands);
+            }
+
+            isDone = true;
+            foreach (var block in function.Blocks)
+            {
+                isDone &= block.Instructions.RemoveAll(i => i.Type is VectorType && !used.Contains(i) && IsForItsValue(i)) == 0;
+            }
+        }
+
+        static bool IsForItsValue(Instruction instruction) => instruction switch
+        {
+            CallInst { IntrinsicName: { } name } => FunctionCompiler.IntrinsicEffects(name) == FunctionCompiler.Effects.None,
+            _ => instruction.Op is (>= Opcode.Add and <= Opcode.FNeg) or (>= Opcode.Trunc and <= Opcode.FCmp) or Opcode.Select or Opcode.InsertElement
+                or Opcode.ShuffleVector or Opcode.Freeze,
+        };
+    }
+
+    protected static T Append<T>(List<Instruction> code, T instruction) where T : Instruction
+    {
+        code.Add(instruction);
+        return instruction;
+    }
+
+    /// <summary>A call of an intrinsic on vectors that only the function compiler knows (<see cref="VectorIdioms"/>).</summary>
+    protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands)
+    {
+        operands = Array.ConvertAll(operands, Now);
+        var signature = new FunctionType { Return = type, Params = Array.ConvertAll(operands, static operand => operand.Type) };
+        return Append(code, new CallInst
+        {
+            Type = type,
+            Op = Opcode.Call,
+            FunctionType = signature,
+            Callee = new Function
+            {
+                Type = function.Parent.PointerType,
+                Name = $"llvm.{name}.v{type.Count}i{FunctionCompiler.ElementBits(type.Element)}",
+                FunctionType = signature,
+                Linkage = Linkage.External,
+            },
+            Operands = operands,
+        });
+    }
+}

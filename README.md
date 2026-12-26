@@ -230,9 +230,11 @@ told that there are none.
 Without the two options a library has a memory of its own, as the program above, and its host starts it
 (`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.
 
-When the assembly will only run under Native AOT, pass `--whole-functions` to `rilica compile` to avoid
-splitting large functions for the JIT. The [program benchmark](docs/programs-benchmark.md) does this for
-`aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
+When the assembly will only run under Native AOT, pass two options to `rilica compile`: `--whole-functions`, to avoid
+splitting large functions for the JIT, and `--widest-vector 128`, since the SDK takes x64 to have no wider vectors
+unless it is told of more ([Vectors](docs/design.md#vectors)). The [program benchmark](docs/programs-benchmark.md) does
+this for `aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
+On Arm64, whose vectors have 128 bits, `--widest-vector 128` is for the JIT as well.
 
 For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --host rulidot`), see
 [docs/kernel.md](docs/kernel.md).

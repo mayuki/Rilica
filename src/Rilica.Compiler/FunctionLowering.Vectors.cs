@@ -5,12 +5,12 @@ using Rilica.IR;
 namespace Rilica.Compiler;
 
 /// <remarks>
-/// <para>Vectors of more bits than the runtime has a type for (<see cref="Aggregates.IsSplit"/>). clang makes them where
+/// <para>Vectors of more bits than the program is compiled to have (<see cref="CompilerOptions.WidestVector"/>). clang makes them where
 /// it is told of a processor with vectors: a loop that counts in elements of 64 bits what it reads as bytes has 16 of
-/// them at once, which are eight registers to its back end. Here they are vectors of 512 bits, as the leaves of an
+/// them at once, which are eight registers to its back end. Here they are vectors of so many bits, as the leaves of an
 /// aggregate are.</para>
 /// <para>What computes each element from the same element of its operands is done in stretches: of as many elements as
-/// the widest of what it takes and gives has in 512 bits. So <c>zext &lt;64 x i8> to &lt;64 x i64></c> is eight times
+/// the widest of what it takes and gives has in those. So with 512 bits <c>zext &lt;64 x i8> to &lt;64 x i64></c> is eight times
 /// one of 8 elements, of a stretch each of the one vector that the bytes are. Elements of 128 bits, which no vector of
 /// the runtime has, are computed one by one.</para>
 /// <para>A vector of truth values is no wider than 64 of them for being compared of a wide one, but is wanted in the
@@ -53,9 +53,9 @@ internal sealed partial class FunctionLowering
         _ => ElementsAtOnce(instruction) > 0 || IsOfWideIntegers(instruction),
     };
 
-    private static bool IsOfWideVectors(Instruction instruction) =>
-        (instruction.Type is VectorType && Aggregates.IsSplit(instruction.Type)) ||
-        Array.Exists(instruction.Operands, static operand => operand.Type is VectorType && Aggregates.IsSplit(operand.Type));
+    private bool IsOfWideVectors(Instruction instruction) =>
+        (instruction.Type is VectorType && _aggregates.IsSplit(instruction.Type)) ||
+        Array.Exists(instruction.Operands, operand => operand.Type is VectorType && _aggregates.IsSplit(operand.Type));
 
     private static bool IsReduction(CallInst call) => call.IntrinsicName?.StartsWith(ReductionPrefix, StringComparison.Ordinal) == true;
 
@@ -69,7 +69,7 @@ internal sealed partial class FunctionLowering
 
     /// <summary>
     /// How many elements an instruction computes at once that computes each from the same of its operands: as many as
-    /// the widest of them has in 512 bits, or one where the runtime has no operation of vectors. 0 where that is all of
+    /// the widest of them has in a vector, or one where the runtime has no operation of vectors. 0 where that is all of
     /// them, or the instruction is no such.
     /// </summary>
     private int ElementsAtOnce(Instruction instruction)
@@ -95,7 +95,7 @@ internal sealed partial class FunctionLowering
         if (most == int.MaxValue)
         {
             // Of truth values alone, as many as those are computed of
-            most = Aggregates.MostElements(((VectorType)instruction.Type).Element);
+            most = _aggregates.MostElements(((VectorType)instruction.Type).Element);
             foreach (var operand in instruction.Operands)
             {
                 most = IsMaskInStretches(operand) ? Math.Min(most, ElementsAtOnce((Instruction)operand)) : most;
@@ -104,8 +104,8 @@ internal sealed partial class FunctionLowering
 
         return _atOnce[instruction] = most == 1 || most < ((VectorType)instruction.Type).Count ? most : 0;
 
-        static int MostOf(IRType type) =>
-            type is VectorType vector && !FunctionCompiler.IsMask(type) ? Aggregates.MostElements(vector.Element) : int.MaxValue;
+        int MostOf(IRType type) =>
+            type is VectorType vector && !FunctionCompiler.IsMask(type) ? _aggregates.MostElements(vector.Element) : int.MaxValue;
     }
 
     private static bool IsOneByOne(Instruction instruction)
@@ -127,7 +127,7 @@ internal sealed partial class FunctionLowering
     // ---- Values in stretches ----
 
     /// <summary>The vectors that a vector is, or its elements where no vector has them: each a value, if one in parts.</summary>
-    private Value[] ValuesOf(Value value) => !Aggregates.IsSplit(value.Type) ? [Map(value)]
+    private Value[] ValuesOf(Value value) => !_aggregates.IsSplit(value.Type) ? [Map(value)]
         : value.Type is VectorType { Element: var element } && Aggregates.IsWideInteger(element) ? InParts(LeavesOf(value), element)
         : LeavesOf(value);
 
@@ -147,7 +147,7 @@ internal sealed partial class FunctionLowering
 
     /// <summary>The length of the stretches a vector is there in.</summary>
     private int LengthOf(Value value) =>
-        IsMaskInStretches(value) ? ElementsAtOnce((Instruction)value) : Aggregates.MostElements(((VectorType)value.Type).Element);
+        IsMaskInStretches(value) ? ElementsAtOnce((Instruction)value) : _aggregates.MostElements(((VectorType)value.Type).Element);
 
     /// <summary>A vector in stretches of a length.</summary>
     private Value[] StretchesOf(List<Instruction> code, Instruction at, Value value, int length) => value is Constant constant
@@ -156,7 +156,7 @@ internal sealed partial class FunctionLowering
 
     /// <summary>The leaves of a vector that is there in stretches of a length.</summary>
     private Value[] LeavesOfStretches(List<Instruction> code, Instruction at, Value[] stretches, int length, VectorType vector) =>
-        Regroup(code, at, stretches, length, Aggregates.MostElements(vector.Element), vector);
+        Regroup(code, at, stretches, length, _aggregates.MostElements(vector.Element), vector);
 
     /// <summary>
     /// Makes stretches of one length of those of another. Both are powers of two: one of the longer is some whole ones
@@ -285,6 +285,11 @@ internal sealed partial class FunctionLowering
 
         if (ElementsAtOnce(instruction) is > 0 and var length)
         {
+            if (IsInSteps(instruction))
+            {
+                return AsLeaves(ComputeInSteps(instruction, code));
+            }
+
             return AsLeaves(LeavesOfStretches(code, instruction, ComputeEach(instruction, length, code), length, (VectorType)instruction.Type));
         }
 
@@ -313,6 +318,82 @@ internal sealed partial class FunctionLowering
         }
 
         return made;
+    }
+
+    /// <summary>
+    /// Whether integers become four times as wide or more, or as narrow. A wider vector than 128 bits that is cut has an
+    /// instruction for all of it, and what is limited before it is cut stays with its cut (<see cref="VectorIdioms"/>).
+    /// </summary>
+    private bool IsInSteps(Instruction instruction)
+    {
+        if (instruction is not { Op: Opcode.ZExt or Opcode.SExt or Opcode.Trunc, Type: VectorType { Element: IntType { Bits: (8 or 16 or 32 or 64) and var to } } } ||
+            BitsBeforeSteps(instruction.Operands[0]) is not ((8 or 16 or 32 or 64) and var from))
+        {
+            return false;
+        }
+
+        return to >= 4 * from ||
+            (from >= 4 * to && _aggregates.WidestVector == 128 &&
+                !(instruction.Operands[0] is CallInst { IntrinsicName: { } limit } && FunctionCompiler.BaseName(limit) is "smin" or "smax" or "umin"));
+    }
+
+    /// <summary>The bits of the elements of a vector, and of truth values those of the elements that they were compared of.</summary>
+    private static int BitsBeforeSteps(Value value) => value switch
+    {
+        ICmpInst { Operands: [{ Type: VectorType { Element: IntType { Bits: var compared } } }, _] } => compared,
+        { Type: VectorType { Element: IntType { Bits: var bits } } } => bits,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// The leaves of integers that become four times as wide or more, or as narrow (<see cref="IsInSteps"/>), by one step
+    /// after the other for the whole vector. A processor widens the halves of 128 bits and joins two of narrower elements, and
+    /// what each quarter of the result needs first is the same for two of them.
+    /// </summary>
+    private Value[] ComputeInSteps(Instruction cast, List<Instruction> code)
+    {
+        var from = (VectorType)cast.Operands[0].Type;
+        int count = from.Count, bits = BitsBeforeSteps(cast.Operands[0]), wanted = ((VectorType)cast.Type).Element.IntegerBits;
+        int length = _aggregates.MostElements(IntegerOf(bits)), leaf = _aggregates.MostElements(IntegerOf(wanted));
+        var values = StretchesOf(code, cast, cast.Operands[0], length);
+        if (FunctionCompiler.IsMask(from))
+        {
+            // Truth values as numbers that are as wide as what was compared, which they are there as
+            values = OfEach(cast.Op, bits);
+        }
+
+        while (bits != wanted)
+        {
+            int next = bits < wanted ? bits * 2 : bits / 2;
+            if (next > bits)
+            {
+                // As many as one vector of the result takes: a wider one would be taken apart again. (128 bits are, of
+                // which each half is one instruction.)
+                Take(Math.Max(leaf, 128 / next));
+            }
+
+            values = OfEach(next > bits ? cast.Op : Opcode.Trunc, next);
+            bits = next;
+            if (length < 128 / bits)
+            {
+                Take(128 / bits);
+            }
+        }
+
+        return values;
+
+        Value[] OfEach(Opcode op, int to) => Array.ConvertAll(values, value => Append(code, cast, new Instruction
+        {
+            Type = Aggregates.VectorOf(IntegerOf(to), CountOf(value)),
+            Op = op,
+            Operands = [value],
+        }));
+
+        void Take(int atOnce)
+        {
+            values = Regroup(code, cast, values, length, atOnce, Aggregates.VectorOf(IntegerOf(bits), count));
+            length = atOnce;
+        }
     }
 
     /// <summary>An instruction as another is, of another type and other operands.</summary>
@@ -348,7 +429,7 @@ internal sealed partial class FunctionLowering
     private Value[] ComputeShuffle(ShuffleVectorInst shuffle, List<Instruction> code)
     {
         var from = (VectorType)shuffle.Operands[0].Type;
-        int length = Aggregates.MostElements(from.Element);
+        int length = _aggregates.MostElements(from.Element);
         Value[] first = ValuesOf(shuffle.Operands[0]), second = ValuesOf(shuffle.Operands[1]);
         var made = new Value[Aggregates.CountOfStretches((VectorType)shuffle.Type, length)];
         for (int i = 0; i < made.Length; i++)
@@ -439,7 +520,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] ComputeInsertion(Instruction insert, List<Instruction> code)
     {
-        int length = Aggregates.MostElements(((VectorType)insert.Type).Element);
+        int length = _aggregates.MostElements(((VectorType)insert.Type).Element);
         Value[] leaves = [.. ValuesOf(insert.Operands[0])];
         Value element = Map(insert.Operands[1]), index = Map(insert.Operands[2]);
         if (index is ConstantInt constant)
@@ -544,10 +625,10 @@ internal sealed partial class FunctionLowering
         var (to, toBits, toMost) = Shape(cast.Type);
         long atOnce = Math.Min(fromBits * fromMost, toBits * toMost);
         if (FunctionCompiler.IsMask(source.Type) || FunctionCompiler.IsMask(cast.Type) || fromBits == 0 || toBits == 0 ||
-            atOnce % fromBits != 0 || atOnce % toBits != 0 || atOnce > 512)
+            atOnce % fromBits != 0 || atOnce % toBits != 0 || atOnce > _aggregates.WidestVector)
         {
             _module.Report(_function, $"a bitcast from {source.Type} to {cast.Type} is not supported", cast.Line);
-            return Aggregates.LeavesOf(new ConstantUndef { Type = cast.Type });
+            return _aggregates.LeavesOf(new ConstantUndef { Type = cast.Type });
         }
 
         int fromLength = (int)(atOnce / fromBits), toLength = (int)(atOnce / toBits);
@@ -566,8 +647,8 @@ internal sealed partial class FunctionLowering
 
         return cast.Type is VectorType vector ? LeavesOfStretches(code, cast, made, toLength, vector) : made;
 
-        static (IRType Element, long Bits, long Most) Shape(IRType type) => type is VectorType vector
-            ? (vector.Element, FunctionCompiler.ElementBits(vector.Element), Aggregates.MostElements(vector.Element))
+        (IRType Element, long Bits, long Most) Shape(IRType type) => type is VectorType vector
+            ? (vector.Element, FunctionCompiler.ElementBits(vector.Element), _aggregates.MostElements(vector.Element))
             : (type, FunctionCompiler.ElementBits(type), 1);
     }
 
