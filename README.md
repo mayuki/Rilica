@@ -52,12 +52,12 @@ from.
   exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
-  starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). Several threads may
-  call it at once, as they may a native library: the locks of the C library work, and each thread has its own
-  `_Thread_local` variables. A static method of C# can be what it calls back. Its `malloc` is .NET's `NativeMemory`: C
-  and .NET may free each other's blocks, but for aligned ones, and an error of the C code's with a block damages the
-  process's own heap, as a native library's does ([docs/design.md](docs/design.md#a-malloc-that-is-nets)). This is new,
-  and may change.
+  starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
+  that shows the library's functions and nothing else. Several threads may call it at once, as they may a native
+  library: the locks of the C library work, and each thread has its own `_Thread_local` variables. A static method of
+  C# can be what it calls back. Its `malloc` is .NET's `NativeMemory`: C and .NET may free each other's blocks, but for
+  aligned ones, and an error of the C code's with a block damages the process's own heap, as a native library's does
+  ([docs/design.md](docs/design.md#a-malloc-that-is-nets)). This is new, and may change.
 - **Libraries of C are as fast as on a runtime of WebAssembly.** zlib, Zstandard, LZ4, bzip2 and SQLite compile
   as they are, and 23 paths of them (compression and decompression at several levels, the work of a database in
   memory) take 1.30 times what the same C takes compiled for the host, at the geometric mean; the same programs
@@ -200,7 +200,7 @@ pointers and `--start`, which names what starts it, its functions are called and
 rilica compile library.bc $MUSL/lib/crt1-reactor.o $MUSL/lib/libc.a --export compress --address-model host \
     --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls \
     --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
-    --reference Rilica.LinuxSyscalls.dll -o Library.dll
+    --reference Rilica.LinuxSyscalls.dll --static-link -o Library.dll
 ```
 
 ```csharp
@@ -213,14 +213,19 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-The project refers to `Library.dll`, `Rilica.Runtime` and `Rilica.LinuxSyscalls`, and may be published with Native
-AOT. The library is a part of the process: it has the process's environment, standard streams, current directory and
-files. On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
+The project refers to `Library.dll` and to nothing else, and may be published with Native AOT: `--static-link` puts what
+the library uses of `Rilica.Runtime` (whose file is beside that of `--reference`) and of `Rilica.LinuxSyscalls` into its
+assembly, where nobody sees it. Without the option the project refers to the three assemblies, and several libraries
+share one runtime and one host ([docs/design.md](docs/design.md#one-assembly-with-all-that-it-uses)).
+
+The library is a part of the process: it has the process's environment, standard streams, current directory and files.
+On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
 `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before the first call, gives it another output
-or less to see. What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a
-program. The locks it takes on files are the operating system's, so a database may be shared with other processes (but
-on macOS with a processor of Intel's, where nobody else sees them). [samples/ZlibFromCSharp](samples/ZlibFromCSharp)
-calls zlib this way, behind a small class that takes spans.
+or less to see; with `--static-link` the type is seen where `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` says
+so. What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a program. The locks
+it takes on files are the operating system's, so a database may be shared with other processes (but on macOS with a
+processor of Intel's, where nobody else sees them). [samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib this
+way, behind a small class that takes spans.
 
 clang uses what every AArch64 processor has, and the instructions for a CRC are not of that: zlib's `crc32` looks up
 tables unless clang is given `-march=armv8-a+crc`. With it the same assembly uses the instructions on Arm64, and on x64,
@@ -283,4 +288,5 @@ Rilica is under the [MIT License](LICENSE).
 An assembly that Rilica makes of a program is a translation of that program, and is under the program's license:
 a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host
 ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
-MIT License like the rest, which the kernel's license lets it be linked under.
+MIT License like the rest, which the kernel's license lets it be linked under. An assembly that is linked statically
+(`--static-link`) contains parts of Rilica, whose copyright and permission notice goes with it.

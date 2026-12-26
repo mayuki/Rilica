@@ -13,7 +13,7 @@ C files
   │ rilica ld      symbols, the linker script's layout, the function table, the data image
   │ rilica compile every function to a method; the assembly
   ▼
-Program.dll  →  Rilica.Runtime (the memory, the table, the helpers)
+Program.dll  →  Rilica.Runtime (the memory, the table, the helpers), or in itself what it uses of it (--static-link)
                 and, for a program with a C library, Rilica.Wasi or Rilica.LinuxSyscalls (the hosts of WASI and of
                 Linux system calls, below)
                 or, compiled for it, Rulidot's host (An assembly for Rulidot's host, below)
@@ -243,6 +243,76 @@ The assembly is written with System.Reflection.Metadata, not Reflection.Emit: a 
 signature, so the tool needs no runtime that can load what its output references, and can itself be compiled
 ahead of time. Every method has its token before any code is generated. The same program compiles to the same
 file.
+
+### One assembly with all that it uses
+
+An assembly refers to `Rilica.Runtime`, and to the assembly of its host where it has a C library: whoever uses a library
+of C has three files, and sees the types of all. `rilica compile --static-link` (`CompilerOptions.StaticLink`) puts what
+the program uses of them into its own assembly. What is left is one file that refers to .NET alone and shows what the
+program exports, as a native library linked statically with its C library is one. The assemblies are those of
+`--reference`, and `Rilica.Runtime.dll` is taken from beside them. Without the option the assembly is what it was.
+
+```sh
+rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dll
+```
+
+| zlib, five functions exported | Files | Bytes | Public types |
+|---|---|---|---|
+| Without | `ZLib.dll`, `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll` | 132,096 + 74,752 + 103,424 | the three assemblies' |
+| `--static-link` | `ZLib.dll` | 239,616 | `Exports`, `Callbacks`, `FunctionPointers` |
+
+- **How.** The assembly is written as it always is, into memory, and `AssemblyMerger` copies it and what it refers to
+  into another, with System.Reflection.Metadata: no assembly is loaded, and the tool can still be compiled ahead of time.
+  The program's own types, fields and methods come first and keep their rows, so its PDB holds as it is. The same
+  program gives the same file.
+- **Only what is used is there.** From the program's code the merger follows every token, signature and attribute. A type
+  that something names has its instance fields, its virtual methods, its type initializer and its constructor without
+  arguments, which the runtime calls and no code names; its other members are there where something names them. An
+  enumeration, a delegate and the type of an attribute are whole. zlib's assembly has 77 types and 597 methods of
+  the two.
+- **What is seen.** What comes from other assemblies is internal, and what of the program's is for the inside is so too:
+
+  | Public | |
+  |---|---|
+  | `Exports`, `Callbacks`, `FunctionPointers` | always |
+  | `Module` | where the caller initializes the program: with a memory of its own, or with its state in an object |
+  | `State` | where it is an object |
+  | `Imports` | where there are imports that no type is bound to |
+
+  A type that a public one names in its base type, its members' signatures or its constraints is public as well: with a
+  memory of its own a program shows `LinearMemory`, which its `Initialize` takes. A function is made public by `--export`,
+  as without the option.
+- **The settings of the host.** A library that starts itself (`--start`) makes its host as it does otherwise. A caller that
+  is to give it another one needs the type: `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost`
+  (`CompilerOptions.PublicTypes`) leaves a type public with all of its public members, and `LinuxSyscallHost.Default` of
+  that assembly is set before the first call. So it is with an exception that a caller wants to catch by its type
+  (`Rilica.LinuxSyscalls.LinuxExitException`, `Rilica.Runtime.TrapException`): without that it is an internal type, which
+  `catch (Exception)` catches.
+- **Several such libraries** in one program have nothing to do with each other: each has its runtime and its host, as
+  native libraries that are linked statically have their C libraries. A descriptor of one is none of the other's, and each
+  has its `LinuxSyscallHost.Default`. A block of `aligned_alloc` is given back to the library that it is of (any other
+  block is the process's). On Windows, where the host itself keeps who has which locks on a file, the locks of
+  two libraries are to each other as those of two processes. Where two of them have the same type public, a C# project
+  names them by aliases (`extern alias`). Many small libraries that are used together are better without the option: they
+  share one runtime and one host then.
+- **A correction in the runtime or in the host** reaches such a library when it is compiled again. The assembly says which
+  versions it has in it, by an `AssemblyMetadata` attribute for each (`Rilica.Runtime` and its informational version).
+- **The versions have to be of one another.** A member that the program or the host names and the runtime does not have is
+  an error of the compilation, which without the option is a `MissingMethodException` when the program runs.
+- **What is refused**: an assembly with machine code (ReadyToRun, C++/CLI), with resources or with a module initializer,
+  a reference assembly, and one with an attribute that says something of all its code (`DisableRuntimeMarshalling`,
+  `DefaultDllImportSearchPaths`), which would be said of the program's code too, or be lost. Neither the runtime nor the
+  hosts have any of these. An assembly for Rulidot's host is not linked so: it is merged with parts of Rulidot's.
+- **What is not found** is what is looked for by its name when the program runs: a type that only reflection asks for is
+  there if `--public-type` names it. So it is with a type that only the value of an attribute names
+  (`[Handler(typeof(X))]`): the attribute is there and `X` is not, which matters to whoever reads the attribute by
+  reflection. Nothing in the runtime and the hosts does either; a host of one's own may.
+- **The lines** in a PDB are the program's. The methods of the runtime and the host are in a stack trace by their names.
+
+**Why not ILRepack**, which merges Rulidot's kernels? It works: the same three files make an assembly of 296,448 bytes
+that runs. But it takes whole assemblies, it is a tool besides `rilica` to install and to run, and which types stay public
+would be a file of patterns for it to read. The compiler knows what the program uses and what its caller needs. The
+IL Linker (`ILLink`) leaves out what is not used, but is made for the publishing of an application and merges nothing.
 
 ### An assembly for Rulidot's host
 
@@ -1564,6 +1634,7 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   assembly names the PDB by it with a checksum, so the same program gives the same files. `portable` is a file
   beside the assembly; `embedded` is inside the assembly's file, compressed, which is the one to take for an
   assembly that is copied or merged afterwards (ILRepack carries it over, and adds the lines of what it merges in).
+  With `--static-link` both are of the assembly with everything in it.
 - **What a debugger has** is the lines to break and step by. It has no locals and no types of C.
 
 ## The runtime (`Rilica.Runtime`)
@@ -1802,7 +1873,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   library is: it sees the process's environment variables, its standard streams, and its files, whose paths are the
   process's own (`RootDirectory` is `LinuxSyscallHost.FileSystemRoot`, which is `/` but on Windows, and
   `CurrentDirectory` the process's as it was at the start). A caller that wants less, or another output, sets
-  `LinuxSyscallHost.Default` before the first call: that host is used as it is. The host of a thread (`Run`, `Enter`)
+  `LinuxSyscallHost.Default` before the first call: that host is used as it is. (A library that has its host in its own
+  assembly has it for itself: [One assembly with all that it uses](#one-assembly-with-all-that-it-uses).) The host of a thread (`Run`, `Enter`)
   goes before `Default`, so a library that is called from a function that a program running there calls is to be given
   its own (`LinuxSyscallHost.Default.Enter()`) for the time.
 - **Memory** is behind `ProgramMemory`, one class for each address model. For a program with a memory of its own it is

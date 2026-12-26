@@ -110,6 +110,7 @@ internal sealed partial class ModuleCompiler
 
         CheckStart();
         CheckCallbackSlots();
+        CheckStaticLink();
         Aggregates = options.WidestVector is 128 or 256 or 512
             ? new Aggregates(options.WidestVector)
             : throw new CompileException($"the widest vector has 128, 256 or 512 bits, and not {options.WidestVector}");
@@ -485,6 +486,9 @@ internal sealed partial class ModuleCompiler
     private const TypeAttributes StaticClass =
         TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
 
+    /// <summary>A class that nobody needs who only calls the program: one of those that a program which is one file does not show.</summary>
+    private TypeAttributes InnerClass => Options.StaticLink ? StaticClass & ~TypeAttributes.VisibilityMask : StaticClass;
+
     public void Compile(Stream output, Stream? symbols)
     {
         using var activity = s_activity.StartActivity("Compile");
@@ -514,7 +518,15 @@ internal sealed partial class ModuleCompiler
     /// <summary>Writes the assembly's file, with the lines of the source where they are asked for.</summary>
     private void WriteAssembly(Stream output)
     {
-        Writer.Write(output, _symbols);
+        if (Options.StaticLink)
+        {
+            WriteWithReferences(output);
+        }
+        else
+        {
+            Writer.Write(output, _symbols);
+        }
+
         if (_symbols is not { } symbols)
         {
             return;
@@ -536,7 +548,7 @@ internal sealed partial class ModuleCompiler
         _state = Writer.DefineType(
             _namespace,
             "State",
-            HasStateArgument ? TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit : StaticClass,
+            HasStateArgument ? TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit : InnerClass,
             ObjectType);
         if (!HasStateArgument)
         {
@@ -616,7 +628,7 @@ internal sealed partial class ModuleCompiler
     {
         if (position % Options.FunctionsPerClass == 0)
         {
-            _classes.Add((Writer.DefineType(_namespace, "F" + _classes.Count, StaticClass, ObjectType), []));
+            _classes.Add((Writer.DefineType(_namespace, "F" + _classes.Count, InnerClass, ObjectType), []));
         }
 
         var method = new MethodDef
@@ -733,7 +745,7 @@ internal sealed partial class ModuleCompiler
             fills.Add(fill);
         }
 
-        _imports = Writer.DefineType(_namespace, "Imports", StaticClass, ObjectType);
+        _imports = Writer.DefineType(_namespace, "Imports", HasUnboundImports ? StaticClass : InnerClass, ObjectType);
         DeclareImports();
         var importsFill = new MethodDef
         {
@@ -760,7 +772,7 @@ internal sealed partial class ModuleCompiler
         var relocationsField = relocationsType is null ? null : AddData(data, "Relocations", relocationsType, relocations);
         var once = InitializesItself ? DefineOnce() : default;
 
-        var module = Writer.DefineType(_namespace, "Module", StaticClass, ObjectType);
+        var module = Writer.DefineType(_namespace, "Module", InitializesItself ? InnerClass : StaticClass, ObjectType);
         module.Fields.Add(Literal(UsesHostAddresses ? "ImageSize" : "MemoryMinimum", SigType.Int64, Program.MemoryEnd));
         module.Fields.Add(Literal("TableSize", SigType.Int32, TableSize));
         // With the state as an object, Initialize returns the instance it made, and Attach makes a further one on a
