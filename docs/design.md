@@ -1440,7 +1440,9 @@ place catches it and goes on from there.
   block asks which place is to be gone to: none when the function is called, and it goes to what was the first block;
   else to a block of that place, which gives the stack back as far as it was taken and goes on after the call with the
   value of the jump. The IR has every way then by which code is reached, and the rest of the compiler needs to know
-  nothing of jumps.
+  nothing of jumps. A block that the program has the address of (a label in a table of a computed `goto`: the
+  interpreters of MicroPython and mruby call `setjmp` in the function with their table) keeps that address, which is a
+  number of its own and not its place among the blocks: the data was laid out before.
 - **The method is one `try` with a filter** around all its blocks (`FunctionCompiler.Jumps.cs`). The filter
   (`Ops.IsJumpTo`) takes a jump to this call of the function; what handles it keeps the place, the value and the stack
   in locals and leaves to the first block, since a `try` of CIL is entered at its first instruction and nowhere else. A

@@ -98,7 +98,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 return ComputeGlobal(global);
 
             case BlockAddress address:
-                return (UInt128)BlockNumber(address.Block);
+                return (UInt128)(uint)address.Block.Number;
 
             case ConstantExpr expression:
                 return ComputeExpression(expression).Truncate(Bits(expression.Type));
@@ -116,12 +116,6 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 throw new LinkException($"a constant of type {constant.Type} has no value as an integer");
         }
     }
-
-    /// <summary>
-    /// The number an <c>indirectbr</c> finds a block by: the block's position in its function, from 1 so that no
-    /// block's address is null.
-    /// </summary>
-    public static uint BlockNumber(BasicBlock block) => (uint)block.Index + 1;
 
     /// <summary>An address of the layout as a pointer's value: from the base on, where pointers are the host's addresses.</summary>
     private Sum Address(long address, bool isThreadLocal = false)
