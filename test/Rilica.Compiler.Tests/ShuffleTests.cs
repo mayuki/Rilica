@@ -268,10 +268,22 @@ public abstract unsafe class ShuffleTests(int widest)
         rest = pairs.Shuffle(first, second, 4, 12, 5, 13, 6, 14, 7, 15);
         ir += pairs.Store(pairs.Shuffle(pairs.As(half, "i64"), pairs.As(rest, "i64"), 0, 2));
 
+        // Vectors of 64 bits, and upper halves, with their elements in any order: next to each other, and those permuted
+        var small = new Writer("small");
+        a = small.Shuffle(small.First, null, 0, 1, 2, 3, 4, 5, 6, 7);
+        b = small.Shuffle(small.Second, null, 0, 1, 2, 3, 4, 5, 6, 7);
+        ir += small.Store(small.Shuffle(a, b, 7, 8, 9, 10, 11, 12, 13, 14));
+        var upper = new Writer("upper");
+        ir += upper.Store(upper.Shuffle(upper.First, upper.Second, 31, 8, 24, 9, 10, 25, 11, 26, 15, 27, 28, 14, 13, 29, 30, 12));
+
         using var program = Build(ir);
         Check(program, zip);
         Check(program, back);
         Check(program, pairs);
+        Check(program, small);
+        Check(program, upper);
+        Assert.Equal(["VectorZipLow", "Shuffle"], ShufflesOf(program, "small"));
+        Assert.Equal(["VectorZipHigh", "Shuffle"], ShufflesOf(program, "upper"));
         Assert.Equal(["VectorZipLow"], ShufflesOf(program, "zip"));
         Assert.Empty(ShufflesOf(program, "back"));
         Assert.Equal(["VectorZipLow", "VectorZipHigh", "VectorZipLow"], ShufflesOf(program, "pairs"));

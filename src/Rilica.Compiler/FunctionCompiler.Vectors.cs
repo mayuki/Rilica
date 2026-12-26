@@ -1525,7 +1525,15 @@ internal sealed partial class FunctionCompiler
 
         void Operand(int number)
         {
-            push(plan.IsSwapped ? 1 - number : number);
+            if (plan.Before is { } before)
+            {
+                EmitPlanned(before, type, push);
+            }
+            else
+            {
+                push(plan.IsSwapped ? 1 - number : number);
+            }
+
             EmitAs(128, lane, false, taken, false);
         }
 

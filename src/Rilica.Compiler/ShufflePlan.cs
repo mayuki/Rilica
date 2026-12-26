@@ -46,7 +46,11 @@ internal enum ShuffleKind : byte
 /// The place of each element of <paramref name="Size"/> bytes among those of both vectors, as they are then in order, or
 /// -1 for one that is not used.
 /// </param>
-internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, int[] Places)
+/// <param name="Before">
+/// What makes one vector of the two first, of which <paramref name="Kind"/> then takes the elements. Null if it takes them
+/// of the two themselves.
+/// </param>
+internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, int[] Places, ShufflePlan? Before = null)
 {
     public const int Bytes = 16;
 
@@ -55,7 +59,7 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
     /// each, but for <see cref="ShuffleKind.Halves"/>, <see cref="ShuffleKind.Select"/> and <see cref="ShuffleKind.Any"/>,
     /// which is one more than its three instructions, for the two constants that they read.
     /// </summary>
-    public int Cost => Kind switch
+    public int Cost => (Before?.Cost ?? 0) + Kind switch
     {
         ShuffleKind.Same => 0,
         ShuffleKind.UnzipEven or ShuffleKind.UnzipOdd => Size == 4 ? 1 : 3,
@@ -111,7 +115,39 @@ internal sealed record ShufflePlan(ShuffleKind Kind, int Size, bool IsSwapped, i
             }
         }
 
-        return best ?? new ShufflePlan(ShuffleKind.Any, Bytes / widest.Length, false, widest);
+        return best ?? OfHalves(bytes) ?? new ShufflePlan(ShuffleKind.Any, Bytes / widest.Length, false, widest);
+    }
+
+    /// <summary>
+    /// The plan for bytes that are all in one half of each vector, which is all that vectors of 64 bits have: the two halves
+    /// next to each other, for which there is an instruction whichever they are, and those in any order.
+    /// </summary>
+    private static ShufflePlan? OfHalves(ReadOnlySpan<int> bytes)
+    {
+        const int Half = Bytes / 2;
+        Span<int> halves = [-1, -1];
+        foreach (int place in bytes)
+        {
+            if (place >= 0)
+            {
+                ref int half = ref halves[place / Bytes];
+                if (half >= 0 && half != place / Half)
+                {
+                    return null;
+                }
+
+                half = place / Half;
+            }
+        }
+
+        Span<int> joined = stackalloc int[Bytes], places = stackalloc int[Bytes];
+        for (int i = 0; i < Bytes; i++)
+        {
+            joined[i] = (halves[i / Half] * Half) + (i % Half);
+            places[i] = bytes[i] < 0 ? -1 : (bytes[i] / Bytes * Half) + (bytes[i] % Half);
+        }
+
+        return Of(places) with { Before = Of(joined) };
     }
 
     private static bool Matches(ShuffleKind kind, int size, int[] places)
