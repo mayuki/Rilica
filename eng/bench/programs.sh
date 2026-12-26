@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite), each with a driver
-# that times paths of it, and loops over arrays that are a driver's own (vector), compiled in several ways and run
-# in turns (eng/bench/programs/*.c; bench.h says how).
+# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp), each with a
+# driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an image
+# (image), compiled in several ways and run in turns (eng/bench/programs/*.c; bench.h says how).
 #
 #   eng/bench/programs.sh [--runs N] [--programs NAME,NAME...] [--warm-up MILLISECONDS] [--time MILLISECONDS]
 #                         [--passes N] [--values FILE] [--work DIRECTORY] [--clang CLANG] [--clean] [SUBJECT ...]
@@ -15,6 +15,7 @@
 #   eng/bench/programs.sh native rilica musl "musl-host=musl --address-model host"
 #   eng/bench/programs.sh native musl "nosimd=musl -march=armv8-a+nosimd"
 #   eng/bench/programs.sh native "musl --address-model host" "crc=musl -march=armv8-a+crc --address-model host"
+#   eng/bench/programs.sh --programs webp,image native "musl --address-model host" musl-aot
 #   eng/bench/programs.sh native "musl --address-model host" "musl-malloc=musl --address-model host malloc-musl.o"
 #   eng/bench/programs.sh --programs vector native rilica "simd=rilica -msimd128" wasmtime "wasmtime-simd=wasmtime -msimd128"
 #
@@ -27,11 +28,14 @@
 #                      (ReadyToRun, eng/bench/programs/r2r): the runtime starts with that code, and its JIT
 #                      compiles again what runs often
 #   aot                the program and its host as one Native AOT executable (eng/bench/programs/aot).
-#                      Defaults to --whole-functions because the JIT's size limits do not apply
+#                      Defaults to --whole-functions because the JIT's size limits do not apply, and to
+#                      --widest-vector 128 because x64 has no more there unless the SDK is told so
 #   musl               for Linux on AArch64 with musl (eng/musl/build.sh, once, before), to an assembly by this
 #                      checkout's rilica, which samples/MuslRun runs. After --address-model host its pointers are
 #                      addresses of the process, as those of a library that .NET code calls, and its malloc is
 #                      .NET's; with malloc-musl.o after that, it is musl's
+#   musl-aot           the program for Linux on AArch64 with --address-model host and its host as one Native AOT
+#                      executable (eng/bench/programs/musl-aot), as aot is of the program for WASI
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
 #                      wasmtime) or on Node.js (NODE, default node)
 #   DIRECTORY          as rilica, by another checkout of Rilica: a worktree of the commit before a change
@@ -41,10 +45,10 @@
 # for the clang that compiles the C for that subject: -msimd128 has it make the vectors of WebAssembly, which
 # rilica compiles to the vectors of .NET, and -mavx2 is the same for the host. For AArch64 clang makes vectors by
 # itself, and none with -march=armv8-a+nosimd; with -march=armv8-a+crc zlib uses the instructions for a CRC, which clang
-# does not by itself. After rilica, r2r, aot, musl or a directory there may also be an option of `rilica compile`
-# (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for r2r and aot -p:PROPERTY=VALUE for
-# the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects
-# they are native, rilica, and wasmtime and node where those are installed.
+# does not by itself. After rilica, r2r, aot, musl, musl-aot or a directory there may also be an option of `rilica
+# compile` (--lto), VARIABLE=VALUE for the environment of the run (DOTNET_TieredPGO=0), or for r2r, aot and musl-aot
+# -p:PROPERTY=VALUE for the SDK that publishes them (-p:IlcInstructionSet=x86-64-v3). Without subjects they are
+# native, rilica, and wasmtime and node where those are installed.
 #
 # A pass is a path run once over its input. In each run a driver warms a path up (--warm-up, 1000 ms) and then
 # times its passes one by one (--time, for 500 ms, and --passes, 5 of them, at least). The first subject is what
@@ -74,7 +78,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 processors="$(getconf _NPROCESSORS_ONLN)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
-programs=(zlib zstd lz4 bzip2 sqlite vector)
+programs=(zlib zstd lz4 bzip2 sqlite webp vector image)
 subjects=()
 # (not realpath -m, which macOS's has not: the file or the directory need not be there yet)
 absolute() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
@@ -117,6 +121,7 @@ for subject in "${subjects[@]}"; do
     rilica) kind=rilica checkout="$root" ;;
     musl) kind=musl checkout="$root" ;;
     r2r|aot) kind=rilica checkout="$root" ahead="$what" ;;
+    musl-aot) kind=musl checkout="$root" ahead="$what" compile=' --address-model host' ;;
     *)
       [[ -f "$what/src/Rilica.Cli/Rilica.Cli.csproj" ]] || { echo "$what is no subject and no checkout of Rilica" >&2; exit 2; }
       kind=rilica checkout="$(cd "$what" && pwd)"
@@ -126,13 +131,17 @@ for subject in "${subjects[@]}"; do
     if [[ "$word" == -m* ]]; then machine+=" $word"; continue; fi
     [[ "$kind" == rilica || "$kind" == musl ]] || { echo "$subject: only an assembly of rilica's takes words other than options of clang (-m...)" >&2; exit 2; }
     if [[ "$word" == -p:* ]]; then
-      [[ -n "$ahead" ]] || { echo "$subject: $word is for r2r and aot, which the SDK publishes" >&2; exit 2; }
+      [[ -n "$ahead" ]] || { echo "$subject: $word is for r2r, aot and musl-aot, which the SDK publishes" >&2; exit 2; }
       publish+=" $word"
     elif [[ "$word" == [A-Za-z_]*=* ]]; then environment+=" $word"; else compile+=" $word"; fi
   done
   # Only Native AOT can dispense with splitting large functions for the JIT. Respect an explicit override.
-  if [[ "$ahead" == aot && "$compile" != *" --whole-functions"* ]]; then
+  if [[ "$ahead" == *aot && "$compile" != *" --whole-functions"* ]]; then
     compile+=" --whole-functions"
+  fi
+  # Nor has Native AOT vectors of more than 128 bits on x64 by itself (IlcInstructionSet)
+  if [[ "$ahead" == *aot && "$compile" != *" --widest-vector"* && "$publish" != *IlcInstructionSet* ]]; then
+    compile+=" --widest-vector 128"
   fi
   [[ " ${labels[*]} " != *" $label "* ]] || { echo "two subjects are named $label: give one a LABEL=" >&2; exit 2; }
   labels+=("$label") kinds+=("$kind") checkouts+=("$checkout") compiles+=("$compile") environments+=("$environment") aheads+=("$ahead") publishes+=("$publish")
@@ -193,9 +202,15 @@ program() {
       # (One thread, no library loaded, and what it sorts kept in memory: WASI has no threads and no dlopen, and
       # no path of the driver is to touch a file)
       options=(-I"$at" -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3) ;;
+    webp)
+      fetch webp https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz \
+        e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564
+      at="$work/src/webp/libwebp-1.6.0"
+      sources=("$at"/src/{dec,dsp,enc,utils}/*.c "$at"/sharpyuv/*.c)
+      options=(-I"$at" -I"$at/src") ;;
     # (no library: the loops are the driver's)
-    vector) sources=() options=() ;;
-    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, vector)" >&2; exit 2 ;;
+    vector|image) sources=() options=() ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, vector, image)" >&2; exit 2 ;;
   esac
 }
 
@@ -264,6 +279,14 @@ for ((s = 0; s < ${#labels[@]}; s++)); do
   built+="${checkouts[s]}"$'\n'
 done
 
+# Publishes a program and its host compiled ahead: publish SUBJECT-NUMBER NAME
+publish() {
+  local s="$1" name="$2" words
+  read -r -a words <<< "${publishes[s]}"
+  dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
+    -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+}
+
 # The directories that a program has been compiled to in this run, one to a line
 is_compiled() { [[ "$compiled" == *$'\n'"$1"$'\n'* ]]; }
 
@@ -301,9 +324,7 @@ for name in "${programs[@]}"; do
         if [[ -n "${aheads[s]}" ]]; then
           # The assembly and its host compiled ahead by the SDK: with their CIL for the runtime (ReadyToRun), or
           # as one executable (Native AOT)
-          read -r -a words <<< "${publishes[s]}"
-          dotnet publish "$here/programs/${aheads[s]}" -c Release -p:Program="$work/build/rilica/${labels[s]}/$name.dll" "${words[@]}" \
-            -o "$work/build/${aheads[s]}/${labels[s]}/$name" --nologo -v quiet > "$work/build.log" 2>&1 || { cat "$work/build.log" >&2; exit 1; }
+          publish "$s" "$name"
         fi ;;
 
       # For Linux on AArch64 with musl (eng/musl/build.sh)
@@ -315,10 +336,12 @@ for name in "${programs[@]}"; do
         read -r -a words <<< "${compiles[s]}"
         # (an object of the sysroot is named without its directory)
         words=("${words[@]/#malloc-musl.o/$musl/lib/malloc-musl.o}")
+        [[ -z "${aheads[s]}" ]] || words+=(--namespace Bench)
         "${tools[s]}/cli/rilica" compile "$directory"/*.bc "$musl/lib/crt1.o" "$musl/lib/libc.a" --export _start_c \
           --import env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls \
           --reference "${tools[s]}/musl/Rilica.LinuxSyscalls.dll" "${words[@]}" \
-          -o "$work/build/rilica/${labels[s]}/$name.dll" ;;
+          -o "$work/build/rilica/${labels[s]}/$name.dll"
+        [[ -z "${aheads[s]}" ]] || publish "$s" "$name" ;;
     esac
     compiled+="$directory"$'\n'
   done
@@ -337,7 +360,11 @@ command_of() {
     node) command=("$node" --no-warnings --no-turbo-fast-api-calls "$here/programs/wasi.mjs" "$work/input" "$work/build/wasm${flavors[s]}/$name/$name.wasm") ;;
     musl)
       read -r -a command <<< "${environments[s]}"
-      command=(env "${command[@]}" dotnet "${tools[s]}/musl/MuslRun.dll" --root "$work/input" "$work/build/rilica/${labels[s]}/$name.dll") ;;
+      if [[ -n "${aheads[s]}" ]]; then
+        command=(env "${command[@]}" "$work/build/musl-aot/${labels[s]}/$name/run" --root "$work/input")
+      else
+        command=(env "${command[@]}" dotnet "${tools[s]}/musl/MuslRun.dll" --root "$work/input" "$work/build/rilica/${labels[s]}/$name.dll")
+      fi ;;
     rilica)
       read -r -a command <<< "${environments[s]}"
       if [[ "${aheads[s]}" == aot ]]; then
