@@ -35,8 +35,24 @@ internal sealed class LinkRequest
     /// </summary>
     public string? LinkedPasses { get; set; }
 
-    /// <summary>Links the inputs.</summary>
-    public LinkedProgram Link(ILogger logger)
+    /// <summary>Reads the inputs and links them.</summary>
+    public LinkedProgram Link(ILogger logger) => Link(Load(logger), logger);
+
+    /// <summary>Reads the inputs.</summary>
+    public List<LoadedInput> Load(ILogger logger)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var inputs = InputFiles.Load(Inputs, LinkedPasses);
+        if (LinkedPasses is not null)
+        {
+            logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);
+        }
+
+        return inputs;
+    }
+
+    /// <summary>Links the inputs, which <see cref="Load"/> has read.</summary>
+    public LinkedProgram Link(List<LoadedInput> inputs, ILogger logger)
     {
         var options = new LinkOptions { ExportAllFunctions = ExportAll, SharedMemory = SharedMemory, MaxMemory = MaxMemory, AddressModel = AddressModel };
         if (Script is not null)
@@ -58,13 +74,6 @@ internal sealed class LinkRequest
         options.ExportsIfDefined.AddRange(ExportsIfDefined);
 
         var linker = new Linker.Linker(options, logger);
-        var timer = System.Diagnostics.Stopwatch.StartNew();
-        var inputs = InputFiles.Load(Inputs, LinkedPasses);
-        if (LinkedPasses is not null)
-        {
-            logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);
-        }
-
         foreach (var input in inputs)
         {
             foreach (string skipped in input.Skipped)

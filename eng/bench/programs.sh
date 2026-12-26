@@ -23,7 +23,7 @@
 #
 #   native             for the host, by the same clang at -O2: what the C costs with nothing in between
 #   rilica             for wasm32-wasip1 with wasi-libc, to an assembly by this checkout's rilica, which
-#                      samples/WasiRun runs
+#                      eng/bench/programs/wasi-run runs
 #   r2r                the same assembly and its host published with their code compiled ahead beside their CIL
 #                      (ReadyToRun, eng/bench/programs/r2r): the runtime starts with that code, and its JIT
 #                      compiles again what runs often
@@ -31,9 +31,9 @@
 #                      Defaults to --whole-functions because the JIT's size limits do not apply, and to
 #                      --widest-vector 128 because x64 has no more there unless the SDK is told so
 #   musl               for Linux on AArch64 with musl (eng/musl/build.sh, once, before), to an assembly by this
-#                      checkout's rilica, which samples/MuslRun runs. After --address-model host its pointers are
-#                      addresses of the process, as those of a library that .NET code calls, and its malloc is
-#                      .NET's; with malloc-musl.o after that, it is musl's
+#                      checkout's rilica, which eng/bench/programs/musl-run runs. After --address-model host its
+#                      pointers are addresses of the process, as those of a library that .NET code calls, and its
+#                      malloc is .NET's; with malloc-musl.o after that, it is musl's
 #   musl-aot           the program for Linux on AArch64 with --address-model host and its host as one Native AOT
 #                      executable (eng/bench/programs/musl-aot), as aot is of the program for WASI
 #   wasmtime, node     the same C linked to a module of WebAssembly by wasm-ld, on Wasmtime (WASMTIME, default
@@ -270,8 +270,8 @@ for ((s = 0; s < ${#labels[@]}; s++)); do
   tools[s]="$work/tools/$(printf '%s' "${checkouts[s]}" | sha256sum | cut -c 1-12)"
   [[ "$built" != *$'\n'"${checkouts[s]}"$'\n'* ]] || continue
   echo "Building ${checkouts[s]}" >&2
-  for project in src/Rilica.Cli:cli samples/WasiRun:run samples/MuslRun:musl; do
-    # (an older checkout has no host for musl, and is no subject that needs one)
+  for project in src/Rilica.Cli:cli eng/bench/programs/wasi-run:run eng/bench/programs/musl-run:musl samples/WasiRun:run samples/MuslRun:musl; do
+    # (an older checkout has the hosts among its samples, or none for musl, and is no subject that needs one then)
     [[ -d "${checkouts[s]}/${project%:*}" ]] || continue
     dotnet build "${checkouts[s]}/${project%:*}" -c Release -o "${tools[s]}/${project#*:}" --nologo -v quiet > "$work/build.log" 2>&1 ||
       { cat "$work/build.log" >&2; exit 1; }

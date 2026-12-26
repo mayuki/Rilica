@@ -54,16 +54,22 @@ public static class WasiSdk
     /// Compiles a program against the library's headers and reads the module. The file's name says what language
     /// it is of: <c>program.cpp</c> is C++, which is compiled without exceptions, as the sysroot's libc++ is.
     /// </summary>
-    public static Module Compile(string source, string fileName, string[] options) =>
-        ModuleLoader.Load(Clang.Run(source, fileName, [$"--sysroot={Sysroot}", "-O2", "-emit-llvm", .. options], Triple), fileName);
+    public static Module Compile(string source, string fileName, string[] options) => ModuleLoader.Load(CompileToBitcode(source, fileName, options), fileName);
+
+    /// <inheritdoc cref="Compile(string, string, string[])"/>
+    public static byte[] CompileToBitcode(string source, string fileName, params string[] options) =>
+        Clang.Run(source, fileName, [$"--sysroot={Sysroot}", "-O2", "-emit-llvm", .. options], Triple);
+
+    /// <summary>The path of a file of the library as bitcode (<c>libc.a</c>, <c>crt1-command.o</c>).</summary>
+    public static string PathOf(string name) => Path.Combine(Libraries, name);
 
     /// <summary>Reads an object of the library (<c>crt1-command.o</c>: the program's start).</summary>
-    public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(Path.Combine(Libraries, name)), name);
+    public static Module ReadObject(string name) => ModuleLoader.Load(File.ReadAllBytes(PathOf(name)), name);
 
     /// <summary>Reads the members of an archive of the library (<c>libc.a</c>), as the tool does: all at once.</summary>
     public static Module[] ReadArchive(string name)
     {
-        var members = Archive.Read(Path.Combine(Libraries, name));
+        var members = Archive.Read(PathOf(name));
         var modules = new Module?[members.Count];
         Parallel.For(0, members.Count, i =>
         {

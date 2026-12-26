@@ -332,6 +332,14 @@ public sealed class LibcTests : IDisposable
     }
 
     [Fact]
+    public void LetsOthersRun()
+    {
+        // (the library declares the import without a prototype)
+        using var program = WasiProgram.BuildWithLibc("#include <sched.h>\nint main(void) { return sched_yield() + 3; }");
+        Assert.Equal(3, program.Run());
+    }
+
+    [Fact]
     public void AllocatesMoreMemoryThanItBeganWith()
     {
         using var program = WasiProgram.BuildWithLibc(
