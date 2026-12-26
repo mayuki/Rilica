@@ -282,6 +282,42 @@ static __attribute__((noinline)) long long restarted(int limit)
     return total + restarts * 100000;
 }
 
+// An interpreter whose instructions are gone to by the addresses of their labels, from a table, and which is gone back to:
+// the failed instruction is left, and the next one follows. (A jump by the table and one by a label's own address, before
+// the place is noted and after it.)
+static __attribute__((noinline)) long long interpreted(const unsigned char *code, long long value)
+{
+    static void *const table[] = { &&op_add, &&op_fail, &&op_double, &&op_again, &&op_halt };
+    jump_buffer buffer;
+    volatile int next = 0;
+    volatile long long kept = value;
+    void *volatile first = &&begin;
+    goto *first;
+op_halt:
+    return kept;
+begin:
+    if (setjmp(&buffer) != 0) kept = kept * 10 + 1;
+    goto *table[code[next]];
+op_add:
+    kept = kept + code[next + 1];
+    next = next + 2;
+    goto *table[code[next]];
+op_fail:
+    next = next + 1;
+    leave_if(&buffer, 1, kept & 1);
+    goto *table[code[next]];
+op_double:
+    kept = kept * 2;
+    next = next + 1;
+    goto *table[code[next]];
+op_again:
+    // (a second place, in a block that a table leads to)
+    next = next + 1;
+    if (setjmp(&buffer) == 0) leave(&buffer, 2);
+    kept = kept - 3;
+    goto *table[code[next]];
+}
+
 void run(void)
 {
     emit(values(5));
@@ -309,4 +345,7 @@ void run(void)
     emit((long long)(value.second * 100.0));
     emit(value.third);
     emit(restarted(200));
+    emit(interpreted((const unsigned char[]){ 0, 5, 2, 4 }, 1));
+    emit(interpreted((const unsigned char[]){ 0, 6, 1, 2, 3, 0, 9, 1, 2, 4 }, 1));
+    emit(interpreted((const unsigned char[]){ 3, 1, 1, 0, 7, 4 }, 4));
 }

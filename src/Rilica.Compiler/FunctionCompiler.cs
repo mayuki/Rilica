@@ -1954,7 +1954,7 @@ internal sealed partial class FunctionCompiler
 
     private void EmitIndirectBranch(IndirectBrInst instruction)
     {
-        // The address of a block is its number in the function (ConstantEvaluator.BlockNumber)
+        // The address of a block is its number in the function (BasicBlock.Number)
         var block = instruction.Parent;
         var stubs = new List<(ILLabel, BasicBlock)>();
         int address = NewLocal(_module.PointerType);
@@ -1963,7 +1963,7 @@ internal sealed partial class FunctionCompiler
         foreach (var destination in instruction.Destinations.Distinct())
         {
             _il.LoadLocal(address);
-            EmitPointerConstant(destination.Index + 1);
+            EmitPointerConstant(destination.Number);
             _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
         }
 

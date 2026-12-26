@@ -42,6 +42,14 @@ public sealed class BasicBlock : Value
     /// <summary>The position of the block in its function.</summary>
     public int Index { get; internal set; }
 
+    /// <summary>
+    /// The address of the block (<see cref="BlockAddress"/>), by which an <c>indirectbr</c> finds it: a number that no
+    /// other block of the function has, from 1 so that no block's address is null. It is not the block's position, which
+    /// changes: the program's data, with the addresses in it, is laid out before the function is compiled, and a rewriting
+    /// of the function can put blocks before others then.
+    /// </summary>
+    public int Number { get; internal set; }
+
     public List<Instruction> Instructions { get; } = [];
 
     public Instruction Terminator => Instructions[^1];
@@ -249,6 +257,8 @@ public sealed class GlobalAlias : GlobalValue
 
 public sealed class Function : GlobalValue
 {
+    private int _numberOfBlocks;
+
     public required FunctionType FunctionType { get; init; }
     public Argument[] Arguments { get; set; } = [];
     public List<BasicBlock> Blocks { get; } = [];
@@ -302,6 +312,7 @@ public sealed class Function : GlobalValue
     public BasicBlock AddBlock(BasicBlock block)
     {
         block.Parent = this;
+        block.Number = ++_numberOfBlocks;
         block.Index = Blocks.Count;
         Blocks.Add(block);
         return block;
@@ -311,6 +322,7 @@ public sealed class Function : GlobalValue
     public BasicBlock InsertBlock(int index, BasicBlock block)
     {
         block.Parent = this;
+        block.Number = ++_numberOfBlocks;
         Blocks.Insert(index, block);
         for (int i = index; i < Blocks.Count; i++)
         {
