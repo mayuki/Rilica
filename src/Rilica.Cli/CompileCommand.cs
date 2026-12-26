@@ -7,11 +7,14 @@ namespace Rilica.Cli;
 
 internal static class CompileCommand
 {
-    public static int Run(LinkRequest request, CompilerOptions options, string output, ILogger logger)
+    /// <param name="executable">What makes the program one that starts by itself, or null for a library.</param>
+    public static int Run(LinkRequest request, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger)
     {
         try
         {
-            var program = request.Link(logger);
+            var inputs = request.Load(logger);
+            executable?.Complete(InputFiles.TargetOf(inputs), request, options);
+            var program = request.Link(inputs, logger);
             using var stream = new MemoryStream();
 
             // A Portable PDB of its own is beside the assembly, under the name by which the assembly names it
@@ -25,6 +28,11 @@ internal static class CompileCommand
             {
                 File.WriteAllBytes(symbolsPath, symbols.ToArray());
                 logger.LogInformation("Wrote {Output} ({Bytes} bytes)", symbolsPath, symbols.Length);
+            }
+
+            if (executable is not null)
+            {
+                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", ExecutableRequest.WriteRuntimeConfiguration(output), output);
             }
 
             return 0;

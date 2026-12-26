@@ -1,5 +1,5 @@
 // Runs a program that `rilica compile --address-model host --namespace Bench` made of a C program for Linux on AArch64
-// and musl, as samples/MuslRun does, with the program a part of this executable and not an assembly that is loaded:
+// and musl, as ../musl-run does, with the program a part of this executable and not an assembly that is loaded:
 // what a Native AOT executable of a program is.
 //
 //   run [--root DIRECTORY] [ARGUMENTS]...

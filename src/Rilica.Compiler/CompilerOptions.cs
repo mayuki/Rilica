@@ -168,15 +168,28 @@ public sealed class CompilerOptions
     public ImportBinding? Start { get; set; }
 
     /// <summary>
+    /// The type of the host that runs the program as a process, or null for an assembly without an entry point. The
+    /// assembly has a <c>Main</c> then, which calls the type's <c>static int Run</c> with the arguments of the process and
+    /// the program's start (<see cref="ProgramTargets.StartOf"/>, which the program exports; it is not public then), and
+    /// ends with what that returns. The type's method is, for a program whose pointers are addresses of the host,
+    /// <c>Run(string[] arguments, delegate*&lt;void*, void&gt; start)</c>. For one with a memory of its own it is
+    /// <c>Run(string[] arguments, long minimum, delegate*&lt;LinearMemory, void&gt; initialize, delegate*&lt;long, void&gt;
+    /// start)</c>, whose memory has at least the size <c>minimum</c> and is given to <c>initialize</c> first. The start of a
+    /// program of WebAssembly takes nothing (<c>delegate*&lt;void&gt;</c>).
+    /// </summary>
+    public ImportBinding? Main { get; set; }
+
+    /// <summary>
     /// How many methods of its caller's the program can call through a pointer at a time (<c>Callbacks.Create</c>), for
     /// each of which the function table has an entry of 16 bytes. Null (the default):
-    /// <see cref="DefaultCallbackSlots"/> where the program's pointers are addresses of the host, and none otherwise. A
-    /// program that calls nothing through a pointer has none. Where the pointers are not addresses of the host, some also
-    /// ask for the pointers to exported functions (<c>FunctionPointers</c>), which take none of these entries.
+    /// <see cref="DefaultCallbackSlots"/> where the program's pointers are addresses of the host and it has no
+    /// <see cref="Main"/>, and none otherwise. A program that calls nothing through a pointer has none. Where the
+    /// pointers are not addresses of the host, some also ask for the pointers to exported functions
+    /// (<c>FunctionPointers</c>), which take none of these entries.
     /// </summary>
     public int? CallbackSlots { get; set; }
 
-    /// <summary>What <see cref="CallbackSlots"/> is for a program whose pointers are addresses of the host.</summary>
+    /// <summary>What <see cref="CallbackSlots"/> is for a library whose pointers are addresses of the host.</summary>
     public const int DefaultCallbackSlots = 256;
 
     /// <summary>

@@ -19,6 +19,12 @@ public static class ProgramTargets
     /// <summary>The triples of the supported targets, for a message.</summary>
     public const string Supported = "wasm32-*, wasm64-* or aarch64-*-linux-*";
 
+    /// <summary>
+    /// The start of a program of a target with its C library: what musl's <c>crt1.o</c> has here (<c>eng/musl</c>), and
+    /// wasi-libc's <c>crt1-command.o</c>. Both call <c>main</c>.
+    /// </summary>
+    public static string StartOf(ProgramTarget target) => target == ProgramTarget.AArch64Linux ? "_start_c" : "_start";
+
     /// <summary>The target a triple names, or null for one that is not supported. No triple names WebAssembly.</summary>
     public static ProgramTarget? Of(string triple)
     {

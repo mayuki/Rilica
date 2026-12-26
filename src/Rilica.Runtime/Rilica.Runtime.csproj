@@ -8,6 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Rilica.LinuxSyscalls" />
     <InternalsVisibleTo Include="Rilica.Runtime.Tests" />
+    <InternalsVisibleTo Include="Rilica.Wasi" />
   </ItemGroup>
 
 </Project>
