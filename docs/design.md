@@ -730,6 +730,16 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   sign or without one for both sides. The computation between the widening and the cut is changed as a whole, or left if
   something takes a vector of it in 32 bits. That is half the vectors, and `pmullw` for `pmulld`. Vectors of 128 bits or fewer
   are left, of which it would not be fewer.
+- **Loops that add everything up** (`ElementSums`, before the lowering; `Ops.VectorSums.cs`). `sum += bytes[i]` is 16 sums of
+  32 bits in the IR, one for each byte of a vector, which are added together after the loop: each byte is widened twice, and
+  added in one of four vectors. Since all of them are added up in the end it is no matter which sum a byte is added to, so
+  there is one vector of four sums, or of two of 64 bits, for each 16 bytes, and one instruction that adds them: `psadbw`,
+  `udot` with ones, or `uadalp` of `uaddlp`. The absolute differences of bytes are summed by `psadbw` too, products of 16
+  bits by `pmaddwd` or `smlal` and `smlal2`, products of bytes and squares of their differences by `udot`, `umlal` or
+  `pmaddwd`, and shorts with a sign by `sadalp` or `pmaddwd`. What comes into the sum has to be of these kinds alone, and
+  nothing else may look at one of the sums on the way. In 64 bits it is done where four of the numbers do not get out
+  of 32. LLVM's back ends do the same (`X86PartialReduction`), and from version 22 on clang says in the loop that the place is no
+  matter, for a processor that has `udot` (`llvm.vector.partial.reduce.add`), which is compiled in the same way.
 - **What Arm64 has as one instruction and x64 has not** (`FusedOperations`, the last of the passes on vectors;
   `Ops.VectorFusions.cs`, `Ops.VectorNeon.cs`). Most of what a program compiled with `arm_neon.h` runs more than the same
   program in machine code were such steps: elements that are widened to be added, subtracted or multiplied (`uaddw`,

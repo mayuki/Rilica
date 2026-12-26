@@ -796,6 +796,25 @@ which is little more than what two runs differ by; the other paths of `image`, `
 stays at 2.0: machine code adds its bytes by an instruction for products of four (`udot`) besides, and takes twice as long
 itself without either of the two.
 
+**Loops that add everything up** take `udot` now too, though clang was not told that there is one
+([design.md](design.md#vectors)). `vector.sum` runs 10.3 million instructions in its loop on Arm64 for 36.8 million before and 23.5
+million of the machine's program, which is compiled for any AArch64. On x64 it takes 0.73 of the time under the JIT, and as Native
+AOT 0.58 of the time for 0.38 of the instructions. No other path of the programs is such a loop. Others in C, over 16 Ki
+elements on the same machine, by how long they take of what they took, the least of three runs with vectors of 256 and of 128
+bits:
+
+| | 256 | 128 |
+|---|---:|---:|
+| Bytes, in 32 bits | 0.49 | 0.30 |
+| Bytes, in 64 bits | 0.23 | 0.14 |
+| Bytes with a sign | 0.45 | 0.29 |
+| Shorts with a sign | 0.84 | 0.58 |
+| Absolute differences of bytes | 0.20 | 0.15 |
+| Squares of differences of bytes | 0.46 | 0.34 |
+| Products of shorts | 0.65 | 0.58 |
+| Products of bytes | 0.66 | 0.52 |
+| Products of bytes with a sign | 0.56 | 0.47 |
+
 What is left there, by how much more it runs:
 
 - **Calls through pointers.** `VP8Decimate` calls libwebp's transformations through a table of functions, and each such call
