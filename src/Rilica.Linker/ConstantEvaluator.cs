@@ -106,6 +106,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
             case ConstantFloat real:
                 return real.Type switch
                 {
+                    FloatType { Bits: 16 } => (UInt128)BitConverter.HalfToUInt16Bits((Half)real.Value),
                     FloatType { Bits: 32 } => (UInt128)BitConverter.SingleToUInt32Bits((float)real.Value),
                     FloatType { Bits: 128 } => real.QuadBits,
                     _ => (UInt128)BitConverter.DoubleToUInt64Bits(real.Value),

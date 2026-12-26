@@ -157,6 +157,8 @@ internal sealed class ModuleConverter
                 return new TokenType();
             case LLVMTypeKind.LLVMIntegerTypeKind:
                 return new IntType { Bits = (int)type.IntWidth, Size = size, StoreSize = storeSize, Align = align };
+            case LLVMTypeKind.LLVMHalfTypeKind:
+                return new FloatType { Bits = 16, Size = size, StoreSize = storeSize, Align = align };
             case LLVMTypeKind.LLVMFloatTypeKind:
                 return new FloatType { Bits = 32, Size = size, StoreSize = storeSize, Align = align };
             case LLVMTypeKind.LLVMDoubleTypeKind:

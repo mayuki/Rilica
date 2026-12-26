@@ -59,6 +59,11 @@ internal abstract class FunctionRewriting(Function function)
             }
         }
 
+        foreach (var block in function.Blocks)
+        {
+            block.Instructions.RemoveAll(_replaced.ContainsKey);
+        }
+
         DropUnused();
     }
 

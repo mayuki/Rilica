@@ -903,7 +903,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (constant is ConstantFloat real && type != CilType.I128)
+        if (constant is ConstantFloat real && type is CilType.R4 or CilType.R8)
         {
             if (type == CilType.R4)
             {
