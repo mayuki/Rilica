@@ -419,7 +419,9 @@ that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-
   `program.runtimeconfig.json`, since the SDK writes that file anew.
 - **The name** is the assembly's, and what the SDK writes on its way is in a directory of that name in `artifacts/executable`.
   Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
-  project compares the content.
+  project compares the content. Two assemblies of one name that are published at the same time need a directory each
+  (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
+  parentheses mean something: a program with such a character in its name is published under another.
 - **A path that is relative** is one from the current directory, though a project's are from its own.
 - **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux, in every form: it is read
   from the system. Elsewhere it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
