@@ -88,6 +88,69 @@ static double whole(double value, char way)
     double n_ = (value); \
     n_ != n_ ? 0 : n_ <= (double)LEAST(type) ? (type)LEAST(type) : n_ >= (double)MOST(type) ? (type)MOST(type) : (type)n_; })
 
+/// The estimates of 1/x and of 1/sqrt(x), of which 8 bits are right, for numbers that are given by their bits: `fraction`
+/// of them after the point, and `all` of them. (FPRecipEstimate and FPRSqrtEstimate of Arm's pseudocode.)
+static unsigned estimate_of_inverse(unsigned scaled) { return ((1 << 19) / (scaled * 2 + 1) + 1) / 2; }
+static unsigned estimate_of_root(unsigned scaled)
+{
+    uint64_t a = scaled < 256 ? scaled * 2 + 1 : (scaled / 2 * 2 + 1) * 2, b = 512;
+    while (a * (b + 1) * (b + 1) < 1 << 28) b++;
+    return (b + 1) / 2;
+}
+static uint64_t estimate(uint64_t bits, int digits, int all, int root)
+{
+    uint64_t negative = bits >> (all - 1), sign = negative << (all - 1), most = ((uint64_t)1 << (all - 1 - digits)) - 1;
+    uint64_t infinite = most << digits, none = infinite | (uint64_t)1 << (digits - 1);
+    uint64_t fraction = (bits & (((uint64_t)1 << digits) - 1)) << (52 - digits);
+    int exponent = bits >> digits & most, bias = most / 2;
+    if (exponent == (int)most) return fraction || (root && negative) ? none : root ? 0 : sign;
+    if (!exponent && !fraction) return sign | infinite;
+    if (root && negative) return none;
+    if (!root && !exponent && fraction < (uint64_t)1 << 50) return sign | infinite;
+    if (!exponent) for (exponent = 1; !(fraction >> 52); exponent--) fraction <<= 1;
+    unsigned scaled = 256 | (fraction >> 44 & 255);
+    unsigned found = root ? estimate_of_root(exponent & 1 ? scaled >> 1 : scaled) : estimate_of_inverse(scaled);
+    int to = root ? (3 * bias - 1 - exponent) >> 1 : 2 * bias - 1 - exponent;
+    fraction = (uint64_t)(found & 255) << 44;
+    if (to <= 0) fraction = (fraction | (uint64_t)1 << 52) >> (1 - to), to = 0;
+    return sign | (uint64_t)to << digits | fraction >> (52 - digits);
+}
+
+/// A function of the bits of a number.
+#define OF_BITS(type, integer, value, made) ({ \
+    type x_ = (value); integer bits; memcpy(&bits, &x_, sizeof bits); bits = (made); memcpy(&x_, &bits, sizeof bits); x_; })
+#define ESTIMATE(A, root) \
+    (sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], estimate(bits, 23, 32, root)) : (A)OF_BITS(double, uint64_t, a[i], estimate(bits, 52, 64, root)))
+#define EXPONENT(A) \
+    (sizeof(A) == 4 ? (A)OF_BITS(float, uint32_t, a[i], exponent_of(bits, 23, 32)) : (A)OF_BITS(double, uint64_t, a[i], exponent_of(bits, 52, 64)))
+
+/// The power of two that a number is brought near to 1 by (FPRecpX).
+static uint64_t exponent_of(uint64_t bits, int digits, int all)
+{
+    uint64_t sign = bits >> (all - 1) << (all - 1), mask = (((uint64_t)1 << (all - 1 - digits)) - 1) << digits, exponent = bits & mask;
+    if (exponent == mask && bits << (all == 32 ? 41 : 12)) return bits;
+    return sign | (exponent ? ~bits & mask : mask - ((uint64_t)1 << digits));
+}
+
+/// Whether a product is of zero and an infinite number, which these instructions have a result for.
+#define IS_NONE(x, y) (((x) == 0 && __builtin_isinf(y)) || (__builtin_isinf(x) && (y) == 0))
+#define IS_SINGLE(A) (sizeof(A) == 4)
+#define FMA(A, x, y, z) (IS_SINGLE(A) ? (A)__builtin_fmaf(x, y, z) : (A)__builtin_fma(x, y, z))
+/// (The half of the first is exact but for the smallest, and the product does not become infinite before the sum is halved.)
+#define ROOT_STEP(A, x, y) (__builtin_fabs(x) > 1 ? FMA(A, -(x) / 2, y, 1.5) : FMA(A, -(x), y, 3) / 2)
+
+/// A number of half the bits, whose last bit says whether any were lost.
+static float rounded_to_odd(double value)
+{
+    float near = (float)value;
+    if (value != value || near == value) return near;
+    int is_beyond = __builtin_fabs(near) > __builtin_fabs(value);
+    return OF_BITS(float, uint32_t, near, (is_beyond ? bits - 1 : bits) | 1);
+}
+
+/// 2 to a power.
+static double power(int of) { return OF_BITS(double, uint64_t, 0, (uint64_t)(1023 + of) << 52); }
+
 /// A product of polynomials whose coefficients are bits.
 static unsigned product_of_bits(unsigned a, unsigned b)
 {
@@ -126,8 +189,9 @@ struct test
     char operands, result;
 };
 
-/// Elements that are integers (of which bytes of any value are some), floating point, and numbers of places in a table.
-enum { INTEGERS, SINGLES, DOUBLES_, PLACES };
+/// Elements that are integers (of which bytes of any value are some), floating point, numbers of places in a table, and
+/// floating point of which some are made of any bytes.
+enum { INTEGERS, SINGLES, DOUBLES_, PLACES, ANY_SINGLES, ANY_DOUBLES };
 
 #define ENTRY(name, a, b, c, size, operands, result) { #name, made_##name, right_##name, { a, b, c }, size, operands, result },
 
@@ -157,6 +221,9 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES };
 /// The same for floating point.
 #define TESTF(name, result, R, one, A, count, expected) \
     FUNCTIONS(name, result, R, one, A, one, A, one, A, expected##_CALL(name), expected(A, count))
+
+/// The same where elements that are floating point are to be of any size, and may be no numbers.
+#define TESTE(name, result, R, one, A, call, expected) FUNCTIONS(name, result, R, one, A, one, A, one, A, call, expected)
 
 /// A conversion of floating point to integers.
 #define TESTC(name, result, R, one, A, way) FUNCTIONS(name, result, R, one, A, one, A, one, A, name(va), CONVERTED(R, whole(a[i], way)))
@@ -484,8 +551,60 @@ enum { INTEGERS, SINGLES, DOUBLES_, PLACES };
     TESTC(v##f##d_s64_f64, int64_t, int64_t, double, double, way) TESTC(v##f##d_u64_f64, uint64_t, uint64_t, double, double, way)
 #define TESTS_OF_CONVERSIONS CONVERSIONS(cvt, 'z') CONVERSIONS(cvtn, 'n') CONVERSIONS(cvta, 'a') CONVERSIONS(cvtm, 'm') CONVERSIONS(cvtp, 'p')
 
+// With numbers of any size: what is made of one or of two numbers, as numbers and as truth values
+#define ANY(f, call, expected) \
+    TESTE(v##f##_f32, float32x2_t, float, float32x2_t, float, v##f##_f32 call, expected(float)) \
+    TESTE(v##f##q_f32, float32x4_t, float, float32x4_t, float, v##f##q_f32 call, expected(float)) \
+    TESTE(v##f##_f64, float64x1_t, double, float64x1_t, double, v##f##_f64 call, expected(double)) \
+    TESTE(v##f##q_f64, float64x2_t, double, float64x2_t, double, v##f##q_f64 call, expected(double)) \
+    ANY1(f, call, expected)
+#define ANY1(f, call, expected) \
+    TESTE(v##f##s_f32, float, float, float, float, v##f##s_f32 call, expected(float)) \
+    TESTE(v##f##d_f64, double, double, double, double, v##f##d_f64 call, expected(double))
+#define TRUTHS(f, op) \
+    TESTE(v##f##_f32, uint32x2_t, uint32_t, float32x2_t, float, v##f##_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
+    TESTE(v##f##q_f32, uint32x4_t, uint32_t, float32x4_t, float, v##f##q_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
+    TESTE(v##f##_f64, uint64x1_t, uint64_t, float64x1_t, double, v##f##_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i]))) \
+    TESTE(v##f##q_f64, uint64x2_t, uint64_t, float64x2_t, double, v##f##q_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i]))) \
+    TESTE(v##f##s_f32, uint32_t, uint32_t, float, float, v##f##s_f32(va, vb), -(__builtin_fabsf(a[i]) op __builtin_fabsf(b[i]))) \
+    TESTE(v##f##d_f64, uint64_t, uint64_t, double, double, v##f##d_f64(va, vb), -(int64_t)(__builtin_fabs(a[i]) op __builtin_fabs(b[i])))
+#define FMULX(A) IS_NONE(a[i], b[i]) ? (__builtin_signbit(a[i]) != __builtin_signbit(b[i]) ? -2 : 2) : a[i] * b[i]
+#define FRECPS(A) IS_NONE(a[i], b[i]) ? 2 : FMA(A, -a[i], b[i], 2)
+#define FRSQRTS(A) IS_NONE(a[i], b[i]) ? 1.5 : ROOT_STEP(A, a[i], b[i])
+#define FRECPE(A) ESTIMATE(A, 0)
+#define FRSQRTE(A) ESTIMATE(A, 1)
+#define ABD_F(A) __builtin_fabs((A)(a[i] - b[i]))
+
+// Numbers with a fixed point, of `n` bits after it
+#define FIXED(n, m) \
+    TESTE(vcvt_n_f32_s32_##n, float32x2_t, float, int32x2_t, int32_t, vcvt_n_f32_s32(va, n), (float)a[i] * power(-n)) \
+    TESTE(vcvtq_n_f32_u32_##n, float32x4_t, float, uint32x4_t, uint32_t, vcvtq_n_f32_u32(va, n), (float)a[i] * power(-n)) \
+    TESTE(vcvtq_n_f64_s64_##m, float64x2_t, double, int64x2_t, int64_t, vcvtq_n_f64_s64(va, m), (double)a[i] * power(-m)) \
+    TESTE(vcvt_n_f64_u64_##m, float64x1_t, double, uint64x1_t, uint64_t, vcvt_n_f64_u64(va, m), (double)a[i] * power(-m)) \
+    TESTE(vcvts_n_f32_s32_##n, float, float, int32_t, int32_t, vcvts_n_f32_s32(va, n), (float)a[i] * power(-n)) \
+    TESTE(vcvtd_n_f64_u64_##m, double, double, uint64_t, uint64_t, vcvtd_n_f64_u64(va, m), (double)a[i] * power(-m)) \
+    TESTE(vcvtq_n_s32_f32_##n, int32x4_t, int32_t, float32x4_t, float, vcvtq_n_s32_f32(va, n), CONVERTED(int32_t, a[i] * power(n))) \
+    TESTE(vcvt_n_u32_f32_##n, uint32x2_t, uint32_t, float32x2_t, float, vcvt_n_u32_f32(va, n), CONVERTED(uint32_t, a[i] * power(n))) \
+    TESTE(vcvtq_n_s64_f64_##m, int64x2_t, int64_t, float64x2_t, double, vcvtq_n_s64_f64(va, m), CONVERTED(int64_t, a[i] * power(m))) \
+    TESTE(vcvt_n_u64_f64_##m, uint64x1_t, uint64_t, float64x1_t, double, vcvt_n_u64_f64(va, m), CONVERTED(uint64_t, a[i] * power(m))) \
+    TESTE(vcvts_n_u32_f32_##n, uint32_t, uint32_t, float, float, vcvts_n_u32_f32(va, n), CONVERTED(uint32_t, a[i] * power(n))) \
+    TESTE(vcvtd_n_s64_f64_##m, int64_t, int64_t, double, double, vcvtd_n_s64_f64(va, m), CONVERTED(int64_t, a[i] * power(m)))
+
+#define TESTS_OF_ANY_FLOATS \
+    TRUTHS(cage, >=) TRUTHS(cagt, >) TRUTHS(cale, <=) TRUTHS(calt, <) \
+    ANY(mulx, (va, vb), FMULX) ANY(recps, (va, vb), FRECPS) ANY(rsqrts, (va, vb), FRSQRTS) \
+    ANY(recpe, (va), FRECPE) ANY(rsqrte, (va), FRSQRTE) ANY1(recpx, (va), EXPONENT) ANY1(abd, (va, vb), ABD_F) \
+    TEST1(vrecpe_u32, uint32x2_t, uint32_t, uint32x2_t, uint32_t, a[i] >> 31 ? estimate_of_inverse(a[i] >> 23) << 23 : ~0u) \
+    TEST1(vrecpeq_u32, uint32x4_t, uint32_t, uint32x4_t, uint32_t, a[i] >> 31 ? estimate_of_inverse(a[i] >> 23) << 23 : ~0u) \
+    TEST1(vrsqrte_u32, uint32x2_t, uint32_t, uint32x2_t, uint32_t, a[i] >> 30 ? estimate_of_root(a[i] >> 23) << 23 : ~0u) \
+    TEST1(vrsqrteq_u32, uint32x4_t, uint32_t, uint32x4_t, uint32_t, a[i] >> 30 ? estimate_of_root(a[i] >> 23) << 23 : ~0u) \
+    TESTE(vcvtx_f32_f64, float32x2_t, float, float64x2_t, double, vcvtx_f32_f64(va), rounded_to_odd(a[i])) \
+    TESTE(vcvtxd_f32_f64, float, float, double, double, vcvtxd_f32_f64(va), rounded_to_odd(a[i])) \
+    FIXED(1, 1) FIXED(15, 30) FIXED(32, 64)
+
 #define TESTS \
-    TESTS_OF_INTEGERS TESTS_OF_PAIRS TESTS_OF_SHIFTS TESTS_OF_HALVES TESTS_OF_PRODUCTS TESTS_OF_TABLES TESTS_OF_MEMORY TESTS_OF_FLOATS TESTS_OF_CONVERSIONS
+    TESTS_OF_INTEGERS TESTS_OF_PAIRS TESTS_OF_SHIFTS TESTS_OF_HALVES TESTS_OF_PRODUCTS TESTS_OF_TABLES TESTS_OF_MEMORY TESTS_OF_FLOATS TESTS_OF_CONVERSIONS \
+    TESTS_OF_ANY_FLOATS
 
 TESTS
 
@@ -493,12 +612,16 @@ TESTS
 #undef TEST
 #undef TESTF
 #undef TESTC
+#undef TESTE
 #undef TABLE
 #undef MEMORY
 #define TEST(name, result, R, one, A, two, B, three, C, call, expected) ENTRY(name, sizeof(one), sizeof(two), sizeof(three), sizeof(result), INTEGERS, INTEGERS)
 #define KIND(A) (sizeof(A) == 4 ? SINGLES : DOUBLES_)
 #define TESTF(name, result, R, one, A, count, expected) ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND(A), KIND(R))
 #define TESTC(name, result, R, one, A, way) ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND(A), INTEGERS)
+#define KIND_OF(A, singles, doubles) _Generic((A){0}, float: singles, double: doubles, default: INTEGERS)
+#define TESTE(name, result, R, one, A, call, expected) \
+    ENTRY(name, sizeof(one), sizeof(one), sizeof(one), sizeof(result), KIND_OF(A, ANY_SINGLES, ANY_DOUBLES), KIND_OF(R, SINGLES, DOUBLES_))
 #define TABLE(name, tables, size, result, call, otherwise) ENTRY(name, sizeof(tables), sizeof(result), sizeof(result), sizeof(result), PLACES, INTEGERS)
 #define MEMORY(name, e, t, length, call, expected) ENTRY(name, sizeof(t), sizeof(t), 0, length * sizeof(e), INTEGERS, INTEGERS)
 
@@ -533,6 +656,8 @@ int failures(char *names, int room)
                 fill(operands[k], sizeof operands[k]);
                 for (int i = 0; i < 16 && test->operands == SINGLES; i++) ((float *)operands[k])[i] = single_of(next() >> 32);
                 for (int i = 0; i < 8 && test->operands == DOUBLES_; i++) ((double *)operands[k])[i] = single_of(next() >> 32);
+                for (int i = 0; i < 16 && test->operands == ANY_SINGLES; i++) if (next() >> 62) ((float *)operands[k])[i] = single_of(next() >> 32);
+                for (int i = 0; i < 8 && test->operands == ANY_DOUBLES; i++) if (next() >> 63) ((double *)operands[k])[i] = single_of(next() >> 32);
                 for (int i = 0; i < 16 && test->operands == PLACES && k == 1 && round % 3; i++) operands[k][i] &= 0x3F;
             }
 

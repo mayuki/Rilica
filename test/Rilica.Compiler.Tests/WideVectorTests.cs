@@ -548,11 +548,12 @@ public unsafe class WideVectorTests
                   %v = load <16 x i64>, ptr %p
                   call void asm sideeffect "", "r"(<16 x i64> %v)
                 """),
-            ("another_of_neon", "llvm.aarch64.neon.frecpe",
+            ("another_of_neon", "llvm.aarch64.neon.sdot",
                 """
-                  %v = load <4 x float>, ptr %p
-                  %t = call <4 x float> @llvm.aarch64.neon.frecpe.v4f32(<4 x float> %v)
-                  store <4 x float> %t, ptr %p
+                  %v = load <4 x i32>, ptr %p
+                  %b = bitcast <4 x i32> %v to <16 x i8>
+                  %t = call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32> %v, <16 x i8> %b, <16 x i8> %b)
+                  store <4 x i32> %t, ptr %p
                 """),
         ];
         var error = Assert.Throws<CompileException>(() => Build(
@@ -561,7 +562,7 @@ public unsafe class WideVectorTests
             declare void @llvm.masked.store.v16i64.p0(<16 x i64>, ptr, i32, <16 x i1>)
             declare <16 x i64> @llvm.vector.splice.v16i64(<16 x i64>, <16 x i64>, i32)
             declare { <16 x i64>, <16 x i1> } @llvm.sadd.with.overflow.v16i64(<16 x i64>, <16 x i64>)
-            declare <4 x float> @llvm.aarch64.neon.frecpe.v4f32(<4 x float>)
+            declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>)
 
             """ + string.Concat(cases.Select(static each => $"define void @{each.Function}(ptr %p) {{\n{each.Ir}\n  ret void\n}}\n"))));
         Assert.Equal(cases.Select(static each => each.Function).Order(), error.Problems.Select(static p => p.Function).Distinct().Order());

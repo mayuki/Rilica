@@ -13,7 +13,8 @@ namespace Rilica.Compiler;
 /// </remarks>
 internal sealed partial class FunctionLowering
 {
-    private const string NeonPrefix = "llvm.aarch64.neon.";
+    // (some of those for a number by itself are under the other name)
+    private const string NeonPrefix = "llvm.aarch64.neon.", ScalarPrefix = "llvm.aarch64.sisd.";
 
     /// <summary>The bytes of a vector that another has the places of, and zero for a place that there is not.</summary>
     internal const string OneTable = "aarch64.neon.tbl1";
@@ -30,6 +31,8 @@ internal sealed partial class FunctionLowering
         "sqxtn", "uqxtn", "sqxtun", "scalar.sqxtn", "scalar.uqxtn", "scalar.sqxtun",
         "rshrn", "sqshrn", "uqshrn", "sqshrun", "sqrshrn", "uqrshrn", "sqrshrun", "raddhn", "rsubhn", "addhn", "subhn",
         "fcvtzs", "fcvtzu", "fcvtns", "fcvtnu", "fcvtas", "fcvtau", "fcvtms", "fcvtmu", "fcvtps", "fcvtpu",
+        "facge", "facgt", "fmulx", "frecps", "frsqrts", "frecpe", "frsqrte", "frecpx", "urecpe", "ursqrte",
+        "fcvtxn", "vcvtfxs2fp", "vcvtfxu2fp", "vcvtfp2fxs", "vcvtfp2fxu",
 
         // Of pairs, and of all elements
         "addp", "faddp", "smaxp", "sminp", "umaxp", "uminp", "fmaxp", "fminp", "fmaxnmp", "fminnmp", "saddlp", "uaddlp",
@@ -45,7 +48,8 @@ internal sealed partial class FunctionLowering
 
     /// <summary>Whether an intrinsic of LLVM's for the vectors of AArch64 is one that is made of others here.</summary>
     private static bool IsNeon(string intrinsic) =>
-        intrinsic.StartsWith(NeonPrefix, StringComparison.Ordinal) && s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
+        (intrinsic.StartsWith(NeonPrefix, StringComparison.Ordinal) || intrinsic.StartsWith(ScalarPrefix, StringComparison.Ordinal)) &&
+        s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
 
     /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
     private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
@@ -125,6 +129,17 @@ internal sealed partial class FunctionLowering
             "addhn" or "raddhn" or "subhn" or "rsubhn" => HighHalfOfSum(),
 
             "fcvtzs" or "fcvtzu" or "fcvtns" or "fcvtnu" or "fcvtas" or "fcvtau" or "fcvtms" or "fcvtmu" or "fcvtps" or "fcvtpu" => ToIntegers(),
+
+            "facge" or "facgt" => on.Cast(
+                Opcode.SExt, on.Compare(operation == "facge" ? FloatPredicate.Oge : FloatPredicate.Ogt, on.Call("fabs", a), on.Call("fabs", b)), call.Type),
+            "fmulx" => ProductOrTwo(on, a, b),
+            "frecps" or "frsqrts" => StepOf(on, a, b, isRoot: operation == "frsqrts"),
+            "frecpe" or "frsqrte" => EstimateOf(on, a, isRoot: operation == "frsqrte"),
+            "urecpe" or "ursqrte" => EstimateOfDigits(on, a, isRoot: operation == "ursqrte"),
+            "frecpx" => PowerFor(on, a),
+            "fcvtxn" => RoundedToOdd(on, a, call.Type),
+            "vcvtfxs2fp" or "vcvtfxu2fp" or "vcvtfp2fxs" or "vcvtfp2fxu" => WithFixedPoint(
+                on, a, call.Type, ConstantOf(name, b), isSigned: operation.Contains("fxs", StringComparison.Ordinal)),
 
             "addp" or "faddp" => OfPairs(on, operation, a, b),
             "smaxp" or "sminp" or "umaxp" or "uminp" or "fmaxp" or "fminp" or "fmaxnmp" or "fminnmp" => OfPairs(on, operation, a, b),
@@ -562,11 +577,32 @@ internal sealed partial class FunctionLowering
         public Value Cast(Opcode op, Value value, IRType to) => Append(code, at, new Instruction { Type = to, Op = op, Operands = [value] });
 
         /// <summary>For each element one of two, by how two others compare.</summary>
-        public Value If(IntPredicate predicate, Value first, Value second, Value then, Value otherwise)
+        public Value If(IntPredicate predicate, Value first, Value second, Value then, Value otherwise) => Select(
+            Append(code, at, new ICmpInst { Type = TruthsOf(first), Op = Opcode.ICmp, Predicate = predicate, Operands = [first, second] }), then, otherwise);
+
+        public Value If(FloatPredicate predicate, Value first, Value second, Value then, Value otherwise) =>
+            Select(Compare(predicate, first, second), then, otherwise);
+
+        public Value Compare(FloatPredicate predicate, Value first, Value second) =>
+            Append(code, at, new FCmpInst { Type = TruthsOf(first), Op = Opcode.FCmp, Predicate = predicate, Operands = [first, second] });
+
+        public Value Select(Value holds, Value then, Value otherwise) =>
+            Append(code, at, new Instruction { Type = then.Type, Op = Opcode.Select, Operands = [holds, then, otherwise] });
+
+        private IRType TruthsOf(Value compared) =>
+            compared.Type is VectorType vector ? Aggregates.VectorOf(lowering._int1, vector.Count) : lowering._int1;
+
+        /// <summary>The bits of floating point as integers.</summary>
+        public Value Bits(Value value) => Copied(value, WithBits(value.Type, BitsOf(value.Type)));
+
+        /// <summary>The same bits as another type.</summary>
+        public Value Copied(Value value, IRType to) => Cast(Opcode.BitCast, value, to);
+
+        /// <summary>A number of floating point as all elements of a type.</summary>
+        public Value Float(IRType type, double value)
         {
-            IRType type = first.Type is VectorType vector ? Aggregates.VectorOf(lowering._int1, vector.Count) : lowering._int1;
-            var holds = Append(code, at, new ICmpInst { Type = type, Op = Opcode.ICmp, Predicate = predicate, Operands = [first, second] });
-            return Append(code, at, new Instruction { Type = then.Type, Op = Opcode.Select, Operands = [holds, then, otherwise] });
+            var number = new ConstantFloat { Type = type is VectorType { Element: var each } ? each : type, Value = value };
+            return type is VectorType vector ? new ConstantAggregate { Type = type, Elements = [.. Enumerable.Repeat(number, vector.Count)] } : number;
         }
 
         /// <summary>The lowest bits of a number, as all elements of a type.</summary>
