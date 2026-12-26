@@ -7,9 +7,20 @@ using Rilica.TestSupport;
 namespace Rilica.Compiler.Tests;
 
 /// <summary>
+/// Tests of threads that wait in a loop without a call: not beside other tests, which run clang. On macOS the signal
+/// by which the runtime stops such a thread for a garbage collection is lost when a child process ends at that moment
+/// (https://github.com/dotnet/runtime/issues/134669). It is not sent again, so the collection waits for the loop, and
+/// the loop for a thread that the collection has stopped. (Each test here waits for its own clang before its loop
+/// begins.)
+/// </summary>
+[CollectionDefinition(DisableParallelization = true)]
+public sealed class WaitingLoopCollection;
+
+/// <summary>
 /// The instructions of AArch64 by which C code waits for another thread (<c>yield</c>, <c>wfe</c>, <c>isb</c>) or orders
 /// what it does for one (<c>dmb</c>, <c>dsb</c>), as assembly and as the functions of <c>arm_acle.h</c>.
 /// </summary>
+[Collection(typeof(WaitingLoopCollection))]
 public class WaitInstructionTests
 {
     private static CompiledProgram Build(string source, AddressModel model = AddressModel.Host) => CompiledProgram.Build(source, new CompiledProgram.Options
