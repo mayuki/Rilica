@@ -639,7 +639,8 @@ costs no more than in a program without the library. musl's locks are real ones,
 several threads (SQLite as it is configured by default, a zlib stream for each) is used as it is from .NET's. A call of
 an export costs what it does without a C library, 0.4 to 2 ns on a Xeon of 2.1 GHz, and what the function then does
 costs what it does natively: an uncontended lock of a mutex and its unlock 16 ns, `malloc` and `free` between 180 and
-200 (musl's own, for the host's processor: 16 and 200).
+200 (musl's own, for the host's processor: 16 and 200). musl's `malloc` has one lock for all threads, and is the slower
+the more of them allocate; a library can have .NET's instead ([below](#a-malloc-that-is-nets)).
 
 What the threads of the caller do not have is an end that the library is told of. The memory that musl has for one is
 given back some time after the thread ended (below, `Rilica.LinuxSyscalls`), but destructors of `pthread_key_create` are
@@ -1344,7 +1345,7 @@ What musl has in assembly for AArch64, the files under `eng/musl/arch` and `eng/
 the place of musl's files of the same name:
 
 - **A system call** (`syscall_arch.h`) is a call of `__rilica_syscall(n, a, b, c, d, e, f)`, a function that is not
-  defined and so is imported: the one thing the library asks of its host.
+  defined and so is imported: the one thing the library asks of its host, unless its `malloc` is the host's (below).
 - **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
   writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable, `__rilica_thread_pointer`, of
   which each thread has its own where the pointers of a program are addresses of the host.
@@ -1391,6 +1392,56 @@ of the library is compiled without a report; what stays undefined in it is `setj
 has 128 bits, and musl's `printf` and `strtod` compute every number as one, in software (Values, above): converting
 a `double` takes about ten microseconds. Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl`
 are the functions of a `double`, as in wasi-libc.
+
+### A `malloc` that is .NET's
+
+A library whose pointers are addresses of the host can have its memory from .NET's `NativeMemory`, which is the
+allocator of the process's own C library, in place of musl's. It is linked with one more object of the sysroot:
+
+```sh
+rilica compile library.bc sysroot/lib/crt1-reactor.o sysroot/lib/malloc-host.o sysroot/lib/libc.a \
+  --address-model host --start Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls ...
+```
+
+Nothing else changes, and without it musl's is what there is. `malloc-host.o` (`eng/musl/src/crt/malloc-host.c`)
+defines `malloc`, `calloc`, `realloc`, `reallocarray`, `free`, `aligned_alloc`, `memalign` and `posix_memalign`. musl is
+made for a program that does so: what the library allocates for the program (`strdup`, `getline`, `fopen`) comes from
+these, and the members of `libc.a` with its own are not linked. What musl allocates for itself alone (`atexit`, a time
+zone) it takes by names of its own, `__libc_malloc` among them, and a program that needs those has musl's allocator
+beside. The functions are calls of `Rilica.LinuxSyscalls` but for the rules that are C's: a product that is too large,
+an alignment that is none, `errno`. They take no lock of the host's and no part in its system calls.
+
+| ns for a `malloc` of 100 bytes and its `free`, on each thread | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|
+| musl's | 180 | 830 | 1,730 |
+| .NET's | 19 | 19 | 21 |
+| .NET's, aligned to 64 | 70 | 210 | 440 |
+| The same C compiled for the host (glibc) | 9 | 11 | 11 |
+
+(The least of three runs, on 4 processors of a virtual machine.) zstd's `ZSTD_compress` for 1 KB, which allocates a
+context in each call, takes 142 µs on each of four threads with musl's and 8 with .NET's; SQLite, which allocates less,
+takes the same with both.
+
+**Whose a block is.** A block that `malloc`, `calloc` or `realloc` gave, or a function that uses them (`strdup`), is one
+of `NativeMemory.Alloc`: .NET code may give it back with `NativeMemory.Free` or have it made larger with
+`NativeMemory.Realloc`, and what it allocated with `NativeMemory.Alloc` a function of the library may free. That is not
+so for **aligned blocks**, those of `aligned_alloc`, `memalign` and `posix_memalign` for more than 16 bytes:
+`NativeMemory` has a function of its own to free such a block (`AlignedFree`), and what it documents is that the two
+kinds are not to be mixed. C's `free` and `realloc` tell them apart and take both, so an aligned block of the library's
+goes back to the library's `free` (`--export free`), and a block of `NativeMemory.AlignedAlloc` is not to be given to
+the library. A block of the library's that musl allocated for itself is nobody else's either way.
+
+**How `free` tells them apart** (`HostAllocator`): the aligned blocks are in a table. Nothing is written before a block
+to say what it is, as allocators that align do: what is before a block of `NativeMemory.Alloc` is not the library's to
+read. An aligned block is allocated at a multiple of 64 at least, so three of four other blocks are none by their
+address, and until a program has asked for a first aligned block, no block is looked up. The table is why an aligned
+block costs more, on several threads above all.
+
+**What it cannot do.** `malloc_usable_size` throws a `NotSupportedException`: `NativeMemory` does not tell how large a
+block is, and musl's function, if it were linked, would read the words before the block as its own. In the model with a
+memory of the program's own a block of the process's has no address, so a program that is linked with the object there
+does not start: an `InvalidOperationException` says which of the two is to change. A block that is freed twice, or that
+nobody allocated, is what it is natively, the end of the process or worse; musl's checks more.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
