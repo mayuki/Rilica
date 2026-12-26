@@ -461,6 +461,7 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of 65 to 128 bits | `System.UInt128`, through helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
+| `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
 | `fp128` (a `long double` for WebAssembly and AArch64) | `System.UInt128`: the number's bits, through helpers |
 | The pair of an overflow intrinsic or a `cmpxchg` | Two locals |
 
@@ -560,8 +561,22 @@ remainder, the square root, `fma`, the roundings to an integer, comparisons, and
 number. wasi-libc itself converts and prints doubles without a long double, so a program meets the cost only where
 its own source has one. It is checked against libgcc's and glibc's (the conformance program
 `quad.c`), and the same code, given the format of a double, against the processor's own doubles. The target's back
-end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. `half` and the long
-doubles of other targets are not supported.
+end would call compiler-rt for the same operations; here nothing of compiler-rt is linked. The long doubles of other
+targets and `bfloat` are not supported.
+
+**A number of 16 bits.** CIL has no `half` and .NET's `Half` is a structure whose operators convert to `float` and back,
+so Rilica does the same without it: a `half` is its 16 bits, and before a function is compiled every operation on one is
+made an operation on floats between two conversions (`FunctionLowering.Halves.cs`). For one operation that is exact: a
+float has more than twice the digits of a half, so a sum, a difference, a product, a quotient or a square root that is
+rounded to a float and then to a half is what one rounding gives. `fma` and AArch64's steps for a root and a quotient
+(`vrsqrts_f16`, `vrecps_f16`) need more digits than a float has and are computed as doubles. Each operation is rounded
+by itself, as C asks for `_Float16` where the processor computes with halves; LLVM does the same for a processor that does not.
+A conversion between a half and a float is .NET's for one number, which RyuJIT compiles without jumps. For vectors .NET
+has none (`Vector128<Half>` is not a type that it computes with), so the runtime computes one with integers for all elements
+at once (`Ops.Halves.cs`: some twenty instructions a vector); a NaN keeps its bits and becomes a quiet one, as AArch64's
+`fcvt` has it. A double becomes a half with one rounding: in vectors, by a float that is rounded to odd. A function of
+`<math.h>` is that for floats (`sinf` for `llvm.sin.f16`). For WebAssembly clang has halves in memory only (`__fp16`) and
+converts their bits by intrinsics (`llvm.convert.from.fp16`), which are compiled as the same conversions.
 
 **The functions of `<math.h>`.** What is exact is compiled to .NET's: `sqrt`, `fabs`, `fma`, the roundings,
 `copysign`, the lesser and greater, `ldexp`, `lrint`, the conversions that saturate (`llvm.fptosi.sat`), a number's
@@ -698,7 +713,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   | On Arm64 | 128, which is what that has |
 
 Not compiled, and reported as such: the masked loads, stores and gathers (`llvm.masked.*`), a vector of `i1` that is
-loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`, `<8 x half>`), those whose
+loaded, stored or made of an integer, vectors of elements of other widths (`<4 x i24>`), those whose
 length is the processor's (`<vscale x 4 x i32>`), and of more bits than the widest what the intrinsics do that are not by
 elements (`llvm.vector.splice`, `llvm.sadd.with.overflow`).
 
@@ -1318,11 +1333,15 @@ the plain operations and not by the one instruction that AArch64 has. The estima
 gives on an AArch64 machine; that takes a division each, and is slower than to divide. Floating point is rounded to the
 nearest always, and the bit that says that something was out of range (`FPSR.QC`) is not kept.
 
-These are all functions of the header that plain ARMv8-A has, but for those with vectors of half precision
-(`float16x4_t`: `vcvt_f16_f32`), which are reported as not compiled. So is what ARMv8-A may have and clang has to be
-asked for (`-march=armv8-a+…`), but for the CRC: AES, SHA, dot products, the products of matrices, `vqrdmlah`, complex
-numbers, arithmetic of half precision, SVE. A library that asks at run time what the machine has (`getauxval(AT_HWCAP)`)
-is told of nothing, not of vectors either.
+These are all functions of the header that plain ARMv8-A has, those that move and convert vectors of half precision
+among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
+two are compiled, arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number) and
+the instructions for a CRC. The others are reported as not compiled: AES, SHA, dot products, the products of matrices,
+`vqrdmlah`, complex numbers, SVE. A library that asks at run time what the machine has
+(`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
+of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
+of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
+them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them
@@ -2118,7 +2137,7 @@ also `SIG_IGN`.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have.
-- **Exceptions, threads, `half`**: the kernel has none, and they are
+- **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
