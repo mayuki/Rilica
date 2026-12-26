@@ -18,6 +18,11 @@ internal enum InlineAssemblyKind
 
     /// <summary>The argument is stored into a register global.</summary>
     GlobalSet,
+
+    /// <summary>
+    /// The product of the low 32 bits of two numbers, without a sign, and a third of 64 bits (AArch64's <c>umaddl</c>).
+    /// </summary>
+    MultiplyAndAdd,
 }
 
 /// <summary>What a piece of inline assembly does, and the register global it names if it names one.</summary>
@@ -27,8 +32,10 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
 
     /// <summary>
     /// Reads inline assembly. The only assembly a program compiled this way can have is what reads and writes the
-    /// globals of a WebAssembly module, which are the register globals here, and the empty templates that C code
-    /// hides values from its compiler with. Anything else is an error: it cannot be compiled.
+    /// globals of a WebAssembly module, which are the register globals here, the empty templates that C code hides
+    /// values from its compiler with, and one instruction of AArch64 that a library has beside its functions of
+    /// <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash). Anything else is an error: it
+    /// cannot be compiled.
     /// </summary>
     public static InlineAssembly Parse(InlineAsm asm) =>
         TryParse(asm) ?? throw new CompileException($"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints})");
@@ -64,6 +71,12 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
         if (words is ["local.get", "$0", "global.set", var written])
         {
             return new InlineAssembly(InlineAssemblyKind.GlobalSet, written);
+        }
+
+        // (":x" is the register of 64 bits, ":w" its low 32)
+        if (words is ["umaddl", "${0:x},", "${1:w},", "${2:w},", "${3:x}"] && asm.Constraints == "=r,r,r,r")
+        {
+            return new InlineAssembly(InlineAssemblyKind.MultiplyAndAdd);
         }
 
         return null;

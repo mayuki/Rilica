@@ -220,7 +220,7 @@ internal sealed partial class FunctionCompiler
                 {
                     EmitValue(arguments[0], extension);
                     EmitValue(arguments[1], extension);
-                    Ops((operation[0] == 'u' ? "Unsigned" : "Signed") + (least ? "Min" : "Max") + Width(type, name), type, type, type);
+                    Ops((operation[0] == 'u' ? "Unsigned" : "Signed") + (least ? "Min" : "Max") + (type == CilType.I128 ? "128" : Width(type, name)), type, type, type);
                     break;
                 }
 
@@ -273,7 +273,7 @@ internal sealed partial class FunctionCompiler
 
             case "abs":
                 EmitValue(arguments[0], Extension.Sign);
-                Ops("Abs" + Width(type, name), type, type);
+                Ops("Abs" + (type == CilType.I128 ? "128" : Width(type, name)), type, type);
                 break;
 
             case "fshl" or "fshr":

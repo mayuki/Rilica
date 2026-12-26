@@ -447,8 +447,8 @@ number of 128 bits only the library's are there, and without it the intrinsic is
 
 A vector of LLVM (`<4 x i32>`, a loop that clang vectorized, a type of `vector_size` in the source) is one value
 of CIL: a `Vector128<T>`, `Vector256<T>` or `Vector512<T>` of `System.Runtime.Intrinsics`, and its operations are
-calls of the static methods of `Vector128`, `Vector256` and `Vector512`, which the JIT makes the processor's
-instructions of where it has them and code of narrower ones or of scalars where it has not
+calls of its operators and of the static methods of `Vector128`, `Vector256` and `Vector512`, which the JIT makes the
+processor's instructions of where it has them and code of narrower ones or of scalars where it has not
 (`FunctionCompiler.Vectors.cs`). Nothing is asked of the machine when a program is compiled, so one assembly runs
 everywhere. The module's target does not matter either: clang makes such IR for WebAssembly with `-msimd128`, and
 of more than 128 bits as well where the source has the types or the vectorizer is asked for a width.
@@ -473,17 +473,26 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
   `i16`) it is `ExtractMostSignificantBits`.
-- **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the
-  conversions between widths and between integers and floating point, the least and greatest, the saturating
-  sums, `abs`, `sqrt`, the roundings, `fma`, the sums and the other reductions, the elements taken and put, and
-  a `shufflevector` that is a splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of
-  the container's width is `GetLower`, `GetUpper`, `ToVector256Unsafe` and the like. A shuffle to a vector of another
-  width (every fourth byte of `<64 x i8>`) is made for each 128 bits of the result, by a `Vector128.Shuffle` of each 128
-  bits of the operands that it has elements of: every processor has that as an instruction.
+- **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the conversions
+  between widths and between integers and floating point, the least and greatest, the saturating sums, `abs`, `sqrt`,
+  the roundings, `fma`, the sums and the other reductions, the elements taken and put, and a `shufflevector` that is a
+  splat, a part, a concatenation or a `Shuffle` of one or two vectors. A change of the container's width is `GetLower`,
+  `GetUpper`, `ToVector256Unsafe` and the like. What has an operator is the operator: `Vector128.Add` and the others
+  that do the same are ordinary methods that the JIT has to inline, and in a method with hundreds of them it stops at
+  its limit and calls the rest, while it has the operators' code by itself. A shuffle to a vector of another width
+  (every fourth byte of `<64 x i8>`) is made for each 128 bits of the result, by a `Vector128.Shuffle` of each 128 bits
+  of the operands that it has elements of: every processor has that as an instruction.
+- **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
+  and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
+  is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
+  the same by operations on the whole vector where it has not. A shift by the width or more gives 0, or the sign (LLVM's
+  result is then poison, and an operator of .NET's takes the count modulo).
 - **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder,
-  shifts whose counts differ by element or may be past the width (LLVM's result is then poison, .NET's shift
-  takes the count modulo), the counts of bits, `bswap`, `bitreverse`, `round`, and the sums of floating point in
-  order. None of them is in a loop of the programs that are measured.
+  `bitreverse`, `round`, and the sums of floating point in order. The C library's functions on vectors
+  (`llvm.pow.v2f64`), which clang makes of a loop that calls them, are a call for each element. None of them is in a
+  loop of the programs that are measured.
+- **A reduction of integers** (`llvm.vector.reduce.*`) of as many elements as are a power of two folds the vector's
+  upper half onto its lower until one element is left; a sum is `Vector128.Sum`.
 - **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
@@ -959,13 +968,29 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled. Of its own intrinsics (`llvm.aarch64.*`) those are that programs were seen to use:
-clang makes plain instructions of most of `arm_neon.h`, and `FunctionLowering` makes the same of the loads of structures
-(`ld2`, `ld3`, `ld4`: a load and shuffles) and of the shifts that insert (`vsli`, `vsri`). The others are reported. No
-option is needed for a program without them: clang vectorizes for AArch64 by itself, also to vectors of more than 512
-bits ([Vectors](#vectors)). `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a
-library that computes little by loops, while loops of arithmetic take several times as long without
+Assembly of AArch64 is not compiled, but for `umaddl` (a product of 32 bits by 32 added to 64), which xxHash writes so.
+clang vectorizes for AArch64 by itself, also to vectors of more than 512 bits ([Vectors](#vectors)), and no option is
+needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
+that computes little by loops, while loops of arithmetic take several times as long without
 ([programs-benchmark.md](programs-benchmark.md)). A plain `char` is unsigned, as everywhere on AArch64.
+
+**Functions written by hand with `arm_neon.h`** are compiled as they are. clang makes plain instructions of most of that
+header. What no instruction of the IR is by itself it leaves as an intrinsic (`llvm.aarch64.neon.*`), and
+`FunctionLowering.Neon.cs` makes each of plain instructions before the function is compiled, as Arm's manual describes
+it for an element: sums and products that stay in their range, halves of sums, shifts by a count that may be negative,
+results of half the bits, the conversions to integers with each rounding, what is computed of pairs and of all elements,
+the loads and stores of structures (a load or a store and shuffles) and the tables (`tbl`, `tbx`, a `Shuffle` for each
+16 bytes of the table). So the code runs on any processor that .NET runs on, by the instructions that the JIT finds for
+the plain operations and not by the one instruction that AArch64 has. The estimates of 1/x and 1/sqrt(x)
+(`FunctionLowering.NeonFloats.cs`) have the bits that Arm describes and not better ones, so that a program gives what it
+gives on an AArch64 machine; that takes a division each, and is slower than to divide. Floating point is rounded to the
+nearest always, and the bit that says that something was out of range (`FPSR.QC`) is not kept.
+
+These are all functions of the header that plain ARMv8-A has, but for those with vectors of half precision
+(`float16x4_t`: `vcvt_f16_f32`), which are reported as not compiled. So is what ARMv8-A may have and clang has to be
+asked for (`-march=armv8-a+…`): AES, SHA, CRC32, dot products, the products of matrices, `vqrdmlah`, complex numbers,
+arithmetic of half precision, SVE. A library that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told
+of nothing, not of vectors either.
 
 ### Inlining
 

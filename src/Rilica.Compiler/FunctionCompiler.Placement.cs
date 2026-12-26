@@ -204,7 +204,7 @@ internal sealed partial class FunctionCompiler
                     case InlineAsm asm:
                         return InlineAssembly.Parse(asm).Kind switch
                         {
-                            InlineAssemblyKind.Identity => Effects.None,
+                            InlineAssemblyKind.Identity or InlineAssemblyKind.MultiplyAndAdd => Effects.None,
                             InlineAssemblyKind.GlobalGet => Effects.Reads,
 
                             // A barrier is nothing in the code, and is there so that nothing moves across it
