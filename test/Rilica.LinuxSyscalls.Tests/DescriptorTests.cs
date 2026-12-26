@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
 
@@ -444,6 +445,38 @@ public class HostAddressDescriptorTests() : DescriptorTests(AddressModel.Host)
 public sealed class EmulatedDescriptorTests() : DescriptorTests(AddressModel.Isolated)
 {
     private protected override HostDescriptors Descriptors => new EmulatedDescriptors(new LinuxSockets());
+
+    [Fact]
+    public void LeaveNothingOpenThatAWaitNeeded()
+    {
+        Assert.SkipUnless(HasDescriptors, "The sockets are those of Linux.");
+        var sockets = new ObservedSockets();
+        using (var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <poll.h>
+            #include <sys/socket.h>
+            int main(void) { struct pollfd p = { socket(AF_UNIX, SOCK_DGRAM, 0), POLLIN, 0 }; return poll(&p, 1, 1); }
+            """, AddressModel.Isolated))
+        {
+            program.Host.SystemDescriptors = new EmulatedDescriptors(sockets);
+            Assert.Equal(0, program.Run());
+            Assert.Equal(2, sockets.WakeUps.Count);
+        }
+
+        Assert.All(sockets.WakeUps, static socket => Assert.True(socket.IsClosed));
+    }
+
+    private sealed class ObservedSockets : LinuxSockets
+    {
+        public List<SafeHandle> WakeUps { get; } = [];
+
+        public override long OpenWakeUp(out SafeHandle waits, out SafeHandle wakes)
+        {
+            long result = base.OpenWakeUp(out waits, out wakes);
+            WakeUps.AddRange(waits, wakes);
+            return result;
+        }
+    }
 }
 
 /// <summary>The same with sockets that are waited for as macOS does it.</summary>

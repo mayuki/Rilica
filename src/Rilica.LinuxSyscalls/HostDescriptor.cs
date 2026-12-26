@@ -100,8 +100,13 @@ internal abstract unsafe class HostDescriptor(SystemKind kind)
 }
 
 /// <summary>Makes what a program has besides files, and waits for several at once.</summary>
-internal abstract class HostDescriptors
+internal abstract class HostDescriptors : IDisposable
 {
+    /// <summary>Gives back what was needed to wait. The descriptors that were made are closed by who has them.</summary>
+    public virtual void Dispose()
+    {
+    }
+
     /// <param name="flags">Those of the call without <c>O_CLOEXEC</c>, which is of the program's number alone.</param>
     public abstract long CreateCounter(uint value, int flags, out HostDescriptor? counter);
 

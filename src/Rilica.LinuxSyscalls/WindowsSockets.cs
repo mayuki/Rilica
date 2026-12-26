@@ -453,13 +453,17 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
     /// <summary>A socket that sends to itself: Windows has no pair of them, and waits for nothing else here.</summary>
     public override long OpenWakeUp(out SafeHandle waits, out SafeHandle wakes)
     {
-        const int AddressSize = 16;
+        const int AddressSize = 16, AddressIsItsOwn = ~4;
         long result = Open(FamilyInternet, Datagram, 0, out var socket);
         waits = wakes = socket;
         if (result < 0)
         {
             return result;
         }
+
+        // (SO_EXCLUSIVEADDRUSE: no other process is to get what is sent to it)
+        int on = 1;
+        _ = setsockopt(socket, SocketLevel, AddressIsItsOwn, &on, sizeof(int));
 
         Span<byte> address = stackalloc byte[AddressSize];
         address.Clear();

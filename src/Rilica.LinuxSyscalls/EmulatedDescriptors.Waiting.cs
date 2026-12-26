@@ -221,6 +221,12 @@ internal sealed unsafe partial class EmulatedDescriptors
         public SafeHandle? Waits { get; set; }
         public SafeHandle? Wakes { get; set; }
 
+        public void Close()
+        {
+            Waits?.Dispose();
+            Wakes?.Dispose();
+        }
+
         public bool IsWoken { get; set; }
 
         /// <summary>Whether the thread is in the system's call, or is about to be.</summary>
@@ -253,6 +259,21 @@ internal sealed unsafe partial class EmulatedDescriptors
 
     /// <summary>Those that no thread uses now.</summary>
     private readonly Stack<Waiter> _waiters = [];
+
+    private bool _isDisposed;
+
+    public override void Dispose()
+    {
+        lock (_lock)
+        {
+            // (a thread that still waits closes its own when it is done)
+            _isDisposed = true;
+            while (_waiters.TryPop(out var waiter))
+            {
+                waiter.Close();
+            }
+        }
+    }
 
     private void Wake(Waiter waiter)
     {
@@ -339,7 +360,14 @@ internal sealed unsafe partial class EmulatedDescriptors
             {
                 epoll.Waiters.Remove(waiter);
                 waiter.Probes.Clear();
-                _waiters.Push(waiter);
+                if (_isDisposed)
+                {
+                    waiter.Close();
+                }
+                else
+                {
+                    _waiters.Push(waiter);
+                }
             }
         }
     }

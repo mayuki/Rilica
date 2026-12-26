@@ -284,7 +284,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             _descriptors[i] = _descriptors[i] as StreamDescriptor;
         }
 
-
+        SystemDescriptors.Dispose();
         _memory.Dispose();
     }
 
