@@ -1874,9 +1874,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   of a native one. On other systems every lock is given and none is found held, which is right only while no other
   process writes the file.
 - **Locks of a whole file** (`flock`) are of the open file and so of all its descriptors together, and have nothing to
-  do with those of `fcntl`. On Linux and macOS they are the system's. Windows has none: programs of this host have them
-  among each other, in all processes, as a lock on one byte that no file reaches (at 2<sup>63</sup>), and one for
-  reading that is to be one for writing is given back for a moment, as on Linux.
+  do with those of `fcntl`. On Linux and macOS they are the system's; and on macOS the two kinds are in each other's way,
+  so that a program which takes both on one file is refused the second by its own first (`EAGAIN`). Windows has none:
+  programs of this host have them among each other, in all processes, as a lock on one byte that no file reaches (at
+  2<sup>63</sup>), and one for reading that is to be one for writing is given back for a moment, as on Linux.
 - **What the locks of Windows do otherwise.** They are taken at the very places of the file that the program names, so
   that a program of Windows' own sees them, and SQLite locks the same ones on both systems. But a lock is a handle's
   there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,

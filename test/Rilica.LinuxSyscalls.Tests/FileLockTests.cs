@@ -197,10 +197,12 @@ public abstract class FileLockTests : IDisposable
         Assert.Equal(0, Call("take_whole", 0, Exclusive | AtOnce));
         Assert.Equal(Again, Call("take_whole", 1, Shared | AtOnce));
 
-        // They have nothing to do with the locks of ranges, nor with reading and writing
-        Assert.Equal(0, Call("take_own", 1, Write, 0, 0));
+        // They have nothing to do with reading and writing, nor with the locks of ranges, but on macOS: there the one kind
+        // is in the way of the other, also for the process and the open file that have it
+        long range = OperatingSystem.IsMacOS() ? Again : 0;
+        Assert.Equal(range, Call("take_own", 1, Write, 0, 0));
         Assert.Equal(0, Call("take_own", 1, Unlock, 0, 0));
-        Assert.Equal(0, Call("take", Write, 0, 0));
+        Assert.Equal(range, Call("take", Write, 0, 0));
         Assert.Equal(0, Call("take", Unlock, 0, 0));
         Assert.Equal(1, Call("touch"));
         Assert.Equal(0, Call("close_second"));
