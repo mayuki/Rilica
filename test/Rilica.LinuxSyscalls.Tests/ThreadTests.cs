@@ -159,7 +159,6 @@ public sealed class ThreadTests : IDisposable
     [Fact]
     public void AFileIsWrittenByOneThreadAtATime()
     {
-        Assert.SkipWhen(OperatingSystem.IsWindows(), "A library has no files on Windows.");
         using var library = Build(
             """
             static FILE *file;

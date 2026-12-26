@@ -210,13 +210,14 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-The project refers to `Library.dll`, `Rilica.Runtime` and `Rilica.LinuxSyscalls`, and may be published with Native AOT.
-The library is a part of the process: it has the process's environment, standard streams, current directory and files
-(but on Windows, where it has no files yet). A `LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before
-the first call, gives it another output or less to see. What such a library prints is written when it calls `fflush`:
-nothing ends it, as `exit` ends a program. A lock it takes on a file is not seen by other processes, so a database is not
-to be shared with one. [samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib this way, behind a small class that takes
-spans.
+The project refers to `Library.dll`, `Rilica.Runtime` and `Rilica.LinuxSyscalls`, and may be published with Native
+AOT. The library is a part of the process: it has the process's environment, standard streams, current directory and
+files. On Windows it takes a path as Windows writes it (`C:\data\file.txt`), and tells one as `/C:/data/file.txt`. A
+`LinuxSyscallHost` of the caller's in `LinuxSyscallHost.Default`, set before the first call, gives it another output
+or less to see. What such a library prints is written when it calls `fflush`: nothing ends it, as `exit` ends a
+program. The locks it takes on files are the operating system's, so a database may be shared with other processes (but
+on macOS with a processor of Intel's, where nobody else sees them). [samples/ZlibFromCSharp](samples/ZlibFromCSharp)
+calls zlib this way, behind a small class that takes spans.
 
 Without the two options a library has a memory of its own, as the program above, and its host starts it
 (`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.

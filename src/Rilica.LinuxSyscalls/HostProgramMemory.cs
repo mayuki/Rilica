@@ -23,7 +23,10 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     /// <param name="start">Where it begins.</param>
     /// <param name="end">Where it ends.</param>
     /// <param name="file">What there is to know of the pages where they are a file's.</param>
-    /// <param name="before">How much the operating system mapped before it: its pages may be larger than the program's.</param>
+    /// <param name="before">
+    /// How much the operating system mapped before it: its pages may be larger than the program's, or it maps files from
+    /// certain places only.
+    /// </param>
     private sealed class Mapping(long start, long end, FilePages? file = null, long before = 0)
     {
         public long Start => start;
@@ -34,7 +37,17 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         public List<(long Start, long End)> Mapped { get; } = [(start, end)];
 
         /// <summary>Gives all of it back to the operating system.</summary>
-        public void Release() => VirtualMemory.Release((byte*)(start - before), (nuint)(end - start + before));
+        public void Release()
+        {
+            if (file is not null)
+            {
+                HostKernel.Unmap(start - before, end - start + before);
+            }
+            else
+            {
+                VirtualMemory.Release((byte*)start, (nuint)(end - start));
+            }
+        }
     }
 
     /// <summary>Pages that are a file's.</summary>
@@ -176,13 +189,21 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
             return -(long)LinuxErrno.NoDevice;
         }
 
-        long before = offset % Environment.SystemPageSize;
-        long mapped = HostKernel.Map(file, length + before, protection, shared, offset - before);
+        long before = offset % HostKernel.MappingGranularity, whole = length + before;
+        long mapped = HostKernel.Map(file, ref whole, protection, shared, offset - before);
         if (mapped < 0)
         {
             return mapped;
         }
 
+        if (whole <= before)
+        {
+            // (the file ends before the place that the program asked for)
+            HostKernel.Unmap(mapped, whole);
+            return -(long)LinuxErrno.Invalid;
+        }
+
+        length = whole - before;
         long start = mapped + before;
         _mappings.Insert(FirstAfter(start), new Mapping(start, start + length, new FilePages(start, start + length, protection, shared), before));
         return start;

@@ -57,6 +57,12 @@ public abstract class FileLockTests : IDisposable
         Assert.InRange(Call("open_file", 2), 3, 100);
     }
 
+    /// <summary>
+    /// Whether the system tells which range another process has locked, and which process that is. Windows tells only
+    /// that there is a lock (and takes one of the process that asks for one in its way).
+    /// </summary>
+    private static bool TellsRanges => !OperatingSystem.IsWindows();
+
     private string FilePath => Path.Combine(_directory, "data");
 
     protected long Call(string name, params object[] arguments) => _program.Call<long>(name, [.. arguments.Select(static a => (object)Convert.ToInt64(a))]);
@@ -75,7 +81,7 @@ public abstract class FileLockTests : IDisposable
         // Two may read, and none may write then
         Assert.Equal(0, Call("take", Read, 100, 10));
         Assert.Equal("0", other.Ask("lock r 100 10"));
-        Assert.Equal($"r 100 10 {Environment.ProcessId}", other.Ask("who w 105 1"));
+        Assert.Equal(OtherProcess.Holder('r', 100, 10, Environment.ProcessId), other.Ask("who w 105 1"));
         Assert.Equal($"{Again}", other.Ask("lock w 109 5"));
         Assert.Equal(Again, Call("take", Write, 100, 10));
 
@@ -89,7 +95,7 @@ public abstract class FileLockTests : IDisposable
         Assert.Equal($"{Again}", other.Ask("lock r 100 1"));
         Assert.Equal(0, Call("take", Unlock, 100, 5));
         Assert.Equal("0", other.Ask("lock r 100 5"));
-        Assert.Equal($"w 105 5 {Environment.ProcessId}", other.Ask("who r 100 10"));
+        Assert.Equal(OtherProcess.Holder('w', 105, 5, Environment.ProcessId), other.Ask("who r 100 10"));
     }
 
     [Fact]
@@ -101,9 +107,9 @@ public abstract class FileLockTests : IDisposable
 
         Assert.Equal(Again, Call("take", Read, 0, 0));
         Assert.Equal(0, Call("look", Read, 0, 0));
-        Assert.Equal((Write, 4, 2, other.Id), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
+        Assert.Equal(TellsRanges ? (Write, 4, 2, other.Id) : (Write, 0, 0, -1), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
         Assert.Equal(0, Call("look", Write, 1073741900, 1));
-        Assert.Equal((Read, 1073741826, 510, other.Id), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
+        Assert.Equal(TellsRanges ? (Read, 1073741826, 510, other.Id) : (Read, 1073741900, 1, -1), (Call("found_type"), Call("found_start"), Call("found_length"), Call("found_process")));
 
         // What is not in the way is as it was asked for, but for the kind
         Assert.Equal(0, Call("look", Read, 1073741900, 1));
@@ -117,7 +123,11 @@ public abstract class FileLockTests : IDisposable
         using var other = new OtherProcess(FilePath);
         Assert.Equal("0", other.Ask("lock w 0 0"));
         Assert.InRange(Call("open_second"), 3, 100);
-        Assert.Equal("nobody", other.Ask("who w 0 0"));
+        if (TellsRanges)
+        {
+            Assert.Equal("nobody", other.Ask("who w 0 0"));
+        }
+
         Assert.Equal(0, Call("close_second"));
         Assert.Equal(Again, Call("take", Read, 0, 1));
     }
@@ -197,19 +207,19 @@ public abstract class FileLockTests : IDisposable
     {
         using var other = new OtherProcess(FilePath);
         Assert.Equal(0, Call("from_the_end", Write));
-        Assert.Equal($"w 6 4 {Environment.ProcessId}", other.Ask("who w 0 0"));
+        Assert.Equal(OtherProcess.Holder('w', 6, 4, Environment.ProcessId), other.Ask("who w 0 0"));
         Assert.Equal(0, Call("take", Unlock, 0, 0));
 
         // (lockf of the C library locks from the place that the next read is from)
         Assert.Equal(20, Call("go_to", 20));
         Assert.Equal(0, Call("from_here", 6, Write));
-        Assert.Equal($"w 22 4 {Environment.ProcessId}", other.Ask("who w 0 0"));
+        Assert.Equal(OtherProcess.Holder('w', 22, 4, Environment.ProcessId), other.Ask("who w 0 0"));
         Assert.Equal(0, Call("from_here", 5, Write));
         Assert.Equal((Unlock, 1, 2), (Call("found_type"), Call("found_whence"), Call("found_start")));
         Assert.Equal(0, Call("take", Unlock, 0, 0));
         Assert.Equal("0", other.Ask("lock r 25 1"));
         Assert.Equal(0, Call("from_here", 5, Write));
-        Assert.Equal((Read, 0, 25), (Call("found_type"), Call("found_whence"), Call("found_start")));
+        Assert.Equal((Read, 0, TellsRanges ? 25 : 22), (Call("found_type"), Call("found_whence"), Call("found_start")));
     }
 
     [Fact]

@@ -13,10 +13,10 @@ internal sealed class OtherProcess : IDisposable
 {
     /// <summary>Whether the host has the operating system lock and map files, and tell which file is which.</summary>
     public static bool SharesFiles =>
-        OperatingSystem.IsLinux() || (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+        OperatingSystem.IsLinux() || OperatingSystem.IsWindows() || (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
 
     /// <summary>What a test that asks another process says where it is skipped.</summary>
-    public const string SharesNoFiles = "Files are locked and mapped by the operating system on Linux, and on macOS on Arm64.";
+    public const string SharesNoFiles = "Files are locked and mapped by the operating system on Linux, on Windows, and on macOS on Arm64.";
 
     private const string Source =
         """
@@ -74,6 +74,65 @@ internal sealed class OtherProcess : IDisposable
         }
         """;
 
+    /// <summary>The same with the calls of Windows, which does not tell whose a lock is and of which range.</summary>
+    private const string WindowsSource =
+        """
+        #include <windows.h>
+        #include <stdio.h>
+        #include <string.h>
+
+        static HANDLE file;
+
+        static int answer(BOOL ok) { return ok ? 0 : GetLastError() == ERROR_LOCK_VIOLATION ? -11 : -(int)GetLastError(); }
+
+        static int lock(char kind, long long start, long long length, DWORD flags)
+        {
+            OVERLAPPED at = { .Offset = (DWORD)start, .OffsetHigh = (DWORD)(start >> 32) };
+            if (!length) length = 0x7fffffffffffffffll - start;
+            if (kind == 'u') return answer(UnlockFileEx(file, 0, (DWORD)length, (DWORD)(length >> 32), &at));
+            return answer(LockFileEx(file, flags | (kind == 'w' ? LOCKFILE_EXCLUSIVE_LOCK : 0), 0, (DWORD)length, (DWORD)(length >> 32), &at));
+        }
+
+        int main(int argc, char **argv)
+        {
+            char line[256], word[32], kind;
+            char *mapped = NULL;
+            file = CreateFileA(argv[1], GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, 0, NULL);
+            setvbuf(stdout, NULL, _IONBF, 0);
+            printf("%d\n", file == INVALID_HANDLE_VALUE ? -(int)GetLastError() : (int)GetCurrentProcessId());
+            while (fgets(line, sizeof line, stdin))
+            {
+                long long a = 0, b = 0;
+                if (sscanf(line, "%31s %c %lld %lld", word, &kind, &a, &b) < 1) continue;
+                if (!strcmp(word, "lock")) printf("%d\n", lock(kind, a, b, LOCKFILE_FAIL_IMMEDIATELY));
+                else if (!strcmp(word, "wait")) printf("%d\n", lock(kind, a, b, 0));
+                else if (!strcmp(word, "who"))
+                {
+                    if (!lock(kind, a, b, LOCKFILE_FAIL_IMMEDIATELY)) lock('u', a, b, 0), printf("nobody\n");
+                    else if (kind == 'w' && !lock('r', a, b, LOCKFILE_FAIL_IMMEDIATELY)) lock('u', a, b, 0), printf("r\n");
+                    else printf("w\n");
+                }
+                else if (!strcmp(word, "map"))
+                {
+                    HANDLE section = CreateFileMappingA(file, NULL, PAGE_READWRITE, 0, 0, NULL);
+                    mapped = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_WRITE, (DWORD)(a >> 32), (DWORD)a, 0);
+                    printf("%d\n", answer(mapped != NULL));
+                }
+                else if (!strcmp(word, "put")) { mapped[a] = (char)b; printf("0\n"); }
+                else if (!strcmp(word, "get")) printf("%d\n", mapped[a]);
+                else if (!strcmp(word, "stat"))
+                {
+                    BY_HANDLE_FILE_INFORMATION s;
+                    GetFileInformationByHandle(file, &s);
+                    printf("%lu %lu %lld %lu\n", s.dwVolumeSerialNumber >> 20, s.dwVolumeSerialNumber & 0xfffff, (long long)s.nFileIndexHigh << 32 | s.nFileIndexLow, s.nNumberOfLinks);
+                }
+                else printf("what?\n");
+            }
+
+            return 0;
+        }
+        """;
+
     private static readonly Lazy<string> s_program = new(Build);
 
     private readonly Process _process;
@@ -90,6 +149,10 @@ internal sealed class OtherProcess : IDisposable
     }
 
     public int Id => _process.Id;
+
+    /// <summary>What the process answers where it asks who has a lock (<c>who</c>), as far as the system tells.</summary>
+    public static string Holder(char kind, long start, long length, int process) =>
+        OperatingSystem.IsWindows() ? $"{kind}" : $"{kind} {start} {length} {process}";
 
     /// <summary>Has the process do something, and returns what it answers.</summary>
     public string Ask(string command)
@@ -123,7 +186,7 @@ internal sealed class OtherProcess : IDisposable
         string directory = Directory.CreateTempSubdirectory("rilica-other-").FullName;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Directory.Delete(directory, recursive: true);
         string source = Path.Combine(directory, "other.c"), program = Path.Combine(directory, "other");
-        File.WriteAllText(source, Source);
+        File.WriteAllText(source, OperatingSystem.IsWindows() ? WindowsSource : Source);
         using var clang = Process.Start(new ProcessStartInfo(
             Clang.Path ?? throw new InvalidOperationException("clang was not found (PATH, or RILICA_CLANG)"),
             [.. Clang.NativeOptions, "-O1", "-w", "-o", program, source])
