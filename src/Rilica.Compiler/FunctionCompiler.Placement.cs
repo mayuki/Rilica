@@ -101,7 +101,7 @@ internal sealed partial class FunctionCompiler
                     bool movable = effects == Effects.None
                         || (effects == Effects.Reads && betweenWrites == 0)
                         || (betweenReads == 0 && betweenWrites == 0);
-                    if (!movable)
+                    if (!movable || IsPlacedByLoad(value, block, start, root, writes, aboveWrites))
                     {
                         continue;
                     }
@@ -113,6 +113,22 @@ internal sealed partial class FunctionCompiler
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether an element that is loaded into a vector could be loaded where it is put there, but not where the vector would
+    /// be computed instead, since something is stored in between. The two are one instruction together.
+    /// </summary>
+    private bool IsPlacedByLoad(Instruction insert, BasicBlock block, int start, int root, int[] writes, int aboveWrites)
+    {
+        if (insert is not { Op: Opcode.InsertElement, Operands: [_, LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } load, ConstantInt] } ||
+            load.Parent != block || _uses[load.Id] != 1 || WholeBytesOf((VectorType)insert.Type) == 0)
+        {
+            return false;
+        }
+
+        int from = writes[_position[load.Id] - start + 1];
+        return writes[_position[insert.Id] - start] == from && writes[root] - aboveWrites != from;
     }
 
     /// <summary>True for an instruction that leaves one value on the stack when it is emitted.</summary>
@@ -147,7 +163,7 @@ internal sealed partial class FunctionCompiler
                 or Opcode.ICmp or Opcode.Select or Opcode.GetElementPtr or Opcode.Load or Opcode.Store
                 or Opcode.Trunc or Opcode.ZExt or Opcode.SExt or Opcode.PtrToInt or Opcode.IntToPtr or Opcode.BitCast
                 or Opcode.AddrSpaceCast or Opcode.FPToUI or Opcode.FPToSI or Opcode.UIToFP or Opcode.SIToFP
-                or Opcode.FPTrunc or Opcode.FPExt
+                or Opcode.FPTrunc or Opcode.FPExt or Opcode.InsertElement or Opcode.ExtractElement
                 or Opcode.Br or Opcode.Switch or Opcode.IndirectBr or Opcode.Ret:
                 return true;
 

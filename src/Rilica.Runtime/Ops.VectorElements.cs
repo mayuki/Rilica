@@ -183,6 +183,18 @@ public static unsafe partial class Ops
                 Sse2.ShiftRightArithmetic(signed, third.AsInt32()).AsUInt32(), Sse2.ShiftRightArithmetic(signed, fourth.AsInt32()).AsUInt32()).As<uint, T>();
         }
 
+        if (AdvSimd.IsSupported)
+        {
+            var right = Vector128<T>.Zero - Vector128.Min(counts, Vector128.Create(T.CreateTruncating(8 * sizeof(T))));
+            return sizeof(T) switch
+            {
+                1 => AdvSimd.ShiftArithmetic(value.AsSByte(), right.AsSByte()).As<sbyte, T>(),
+                2 => AdvSimd.ShiftArithmetic(value.AsInt16(), right.AsInt16()).As<short, T>(),
+                4 => AdvSimd.ShiftArithmetic(value.AsInt32(), right.AsInt32()).As<int, T>(),
+                _ => AdvSimd.ShiftArithmetic(value.AsInt64(), right.AsInt64()).As<long, T>(),
+            };
+        }
+
         var signs = Vector128<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
         return VectorShiftRight(value ^ signs, counts) ^ signs;
     }
@@ -195,6 +207,11 @@ public static unsafe partial class Ops
             return Avx2.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
         }
 
+        if (AdvSimd.IsSupported)
+        {
+            return Vector256.Create(VectorShiftRightArithmetic(value.GetLower(), counts.GetLower()), VectorShiftRightArithmetic(value.GetUpper(), counts.GetUpper()));
+        }
+
         var signs = Vector256<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
         return VectorShiftRight(value ^ signs, counts) ^ signs;
     }
@@ -205,6 +222,11 @@ public static unsafe partial class Ops
         if (Avx512F.IsSupported && sizeof(T) == 4)
         {
             return Avx512F.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
+        }
+
+        if (AdvSimd.IsSupported)
+        {
+            return Vector512.Create(VectorShiftRightArithmetic(value.GetLower(), counts.GetLower()), VectorShiftRightArithmetic(value.GetUpper(), counts.GetUpper()));
         }
 
         var signs = Vector512<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));

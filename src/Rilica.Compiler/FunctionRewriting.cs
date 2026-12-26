@@ -9,6 +9,7 @@ namespace Rilica.Compiler;
 internal abstract class FunctionRewriting(Function function)
 {
     private readonly Dictionary<Value, Value> _replaced = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
 
     protected Function Function => function;
 
@@ -16,6 +17,12 @@ internal abstract class FunctionRewriting(Function function)
 
     /// <summary>The value that stands for one: another, or itself.</summary>
     protected Value Now(Value value) => _replaced.TryGetValue(value, out var now) ? now : value;
+
+    /// <summary>
+    /// Takes an instruction out in the end that has an effect or reads memory: what is made in front of it does that, and
+    /// nothing takes its value then.
+    /// </summary>
+    protected void Drop(Instruction instruction) => _dropped.Add(instruction);
 
     /// <summary>
     /// Looks at each instruction in turn, puts what is made for one in front of it, and has everything take the new values
@@ -30,7 +37,11 @@ internal abstract class FunctionRewriting(Function function)
             {
                 var instruction = block.Instructions[i];
                 code.Clear();
-                if (replacement(instruction, code) is not { } value)
+                if (replacement(instruction, code) is { } value)
+                {
+                    _replaced[instruction] = value;
+                }
+                else if (!_dropped.Contains(instruction))
                 {
                     continue;
                 }
@@ -40,15 +51,19 @@ internal abstract class FunctionRewriting(Function function)
                     (made.Parent, made.Location) = (block, instruction.Location);
                 }
 
-                _replaced[instruction] = value;
                 block.Instructions.InsertRange(i, code);
                 i += code.Count;
             }
         }
 
-        if (_replaced.Count == 0)
+        if (_replaced.Count == 0 && _dropped.Count == 0)
         {
             return;
+        }
+
+        foreach (var block in function.Blocks)
+        {
+            block.Instructions.RemoveAll(_dropped.Contains);
         }
 
         foreach (var instruction in Instructions)

@@ -863,6 +863,26 @@ internal sealed partial class FunctionCompiler
         var type = left is Constant ? TypeOf(right) : TypeOf(left);
         var predicate = compare.Predicate;
         bool signed = predicate is IntPredicate.Sgt or IntPredicate.Sge or IntPredicate.Slt or IntPredicate.Sle;
+        if (predicate == IntPredicate.Ne && right is Constant && SplatConstant(right) is 0 && CilTypes.WidthOf(type) == 128)
+        {
+            // (one instruction of Arm64, also with the operation that takes the bits that two have in common)
+            var vector = VSig(128, Elem(CilTypes.LaneOf(type)));
+            bool isCommon = left is Instruction { Op: Opcode.And } and && _inlined[and.Id];
+            EmitVector(isCommon ? ((Instruction)left).Operands[0] : left, type);
+            if (isCommon)
+            {
+                EmitVector(((Instruction)left).Operands[1], type);
+            }
+
+            _il.EmitToken(
+                ILOpCode.Call,
+                _module.Ops(isCommon ? "VectorHasCommonBits" : "VectorIsNotZero", vector, isCommon ? [vector, vector] : [vector]),
+                isCommon ? 2 : 1,
+                1);
+            EmitAsMaskOf(compare, type);
+            return;
+        }
+
         EmitVector(left, type);
         EmitSigned(type, signed);
         EmitVector(right, type);
@@ -1319,14 +1339,19 @@ internal sealed partial class FunctionCompiler
         EmitConvert(CilTypes.Of(index.Type), CilType.I4, signed: false);
     }
 
-    private void EmitExtractElement(Instruction extract)
+    /// <summary>Whether the element that an instruction takes out of a vector has all the bits that the runtime's has, which are 8 or 16.</summary>
+    private bool IsWholeLane(Instruction extract) =>
+        CilTypes.BitsOf(CilTypes.LaneOf(TypeOf(extract.Operands[0]))) is (8 or 16) and var bits && bits == extract.Type.IntegerBits;
+
+    private void EmitExtractElement(Instruction extract, bool signed = false)
     {
         var source = extract.Operands[0];
         var type = TypeOf(source);
         int width = CilTypes.WidthOf(type);
         EmitVector(source, type);
+        EmitSigned(type, signed);
         EmitElementIndex(extract.Operands[1]);
-        VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(CilTypes.LaneOf(type)));
+        VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(CilTypes.LaneOf(type), signed));
 
         // (a truth value of an element of 64 bits)
         if (CilTypes.LaneOf(type) == Lane.U64 && CilTypes.Of(extract.Type) == CilType.I4)
@@ -1335,13 +1360,41 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>The bytes of an element that is whole ones, as it is in memory, and 0 for one that is not.</summary>
+    private static int WholeBytesOf(VectorType type) => type.Element switch
+    {
+        IntType { Bits: 8 or 16 or 32 or 64 } or FloatType { Bits: 32 or 64 } or PointerType => ElementBits(type.Element) / 8,
+        _ => 0,
+    };
+
     private void EmitInsertElement(Instruction insert)
     {
         var type = TypeOf(insert);
         int width = CilTypes.WidthOf(type);
         var lane = CilTypes.LaneOf(type);
         Value vector = insert.Operands[0], element = insert.Operands[1], index = insert.Operands[2];
-        if (vector is ConstantUndef && index is ConstantInt { IsZero: true })
+        bool isFirst = vector is ConstantUndef && index is ConstantInt { IsZero: true };
+        if (element is LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } load && _inlined[load.Id] &&
+            WholeBytesOf((VectorType)insert.Type) is var size and not 0 && (isFirst ? size >= 4 : width == 128 && index is ConstantInt))
+        {
+            if (isFirst)
+            {
+                EmitAccessAddress(load);
+                EmitScalarLoad(size, width, isVolatile: false);
+                EmitAs(width, IntegerLaneOf(size), false, lane, false);
+                return;
+            }
+
+            var integer = CilTypes.IntegerOf(8 * size);
+            EmitVector(vector, type);
+            EmitAs(width, lane, false, integer, false);
+            EmitAccessAddress(load);
+            EmitElementLoad(integer, (int)((ConstantInt)index).ZExtValue);
+            EmitAs(width, integer, false, lane, false);
+            return;
+        }
+
+        if (isFirst)
         {
             // The first element of a vector that has no other yet
             EmitLaneScalar(element, lane);
@@ -1363,6 +1416,13 @@ internal sealed partial class FunctionCompiler
         if (IsMask(from) || !Array.Exists(shuffle.Mask, index => index >= 0 && index / from.Count == operand))
         {
             return false;
+        }
+
+        // (one element in all of them)
+        int single = Array.Find(shuffle.Mask, static index => index >= 0);
+        if (Array.TrueForAll(shuffle.Mask, index => index < 0 || index == single))
+        {
+            return true;
         }
 
         int bits = ElementBits(type.Element), width = CilTypes.WidthFor(type.Count * bits), sourceWidth = CilTypes.WidthFor(from.Count * bits);
@@ -1395,7 +1455,18 @@ internal sealed partial class FunctionCompiler
         int single = Array.Find(mask, static index => index >= 0);
         if (Array.TrueForAll(mask, index => index < 0 || index == single))
         {
-            Element(Math.Max(single, 0));
+            single = Math.Max(single, 0);
+            if ((single < count ? first : second) is Instruction { Op: Opcode.InsertElement, Operands: [var rest, var element, ConstantInt place] } insert && _inlined[insert.Id] &&
+                !IsInlined(rest) && place.ZExtValue == (ulong)(single % count) && !IsMask(from))
+            {
+                // A number that is made a vector only for this
+                EmitLaneScalar(element, lane);
+            }
+            else
+            {
+                Element(single);
+            }
+
             VecMethod(width, "Create", VSig(width, s_t0), [s_t0], Elem(lane));
             return;
         }
@@ -1559,7 +1630,15 @@ internal sealed partial class FunctionCompiler
 
         void Operand(int number)
         {
-            push(plan.IsSwapped ? 1 - number : number);
+            if (plan.Before is { } before)
+            {
+                EmitPlanned(before, type, push);
+            }
+            else
+            {
+                push(plan.IsSwapped ? 1 - number : number);
+            }
+
             EmitAs(128, lane, false, taken, false);
         }
 
@@ -1602,6 +1681,21 @@ internal sealed partial class FunctionCompiler
                 return;
 
             // (what is not used gets what would be there if the elements followed each other)
+            case ShuffleKind.Permute when plan.KindWithItself is { } kind:
+                Operand(0);
+                Indices(0, ShufflePlan.StartOf(places) & (count - 1));
+                if (kind == ShuffleKind.Extract)
+                {
+                    _il.LoadConstant(ShufflePlan.StartOf(places) & (count - 1));
+                    Helper("VectorPermuteExtract", SigType.UInt8);
+                }
+                else
+                {
+                    Helper("VectorPermute" + kind);
+                }
+
+                break;
+
             case ShuffleKind.Permute:
                 Operand(0);
                 Permuted(0, ShufflePlan.StartOf(places) & (count - 1));
@@ -1639,13 +1733,31 @@ internal sealed partial class FunctionCompiler
                 Helper("VectorHalves", SigType.UInt8, vector, vector);
                 break;
 
+            // (the numbers of bytes among those of both vectors, and among those of each)
             case ShuffleKind.Any:
+            {
+                var bytes = VSig(128, SigType.UInt8);
                 Operand(0);
-                Permuted(0, -1);
+                EmitAs(128, taken, false, Lane.U8, false);
                 Operand(1);
-                Permuted(count, -1);
-                VecCall(CilTypes.Vector(128, taken), "BitwiseOr", 2);
+                EmitAs(128, taken, false, Lane.U8, false);
+                foreach (int from in (ReadOnlySpan<int>)[-1, 0, count])
+                {
+                    var numbers = new byte[16];
+                    for (int i = 0; i < 16; i++)
+                    {
+                        int place = places[i / plan.Size] - Math.Max(from, 0);
+                        bool isInside = place >= 0 && (from < 0 || place < count);
+                        numbers[i] = isInside ? (byte)((place * plan.Size) + (i % plan.Size)) : (byte)0xFF;
+                    }
+
+                    EmitVectorBytes(CilTypes.Vector(128, Lane.U8), numbers);
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLookUp", bytes, [bytes, bytes, bytes, bytes, bytes]), 5, 1);
+                EmitAs(128, Lane.U8, false, taken, false);
                 break;
+            }
 
             default:
                 Operand(0);
@@ -1845,11 +1957,20 @@ internal sealed partial class FunctionCompiler
                     int piece = 1 << BitOperations.Log2((uint)(bytes - done));
                     var with = CilTypes.IntegerOf(piece * 8);
                     EmitAs(wide, have, false, with, false);
-                    _il.LoadConstant(done / piece);
-                    Address(at + done);
-                    EmitAccessPrefixes(1, piece, isVolatile);
-                    _il.Emit(LoadOf(piece));
-                    VecMethod(wide, "WithElement", VSig(wide, s_t0), [VSig(wide, s_t0), SigType.Int32, s_t0], Elem(with));
+                    if (isVolatile)
+                    {
+                        _il.LoadConstant(done / piece);
+                        Address(at + done);
+                        EmitAccessPrefixes(1, piece, isVolatile);
+                        _il.Emit(LoadOf(piece));
+                        VecMethod(wide, "WithElement", VSig(wide, s_t0), [VSig(wide, s_t0), SigType.Int32, s_t0], Elem(with));
+                    }
+                    else
+                    {
+                        Address(at + done);
+                        EmitElementLoad(with, done / piece);
+                    }
+
                     have = with;
                     done += piece;
                 }
@@ -1876,6 +1997,39 @@ internal sealed partial class FunctionCompiler
         _il.Emit(size switch { 4 => ILOpCode.Ldind_r4, 8 => ILOpCode.Ldind_r8, _ => LoadOf(size) });
         EmitScalarVector(width, lane);
         EmitAs(width, lane, false, IntegerLaneOf(size), false);
+    }
+
+    /// <summary>Loads an element from the address on the stack into the vector of 128 bits under it.</summary>
+    private void EmitElementLoad(Lane integer, int index)
+    {
+        var vector = VSig(128, Elem(integer));
+        _il.LoadConstant(index);
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLoadElement", vector, vector, SigType.NativeInt, SigType.UInt8), 3, 1);
+    }
+
+    /// <summary>Stores a constant element of a vector of 128 bits by itself, if that is all that a store does.</summary>
+    private bool TryEmitElementStore(StoreInst store)
+    {
+        if (store is not { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic, Operands: [Instruction { Op: Opcode.ExtractElement, Operands: [var vector, ConstantInt index] } extract, _] } ||
+            !_inlined[extract.Id] || TypeOf(vector) is var type && CilTypes.WidthOf(type) != 128 || WholeBytesOf((VectorType)vector.Type) is var size && size == 0)
+        {
+            return false;
+        }
+
+        var lane = CilTypes.LaneOf(type);
+        EmitAccessAddress(store);
+        EmitVector(vector, type);
+        EmitElementStore(size, lane, (int)index.ZExtValue);
+        return true;
+    }
+
+    /// <summary>Stores an element of so many bytes of the vector of 128 bits on the stack through the address under it.</summary>
+    private void EmitElementStore(int size, Lane lane, int index)
+    {
+        var integer = CilTypes.IntegerOf(8 * size);
+        EmitAs(128, lane, false, integer, false);
+        _il.LoadConstant(index);
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorStoreElement", SigType.Void, SigType.NativeInt, VSig(128, Elem(integer)), SigType.UInt8), 3, 0);
     }
 
     /// <summary>
@@ -1917,6 +2071,12 @@ internal sealed partial class FunctionCompiler
 
         if (size is 1 or 2 or 4 or 8)
         {
+            if (!isVolatile)
+            {
+                EmitElementStore(size, lane, 0);
+                return;
+            }
+
             var scalar = IntegerLaneOf(size);
             EmitAs(width, lane, false, scalar, false);
             VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], Elem(scalar));
@@ -1960,6 +2120,13 @@ internal sealed partial class FunctionCompiler
                     var element = CilTypes.IntegerOf(piece * 8);
                     Address(at + done);
                     Part(at, wide);
+                    if (!isVolatile)
+                    {
+                        EmitElementStore(piece, lane, done / piece);
+                        done += piece;
+                        continue;
+                    }
+
                     EmitAs(wide, lane, false, element, false);
                     _il.LoadConstant(done / piece);
                     VecMethod(wide, "GetElement", s_t0, [VSig(wide, s_t0), SigType.Int32], Elem(element));
@@ -2269,6 +2436,12 @@ internal sealed partial class FunctionCompiler
         CilType type = TypeOf(call), from = CilTypes.Of(arguments[0].Type);
         int width = CilTypes.WidthOf(type), sourceWidth = CilTypes.WidthOf(from);
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
+        if (FusedOperations.MethodOf(name) is { } oneStep)
+        {
+            Fused(oneStep.Name, oneStep.IsSigned, oneStep.IsResultSigned);
+            return;
+        }
+
         switch (name)
         {
             // (by one number: only divisions have those of 32 bits)
@@ -2350,15 +2523,18 @@ internal sealed partial class FunctionCompiler
             // (of constants those of both products in turns as well, which the JIT does not compute by itself)
             case VectorIdioms.SumOfProducts or VectorIdioms.UpperSumOfProducts:
             {
-                bool isUpper = name == VectorIdioms.UpperSumOfProducts;
+                // (five where a number is added to them, which is the first then)
+                bool isUpper = name == VectorIdioms.UpperSumOfProducts, isAdded = arguments.Length == 5;
+                source = CilTypes.LaneOf(CilTypes.Of(arguments[^1].Type));
                 SigType part = VSig(128, Elem(source, true));
+                var parameters = new List<SigType>();
                 foreach (var argument in arguments)
                 {
                     Push(argument, true);
+                    parameters.Add(isAdded && parameters.Count == 0 ? VSig(128, Elem(lane, true)) : part);
                 }
 
-                var parameters = new List<SigType> { part, part, part, part };
-                if (arguments[1] is Constant one && arguments[3] is Constant other)
+                if (arguments[^3] is Constant one && arguments[^1] is Constant other)
                 {
                     Span<byte> first = stackalloc byte[16], second = stackalloc byte[16], both = stackalloc byte[16];
                     first.Clear();
@@ -2377,7 +2553,7 @@ internal sealed partial class FunctionCompiler
                     parameters.Add(part);
                 }
 
-                Helper(isUpper ? "VectorSumOfProductsUpper" : "VectorSumOfProducts", VSig(128, Elem(lane, true)), [.. parameters]);
+                Helper("VectorSumOfProducts" + (isUpper ? "Upper" : "") + (isAdded ? "AndAdd" : ""), VSig(128, Elem(lane, true)), [.. parameters]);
                 EmitAs(width, lane, true, lane, false);
                 break;
             }
@@ -2397,6 +2573,43 @@ internal sealed partial class FunctionCompiler
                 Push(arguments[0], isSigned);
                 Helper("VectorWidenUpper", VSig(width, Elem(lane, isSigned)), VSig(sourceWidth, Elem(source, isSigned)));
                 EmitAs(width, lane, isSigned, lane, false);
+                break;
+            }
+
+            case VectorIdioms.PairsLow or VectorIdioms.PairsHigh or VectorIdioms.HalvesLow or VectorIdioms.HalvesHigh:
+            {
+                var vector = VSig(width, Elem(lane));
+                Push(arguments[0], false);
+                Push(arguments[1], false);
+                Helper(
+                    name switch
+                    {
+                        VectorIdioms.PairsLow => "VectorPairsLow",
+                        VectorIdioms.PairsHigh => "VectorPairsHigh",
+                        VectorIdioms.HalvesLow => "VectorHalvesLow",
+                        _ => "VectorHalvesHigh",
+                    },
+                    vector,
+                    vector,
+                    vector);
+                break;
+            }
+
+            // (all by places of bytes, whatever the elements are)
+            case VectorIdioms.Arranged or VectorIdioms.OneOfThree or VectorIdioms.JoinOfThree:
+            {
+                var bytes = VSig(128, SigType.UInt8);
+                foreach (var argument in arguments)
+                {
+                    Push(argument, false);
+                    EmitAs(128, CilTypes.LaneOf(CilTypes.Of(argument.Type)), false, Lane.U8, false);
+                }
+
+                Helper(
+                    name switch { VectorIdioms.Arranged => "VectorArrange", VectorIdioms.OneOfThree => "VectorOneOfThree", _ => "VectorJoinOfThree" },
+                    bytes,
+                    [.. Enumerable.Repeat(bytes, arguments.Length)]);
+                EmitAs(128, Lane.U8, false, lane, false);
                 break;
             }
 
@@ -2440,7 +2653,13 @@ internal sealed partial class FunctionCompiler
                     }
 
                     Part(value, wide, at);
-                    Part(value, wide, taken == 256 ? at + 128 : at);
+                    if (taken == 128)
+                    {
+                        Helper(method, narrow, part);
+                        return;
+                    }
+
+                    Part(value, wide, at + 128);
                     Helper(method, narrow, part, part);
                 }
 
@@ -2449,6 +2668,51 @@ internal sealed partial class FunctionCompiler
                     EmitPart(value, CilTypes.Vector(wide, source), at, 128);
                     EmitAs(128, source, false, source, isSigned);
                 }
+            }
+        }
+
+        // Vectors as they are, with a sign or without one, and a constant to shift by
+        void Fused(string method, bool isSigned, bool isResultSigned)
+        {
+            var parameters = new List<SigType>();
+            foreach (var argument in arguments)
+            {
+                if (argument is ConstantInt count)
+                {
+                    _il.LoadConstant((int)count.ZExtValue);
+                    parameters.Add(SigType.UInt8);
+                    continue;
+                }
+
+                Push(argument, isSigned);
+                parameters.Add(VectorOf(argument.Type));
+            }
+
+            // A constant factor as the method would widen it, which the JIT does not compute by itself (of 16 bits without its
+            // sign, for the instruction of x64 that VectorMultiplyWidened has), where the method takes one
+            if (method.StartsWith("VectorMultiplyWidened", StringComparison.Ordinal) && arguments[^1] is Constant factor && VectorIdioms.NumbersOf(factor) is { } numbers && CilTypes.LaneOf(CilTypes.Of(factor.Type)) is var narrow &&
+                CilTypes.BitsOf(narrow) == CilTypes.BitsOf(lane) / 2 && (narrow == Lane.U8 || (isSigned ? !method.Contains("Upper", StringComparison.Ordinal) : width == 256)))
+            {
+                int size = CilTypes.BitsOf(lane) / 8;
+                var wide = new byte[width / 8];
+                for (int i = 0; i < Math.Min(width / CilTypes.BitsOf(lane), numbers.Length); i++)
+                {
+                    int number = narrow == Lane.U8 && isSigned ? (sbyte)numbers[i] : (ushort)numbers[i];
+                    BitConverter.GetBytes(number).AsSpan(0, size).CopyTo(wide.AsSpan(i * size));
+                }
+
+                EmitVectorBytes(type, wide);
+                EmitAs(width, lane, false, lane, isSigned);
+                parameters.Add(VSig(width, Elem(lane, isSigned)));
+            }
+
+            Helper(method, VSig(width, Elem(lane, isResultSigned)), [.. parameters]);
+            EmitAs(width, lane, isResultSigned, lane, false);
+
+            SigType VectorOf(IRType type)
+            {
+                var vector = CilTypes.Of(type);
+                return VSig(CilTypes.WidthOf(vector), Elem(CilTypes.LaneOf(vector), isSigned));
             }
         }
 
@@ -2554,8 +2818,23 @@ internal sealed partial class FunctionCompiler
         EmitVector(source, type);
         for (int half = count / 2; half > 0; half /= 2)
         {
-            int width = CilTypes.WidthOf(type), whole = RentScratch(type);
+            int width = CilTypes.WidthOf(type);
             var lane = CilTypes.LaneOf(type);
+            if (method is "Max" or "Min" && width == 128 && 2 * half == CilTypes.LaneCount(type) && CilTypes.BitsOf(lane) <= 32)
+            {
+                // (one instruction of Arm64)
+                EmitSigned(type, signed);
+                var all = VSig(128, Elem(lane, signed));
+                _il.EmitToken(ILOpCode.Call, _module.Ops($"Vector{method}Across", all, all), 1, 1);
+                if (signed)
+                {
+                    EmitSignedness(type, toSigned: false);
+                }
+
+                break;
+            }
+
+            int whole = RentScratch(type);
             _il.StoreLocal(whole);
             foreach (bool upper in (bool[])[false, true])
             {

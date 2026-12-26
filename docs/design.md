@@ -756,8 +756,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   such (`ShufflePlan`, `Ops.VectorShuffles.cs`): the elements of two vectors in turns (`punpckl`, `zip1`), every other
   one (`packuswb` of masked elements, `uzp1`), those of a transposition, a stretch out of two vectors behind each other
   (`palignr`, `ext`), halves (`shufps`), a choice by place. Any other is a `Vector128.Shuffle` by constant places of each
-  128 bits that it has elements of, and their union. Before that `ShuffleCombining` makes one of several that follow each
-  other. An intrinsic of `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with
+  128 bits that it has elements of, and their union. A shuffle of one vector whose halves
+  would be taken in turns is that of the vector with itself (`Ops.VectorPermutes.cs`), and any other of two vectors one
+  lookup on Arm64 (`tbl`). Before that `ShuffleCombining` makes one of several that follow each other. An intrinsic of `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with
   bitcasts between them, and a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles
   behind each other for the bytes that they take, of two vectors at most, and leaves them where the one is no fewer
   instructions. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
@@ -774,6 +775,28 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   are one operation (`pmaddwd` of the operands in turns; `smull` and `smlal`), also with a number for rounding between
   them, or where the second is subtracted and has a constant whose sign can be changed. Half a sum, with one added before
   or not, is `pavgb` or `pavgw` (`urhadd`, `uhadd`).
+- **What Arm64 has as one instruction and x64 has not** (`FusedOperations`, the last of the passes on vectors;
+  `Ops.VectorFusions.cs`, `Ops.VectorNeon.cs`). Most of what a program compiled with `arm_neon.h` runs more than the same
+  program in machine code were such steps: elements that are widened to be added, subtracted or multiplied (`uaddw`,
+  `usubl2`, `umull`), a product or shifted elements that are added to something (`mla`, `smlal`, `usra`), shifted elements
+  that are cut (`shrn`, `sqrshrun`), higher halves of products with a constant (`sqdmulh`), and what NEON has names for,
+  which the lowering keeps now where it took it apart before (`shadd`, `uabd`, `uaddlp`, `addp`, `urshr`, `tbl` of two
+  vectors). Each is a call of a helper that has the instruction for Arm64 and the same steps as before for any other
+  processor, so nothing changes for x64: there the products of bytes and of 16 bits with their sums stay as `VectorIdioms`
+  has found them. A constant that such a step widens is given in both widths, since the JIT does not compute it.
+  (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
+  helper widens the first by itself.)
+- **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
+  another's (`cmtst`), and the least and the greatest of them (`umaxv`), are one instruction on Arm64 as well.
+- **Points of three or four elements** (`VectorGroups`, before the lowering, while the vectors are whole). A loop over an
+  image reads 64 bytes and takes every fourth of them for each colour, in the IR a shuffle of the whole for each, and one
+  that puts the colours together. LLVM has `ld4` and `st4` for AArch64 and finds the steps for x64. Here all colours are
+  taken apart together, in steps that they share: what is left is read and stored in parts of 128 bits, whose elements
+  go to other places, and then pairs and halves of two parts are joined (`ElementGroups`). Points that are read or written
+  one at a time (`ld4` and `st4` of a lane, the pixels of a column) are numbers of 16 to 64 bits first (`PointLanes`).
+- **One element between a vector and memory** is moved without a register of numbers (`pinsrw`, `ld1` and `st1` of a
+  lane) where nothing else takes it, and stays where it is loaded if a store follows. A number that is put into every
+  element is not made a vector for that before.
 - **A division by a constant**, the same for all elements of 8, 16 or 32 bits, is a product of which the higher half is
   kept (`VectorDivisions`, before the idioms), or a shift; a remainder is what is left of it. No processor divides vectors
   of integers. clang leaves that to its back ends, so its IR has the division: a mean of nine points is `udiv <8 x i16>`
@@ -852,8 +875,10 @@ What is known and not done:
 - **A load of every fourth byte** (a loop over pixels of four bytes) is taken apart by clang's vectorizer for
   WebAssembly into sixteen loads of a byte with their addresses out of a vector of indices, which is slower than
   the loop of scalars, on Wasmtime and on Node.js too ([programs-benchmark.md](programs-benchmark.md)).
-- **Sums of products** (`pmaddwd` of elements in turns for `a * b + c * d`), and products of the upper halves of two vectors
-  beside those of the lower (`smull2`), for which x64 has the two multiplications once.
+- **`ld3` and `st3`, `ld4` and `st4`** as the instructions of Arm64: the steps of `ElementGroups` are three to four times as
+  many instructions there. Neither are there `tbl` of three or four vectors and `addhn`.
+- **An address that a loop steps** (`p += 3`) in place of one that is computed from the counter at each turn: LLVM's back
+  end does that after the IR, and the JIT only where the counter is scaled by a constant and nothing else.
 
 ### Memory
 

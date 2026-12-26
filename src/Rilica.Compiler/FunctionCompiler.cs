@@ -746,6 +746,13 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (extension == Extension.Sign && value is Instruction { Op: Opcode.ExtractElement } element && _inlined[element.Id] && IsWholeLane(element))
+        {
+            // (Arm64 has one instruction for it)
+            EmitExtractElement(element, signed: true);
+            return;
+        }
+
         EmitValue(value);
         if (KnownExtension(value, 0) != extension)
         {
@@ -830,6 +837,9 @@ internal sealed partial class FunctionCompiler
 
             case Instruction { Op: Opcode.SExt or Opcode.AShr }:
                 return Extension.Sign;
+
+            case Instruction { Op: Opcode.ExtractElement } element when IsWholeLane(element):
+                return Extension.Zero;
 
             // Whether a compare and exchange exchanged, and whether an operation overflowed, is 0 or 1 as a
             // comparison's result is

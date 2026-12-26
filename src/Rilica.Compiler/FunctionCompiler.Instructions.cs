@@ -833,6 +833,11 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (TryEmitElementStore(store))
+        {
+            return;
+        }
+
         EmitAccessAddress(store);
 
         // An integer whose width is no whole number of bytes is stored with zeros above it
