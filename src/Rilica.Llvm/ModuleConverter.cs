@@ -744,6 +744,7 @@ internal sealed class ModuleConverter
                     FunctionType = (FunctionType)ConvertType(i.CalledFunctionType),
                     ArgumentAttributes = attributes,
                     IsTailCall = i.IsTailCall,
+                    IsMustTail = i.TailCallKind == LLVMTailCallKind.LLVMTailCallKindMustTail,
                 };
             }
 

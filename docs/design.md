@@ -95,7 +95,9 @@ build need no change for them, and a library is linked as it is:
   `rilica.global.get.NAME` or `rilica.global.set.NAME`. A call through the table is a call through a pointer: a
   function's address is its number in the table for both.
 - The instructions are those of WebAssembly 1.0, the sign extensions, the conversions that do not trap and the
-  copying and filling of memory: what clang's back end writes of C and C++ for the features it has by default.
+  copying and filling of memory, which is what clang's back end writes of C and C++ for the features it has by default,
+  and the calls that return (`return_call`, `return_call_indirect`), which it writes with `-mtail-call`: each is a call
+  that [must be a tail call](#calls-that-must-be-tail-calls).
   WebAssembly's meaning is kept where the IR's is less: the count of a shift is taken modulo the width, the
   remainder of a division by -1 is zero, the smaller and the larger of two numbers with a fraction are the IR's
   `minimum` and `maximum`. A conversion to an integer of a number that the integer cannot hold does not trap, as it
@@ -341,6 +343,8 @@ rilica: error: 1 function has what is not supported (1 kind):
   it, and are not told. A program that has a function of a marked name itself, and includes the header, is warned as
   well, as it would be by clang.
 - An address that is taken is no call: what a program calls through a pointer or a table is not told.
+- A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
+  told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
   all are put on it (`ModuleLoader.KeepMarks`), so there the calls of a module without the mark are told as well. Of a
   function that is defined in one of those modules (a C library given with `--whole-archive`) the marks are lost.
@@ -1056,6 +1060,42 @@ reads or writes there. The local is not cleared (`InitLocals` is off), as a vari
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
   traps (`TrapException`).
 
+#### Calls that must be tail calls
+
+An interpreter may have a function for each of its instructions, which calls the next one's with
+`__attribute__((musttail)) return` (CPython's `--with-tail-call-interp`). Such a chain is as long as the program that is
+interpreted, and runs only where each function's frame is given up before the callee runs. A call that the IR marks
+`musttail` is therefore a `call` or `calli` with the prefix `tail.` and a `ret` (`FunctionCompiler.TailCalls.cs`); the
+frame on the program's own stack is given back before it.
+
+- **The JIT keeps to the prefix**, also in a method that it does not optimize for its size and with
+  `DOTNET_JITMinOpts=1`: it jumps where the callee's arguments take no more of the stack than the caller's, and those of
+  a `musttail` call are of the caller's types. Where it cannot jump, the runtime makes the call once the method has
+  returned, which is slower. **Native AOT makes an ordinary call there**, and a long chain of such functions overflows
+  the stack. That is so
+  - in a method with `localloc`: a function with a variable of a size known only at run time and addresses of the host;
+  - on Windows x64, for a call with a vector of 128 bits or more among its arguments: the calling convention passes the
+    address of a copy, which is in the caller's frame (measured there: 14 ns a call by the JIT, for 0.5 otherwise);
+  - for a `return_call` of WebAssembly whose callee takes more of the stack.
+- **A call that is only marked `tail` has no prefix.** The program does not depend on it, and the JIT inlines no method
+  that has the prefix. The inlining plan counts a function with a `musttail` call as one that is never inlined.
+- **What a function was given goes on**: the address of its result in memory, and the list of its variable arguments,
+  which a call that must be a tail call can pass but not add to.
+- **A function that is several methods** makes its tail calls in the method that is called: a part would only return to
+  that one.
+- **A call of an import** is an ordinary call and a return. So is one whose callee is defined with another result.
+- **A structure in memory (`byval`)**, as WebAssembly passes it, would be in the frame that is given up. It is reported
+  as not supported; LLVM's own back end refuses the same program.
+- **The address of a variable of the caller** is one of a variable that is gone when the callee runs. The compiler warns
+  of it ([Calls that cannot work](#calls-that-cannot-work)), since C can come to it with nothing wrong in the source: for
+  AArch64 clang 22 passes a structure of more than 16 bytes as the address of a copy in the caller's frame, also in
+  such a call, and native code reads what is left of it as well.
+
+clang ignores the attribute for WebAssembly without `-mtail-call`.
+
+CPython 3.14 for AArch64 takes half the time with its interpreter of tail calls for a script of loops, calls and objects,
+against the interpreter that is one function (0.8 s for 1.7, with addresses of the host).
+
 ### Aggregates, and the calling convention of AArch64
 
 What clang's IR for WebAssembly and for AArch64 have in common is nearly everything: a program for
@@ -1201,7 +1241,7 @@ So the methods say (`InliningPlan`, `CompilerOptions.Inlining`, off with `--no-i
 
 | | The method | |
 |---|---|---|
-| A function the IR says not to inline (`noinline`) or says seldom runs (`cold`) | `NoInlining` | The JIT would inline the smallest of them by itself, and what it inlines counts against what else it can |
+| A function the IR says not to inline (`noinline`) or says seldom runs (`cold`), or that [must make a tail call](#calls-that-must-be-tail-calls) | `NoInlining` | The JIT would inline the smallest of them by itself, and what it inlines counts against what else it can |
 | A function of up to 100 bytes of CIL, that stays under 300 with what is inlined into it | `AggressiveInlining` | Wherever it is called |
 | A function of up to 1,000 bytes with one call, that nothing points to and the host does not call, and stays under 3,000 | `AggressiveInlining` | No second copy of it is made |
 | Any other | | The JIT chooses, as before |

@@ -26,7 +26,7 @@ public class MethodPartTests
         }
 
         // (structures and variable arguments that are rewritten before the function is taken apart)
-        foreach (string program in new[] { "structs.c", "varargs.c" })
+        foreach (string program in new[] { "structs.c", "varargs.c", "tail_calls.c" })
         {
             data.Add(program, "-O0", Clang.TripleAArch64, true);
             data.Add(program, "-O2", Clang.TripleAArch64, true);
@@ -41,7 +41,7 @@ public class MethodPartTests
         string path = Path.Combine(AppContext.BaseDirectory, "Programs", program);
         return CompiledProgram.Build(File.ReadAllText(path), new CompiledProgram.Options
         {
-            ClangOptions = [level],
+            ClangOptions = ConformanceTests.OptionsFor(program, triple, level),
             Triple = triple,
             Link = options => options.AddressModel = model,
             Compile = options =>

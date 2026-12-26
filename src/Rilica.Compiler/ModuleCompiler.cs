@@ -349,6 +349,13 @@ internal sealed partial class ModuleCompiler
         return _methods[target.Function].Token;
     }
 
+    /// <summary>The token of the method a defined function is compiled to, for a tail call of it.</summary>
+    public int TailCalledToken(DefinedFunction target)
+    {
+        NoteTailCall(target.Function);
+        return _methods[target.Function].Token;
+    }
+
     /// <summary>The token of the method a call of an import calls.</summary>
     public int ImportToken(ImportedFunction import)
     {

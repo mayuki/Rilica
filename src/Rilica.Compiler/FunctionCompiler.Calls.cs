@@ -68,6 +68,12 @@ internal sealed partial class FunctionCompiler
         var signature = _module.LowerStrictly(target.Type);
         EmitArguments(call, _module.Lowered(target.Type));
         EmitStateArgument();
+        if (IsTailCall(call))
+        {
+            EmitTailCall(ILOpCode.Call, _module.TailCalledToken((DefinedFunction)target), _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+            return;
+        }
+
         int token = target is DefinedFunction defined ? _module.MethodToken(defined) : _module.ImportToken((ImportedFunction)target);
         _il.EmitToken(ILOpCode.Call, token, _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
         EmitCallResult(call, signature.Return);
@@ -132,7 +138,15 @@ internal sealed partial class FunctionCompiler
 
         _il.MarkLabel(ok);
         _il.Emit(ILOpCode.Ldind_i);
-        _il.EmitToken(ILOpCode.Calli, _module.CalliToken(signature), _module.ArgumentCount(signature) + 1, signature.Return == CilType.Void ? 0 : 1);
+        int calli = _module.CalliToken(signature), pops = _module.ArgumentCount(signature) + 1, pushes = signature.Return == CilType.Void ? 0 : 1;
+        if (IsTailCall(call))
+        {
+            _module.NoteTailCall();
+            EmitTailCall(ILOpCode.Calli, calli, pops, pushes);
+            return;
+        }
+
+        _il.EmitToken(ILOpCode.Calli, calli, pops, pushes);
         EmitCallResult(call, signature.Return);
     }
 
@@ -213,7 +227,7 @@ internal sealed partial class FunctionCompiler
 
     private long VariadicSize(CallInst call, FunctionType calleeType)
     {
-        if (!calleeType.IsVarArg)
+        if (!calleeType.IsVarArg || call.IsMustTail)
         {
             return 0;
         }
@@ -293,6 +307,13 @@ internal sealed partial class FunctionCompiler
                 EmitDiscarded(call.Operands[i]);
             }
 
+            return;
+        }
+
+        if (call.IsMustTail && _function.FunctionType.IsVarArg)
+        {
+            // Such a call passes on what this function was given
+            _il.LoadArgument(VarArgsParameter);
             return;
         }
 
