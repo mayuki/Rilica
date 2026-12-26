@@ -402,9 +402,58 @@ dotnet program.dll ARGUMENTS
 - **What is refused**: a program without the start of its C library, one that is started as a library (`--start`), one whose
   state is an object, and one for Rulidot's host, which starts it itself.
 
-**Why a file for `dotnet` and not one that the system starts?** The assembly is the same on every system and processor. What
-makes one executable of it for one system (a launcher beside it, one file, Native AOT) is in the .NET SDK, which
-`rilica` does not need otherwise.
+#### Files that the system starts
+
+`program.dll` is the same on every system and processor, and `dotnet` starts it. What the system starts by itself is made
+for one of them, by the .NET SDK. `eng/executable/Executable.csproj` hands it the assembly:
+
+```sh
+dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=program.dll -o out -p:PublishAot=true
+out/program ARGUMENTS
+```
+
+The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
+with 34 commands, whose `program.dll` is 431 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+
+| Options | What is in `out` | Needs .NET | `echo` |
+|---|---|---|---|
+| none | `program` (78 KB), `program.dll`, `program.runtimeconfig.json` | yes | 50 ms |
+| `-p:PublishSingleFile=true --self-contained false` | 0.5 MB | yes | 50 ms |
+| the same and `-p:PublishReadyToRun=true` | 1.4 MB | yes | 38 ms |
+| `-p:PublishSingleFile=true` | 74 MB | no | 51 ms |
+| the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
+| `-p:PublishAot=true` | 2.8 MB | no | 6 ms |
+
+`-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
+that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.
+
+- **One project for every program.** It is an application of C# without C#: in place of its compiler (`CoreCompile`) the assembly
+  is copied to where the compiler would have written it, and its PDB with it. So everything after that step is the SDK's, and
+  what a later SDK can make besides, it makes of these programs too. The properties are those that `rilica` writes into
+  `program.runtimeconfig.json`, since the SDK writes that file anew.
+- **The name** is the assembly's, and what the SDK writes on its way is in a directory of that name in `artifacts/executable`.
+  Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
+  project compares the content. Two assemblies of one name that are published at the same time need a directory each
+  (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
+  parentheses mean something: a program with such a character in its name is published under another.
+- **A path that is relative** is one from the current directory, though a project's are from its own.
+- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux and macOS, in every form: it is
+  read from the system. On Windows it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
+  [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
+  before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
+  whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
+- **On Windows** Native AOT needs the C++ tools of Visual Studio. Where the command that links ends with code 123 (MSB3073), a script
+  of Visual Studio's did not find `vswhere.exe`, which it calls by its name alone: `%ProgramFiles(x86)%\Microsoft Visual
+  Studio\Installer` has to be in `PATH`.
+- **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
+  with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
+- **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and
+  neither the trimmer nor the compiler of Native AOT warns.
+
+**Why does `rilica` not write such a file itself?** For the first row it could: a launcher is a file of the SDK's with the
+name of the assembly written into it. But on macOS it then has to be signed anew, on Windows it has a kind
+(console or window) and resources, there is one for each system, and all of it would be a second way to what the
+SDK does. For the other rows the SDK is needed anyway.
 
 ### An assembly for Rulidot's host
 

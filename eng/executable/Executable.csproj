@@ -1,0 +1,73 @@
+<Project>
+
+  <!-- Makes a file that the system starts of an assembly that `rilica compile` wrote with its option "executable". It
+       is one project for every program, and compiles nothing: the assembly is taken for its own.
+
+         dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=/path/to/program.dll -o DIRECTORY [-p:PublishAot=true]
+
+       What the SDK can make otherwise of an application is had by its own properties (docs/design.md, A program that
+       starts by itself). -->
+  <PropertyGroup>
+    <!-- (a relative path is one from where the command is given, and not from this file) -->
+    <_ProgramAssembly Condition="'$(RilicaAssembly)' != ''">$([MSBuild]::NormalizePath('$(MSBuildStartupDirectory)', '$(RilicaAssembly)'))</_ProgramAssembly>
+    <_ProgramName Condition="'$(RilicaAssembly)' != ''">$([System.IO.Path]::GetFileNameWithoutExtension('$(RilicaAssembly)'))</_ProgramName>
+    <_ProgramName Condition="'$(_ProgramName)' == ''">$(MSBuildProjectName)</_ProgramName>
+
+    <!-- Each program has directories of its own there, by its name. (The SDK has to know of them before its properties.) -->
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../artifacts/executable'))</ArtifactsPath>
+    <ArtifactsProjectName>$(_ProgramName)</ArtifactsProjectName>
+  </PropertyGroup>
+
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>$(_ProgramName)</AssemblyName>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+
+    <!-- What rilica writes into program.runtimeconfig.json -->
+    <TargetFramework>net10.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+
+    <!-- The lines of the source, where rilica wrote them beside the assembly (its option "debug") -->
+    <_ProgramSymbols>$([System.IO.Path]::ChangeExtension('$(_ProgramAssembly)', '.pdb'))</_ProgramSymbols>
+    <DebugType>none</DebugType>
+    <DebugType Condition="'$(RilicaAssembly)' != '' And Exists('$(_ProgramSymbols)')">portable</DebugType>
+
+    <!-- A host of one's own (the option "main") may hold what the SDK warns of -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+  <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">
+    <Error Condition="'$(RilicaAssembly)' == ''" Text="Name the assembly that `rilica compile --executable` wrote: -p:RilicaAssembly=/path/to/program.dll" />
+    <Error Condition="!Exists('$(_ProgramAssembly)')" Text="There is no assembly $(_ProgramAssembly) (RilicaAssembly)" />
+  </Target>
+
+  <!-- In place of the compiler of C#. What the SDK makes of the assembly it makes again only where the assembly is newer,
+       and the one that is given may be older: another program of the same name, or a former one of this. So an assembly
+       that is not the last one is made new. -->
+  <Target Name="CoreCompile">
+    <GetFileHash Files="$(_ProgramAssembly)">
+      <Output TaskParameter="Hash" PropertyName="_GivenProgram" />
+    </GetFileHash>
+    <GetFileHash Files="@(IntermediateAssembly)" Condition="Exists('@(IntermediateAssembly)')">
+      <Output TaskParameter="Hash" PropertyName="_LastProgram" />
+    </GetFileHash>
+
+    <ItemGroup Condition="'$(_GivenProgram)' != '$(_LastProgram)'">
+      <_ProgramFile Include="$(_ProgramAssembly)" Copy="@(IntermediateAssembly)" />
+      <_ProgramFile Include="$(_ProgramSymbols)" Copy="@(_DebugSymbolsIntermediatePath)" Condition="'$(DebugType)' != 'none'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ProgramFile)" DestinationFiles="@(_ProgramFile->'%(Copy)')" />
+    <Touch Files="@(_ProgramFile->'%(Copy)')" />
+  </Target>
+
+</Project>
