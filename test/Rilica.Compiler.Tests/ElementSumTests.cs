@@ -52,7 +52,7 @@ public abstract unsafe class ElementSumTests(int widest)
             target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
             target triple = "aarch64-unknown-linux-musl"
 
-            {{string.Join("\n", from size in (int[])[2, 4, 8, 16, 32] from sum in (int[])[32, 64] select $"declare i{sum} @llvm.vector.reduce.add.v{size}i{sum}(<{size} x i{sum}>)")}}
+            {{string.Join("\n", from size in (int[])[2, 4, 8, 16, 32] from sum in (int[])[16, 32, 64] select $"declare i{sum} @llvm.vector.reduce.add.v{size}i{sum}(<{size} x i{sum}>)")}}
             {{string.Join("\n", from size in (int[])[8, 16, 32] select $"declare <{size} x i32> @llvm.abs.v{size}i32(<{size} x i32>, i1)")}}
 
             {{function}}
@@ -85,8 +85,8 @@ public abstract unsafe class ElementSumTests(int widest)
                 }
             }
 
-            long found = bits == 32 ? (int)program.Call("run", (nint)a, (nint)b, start)! : (long)program.Call("run", (nint)a, (nint)b, (long)start)!;
-            Assert.Equal(bits == 32 ? (int)expected : expected, found);
+            long found = bits == 64 ? (long)program.Call("run", (nint)a, (nint)b, (long)start)! : (int)program.Call("run", (nint)a, (nint)b, start)!;
+            Assert.Equal(bits switch { 16 => (short)expected, 32 => (int)expected, _ => expected }, bits == 16 ? (short)found : found);
         }
 
         return MethodCode.MethodsOf(program, "run");
@@ -262,6 +262,11 @@ public abstract unsafe class ElementSumTests(int widest)
         Run(Partial($"{Widened(16, "sext", 16)}%w = mul <16 x i32> %p, %q\n%v = sext <16 x i32> %w to <16 x i64>", 16, 16, 2, 64), 16, static (a, b) => (short)a * (short)b, 64);
         Run(Partial($"{Widened(16, "zext", 16)}%w = mul <16 x i32> %p, %q\n%v = sub <16 x i32> zeroinitializer, %w", 16, 16, 8, 32), 16, static (a, b) => -(a * (long)b));
         Run(Partial("%v = zext <8 x i8> %a to <8 x i32>", 8, 8, 2, 32), 8, static (a, _) => a);
+
+        // Sums of 16 bits, which there is no operation for (C adds bytes to a short of its own in them)
+        Run(Partial("%v = zext <16 x i8> %a to <16 x i16>", 8, 16, 8, 16), 8, static (a, _) => a, 16);
+        Run(Partial("%v = sext <16 x i8> %a to <16 x i16>", 8, 16, 8, 16), 8, static (a, _) => (sbyte)a, 16);
+        Run(Partial("%p = zext <16 x i8> %a to <16 x i16>\n%q = zext <16 x i8> %b to <16 x i16>\n%v = mul <16 x i16> %p, %q", 8, 16, 8, 16), 8, static (a, b) => a * b, 16);
 
         static string Partial(string code, int elementBits, int count, int sums, int bits)
         {

@@ -407,7 +407,7 @@ internal sealed class ElementSums : FunctionRewriting
     private Value SumOf(Value sums, Value value, List<Instruction> code)
     {
         var type = (VectorType)sums.Type;
-        if (type.Count * FunctionCompiler.ElementBits(type.Element) == VectorBits && ((VectorType)value.Type).Count >= 8 && AddendOf(value, null) is not null)
+        if (type.Element is IntType { Bits: (32 or 64) and var bits } && type.Count * bits == VectorBits && ((VectorType)value.Type).Count >= 8 && AddendOf(value, null) is not null)
         {
             return AddedTo([sums], value, code)[0];
         }
