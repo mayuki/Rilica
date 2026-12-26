@@ -177,6 +177,11 @@ internal static class LinkBundle
             symbols.Add((address, 'A', name));
         }
 
+        foreach (var (name, number) in program.FunctionSectionBounds)
+        {
+            symbols.Add((number, 'T', name));
+        }
+
         foreach (var (name, definition) in program.Definitions)
         {
             switch (definition)

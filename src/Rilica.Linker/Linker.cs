@@ -98,6 +98,12 @@ public sealed class Linker
     /// </summary>
     public const string CallConstructorsSymbol = "__wasm_call_ctors";
 
+    /// <summary>
+    /// What the names of the start and of the end of a section begin with: <c>__start_NAME</c> and <c>__stop_NAME</c>,
+    /// which a linker defines for a section whose name could be one of C's (<see cref="BoundedSections"/>).
+    /// </summary>
+    internal const string SectionStartPrefix = "__start_", SectionStopPrefix = "__stop_";
+
     private readonly LinkOptions _options;
     private readonly ILogger _logger;
     private readonly List<Module> _modules = [];
@@ -222,7 +228,8 @@ public sealed class Linker
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
-        var script = _options.Script ?? DefaultScript();
+        var boundedSections = BoundedSections();
+        var script = _options.Script ?? DefaultScript(boundedSections.Where(name => chunks.Exists(chunk => chunk.Section == name)));
         var addresses = new Dictionary<GlobalVariable, long>();
         var definedVariables = new Dictionary<string, GlobalVariable>(StringComparer.Ordinal);
         foreach (var (name, definition) in definitions)
@@ -258,7 +265,7 @@ public sealed class Linker
             return -1;
         }
 
-        var layout = new Layout(script, chunks, ProgramSymbol, _options.PlaceOrphans, _logger);
+        var layout = new Layout(script, chunks, ProgramSymbol, boundedSections, _options.PlaceOrphans, _logger);
         layout.Run();
 
         foreach (var chunk in chunks)
@@ -318,7 +325,7 @@ public sealed class Linker
             MaxMemory = _options.MaxMemory,
         };
 
-        AssignTable(program);
+        AssignTable(program, boundedSections);
         (program.DataSegments, program.Relocations) = BuildImage(program, chunks, layout);
         ResolveExports(program, definitions);
         CheckUndefinedData(program);
@@ -907,7 +914,8 @@ public sealed class Linker
         return false;
     }
 
-    private LinkerScript DefaultScript() => ScriptParser.Parse(
+    /// <param name="named">The sections that are to lie in one piece each, for the program asks for their bounds.</param>
+    private LinkerScript DefaultScript(IEnumerable<string> named) => ScriptParser.Parse(
         $$"""
         SECTIONS
         {
@@ -917,6 +925,7 @@ public sealed class Linker
           .data : { *(.data .data.*) }
           .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }
           .bss : { *(.bss .bss.*) *(COMMON) }
+          {{string.Join(' ', named.Select(static name => $"{name} : {{ *({name}) }}"))}}
           .other : { *(*) }
           __data_end = .;
           . = ALIGN(16);
@@ -931,13 +940,37 @@ public sealed class Linker
         """,
         "<default layout>");
 
+    /// <summary>
+    /// The names of the sections whose start or end the program refers to by <c>__start_NAME</c> or <c>__stop_NAME</c>
+    /// and does not define itself. A linker of machine code defines the two for every section whose name could be one
+    /// of C's; here a section that nobody asks about stays where it would be without them.
+    /// </summary>
+    private SortedSet<string> BoundedSections()
+    {
+        var sections = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var (name, symbol) in _symbols)
+        {
+            string? section =
+                symbol.Definition is not null ? null
+                : name.StartsWith(SectionStartPrefix, StringComparison.Ordinal) ? name[SectionStartPrefix.Length..]
+                : name.StartsWith(SectionStopPrefix, StringComparison.Ordinal) ? name[SectionStopPrefix.Length..]
+                : null;
+            if (!string.IsNullOrEmpty(section) && !char.IsAsciiDigit(section[0]) && section.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            {
+                sections.Add(section);
+            }
+        }
+
+        return sections;
+    }
+
     // ---- The function table ----
 
     /// <summary>
     /// Numbers the functions whose address is taken, in the order the program names them: module by module, the
     /// initializers of a module's variables first and its code after them. The same program gets the same numbers.
     /// </summary>
-    private void AssignTable(LinkedProgram program)
+    private void AssignTable(LinkedProgram program, SortedSet<string> boundedSections)
     {
         var table = new List<FunctionTarget?> { null };
         var visited = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
@@ -1027,7 +1060,46 @@ public sealed class Linker
         }
 
         // An exported symbol that is an alias of a function has the function's address as its value
-        program.Table = table;
+        program.Table = NumberSectionsTogether(program, table, boundedSections);
+    }
+
+    /// <summary>
+    /// Gives the functions of a section whose bounds the program asks for the last numbers, one after another, and the
+    /// bounds the numbers around them. A function has no place in the memory, but a program that asks whether one is of
+    /// the section (libc++, whether <c>operator new</c> is still its own) compares addresses, and a function's is its
+    /// number.
+    /// </summary>
+    private List<FunctionTarget?> NumberSectionsTogether(LinkedProgram program, List<FunctionTarget?> table, SortedSet<string> boundedSections)
+    {
+        // (also a section all of whose functions lost to others of their names is there)
+        var sections = boundedSections
+            .Where(name => _modules.Exists(module => module.Functions.Exists(function => !function.IsDeclaration && function.Section == name)))
+            .ToList();
+        if (sections.Count == 0)
+        {
+            return table;
+        }
+
+        // A stable sort, with the functions of no such section first
+        string? SectionOf(FunctionTarget? target) =>
+            target is DefinedFunction { Function.Section: { } section } && sections.Contains(section) ? section : null;
+        List<FunctionTarget?> ordered = [null, .. table.Skip(1).OrderBy(SectionOf, StringComparer.Ordinal)];
+        for (int number = 1; number < ordered.Count; number++)
+        {
+            ordered[number]!.TableIndex = number;
+        }
+
+        var bounds = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string section in sections)
+        {
+            int first = ordered.FindIndex(target => SectionOf(target) == section);
+            int start = first < 0 ? ordered.Count : first;
+            bounds[SectionStartPrefix + section] = start;
+            bounds[SectionStopPrefix + section] = start + ordered.Count(target => SectionOf(target) == section);
+        }
+
+        program.FunctionSectionBounds = bounds;
+        return ordered;
     }
 
     // ---- The image ----
@@ -1236,7 +1308,8 @@ public sealed class Linker
             foreach (var variable in module.Globals)
             {
                 if (variable.IsDeclaration && variable.Resolved is null && variable.Linkage != Linkage.ExternalWeak &&
-                    !program.ScriptSymbols.ContainsKey(variable.Name!) && !variable.Name!.StartsWith("llvm.", StringComparison.Ordinal))
+                    !program.ScriptSymbols.ContainsKey(variable.Name!) && !program.FunctionSectionBounds.ContainsKey(variable.Name!) &&
+                    !variable.Name!.StartsWith("llvm.", StringComparison.Ordinal))
                 {
                     undefined.Add($"{variable.Name} (referenced by {module.Name})");
                 }

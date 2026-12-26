@@ -122,6 +122,12 @@ public sealed class LinkedProgram
     /// <summary>The table of functions whose address is taken. Entry 0 is the null pointer and stays empty.</summary>
     public IReadOnlyList<FunctionTarget?> Table { get; internal set; } = [];
 
+    /// <summary>
+    /// The start and the end of the sections of functions that the program asks for (<c>__start_NAME</c>,
+    /// <c>__stop_NAME</c>), as numbers of the table: the section's functions have those from the one up to the other.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> FunctionSectionBounds { get; internal set; } = new Dictionary<string, int>();
+
     public IReadOnlyList<ImportedFunction> Imports { get; internal set; } = [];
     public IReadOnlyList<DataSegment> DataSegments { get; internal set; } = [];
 
