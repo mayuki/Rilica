@@ -1009,7 +1009,9 @@ in memory, in one area for all the calls of a function:
 
 - **Variadic calls.** The caller stores the variadic arguments one after the other, each aligned as its type, and
   passes the address of the first as one more argument; `va_start` stores that address. This is what LLVM's
-  WebAssembly back end does, which the callee's `va_arg` code (lowered by clang already) is made for.
+  WebAssembly back end does, which the callee's `va_arg` code (lowered by clang already) is made for. Without any it
+  passes null, which a callee can read in a memory of its own. With addresses of the host there are always 64 bytes to
+  read, as [for AArch64](#aggregates-and-the-calling-convention-of-aarch64).
 - **Structures by value.** The caller passes the address of a copy.
 
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
@@ -1073,8 +1075,10 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
   value aligned to 16 at a multiple of 16, a structure as it is in memory. The address of the first is one more
   argument, the last. `va_start` fills the 32 bytes of AArch64's `va_list` so that there are no registers left to
   read from (`__gr_offs` and `__vr_offs` are 0): the code that clang makes of `va_arg` then takes every argument
-  from the stack. `va_copy` copies the 32 bytes. A variable argument marked `byval` is reported as not compiled;
-  clang makes none for this target.
+  from the stack. `va_copy` copies the 32 bytes. The caller has room for at least 64 bytes, however little it passes:
+  a function of AArch64 saves the eight registers for arguments before it reads the first, and may read those that
+  nothing was passed in, as musl's `fcntl` and `syscall` do. A variable argument marked `byval` is reported as not
+  compiled; clang makes none for this target.
 - **Constrained operations** (`llvm.experimental.constrained.*`, of code compiled with `-frounding-math` or for
   `#pragma STDC FENV_ACCESS`) are the plain ones. The rounding is always to the nearest, and which floating-point
   exceptions an operation raised is not observable: `fetestexcept` says none, and musl's `fesetround` for a target

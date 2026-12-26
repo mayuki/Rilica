@@ -556,6 +556,13 @@ internal sealed partial class FunctionLowering
     // ---- Calls ----
 
     /// <summary>
+    /// The bytes of the registers that arguments are passed in. A function of AArch64 with variable arguments stores
+    /// those it has no name for before it reads the first, and so may read them whether they were passed or not: musl's
+    /// <c>fcntl</c> and <c>syscall</c> do.
+    /// </summary>
+    internal const int LeastList = 8 * 8;
+
+    /// <summary>
     /// What a call of a type for AArch64 stores of its variable arguments, and the room for the result after them:
     /// the frame's room is as large as that of the call that takes most.
     /// </summary>
@@ -569,6 +576,8 @@ internal sealed partial class FunctionLowering
             {
                 offset = StackSlot(call.Operands[i].Type, offset).End;
             }
+
+            offset = Math.Max(offset, LeastList);
         }
 
         offset = AlignUp(offset, 16);
@@ -662,7 +671,7 @@ internal sealed partial class FunctionLowering
 
         if (hasList)
         {
-            Pass(call.Operands.Length > type.Params.Length ? _room! : new ConstantNull { Type = _pointer });
+            Pass(_room!);
         }
         else
         {

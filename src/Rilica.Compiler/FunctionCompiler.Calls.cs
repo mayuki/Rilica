@@ -225,7 +225,8 @@ internal sealed partial class FunctionCompiler
             offset = AlignUp(offset, align) + size;
         }
 
-        return offset;
+        // (a callee that reads what was not passed reads something in a memory of its own, wherever that is)
+        return _module.UsesHostAddresses ? Math.Max(offset, FunctionLowering.LeastList) : offset;
     }
 
     /// <summary>The bytes of the frame a call needs for what it passes in memory.</summary>
@@ -295,7 +296,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (call.Operands.Length <= fixedCount)
+        if (call.Operands.Length <= fixedCount && !_module.UsesHostAddresses)
         {
             // No variadic arguments: the callee has nothing to read
             EmitPointerConstant(0);
