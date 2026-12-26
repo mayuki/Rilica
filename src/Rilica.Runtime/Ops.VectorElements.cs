@@ -1,0 +1,369 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
+
+namespace Rilica.Runtime;
+
+/// <content>
+/// What is done with each element of a vector and <c>System.Runtime.Intrinsics</c> has for some processors only: the
+/// shifts by a count that each element has of its own, and the counts of its bits. The elements are integers without a
+/// sign. A shift by all the bits or more shifts every bit out, as the instructions have it: zero is left, or the sign of
+/// each element.
+/// </content>
+public static unsafe partial class Ops
+{
+    // ---- To the left ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftLeft<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftLeftLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx2.IsSupported && sizeof(T) == 8)
+        {
+            return Avx2.ShiftLeftLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.VL.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.VL.ShiftLeftLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        if (AdvSimd.IsSupported)
+        {
+            return ShiftWithAdvSimd(value, Vector128.Min(counts, Vector128.Create(T.CreateTruncating(8 * sizeof(T)))));
+        }
+
+        return Avx2.IsSupported && sizeof(T) == 2 ? ShiftLeftWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftLeftByBits(value, counts);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftLeft<T>(Vector256<T> value, Vector256<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftLeftLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx2.IsSupported && sizeof(T) == 8)
+        {
+            return Avx2.ShiftLeftLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.VL.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.VL.ShiftLeftLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        return Vector256.Create(VectorShiftLeft(value.GetLower(), counts.GetLower()), VectorShiftLeft(value.GetUpper(), counts.GetUpper()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftLeft<T>(Vector512<T> value, Vector512<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512F.IsSupported && sizeof(T) == 4)
+        {
+            return Avx512F.ShiftLeftLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx512F.IsSupported && sizeof(T) == 8)
+        {
+            return Avx512F.ShiftLeftLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.ShiftLeftLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        return Vector512.Create(VectorShiftLeft(value.GetLower(), counts.GetLower()), VectorShiftLeft(value.GetUpper(), counts.GetUpper()));
+    }
+
+    // ---- To the right ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftRight<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftRightLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx2.IsSupported && sizeof(T) == 8)
+        {
+            return Avx2.ShiftRightLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.VL.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.VL.ShiftRightLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        if (AdvSimd.IsSupported)
+        {
+            return ShiftWithAdvSimd(value, Vector128<T>.Zero - Vector128.Min(counts, Vector128.Create(T.CreateTruncating(8 * sizeof(T)))));
+        }
+
+        return Avx2.IsSupported && sizeof(T) == 2 ? ShiftRightWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftRightByBits(value, counts);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftRight<T>(Vector256<T> value, Vector256<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftRightLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx2.IsSupported && sizeof(T) == 8)
+        {
+            return Avx2.ShiftRightLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.VL.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.VL.ShiftRightLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        return Vector256.Create(VectorShiftRight(value.GetLower(), counts.GetLower()), VectorShiftRight(value.GetUpper(), counts.GetUpper()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftRight<T>(Vector512<T> value, Vector512<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512F.IsSupported && sizeof(T) == 4)
+        {
+            return Avx512F.ShiftRightLogicalVariable(value.AsUInt32(), counts.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx512F.IsSupported && sizeof(T) == 8)
+        {
+            return Avx512F.ShiftRightLogicalVariable(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512BW.IsSupported && sizeof(T) == 2)
+        {
+            return Avx512BW.ShiftRightLogicalVariable(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>();
+        }
+
+        return Vector512.Create(VectorShiftRight(value.GetLower(), counts.GetLower()), VectorShiftRight(value.GetUpper(), counts.GetUpper()));
+    }
+
+    // ---- To the right, with the sign: what a number without one is shifted to, and the sign put back ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorShiftRightArithmetic<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
+        }
+
+        var signs = Vector128<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
+        return VectorShiftRight(value ^ signs, counts) ^ signs;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorShiftRightArithmetic<T>(Vector256<T> value, Vector256<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx2.IsSupported && sizeof(T) == 4)
+        {
+            return Avx2.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
+        }
+
+        var signs = Vector256<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
+        return VectorShiftRight(value ^ signs, counts) ^ signs;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorShiftRightArithmetic<T>(Vector512<T> value, Vector512<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512F.IsSupported && sizeof(T) == 4)
+        {
+            return Avx512F.ShiftRightArithmeticVariable(value.AsInt32(), counts.AsUInt32()).As<int, T>();
+        }
+
+        var signs = Vector512<T>.Zero - (value >>> ((8 * sizeof(T)) - 1));
+        return VectorShiftRight(value ^ signs, counts) ^ signs;
+    }
+
+    // ---- What there is no instruction for ----
+
+    /// <summary>To the left by a count, or to the right by a negative one, of no more than all the bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<T> ShiftWithAdvSimd<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged => sizeof(T) switch
+    {
+        1 => AdvSimd.ShiftLogical(value.AsByte(), counts.AsSByte()).As<byte, T>(),
+        2 => AdvSimd.ShiftLogical(value.AsUInt16(), counts.AsInt16()).As<ushort, T>(),
+        4 => AdvSimd.ShiftLogical(value.AsUInt32(), counts.AsInt32()).As<uint, T>(),
+        _ => AdvSimd.ShiftLogical(value.AsUInt64(), counts.AsInt64()).As<ulong, T>(),
+    };
+
+    // (as numbers of 32 bits, whose counts are the same: what is shifted past the 16 is cut)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> ShiftLeftWidened(Vector128<ushort> value, Vector128<ushort> counts)
+    {
+        var shifted = Avx2.ShiftLeftLogicalVariable(Avx2.ConvertToVector256Int32(value).AsUInt32(), Avx2.ConvertToVector256Int32(counts).AsUInt32());
+        return Vector128.Narrow(shifted.GetLower(), shifted.GetUpper());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> ShiftRightWidened(Vector128<ushort> value, Vector128<ushort> counts)
+    {
+        var shifted = Avx2.ShiftRightLogicalVariable(Avx2.ConvertToVector256Int32(value).AsUInt32(), Avx2.ConvertToVector256Int32(counts).AsUInt32());
+        return Vector128.Narrow(shifted.GetLower(), shifted.GetUpper());
+    }
+
+    /// <summary>For each bit of the counts, shifts the elements whose count has it by what the bit is worth.</summary>
+    private static Vector128<T> ShiftLeftByBits<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        int bits = 8 * sizeof(T);
+        for (int by = 1; by < bits; by <<= 1)
+        {
+            value = Vector128.ConditionalSelect(Vector128.Equals(counts & Vector128.Create(T.CreateTruncating(by)), Vector128<T>.Zero), value, value << by);
+        }
+
+        return value & Vector128.LessThan(counts, Vector128.Create(T.CreateTruncating(bits)));
+    }
+
+    private static Vector128<T> ShiftRightByBits<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
+    {
+        int bits = 8 * sizeof(T);
+        for (int by = 1; by < bits; by <<= 1)
+        {
+            value = Vector128.ConditionalSelect(Vector128.Equals(counts & Vector128.Create(T.CreateTruncating(by)), Vector128<T>.Zero), value, value >>> by);
+        }
+
+        return value & Vector128.LessThan(counts, Vector128.Create(T.CreateTruncating(bits)));
+    }
+
+    // ---- Counts of bits ----
+
+    /// <summary>How many bits of each element are set.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorPopCount<T>(Vector128<T> value) where T : unmanaged, IBinaryInteger<T>
+    {
+        // Of each byte: of its halves, by a table. Then the sums of two bytes, of two of those, and so on
+        var bytes = value.AsByte();
+        Vector128<byte> counts;
+        if (AdvSimd.IsSupported)
+        {
+            counts = AdvSimd.PopCount(bytes);
+        }
+        else
+        {
+            var table = Vector128.Create((byte)0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4);
+            var low = Vector128.Create((byte)0x0F);
+            counts = Vector128.ShuffleNative(table, bytes & low) + Vector128.ShuffleNative(table, (bytes >>> 4) & low);
+        }
+
+        if (sizeof(T) == 1)
+        {
+            return counts.As<byte, T>();
+        }
+
+        var pairs = (counts.AsUInt16() & Vector128.Create((ushort)0x00FF)) + (counts.AsUInt16() >>> 8);
+        if (sizeof(T) == 2)
+        {
+            return pairs.As<ushort, T>();
+        }
+
+        var words = (pairs.AsUInt32() & Vector128.Create(0x0000FFFFu)) + (pairs.AsUInt32() >>> 16);
+        return sizeof(T) == 4
+            ? words.As<uint, T>()
+            : ((words.AsUInt64() & Vector128.Create(0x00000000FFFFFFFFul)) + (words.AsUInt64() >>> 32)).As<ulong, T>();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorPopCount<T>(Vector256<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        Vector256.Create(VectorPopCount(value.GetLower()), VectorPopCount(value.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorPopCount<T>(Vector512<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        Vector512.Create(VectorPopCount(value.GetLower()), VectorPopCount(value.GetUpper()));
+
+    /// <summary>How many zeros are above the highest bit of each element that is set: all of them where none is.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorLeadingZeroCount<T>(Vector128<T> value) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512CD.VL.IsSupported && sizeof(T) == 8)
+        {
+            return Avx512CD.VL.LeadingZeroCount(value.AsUInt64()).As<ulong, T>();
+        }
+
+        if (Avx512CD.VL.IsSupported && sizeof(T) == 4)
+        {
+            return Avx512CD.VL.LeadingZeroCount(value.AsUInt32()).As<uint, T>();
+        }
+
+        if (Avx512CD.VL.IsSupported && sizeof(T) == 2)
+        {
+            // (as numbers of 32 bits, which have 16 zeros more)
+            var counts = Avx512CD.VL.LeadingZeroCount(Avx2.ConvertToVector256Int32(value.AsUInt16()));
+            return (Avx512F.VL.ConvertToVector128UInt16(counts.AsUInt32()) - Vector128.Create((ushort)16)).As<ushort, T>();
+        }
+
+        if (AdvSimd.IsSupported && sizeof(T) < 8)
+        {
+            return sizeof(T) switch
+            {
+                1 => AdvSimd.LeadingZeroCount(value.AsByte()).As<byte, T>(),
+                2 => AdvSimd.LeadingZeroCount(value.AsUInt16()).As<ushort, T>(),
+                _ => AdvSimd.LeadingZeroCount(value.AsUInt32()).As<uint, T>(),
+            };
+        }
+
+        // Every bit below the highest is set as well: then those that are not are the zeros
+        value |= value >>> 1;
+        value |= value >>> 2;
+        value |= value >>> 4;
+        value |= sizeof(T) > 1 ? value >>> 8 : default;
+        value |= sizeof(T) > 2 ? value >>> 16 : default;
+        value |= sizeof(T) > 4 ? value >>> 32 : default;
+        return VectorPopCount(~value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorLeadingZeroCount<T>(Vector256<T> value) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512CD.VL.IsSupported && sizeof(T) == 8)
+        {
+            return Avx512CD.VL.LeadingZeroCount(value.AsUInt64()).As<ulong, T>();
+        }
+
+        return Avx512CD.VL.IsSupported && sizeof(T) == 4
+            ? Avx512CD.VL.LeadingZeroCount(value.AsUInt32()).As<uint, T>()
+            : Vector256.Create(VectorLeadingZeroCount(value.GetLower()), VectorLeadingZeroCount(value.GetUpper()));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorLeadingZeroCount<T>(Vector512<T> value) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (Avx512CD.IsSupported && sizeof(T) == 8)
+        {
+            return Avx512CD.LeadingZeroCount(value.AsUInt64()).As<ulong, T>();
+        }
+
+        return Avx512CD.IsSupported && sizeof(T) == 4
+            ? Avx512CD.LeadingZeroCount(value.AsUInt32()).As<uint, T>()
+            : Vector512.Create(VectorLeadingZeroCount(value.GetLower()), VectorLeadingZeroCount(value.GetUpper()));
+    }
+
+    /// <summary>How many zeros are below the lowest bit of each element that is set: all of them where none is.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorTrailingZeroCount<T>(Vector128<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        VectorPopCount(~value & (value - Vector128<T>.One));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorTrailingZeroCount<T>(Vector256<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        VectorPopCount(~value & (value - Vector256<T>.One));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorTrailingZeroCount<T>(Vector512<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        VectorPopCount(~value & (value - Vector512<T>.One));
+}

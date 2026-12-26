@@ -148,11 +148,45 @@ internal sealed partial class FunctionCompiler
     private void VecCall(CilType type, string name, int operands, bool signed = false)
     {
         int width = CilTypes.WidthOf(type);
+        string? @operator = name switch
+        {
+            "Add" => "op_Addition",
+            "Subtract" => "op_Subtraction",
+            "Multiply" => "op_Multiply",
+            "Divide" => "op_Division",
+            "BitwiseAnd" => "op_BitwiseAnd",
+            "BitwiseOr" => "op_BitwiseOr",
+            "Xor" => "op_ExclusiveOr",
+            "OnesComplement" => "op_OnesComplement",
+            "Negate" => "op_UnaryNegation",
+            _ => null,
+        };
+        if (@operator is not null)
+        {
+            _il.EmitToken(ILOpCode.Call, _module.VectorOperator(width, @operator, Elem(CilTypes.LaneOf(type), signed), operands), operands, 1);
+            return;
+        }
+
         var vector = VSig(width, s_t0);
         var parameters = new SigType[operands];
         Array.Fill(parameters, vector);
         VecMethod(width, name, vector, parameters, Elem(CilTypes.LaneOf(type), signed));
     }
+
+    /// <summary>
+    /// Shifts all elements of the vector on the stack by the count after it. To the right with the sign, the elements are
+    /// ones with a sign.
+    /// </summary>
+    private void EmitShiftOfAll(CilType type, Opcode shift) => _il.EmitToken(
+        ILOpCode.Call,
+        _module.VectorOperator(
+            CilTypes.WidthOf(type),
+            shift switch { Opcode.Shl => "op_LeftShift", Opcode.LShr => "op_UnsignedRightShift", _ => "op_RightShift" },
+            Elem(CilTypes.LaneOf(type), signed: shift == Opcode.AShr),
+            vectors: 1,
+            byCount: true),
+        2,
+        1);
 
     /// <summary>Takes the vector on the stack as one of elements of another type: the same bits.</summary>
     private void EmitAs(int width, Lane from, bool fromSigned, Lane to, bool toSigned)
@@ -605,16 +639,9 @@ internal sealed partial class FunctionCompiler
         SDiv = 1,
         URem = 2,
         SRem = 3,
-        Shl = 4,
-        LShr = 5,
-        AShr = 6,
         FRem = 7,
 
         // Of one
-        CtPop = 0,
-        Ctlz = 1,
-        Cttz = 2,
-        BSwap = 3,
         BitReverse = 4,
         Round = 5,
 
@@ -684,6 +711,24 @@ internal sealed partial class FunctionCompiler
         ReturnExposed(type, result);
     }
 
+    /// <summary>
+    /// Shifts each element of the first vector on the stack by the count that is the same element of the second. The
+    /// runtime has the instructions that some processors have for that, and does without on others.
+    /// </summary>
+    private void EmitShiftOfEach(CilType type, Opcode shift)
+    {
+        var vector = VSig(CilTypes.WidthOf(type), s_t0);
+        _il.EmitToken(
+            ILOpCode.Call,
+            _module.VectorOps(
+                shift switch { Opcode.Shl => "VectorShiftLeft", Opcode.LShr => "VectorShiftRight", _ => "VectorShiftRightArithmetic" },
+                vector,
+                [vector, vector],
+                Elem(CilTypes.LaneOf(type))),
+            2,
+            1);
+    }
+
     private void EmitVectorShift(Instruction instruction)
     {
         var type = TypeOf(instruction);
@@ -694,9 +739,9 @@ internal sealed partial class FunctionCompiler
         if (constant is null && !IsSplat(count))
         {
             // Every element by a count of its own
-            EmitElementwise(
-                instruction,
-                instruction.Op switch { Opcode.Shl => VectorOperation.Shl, Opcode.LShr => VectorOperation.LShr, _ => VectorOperation.AShr });
+            EmitVector(instruction.Operands[0], type);
+            EmitVector(count, type);
+            EmitShiftOfEach(type, instruction.Op);
             return;
         }
 
@@ -718,12 +763,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        var vector = VSig(width, Elem(lane, signed));
-        VecMethod(
-            width,
-            instruction.Op switch { Opcode.Shl => "ShiftLeft", Opcode.LShr => "ShiftRightLogical", _ => "ShiftRightArithmetic" },
-            vector,
-            [vector, SigType.Int32]);
+        EmitShiftOfAll(type, instruction.Op);
         if (signed)
         {
             EmitSignedness(type, toSigned: false);
@@ -1675,27 +1715,33 @@ internal sealed partial class FunctionCompiler
                 {
                     // Each element by a count of its own: the runtime's shifts, which give zero for a count of all
                     // the bits, as the half that a count of zero shifts out is to be
-                    int count = ((VectorType)call.Type).Count;
-                    int first = Hold(arguments[0], type, exposed: true), second = Hold(arguments[1], type, exposed: true);
-                    int by = RentExposed(type), rest = RentExposed(type), shifted = RentExposed(type), other = RentExposed(type);
+                    int[] halves = [Hold(arguments[0], type), Hold(arguments[1], type)];
+                    int by = RentScratch(type);
                     EmitVector(arguments[2], type);
                     EmitVectorSplat(type, (ulong)(bits - 1));
                     VecCall(type, "BitwiseAnd", 2);
                     _il.StoreLocal(by);
-                    EmitVectorSplat(type, (ulong)bits);
-                    _il.LoadLocal(by);
-                    VecCall(type, "Subtract", 2);
-                    _il.StoreLocal(rest);
-                    EmitElementwise(first, left ? by : rest, shifted, type, count, VectorOperation.Shl);
-                    EmitElementwise(second, left ? rest : by, other, type, count, VectorOperation.LShr);
-                    _il.LoadLocal(shifted);
-                    _il.LoadLocal(other);
-                    VecCall(type, "BitwiseOr", 2);
-                    foreach (int local in (int[])[first, second, by, rest, shifted, other])
+                    foreach (bool isLeft in (bool[])[true, false])
                     {
-                        ReturnExposed(type, local);
+                        _il.LoadLocal(halves[isLeft ? 0 : 1]);
+                        if (isLeft == left)
+                        {
+                            _il.LoadLocal(by);
+                        }
+                        else
+                        {
+                            EmitVectorSplat(type, (ulong)bits);
+                            _il.LoadLocal(by);
+                            VecCall(type, "Subtract", 2);
+                        }
+
+                        EmitShiftOfEach(type, isLeft ? Opcode.Shl : Opcode.LShr);
                     }
 
+                    VecCall(type, "BitwiseOr", 2);
+                    ReturnScratch(type, by);
+                    ReturnScratch(type, halves[0]);
+                    ReturnScratch(type, halves[1]);
                     break;
                 }
 
@@ -1720,26 +1766,36 @@ internal sealed partial class FunctionCompiler
                 }
 
                 _il.LoadConstant(left ? constant : bits - constant);
-                VecMethod(width, "ShiftLeft", vector, [vector, SigType.Int32]);
+                EmitShiftOfAll(type, Opcode.Shl);
                 EmitVector(arguments[1], type);
                 _il.LoadConstant(left ? bits - constant : constant);
-                VecMethod(width, "ShiftRightLogical", vector, [vector, SigType.Int32]);
+                EmitShiftOfAll(type, Opcode.LShr);
                 VecCall(type, "BitwiseOr", 2);
                 break;
             }
 
-            case "ctpop":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.CtPop);
+            case "ctpop" or "ctlz" or "cttz":
+            {
+                var type = TypeOf(call);
+                var vector = VSig(CilTypes.WidthOf(type), s_t0);
+                EmitVector(arguments[0], type);
+                string count = BaseName(name) switch { "ctpop" => "VectorPopCount", "ctlz" => "VectorLeadingZeroCount", _ => "VectorTrailingZeroCount" };
+                _il.EmitToken(ILOpCode.Call, _module.VectorOps(count, vector, [vector], Elem(CilTypes.LaneOf(type))), 1, 1);
                 break;
-            case "ctlz":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.Ctlz);
-                break;
-            case "cttz":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.Cttz);
-                break;
+            }
+
+            // The bytes of the vector in another order
             case "bswap":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.BSwap);
+            {
+                var type = TypeOf(call);
+                int width = CilTypes.WidthOf(type), size = CilTypes.BitsOf(CilTypes.LaneOf(type)) / 8;
+                EmitVector(arguments[0], type);
+                EmitAs(width, CilTypes.LaneOf(type), false, Lane.U8, false);
+                EmitPermute(CilTypes.Vector(width, Lane.U8), [.. Enumerable.Range(0, width / 8).Select(i => i ^ (size - 1))], 0, width / 8);
+                EmitAs(width, Lane.U8, false, CilTypes.LaneOf(type), false);
                 break;
+            }
+
             case "bitreverse":
                 EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.BitReverse);
                 break;
@@ -1822,6 +1878,12 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (int.IsPow2(vector.Count))
+        {
+            EmitFold(source, vector.Count, type, operation);
+            return;
+        }
+
         int held = Hold(source, type, exposed: true);
         EmitLocalAddress(held);
         _il.LoadConstant((int)(operation switch
@@ -1845,6 +1907,58 @@ internal sealed partial class FunctionCompiler
         }
 
         ReturnExposed(type, held);
+    }
+
+    /// <summary>
+    /// One number of all elements, which are a power of two, by an operation that may take them in any order: the upper
+    /// half of them with the lower, and so on until there is one.
+    /// </summary>
+    private void EmitFold(Value source, int count, CilType type, string operation)
+    {
+        bool signed = operation is "smax" or "smin";
+        string method = operation switch
+        {
+            "add" => "Add",
+            "mul" => "Multiply",
+            "and" => "BitwiseAnd",
+            "or" => "BitwiseOr",
+            "xor" => "Xor",
+            "smax" or "umax" => "Max",
+            _ => "Min",
+        };
+        EmitVector(source, type);
+        for (int half = count / 2; half > 0; half /= 2)
+        {
+            int width = CilTypes.WidthOf(type), whole = RentScratch(type);
+            var lane = CilTypes.LaneOf(type);
+            _il.StoreLocal(whole);
+            foreach (bool upper in (bool[])[false, true])
+            {
+                _il.LoadLocal(whole);
+                if (width > 128)
+                {
+                    // (a vector of the runtime's that is wider than 128 bits is full)
+                    VecMethod(width, upper ? "GetUpper" : "GetLower", VSig(width / 2, s_t0), [VSig(width, s_t0)], Elem(lane));
+                }
+                else if (upper)
+                {
+                    int lanes = CilTypes.LaneCount(type);
+                    EmitPermute(type, [.. Enumerable.Range(0, lanes).Select(i => i < half ? half + i : i)], 0, lanes);
+                }
+
+                EmitSigned(CilTypes.Vector(Math.Max(width / 2, 128), lane), signed);
+            }
+
+            ReturnScratch(type, whole);
+            type = CilTypes.Vector(Math.Max(width / 2, 128), lane);
+            VecCall(type, method, 2, signed);
+            if (signed)
+            {
+                EmitSignedness(type, toSigned: false);
+            }
+        }
+
+        VecMethod(CilTypes.WidthOf(type), "ToScalar", s_t0, [VSig(CilTypes.WidthOf(type), s_t0)], Elem(CilTypes.LaneOf(type)));
     }
 
     private void EmitVectorReduceFloat(CallInst call, Value source, Value? start, VectorOperation operation)

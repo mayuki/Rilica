@@ -276,8 +276,8 @@ internal sealed partial class FunctionLowering
         }
 
         // A count for all elements is computed once, and shifts them all by one instruction, which has no count of all
-        // the bits: two shifts then make that. Where each element has its own, a shift is the runtime's (VectorBinary),
-        // which gives what a count of all the bits or more leaves
+        // the bits: two shifts then make that. Where each element has its own, a shift gives what a count of all the bits
+        // or more leaves (Rilica.Runtime.Ops.VectorShiftLeft and those after it)
         bool isUniform = value.Type is not VectorType || FunctionCompiler.IsSplat(by);
         var counts = by.Type is VectorType && isUniform ? on.ElementOf(by, 0) : by;
         var type = counts.Type;
@@ -285,6 +285,15 @@ internal sealed partial class FunctionLowering
         {
             var rest = on.Number(type, (uint)bits - 8);
             counts = on.Do(Opcode.AShr, on.Do(Opcode.Shl, counts, rest), rest);
+        }
+
+        // A negative count is one of more than all the bits to a shift, which leaves nothing: that of the opposite count
+        // is the result then, and nothing itself otherwise (or the sign)
+        if (!isUniform && !saturates && !rounds)
+        {
+            var toLeft = on.Do(Opcode.Shl, value, counts);
+            var toRight = on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Do(Opcode.Sub, on.Number(type, 0), counts));
+            return isSigned ? on.If(IntPredicate.Slt, counts, on.Number(type, 0), toRight, toLeft) : on.Do(Opcode.Or, toLeft, toRight);
         }
 
         // One of the two is zero, and shifts nothing. More than one bit further than all of them is no different
