@@ -670,6 +670,7 @@ internal sealed partial class ModuleCompiler
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
+                    ElementsAtUses.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 

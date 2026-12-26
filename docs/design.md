@@ -1690,6 +1690,14 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **An element of a table in each access.** `count[symbol]++` reads and writes one place, and the IR has its address once.
+  Processors compute a pointer and an index, times the size of an element, in the instruction that loads or stores, so each
+  access gets an address of its own (`ElementsAtUses`), where the accesses are in one block and nothing else needs the
+  address. For Arm64 the JIT extends an index of 32 bits by an instruction of its own then, also one that has nothing left
+  to extend, since it has it in a register for both. What an index is masked and shifted from is extended in its place,
+  which is free where that was loaded. And a field from the middle of a number is cut where it is multiplied by the size
+  already: `(x >> 16 & 255) * 4` is `x >> 14 & 1020`. Such a statement is five instructions there and was seven, with `inc`
+  one less on x64. A pointer that is a constant, or some bytes from another, is not taken: it would be computed twice.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
