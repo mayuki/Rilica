@@ -154,10 +154,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// A standard stream of the process's that is a file, which the program can then go to any place in, or null for one that
     /// is anything else.
     /// </summary>
-    private static Descriptor? OpenProcessFile(int number) => HostKernel.OpenStandardFile(number) is not { } file ? null
+    private Descriptor? OpenProcessFile(int number) => HostKernel.OpenStandardFile(number) is not { } file ? null
         : ProcessFile(file, number == 0 ? StandardStreams.OpenInput() : StandardStreams.OpenOutput(number));
 
-    private static FileDescriptor ProcessFile(SafeFileHandle file, Stream stream) => new(file, HostKernel.GetAccess(file), hostPath: "", stream);
+    private FileDescriptor ProcessFile(SafeFileHandle file, Stream stream) => new(this, file, HostKernel.GetAccess(file), hostPath: "", stream);
 
     /// <summary>Has the program read or write a file as a standard stream of the process's own.</summary>
     /// <param name="stream">What the host's caller finds in its place (<see cref="StandardInput"/> and the like).</param>
@@ -457,6 +457,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
             for (int i = 0; i < _descriptors.Count; i++)
             {
                 _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
+            }
+
+            if (IsHosted)
+            {
+                HostKernel.EndLocks(LockingProgram);
             }
         }
 
