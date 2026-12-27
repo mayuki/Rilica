@@ -87,8 +87,10 @@ public sealed class DescriptorPathTests : IDisposable
 
             // What a file is does not depend on what it is open for
             int reads = open("file", O_RDONLY);
-            printf("%d\n", is(path(directory, reads), reads));
+            printf("%d", is(path(directory, reads), reads));
             close(reads);
+            int cut = truncate(path(directory, file), 3);
+            printf(" %d %d\n", cut, (int)lseek(file, 0, SEEK_END));
             close(file), close(folder), close(before);
         }
 
@@ -114,7 +116,7 @@ public sealed class DescriptorPathTests : IDisposable
         1 1 /folder /file
         0 1 2 3 4 5 6 
         2
-        1
+        1 0 3
 
         """;
 

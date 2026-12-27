@@ -3073,7 +3073,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
     - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
       processes have one node of a number there: while two ask for `/dev/fd/1` at once, each for its own, `stat` tells
       one of them now and then of the other's kind, or that there is nothing (3 to 5 of 100 times with 12 processes).
-      What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for.
+      What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for. And
+      `truncate`, which macOS refuses there, works where the descriptor is open to write.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names

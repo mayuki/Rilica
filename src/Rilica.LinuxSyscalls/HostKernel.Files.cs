@@ -89,7 +89,7 @@ internal static unsafe partial class HostKernel
     /// <summary>
     /// The descriptor of the process's that a path is of on macOS, or null, also on other systems. All processes have one
     /// node of a number there (<c>/dev/fd/5</c>), and while two ask for it by the path at once, each for its own, one may be
-    /// told of the other's kind, or <c>EBADF</c>. To open it is safe, and so is to ask by the number.
+    /// told of the other's kind, or <c>EBADF</c>. (<c>stat</c> alone: to open it or to ask by <c>access</c> is safe.)
     /// </summary>
     private static SafeFileHandle? DescriptorAt(string path) =>
         s_isMacOS && path.StartsWith(PathsOfDescriptors, StringComparison.Ordinal)
