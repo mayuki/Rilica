@@ -983,8 +983,10 @@ that carries a byte it has loaded, as zlib's search for a match has two, extende
 
 **An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
 header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be
-another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
-its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
+another's, or on a page that is not there. One of 5 to 7 bytes is its first four and its last four, which have some in
+common (`Ops.LoadBytes`), one of 9 to 15 its first eight and its last eight (`Ops.LoadBytes128`), and one of 3 is two and
+one: two moves and a shift. A copy to a local that is read there as a whole is as few instructions, but the processor
+has the whole only once both parts are in its cache, which a loop that looks colours up waits for each time.
 
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
