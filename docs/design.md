@@ -1895,7 +1895,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
-  write, a barrier lets nothing across.
+  write, a barrier lets nothing across. It goes a hundred values deep at most, and the next one has a local (`MaxDepth`):
+  the compiler goes as deep into its own stack, and ten thousand numbers added one after the other used that up.
 - **Nowhere.** An instruction that nothing uses and that only computes a value is not emitted, nor is what is computed in
   its place. That must not be a call, a volatile load or an atomic one, which are there for more than their value: it stays
   where it is, and its value is dropped. The same goes for the few operands that an instruction has no use for (`LeavesOut`):
