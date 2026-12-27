@@ -2322,11 +2322,10 @@ the place of musl's files of the same name:
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: what
-the host does not serve, as warnings: a copy of the process, another program in its place, pipes that have a name,
-timers, and starting a thread where one runs the program (an `error:` line of the list is for what the library does not
-define; it has none now). `build.sh` puts the attribute in front of the declaration where it stands in the header it
-installs, so a function is marked under the conditions (`_GNU_SOURCE`) under which it is declared; the library is
-compiled with the headers as they were. clang
+the host does not serve, as warnings: a copy of the process, pipes that have a name, timers, and starting a thread where
+one runs the program (an `error:` line of the list is for what the library does not define; it has none now). `build.sh`
+puts the attribute in front of the declaration where it stands in the header it installs, so a function is marked under
+the conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a
 program that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`,
 which clang for C declares itself, is declared under another name with the symbol's (`__asm__`) and a macro. What the
@@ -2893,8 +2892,8 @@ is started (`ENOSYS`).
 **Not by `fork`.** The process is .NET's, and a copy of it has one thread of all that it had. The others, which collect
 garbage and compile methods, are missing, and so is whoever would give back a lock that one of them held. So `fork`,
 `vfork` and what is built on them (`daemon`) stay unsupported, and with them a program that starts others by `fork` and
-`execve`: a shell's `a | b` and `$(a)`, git's `merge`, CPython's `subprocess`. Neither is there an `execve` yet, which
-puts another program in the place of this one.
+`execve`: a shell's `a | b` and `$(a)`, git's `merge`, CPython's `subprocess`. An `execve` without a `fork` before it
+does work ([below](#another-program-in-the-place-of-this-one)).
 
 **How.** In musl a process that shares the memory of the first does all that is to be done before the other program
 begins, one system call after the other. There can be no such process here either. The sysroot has another file in the
@@ -2942,6 +2941,52 @@ What is not as natively:
 - **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
   since both are the whole process's.
 - **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
+
+#### Another program in the place of this one
+
+`execve` and what the C library makes of it (`execvp`, `execl`, `fexecve`) put another program in the place of one that
+is all of its process (`--executable`, `--main`). The process stays, with its number and those that it has started, and
+.NET is gone from it. A library is refused that (`ENOSYS`), since all that it is a part of would end.
+
+What the other program is to have is as with `posix_spawn`, but the system's `execve` takes nothing that says so. The
+descriptors, the directory and the signals of the process itself have to be right before it is called, and then it may
+answer with an error. All the while .NET runs: its threads would write into the program's files, or miss a descriptor of
+their own (that of the memory for compiled code is one). So on Linux (`HostKernel.Replacement.cs`):
+
+- **A thread that is made for this alone leaves the others' descriptors and directory** (`unshare`, which needs no
+  rights for these) and sets its own: nobody else sees any of it. What the program is to have goes to its numbers by way
+  of copies that this thread makes, and the process loses no lock on a file (`fcntl`) with them, as it would with one of
+  its own that is closed. Where the system forbids that call, as Docker does unless told otherwise, `close_range` does
+  the same for the descriptors, and the directory is that of the process for this moment. Where neither is to be had,
+  the answer is `EPERM`, and `Log` is told.
+- **While the numbers are the program's, .NET must not need one of its own on this thread either.** One method does
+  everything from there on. It is compiled for good (`AggressiveOptimization`), calls nothing but addresses of the C
+  library's that were looked up before, and is called twice in a way that does nothing first, so that nothing is left to
+  be done for it.
+- **A signal finds no handler of .NET's in the end.** Those write to a pipe, by a number that may be of a file of the
+  program's by then. The thread holds all signals back while it moves the descriptors, but has to let them through
+  before `execve`, or the other program would not take them. So the handlers are taken away for that moment, but for
+  those of faults and one that does nothing: a signal does then what it does after `execve` anyway. That of a closed
+  pipe (`SIGPIPE`) gets such a one, since other threads may write to one just then. The call takes it away.
+- **After an error the descriptors and the handlers go back**, and the thread ends. A call that fails takes about
+  0.3 ms. A signal that comes in the few microseconds without handlers ends the program or is lost, as it would be if
+  the call did not fail.
+
+macOS does all of it in one call (`posix_spawn` with `POSIX_SPAWN_SETEXEC`), but moves the descriptors of the whole
+process before it looks for the program. So the program is started beside this one first, suspended, and killed: every
+error comes from there. It takes no descriptor that is closed for other programs as the source of another, as it does
+for a program beside this one, so those are open for it and are among what it is told to close.
+
+What is not as natively:
+
+- **Locks of `fcntl`** are gone for the other program: they belong to a list of descriptors, and it has another one.
+- **`/proc/self/exe`** is `dotnet` for a program that was started as `dotnet program.dll`. One that starts itself again
+  that way has to be [a file that the system starts](#files-that-the-system-starts).
+- **`fexecve`** works on Linux only.
+- **A program that has all descriptors open that the process may have** gets no other in its place (`EMFILE`): what is
+  done before takes some.
+- **Debuggers** find a process of .NET's by files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which are
+  removed before the call. If the other program does not begin after all, they do not find this one any more.
 
 ### Where the system is not Linux
 
@@ -3002,12 +3047,11 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals from other processes, `fork` and `exec`, [other programs](#other-programs) on Windows, `timerfd`
-  and `inotify`, dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and functions in
-  assembly, whose machine code is read and not translated ([Machine code for
-  AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call of what is not there ([Calls that cannot
-  work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker warns
-  of; those of `atexit` are.
+  `EAGAIN`), signals from other processes, `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`,
+  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine
+  code is read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler
+  tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks
+  `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

@@ -7,7 +7,7 @@ namespace Rilica.LinuxSyscalls;
 // Other processes: how one is started, waited for and sent a signal. Numbers and structures are Linux's.
 internal static unsafe partial class HostKernel
 {
-    /// <summary>Whether another program can be started (<see cref="NewProcess"/>).</summary>
+    /// <summary>Whether another program can be started (<see cref="NewProgram"/>).</summary>
     public static bool HasProcesses => s_isLinux || s_isMacOS;
 
     /// <summary>The number of the process that has started this one.</summary>
@@ -28,11 +28,12 @@ internal static unsafe partial class HostKernel
         return fcntl(handle, GetFlags, 0);
     }
 
-    /// <summary>Has no program that is started have a descriptor.</summary>
-    private static void CloseOnStart(SafeHandle descriptor)
+    /// <summary>Has no program that is started have a descriptor, or every one again.</summary>
+    private static void CloseOnStart(SafeHandle descriptor, bool closes = true)
     {
         const int SetDescriptorFlags = 2, CloseOnExecute = 1;
-        _ = s_isMacOS ? MacOS.Control(descriptor, SetDescriptorFlags, CloseOnExecute) : fcntl(descriptor, SetDescriptorFlags, CloseOnExecute);
+        int flags = closes ? CloseOnExecute : 0;
+        _ = s_isMacOS ? MacOS.Control(descriptor, SetDescriptorFlags, flags) : fcntl(descriptor, SetDescriptorFlags, flags);
     }
 
     /// <summary>Held where a program is started, and where a descriptor is made that it is not to have and has at first.</summary>
@@ -167,10 +168,10 @@ internal static unsafe partial class HostKernel
     // ---- Starting ----
 
     /// <summary>
-    /// What another program is started with, besides its arguments. It has the descriptors of this process that are not to
-    /// be closed for it, and what is said here, in the order that it is said in.
+    /// What another program begins with, besides its arguments. It has the descriptors of this process that are not to be
+    /// closed for it, and what is said here.
     /// </summary>
-    public sealed class NewProcess
+    public sealed partial class NewProgram
     {
         /// <summary>The flags of <c>posix_spawnattr_t</c>.</summary>
         public const int ResetsUser = 1, HasGroup = 2, HasDefaults = 4, HasMask = 8, HasSession = 0x80;
@@ -181,7 +182,7 @@ internal static unsafe partial class HostKernel
         private int _flags, _group;
         private ulong _mask, _defaults;
 
-        /// <summary>Whether the program can begin in another directory than this process is in.</summary>
+        /// <summary>Whether a program can be started in another directory than this process is in.</summary>
         public static bool HasDirectory { get; } =
             HasProcesses && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "posix_spawn_file_actions_addchdir_np", out _);
 
@@ -236,11 +237,15 @@ internal static unsafe partial class HostKernel
             return [.. first, .. then, .. last, .. _closed.Select(static number => (number, (int?)null))];
         }
 
-        /// <summary>Starts the program: the number of its process, or an error, after which there is none.</summary>
+        /// <summary>Starts the program beside this one: the number of its process, or an error, after which there is none.</summary>
         /// <param name="path">The program, by a path from the directory that it begins in.</param>
         /// <param name="arguments">Its arguments, the last of which is null.</param>
         /// <param name="variables">Its environment variables, in the same way.</param>
-        public long Start(byte* path, byte** arguments, byte** variables)
+        public long Start(byte* path, byte** arguments, byte** variables) => Start(path, arguments, variables, 0, []);
+
+        /// <param name="flags">What the system does besides what is said here.</param>
+        /// <param name="closed">More descriptors that are closed for the program, after it was given others.</param>
+        private long Start(byte* path, byte** arguments, byte** variables, int flags, IEnumerable<int> closed)
         {
             // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
             const int Enough = 512, SessionOnMacOS = 0x400;
@@ -268,7 +273,12 @@ internal static unsafe partial class HostKernel
                     }
                 }
 
-                Check(posix_spawnattr_setflags(attributes, (short)(s_isMacOS && (_flags & HasSession) != 0 ? (_flags & ~HasSession) | SessionOnMacOS : _flags)));
+                foreach (int number in closed)
+                {
+                    Check(posix_spawn_file_actions_addclose(actions, number));
+                }
+
+                Check(posix_spawnattr_setflags(attributes, (short)(flags | (s_isMacOS && (_flags & HasSession) != 0 ? (_flags & ~HasSession) | SessionOnMacOS : _flags))));
                 Check(posix_spawnattr_setpgroup(attributes, _group));
 
                 // (sigset_t has 128 bytes at most, of which the first have the signals)

@@ -80,6 +80,10 @@ public sealed partial class LinuxSyscallHost
                 return StartThread(a, b, c);
             case NewProgram:
                 return StartProgram(a);
+            case 221: // execve
+                return a == 0 ? Error(LinuxErrno.Fault) : ReplaceProgram(a, b, c);
+            case 281 when e == AtEmptyPath && _memory.GetSpan(b, 1)[0] == 0: // execveat, by which fexecve asks
+                return ReplaceProgram(0, c, d, a);
             case 95: // waitid
                 return WaitForNews(a, b, c, d, e);
             case 260: // wait4

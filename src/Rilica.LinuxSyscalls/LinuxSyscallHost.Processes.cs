@@ -5,13 +5,14 @@ using Microsoft.Win32.SafeHandles;
 namespace Rilica.LinuxSyscalls;
 
 // Other programs that the program starts (posix_spawn, system, popen), which run beside it as any other of the user's
-// do, and what it does with them after that: it waits for them, and sends them signals.
+// do, and what it does with them after that: it waits for them, and sends them signals. And one in its place (execve).
 public sealed partial class LinuxSyscallHost
 {
     /// <summary>
-    /// Whether the program may start others (<c>posix_spawn</c>, <c>system</c>, <c>popen</c>), on Linux and on macOS. They
-    /// run outside of the host, with all rights of the process's user and all files: so the program has to have those too
-    /// (<see cref="FileSystemRoot"/>). Otherwise it is refused them (<c>EACCES</c>), which is told to <see cref="Log"/>.
+    /// Whether the program may start others (<c>posix_spawn</c>, <c>system</c>, <c>popen</c>), on Linux and on macOS, and
+    /// put one in its own place if it is all of its process (<c>execve</c>). They run outside of the host, with all rights
+    /// of the process's user and all files: so the program has to have those too (<see cref="FileSystemRoot"/>). Otherwise
+    /// it is refused them (<c>EACCES</c>), which is told to <see cref="Log"/>.
     /// </summary>
     public bool StartsProcesses { get; set; }
 
@@ -72,7 +73,8 @@ public sealed partial class LinuxSyscallHost
         public readonly uint Mode;
     }
 
-    private unsafe long StartProgram(long program)
+    /// <summary>Why the program is not to start another one: an error, or 0 where it may.</summary>
+    private long Refusal()
     {
         if (!HostKernel.HasProcesses)
         {
@@ -88,10 +90,21 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Access);
         }
 
+        return 0;
+    }
+
+    private unsafe long StartProgram(long program)
+    {
+        long refusal = Refusal();
+        if (refusal < 0)
+        {
+            return refusal;
+        }
+
         var asked = MemoryMarshal.Read<AskedProgram>(_memory.GetSpan(program, Unsafe.SizeOf<AskedProgram>()));
         fixed (byte** arguments = PointersTo(asked.Arguments), variables = PointersTo(asked.Variables))
         {
-            var process = new HostKernel.NewProcess();
+            var process = new HostKernel.NewProgram();
             var used = new List<IDisposable>();
             try
             {
@@ -115,7 +128,85 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    private unsafe long Start(HostKernel.NewProcess process, in AskedProgram asked, byte* path, byte** arguments, byte** variables)
+    /// <summary><c>execve</c>, and <c>execveat</c> of a file that is open (<paramref name="path"/> is 0): only an error comes back.</summary>
+    private unsafe long ReplaceProgram(long path, long arguments, long variables, long opened = 0)
+    {
+        long refusal = Refusal();
+        if (refusal < 0)
+        {
+            return refusal;
+        }
+
+        if (!IsTheProcess)
+        {
+            LogOnce("the program asks for another one in its place, which would end the whole process that it is a part of (ENOSYS)");
+            return Error(LinuxErrno.NotImplemented);
+        }
+
+        fixed (byte** given = PointersTo(arguments), environment = PointersTo(variables))
+        {
+            byte* name = path == 0 ? null : StringAt(path, out _);
+            var program = new HostKernel.NewProgram();
+            var used = new List<IDisposable>();
+            try
+            {
+                int descriptor = -1;
+                bool isOfThisProcess = false;
+                lock (_lock)
+                {
+                    long result = Prepare(program, default, used);
+                    if (result == 0 && path == 0)
+                    {
+                        result = DescriptorForProgram((int)opened, used, out descriptor, out isOfThisProcess);
+                    }
+
+                    if (result < 0)
+                    {
+                        return result;
+                    }
+                }
+
+                long error = program.Replace(name, descriptor, isOfThisProcess, given, environment);
+                if (error == Error(LinuxErrno.NotPermitted))
+                {
+                    LogOnce("another program in the place of this one was refused (EPERM), by itself or since the system lets no thread have descriptors of its own (unshare, close_range)");
+                }
+
+                return error;
+            }
+            finally
+            {
+                foreach (var one in used)
+                {
+                    one.Dispose();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// What the system opens a program by that this one has open: its number where the other program has it too, as a script
+    /// needs it, or else what this process has it by.
+    /// </summary>
+    private long DescriptorForProgram(int number, List<IDisposable> used, out int descriptor, out bool isOfThisProcess)
+    {
+        (descriptor, isOfThisProcess) = (number, _closedOnExecute.Contains(number));
+        var open = Get(number);
+        if (open is not FileDescriptor file)
+        {
+            return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Access);
+        }
+
+        if (isOfThisProcess)
+        {
+            used.Add(new Held(file.Handle));
+            descriptor = (int)file.Handle.DangerousGetHandle();
+        }
+
+        return 0;
+    }
+
+    private unsafe long Start(HostKernel.NewProgram process, in AskedProgram asked, byte* path, byte** arguments, byte** variables)
     {
         lock (_children)
         {
@@ -123,11 +214,11 @@ public sealed partial class LinuxSyscallHost
             if (result > 0)
             {
                 int flags = (int)asked.Flags;
-                bool leads = (flags & HostKernel.NewProcess.HasSession) != 0 || ((flags & HostKernel.NewProcess.HasGroup) != 0 && (int)asked.Group == 0);
+                bool leads = (flags & HostKernel.NewProgram.HasSession) != 0 || ((flags & HostKernel.NewProgram.HasGroup) != 0 && (int)asked.Group == 0);
 
                 // (the number may be there: nobody asks for the end of those that a program ignores the end of)
                 _children[(int)result] = leads ? result
-                    : (flags & HostKernel.NewProcess.HasGroup) != 0 ? (int)asked.Group
+                    : (flags & HostKernel.NewProgram.HasGroup) != 0 ? (int)asked.Group
                     : HostKernel.GetGroup(0);
             }
 
@@ -141,7 +232,7 @@ public sealed partial class LinuxSyscallHost
     /// <remarks>
     /// The system's own <c>posix_spawnp</c> would look in the <c>PATH</c> of this process, which the program may have changed for itself.
     /// </remarks>
-    private unsafe long StartByName(HostKernel.NewProcess process, in AskedProgram asked, byte** arguments, byte** variables)
+    private unsafe long StartByName(HostKernel.NewProgram process, in AskedProgram asked, byte** arguments, byte** variables)
     {
         const int LongestName = 255, LongestPath = 4096;
         byte* start = StringAt(asked.Path, out int length);
@@ -191,7 +282,7 @@ public sealed partial class LinuxSyscallHost
     /// directories is done here, on a list of what this program has open, and the system is told how that has ended.
     /// </summary>
     /// <param name="used">What is not to be closed before the other program has started.</param>
-    private long Prepare(HostKernel.NewProcess process, in AskedProgram asked, List<IDisposable> used)
+    private long Prepare(HostKernel.NewProgram process, in AskedProgram asked, List<IDisposable> used)
     {
         var given = new Dictionary<int, Descriptor>();
         for (int i = 0; i < _descriptors.Count; i++)
@@ -221,7 +312,7 @@ public sealed partial class LinuxSyscallHost
             string from = directory == _currentDirectory && IsInDirectoryOfProcess(directory) ? "" : HostPathOf(_currentDirectory);
             if (from.Length > 0)
             {
-                if (!HostKernel.NewProcess.HasDirectory)
+                if (!HostKernel.NewProgram.HasDirectory)
                 {
                     LogOnce("a program cannot be started in another directory than the process is in (ENOSYS): the system's C library is too old for that");
                     return Error(LinuxErrno.NotImplemented);
@@ -310,11 +401,11 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    private void SetSignals(HostKernel.NewProcess process, in AskedProgram asked)
+    private void SetSignals(HostKernel.NewProgram process, in AskedProgram asked)
     {
         int flags = (int)asked.Flags;
-        ulong mask = (flags & HostKernel.NewProcess.HasMask) != 0 ? (ulong)_memory.ReadInt64(asked.Mask) : CurrentSignals.Mask;
-        ulong defaults = (flags & HostKernel.NewProcess.HasDefaults) != 0 ? (ulong)_memory.ReadInt64(asked.Defaults) : 0;
+        ulong mask = (flags & HostKernel.NewProgram.HasMask) != 0 ? (ulong)_memory.ReadInt64(asked.Mask) : CurrentSignals.Mask;
+        ulong defaults = (flags & HostKernel.NewProgram.HasDefaults) != 0 ? (ulong)_memory.ReadInt64(asked.Defaults) : 0;
 
         // (.NET ignores this one for itself, and the other program would go on doing so)
         if (!_signalActions[SignalSet.Pipe].IsIgnored)
@@ -322,15 +413,15 @@ public sealed partial class LinuxSyscallHost
             defaults |= SignalSet.Of(SignalSet.Pipe);
         }
 
-        flags &= HostKernel.NewProcess.ResetsUser | HostKernel.NewProcess.HasGroup | HostKernel.NewProcess.HasSession;
-        process.Set(flags | HostKernel.NewProcess.HasMask | HostKernel.NewProcess.HasDefaults, (int)asked.Group, mask, defaults);
+        flags &= HostKernel.NewProgram.ResetsUser | HostKernel.NewProgram.HasGroup | HostKernel.NewProgram.HasSession;
+        process.Set(flags | HostKernel.NewProgram.HasMask | HostKernel.NewProgram.HasDefaults, (int)asked.Group, mask, defaults);
     }
 
     /// <summary>
     /// Has the other program have the descriptors, each by the program's number. What this process has them by are other
     /// numbers, which nothing else is to have until the other program has started.
     /// </summary>
-    private long Give(HostKernel.NewProcess process, Dictionary<int, Descriptor> given, HashSet<int> closed, List<IDisposable> used)
+    private long Give(HostKernel.NewProgram process, Dictionary<int, Descriptor> given, HashSet<int> closed, List<IDisposable> used)
     {
         const int StandardStreams = 3;
         for (int i = 0; i < StandardStreams; i++)

@@ -114,6 +114,29 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfSignals.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    /// <summary>There is no other program in the place of a part of a process.</summary>
+    [Fact]
+    public void AreNotPutInThePlaceOfTheWholeProcess()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int result = execl("/bin/sh", "sh", "-c", "echo no", (char *)0);
+                printf("%d %d", result, errno);
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Isolated);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal($"-1 {NotImplemented}", program.Output);
+        Assert.Contains("ENOSYS", Assert.Single(program.Logged));
+    }
+
     /// <summary>No C library has the last argument, which would be left as it was.</summary>
     /// <summary>A counter is behind it here, which would give the other program a number in place of a signal.</summary>
     [Fact]

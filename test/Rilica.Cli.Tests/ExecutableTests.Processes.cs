@@ -1,3 +1,4 @@
+using System.Text;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
@@ -40,6 +41,34 @@ public sealed partial class ExecutableTests
     [InlineData("host")]
     [InlineData("isolated")]
     public void IsBroughtBackFromAWaitByASignal(string model) => CheckProcesses(model, ProcessPrograms.Signals, "", ProcessPrograms.OutputOfSignals);
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void PutsAnotherProgramInItsPlace(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        Assert.Equal(0, Compile(Library.Musl, ProcessPrograms.Replacements, "--executable", "--address-model", model));
+
+        var (written, expected) = (new StringBuilder(), new StringBuilder());
+        foreach (string way in ProcessPrograms.OutputOfReplacements.ReplaceLineEndings(s_line).Split("-- ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            string name = way[..way.IndexOf('\n')];
+
+            // (an isolated program has one thread, and macOS starts no program by its descriptor)
+            if ((name.StartsWith("threads") && model == "isolated") || (name == "opened" && OperatingSystem.IsMacOS()))
+            {
+                continue;
+            }
+
+            string[] command = name == "children" ? [Dotnet, At("program.dll"), "wait"] : [];
+            var (code, output, _) = Run("typed\n", [name, .. command]);
+            written.Append($"-- {name}\n{output}= {code}\n");
+            expected.Append($"-- {way.TrimEnd()}\n");
+        }
+
+        Assert.Equal(expected.ToString(), written.ToString());
+    }
 
     /// <summary>
     /// A process loses all its locks on a file with any descriptor of the file that it closes, so none may be made and closed
