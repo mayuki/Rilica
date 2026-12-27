@@ -887,12 +887,31 @@ They run 0.945 and 0.966 of the instructions that they ran on Arm64, so what the
 number of instructions. LZ4 and bzip2 have a few such loads too and take as long as before. On x64 `zlib.deflate.9` runs 0.956
 of the instructions as Native AOT, by a copy fewer, in the same time.
 
+And values shared locals, as they share registers in machine code. To the JIT such a local is one variable, which it writes
+back to the stack each time that it takes its register away; what is written at one place it stores once. So with addresses
+of the host each value has a local of its own, as long as the JIT has room for them
+([design.md](design.md#where-values-are-held)). On Arm64 libwebp, Zstandard and bzip2 run 0.8 to 1.6% fewer instructions for
+it, SQLite 0.6%, zlib 0.3% and LZ4 as many. On the M4 (medians of seven runs, `new` divided by `before`, and by `native`'s):
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `webp.lossless.decode` | 0.905 | 1.13 to 1.02 | 0.911 | 1.11 to 1.01 |
+| `zstd.decompress` | 0.967 | 1.27 to 1.23 | 0.961 | 1.27 to 1.22 |
+| `sqlite.change` | 0.960 | 1.25 to 1.20 | 1.012 | 1.06 to 1.07 |
+| `sqlite.lookup` | 0.982 | 1.17 to 1.15 | 0.978 | 1.11 to 1.09 |
+| `zlib.deflate.1` | 1.019 | 1.06 to 1.08 | 1.002 | 1.07 to 1.07 |
+| `zstd.compress.3` | 1.015 | 1.29 to 1.31 | 1.013 | 1.28 to 1.30 |
+| all 36 paths of the libraries and `image` | 0.992 | 1.189 to 1.180 | 0.994 | 1.166 to 1.159 |
+
+The two before the last row are the paths that lose most; the ranges of the runs do not touch for the first two, and for `sqlite.change`
+under the JIT.
+
 What is left:
 
 - **Values on the stack.** Where a loop has more values than there are registers, the JIT writes more of them to the stack
-  than clang does, and copies more between registers. Three ways of helping it were tried on LZ4: a local for each value,
-  the inner loop as a method of its own, and values that a loop does not use kept in memory while it runs. None wrote less,
-  and the best took 0.97 of the time, so none is there.
+  than clang does, and copies more between registers. Two more ways of helping it were tried on LZ4: the inner loop as a
+  method of its own, and values that a loop does not use kept in memory while it runs. The best took 0.97 of the time, so
+  neither is there.
 - **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
   text, against glibc's.
 - **bzip2 under the JIT** takes as long as before to compress, with a ninth fewer instructions: how the JIT arranges the

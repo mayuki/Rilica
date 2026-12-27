@@ -307,11 +307,20 @@ internal sealed partial class FunctionCompiler
 
     // ---- Locals shared by lifetime ----
 
+    /// <summary>How many locals fewer the method would have if values whose lifetimes do not overlap shared them; 0 where they do.</summary>
+    /// <remarks>
+    /// To the JIT a local that is written at one place is another thing than one that is written at several. The first it stores
+    /// to the stack once, where it is written, if it has no register for it all the time. The second it stores each time that it
+    /// takes the register away, also in a loop that only reads it (<c>lvSingleDefRegCandidate</c>, <c>lsra.cpp</c>). And it is
+    /// one thing with one weight to it, whichever of the values the local holds.
+    /// </remarks>
+    public int LocalsNotShared { get; private set; }
+
     /// <summary>
     /// Gives every value that is held in a local its local. A phi and the values it takes are one local where they
     /// can be (<see cref="UnitePhis"/>). The lifetime of what a local holds is then taken as one stretch of the
     /// function's code, from where it is first written to where it is last read or carried out of a block: two
-    /// whose stretches do not overlap share a local.
+    /// whose stretches do not overlap share a local, unless each is to have its own (<see cref="LocalsNotShared"/>).
     /// </summary>
     private void AssignLocals()
     {
@@ -539,36 +548,52 @@ internal sealed partial class FunctionCompiler
 
         // One pass over them by where their stretches begin; a local is free again after its value's last use
         var order = Enumerable.Range(0, values).Where(v => united[v] == v).OrderBy(v => start[v]).ThenBy(v => v).ToArray();
-        var active = new PriorityQueue<int, int>();
-        var free = new Dictionary<CilType, Stack<int>>();
         var slotsOf = new int[values][];
-        foreach (int v in order)
+        int others = _locals.Count;
+        Assign(shares: true);
+        if (!_sharesLocals)
         {
-            // A value whose last read is before this one is written gives its local up to it
-            while (active.TryPeek(out int other, out int otherEnd) && otherEnd < start[v])
-            {
-                active.Dequeue();
-                foreach (int slot in slotsOf[other])
-                {
-                    if (!free.TryGetValue(_locals[slot], out var stack))
-                    {
-                        free[_locals[slot]] = stack = new Stack<int>();
-                    }
+            int shared = _locals.Count;
+            _locals.RemoveRange(others, shared - others);
+            Assign(shares: false);
+            LocalsNotShared = _locals.Count - shared;
+        }
 
-                    stack.Push(slot);
+        void Assign(bool shares)
+        {
+            var active = new PriorityQueue<int, int>();
+            var free = new Dictionary<CilType, Stack<int>>();
+            foreach (int v in order)
+            {
+                // A value whose last read is before this one is written gives its local up to it
+                while (active.TryPeek(out int other, out int otherEnd) && otherEnd < start[v])
+                {
+                    active.Dequeue();
+                    foreach (int slot in slotsOf[other])
+                    {
+                        if (!free.TryGetValue(_locals[slot], out var stack))
+                        {
+                            free[_locals[slot]] = stack = new Stack<int>();
+                        }
+
+                        stack.Push(slot);
+                    }
+                }
+
+                var leaves = CilTypes.Leaves(tracked[v].Type);
+                var slots = new int[leaves.Length];
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    var type = tracked[v].Type is StructType ? CilTypes.Of(leaves[i]) : TypeOf(tracked[v]);
+                    slots[i] = free.TryGetValue(type, out var stack) && stack.Count > 0 ? stack.Pop() : NewLocal(type);
+                }
+
+                slotsOf[v] = slots;
+                if (shares)
+                {
+                    active.Enqueue(v, end[v]);
                 }
             }
-
-            var leaves = CilTypes.Leaves(tracked[v].Type);
-            var slots = new int[leaves.Length];
-            for (int i = 0; i < slots.Length; i++)
-            {
-                var type = tracked[v].Type is StructType ? CilTypes.Of(leaves[i]) : TypeOf(tracked[v]);
-                slots[i] = free.TryGetValue(type, out var stack) && stack.Count > 0 ? stack.Pop() : NewLocal(type);
-            }
-
-            slotsOf[v] = slots;
-            active.Enqueue(v, end[v]);
         }
 
         for (int v = 0; v < values; v++)

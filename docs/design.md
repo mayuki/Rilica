@@ -1838,6 +1838,20 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   instruction that nothing waited for, and took another on x64.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
+- **A local for each value** instead, with addresses of the host. A local that several values share is written at several
+  places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
+  register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it
+  has no register for it all the time (`lvSingleDefRegCandidate` in `lsra.cpp`), and takes the register away for nothing
+  after that. A phi and its values (below) are one value to this. Programs run up to 1.6% fewer instructions on Arm64, and
+  on an Apple M4 libwebp's lossless decoder takes 9% less time and Zstandard's decompression 3 to 4%. More locals than the
+  JIT has room for are worse than shared ones, so a function is compiled again with shared locals where its method would come
+  to more than 450 (`InliningOptions.RootLocalsNotShared`) by the estimate of Inlining, the JIT's limits (`HasTooManyLocals`).
+  So is one that the JIT would refuse to inline, past 32 locals with its own and within them with shared ones
+  (`IsInlinedWithFewLocals`): if its code is as short then as the plan asks, it stays so, and has its own locals again if not.
+  A function that calls itself by name shares them always: until the JIT optimizes a method, which takes some calls and a
+  moment, each local is a place in its frame (368 bytes for forty values, and 64 with shared ones), and a function that goes
+  deep right at the start would have thousands of those. Functions that call each other in a circle are not looked for: they
+  have the larger frames until then.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
