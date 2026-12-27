@@ -432,15 +432,38 @@ public sealed class LiftedCodeTests
 
     // (what the function that it calls gives it back is a load too, of the block of registers)
     [InlineData("mov x15, x30\nbl other\nmov x0, x9\nret x15\nother: mov x9, #3\nret", false)]
+
+    // (one that stores something as well: what it gives back, and not what it computes from it)
+    [InlineData("str x1, [x0, #8]\nldr x0, [x0]\nret", true)]
+    [InlineData("sub sp, sp, #16\nstr x1, [x0, #8]\nldr x0, [x0]\nstr x0, [sp, #8]\nldr x0, [sp, #8]\nadd sp, sp, #16\nret", true)]
+    [InlineData("str x1, [x0, #8]\nldr x0, [x0]\ntst x0, #4\ncset x0, ne\nret", true)]
+    [InlineData("ldr x2, [x0]\nstr x2, [x1]\nret", false)]
+    [InlineData("str x1, [x0, #8]\nldr x0, [x0]\nadd x0, x0, x1\nret", false)]
     public void ALoadThatALoopOfTheCallerMayWaitWithIsVolatile(string body, bool isVolatile)
     {
-        var loads = InstructionsOf(Lift(body, "long f(long *)")).OfType<LoadInst>().ToList();
+        var loads = InstructionsOf(Lift(body, "long f(long *, long *)")).OfType<LoadInst>().ToList();
 
         Assert.Equal(isVolatile, Assert.Single(loads).IsVolatile);
     }
 
+    // (It stores what it gives back into the block of registers. That is not one of the stores after which the JIT loads again.)
+    [Theory]
+    [InlineData("ldr x0, [x0]\nret", true)]
+    [InlineData("ldr x9, [x0, #8]\nadd x9, x9, #1\nstr x9, [x0, #8]\nldr x0, [x0]\nret", false, true)]
+    [InlineData("ldr x1, [x0]\nadd x0, x1, #1\nret", false)]
+    public void ALoadThatALoopOfMachineCodeMayWaitWithInAFunctionIsVolatile(string body, params bool[] areVolatile)
+    {
+        var functions = FunctionsOf($"mov x15, x30\nmov x14, x0\n1: mov x0, x14\nbl other\ncbz x0, 1b\nret x15\nother: {body}", "long f(long *)");
+        var other = Assert.Single(functions, static f => f is { IsDeclaration: false, Name: not ("f" or "main") } && f.Name?.Contains("other", StringComparison.Ordinal) == true);
+
+        // (its first loads are those of what it is given, from the block)
+        var loads = InstructionsOf(other).OfType<LoadInst>().ToList();
+        Assert.Equal(areVolatile, loads[^areVolatile.Length..].Select(static load => load.IsVolatile));
+        Assert.DoesNotContain(loads[..^areVolatile.Length], static load => load.IsVolatile);
+    }
+
     // Before a volatile load the program looks for signals. A loop that stores something needs that only of the loads by which
-    // it branches.
+    // it branches, and by nothing else that changes: one that computes loads the number of its rounds each time.
     [Theory]
     [InlineData("1: ldr x3, [x0]\nadd x3, x3, #1\nstr x3, [x0]\nldr x2, [x0, #8]\ncbz x2, 1b\nret", new[] { false, true })]
     [InlineData("b 2f\n1: str x3, [x0]\nadd x3, x3, #1\n2: ldr x2, [x0, #8]\ncmp x2, #0\nb.eq 1b\nret", new[] { true })]
@@ -451,7 +474,36 @@ public sealed class LiftedCodeTests
     [InlineData("1: ldr x2, [x0, #8]\ncbz x2, 2f\nstr xzr, [x0, #8]\nmov x1, #1\n2: add x1, x1, #1\nstr x1, [x0]\nb 1b", new[] { true })]
     [InlineData("1: ldr x2, [x0, #8]\nadd x1, x1, #1\nstr x1, [x0]\ncbz x2, 2f\nmov x3, #1\n2: cbz x3, 1b\nret", new[] { true })]
 
-    // (one that computes: a number that stays the same, and the elements, which are at another place each time)
+    // (another thread or the handler counts up to a number that is in memory too; a bit; what the round before has loaded)
+    [InlineData("1: str x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\nldr x3, [x0, #16]\ncmp x2, x3\nb.lo 1b\nret", new[] { true, true })]
+    [InlineData("1: str x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\ntbz x2, #3, 1b\nret", new[] { true })]
+    [InlineData("mov x2, #0\n1: cbnz x2, 2f\nstr x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\nb 1b\n2: ret", new[] { true })]
+
+    // (it waits, but not longer than some rounds, or until an element says so)
+    [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncbnz x2, 2f\nsubs x1, x1, #1\nb.ne 1b\n2: ret", new[] { true })]
+    [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncmp x2, #0\nccmp x1, #9, #4, eq\nadd x1, x1, #1\nb.ne 1b\nret", new[] { true })]
+    [InlineData("1: ldr x2, [x0], #8\nstr xzr, [x1, #8]\nldr x3, [x1]\ncbnz x3, 2f\ncbnz x2, 1b\n2: ret", new[] { false, true })]
+
+    // (one that computes: the number of its rounds)
+    [InlineData("mov x2, #0\n1: str x2, [x1, x2, lsl #3]\nadd x2, x2, #1\nldr x3, [x0]\ncmp x2, x3\nb.lo 1b\nret", new[] { false })]
+    [InlineData("1: ldr x2, [x1], #8\nstr x2, [x0, #8]\nldr x3, [x0]\ncmp x2, x3\nb.ne 1b\nret", new[] { false, false })]
+
+    // (another thread, or the handler, adds to what is to be done, and the loop takes from it: a number, and a queue)
+    [InlineData("1: str x1, [x0, #8]\nadd x1, x1, #1\nldr x2, [x0]\ncbz x2, 1b\nsub x2, x2, #1\nstr x2, [x0]\nb 1b", new[] { true })]
+    [InlineData("1: str x1, [x0, #16]\nadd x1, x1, #1\nldp x2, x3, [x0]\ncmp x2, x3\nb.eq 1b\nadd x3, x3, #1\nstr x3, [x0, #8]\nb 1b", new[] { true, true })]
+
+    // (one that computes, and has where it is in memory: what comes from there, and what decides whether there is room)
+    [InlineData("1: ldp x2, x3, [x0]\ncmp x2, x3\nb.hs 2f\nstr xzr, [x1, x2, lsl #3]\nadd x2, x2, #1\nstr x2, [x0]\nb 1b\n2: ret", new[] { false, false })]
+    [InlineData("1: ldr x2, [x0]\nldrb w3, [x1, x2]\nadd x2, x2, #1\nstr x2, [x0]\ncbnz w3, 1b\nret", new[] { false, false })]
+    [InlineData("1: ldr x2, [x1], #8\ncbz x2, 1b\nldp x3, x4, [x0]\ncmp x3, x4\nb.hs 2f\nadd x3, x3, #1\nstr x3, [x0]\nb 1b\n2: ret", new[] { false, false, false })]
+
+    // (without optimization the values are in the frame: one waits, one computes, and one stores nowhere else, so that the JIT
+    // could do the load that is neither before the loop)
+    [InlineData("sub sp, sp, #16\nstr xzr, [sp, #8]\n1: str x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\nstr x2, [sp, #8]\nldr x2, [sp, #8]\ncbz x2, 1b\nadd sp, sp, #16\nret", new[] { true, false })]
+    [InlineData("sub sp, sp, #16\nstr xzr, [sp, #8]\n1: ldr x2, [sp, #8]\nldr x3, [x0]\ncmp x2, x3\nb.hs 2f\nstr x2, [x1, x2, lsl #3]\nldr x2, [sp, #8]\nadd x2, x2, #1\nstr x2, [sp, #8]\nb 1b\n2: add sp, sp, #16\nret", new[] { false, false, false })]
+    [InlineData("sub sp, sp, #16\nstr xzr, [sp, #8]\n1: ldr x2, [sp, #8]\nldr x2, [x1, x2, lsl #3]\nldr x3, [x0]\ncmp x2, x3\nb.eq 2f\nldr x2, [sp, #8]\nadd x2, x2, #1\nand x2, x2, #3\nstr x2, [sp, #8]\nb 1b\n2: add sp, sp, #16\nret", new[] { false, false, true, false })]
+
+    // (a number that stays the same, and the elements, which are at another place each time)
     [InlineData("1: ldr x2, [x0]\nadd x2, x2, x1\nstr x2, [x0, x1, lsl #3]\nsubs x1, x1, #1\nb.ne 1b\nret", new[] { false })]
     [InlineData("1: ldr x2, [x0], #8\nstr x2, [x1], #8\ncbnz x2, 1b\nret", new[] { false })]
 

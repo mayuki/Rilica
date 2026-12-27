@@ -333,19 +333,21 @@ public sealed partial class ExecutableTests
     {
         const string assembly =
             """
-                .globl wait_loading, wait_counting, wait_storing_first
+                .globl wait_loading, wait_counting, wait_storing_first, wait_calling, wait_in_frame, count_and_load
             wait_loading:
             1:  ldr w1, [x0]
                 cbz w1, 1b
                 mov w0, w1
                 ret
             wait_counting:
+                mov x3, #0
             1:  ldr w1, [x0]
                 cbnz w1, 2f
                 ldr x2, [x0, #8]
                 add x2, x2, #1
                 str x2, [x0, #8]
-                tbz x2, #33, 1b
+                add x3, x3, #1
+                tbz x3, #33, 1b
             2:  mov w0, w1
                 ret
             wait_storing_first:
@@ -358,6 +360,39 @@ public sealed partial class ExecutableTests
                 tbz x2, #33, 1b
             2:  mov w0, w1
                 ret
+            wait_calling:
+                mov x15, x30
+                mov x14, x0
+                mov x13, #0
+            1:  mov x0, x14
+                bl load
+                add x13, x13, #1
+                cbnz w0, 2f
+                tbz x13, #33, 1b
+            2:  ret x15
+            load:
+                ldr w0, [x0]
+                ret
+            wait_in_frame:
+                sub sp, sp, #16
+                str xzr, [sp, #8]
+                mov x3, #0
+            1:  ldr w1, [x0]
+                str x1, [sp, #8]
+                str x3, [x0, #8]
+                add x3, x3, #1
+                ldr x1, [sp, #8]
+                cbnz x1, 2f
+                tbz x3, #33, 1b
+            2:  ldr x0, [sp, #8]
+                add sp, sp, #16
+                ret
+            count_and_load:
+                ldr x2, [x0, #8]
+                add x2, x2, #1
+                str x2, [x0, #8]
+                ldr w0, [x0]
+                ret
             """;
         const string source =
             """
@@ -365,7 +400,8 @@ public sealed partial class ExecutableTests
             #include <stdio.h>
             #include <sys/time.h>
             struct place { volatile sig_atomic_t stop; volatile long rounds; } place;
-            int wait_loading(struct place *), wait_counting(struct place *), wait_storing_first(struct place *);
+            int wait_loading(struct place *), wait_counting(struct place *), wait_storing_first(struct place *), wait_calling(struct place *), wait_in_frame(struct place *);
+            int count_and_load(struct place *);
             static void stop(int signal) { place.stop = 1; }
             static void after(int milliseconds) { place.stop = place.rounds = 0; setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, milliseconds * 1000 } }, 0); }
             int main(void)
@@ -375,10 +411,15 @@ public sealed partial class ExecutableTests
                 after(100); printf("%d", wait_loading(&place));
                 after(100); printf("%d", wait_counting(&place));
                 after(100); printf("%d", wait_storing_first(&place));
+                after(100); printf("%d", wait_calling(&place));
+                after(100); printf("%d", wait_in_frame(&place));
+                int found = 0;
+                after(100); for (long i = 0; !found && i < 4000000000; i++) found = count_and_load(&place);
+                printf("%d", found);
             }
             """;
         Assert.Equal(0, CompileWithAssembly(["--executable", "--address-model", model], source, assembly));
-        Assert.Equal((0, "111", ""), Run());
+        Assert.Equal((0, "111111", ""), Run());
     }
 
     // (each of the threads looks at the place for some time before the value is there, so that its loop is optimized then)
