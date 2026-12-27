@@ -404,10 +404,11 @@ public sealed partial class LinuxSyscallHost
         {
             using var wait = CurrentSignals.Enter();
 
-            // (a signal that came before this ends no more than a wait: a file that is there is opened)
-            if (!SystemWait.GoesOn && !file.IsNonBlocking && IsPipe(file.Path))
+            // A file that is there is opened whatever has come by now, and so is a pipe whose other end is open: a program
+            // does not expect anything else
+            if (!SystemWait.GoesOn)
             {
-                return Error(LinuxErrno.Interrupted);
+                SystemWait.EndIfItWaits();
             }
 
             long result = Open(in file, out opened);
@@ -433,13 +434,11 @@ public sealed partial class LinuxSyscallHost
     /// <param name="Path">Where the host has it.</param>
     /// <param name="Appends">Whether it is written behind its end.</param>
     /// <param name="IsNonBlocking">Whether neither this nor what is done with the file waits for somebody else.</param>
+    /// <param name="FollowsLink">Whether it may be a link by then, and is what that leads to.</param>
     /// <param name="Permissions">Those that the file has if it is made.</param>
     /// <param name="IsCompleted">Whether the file is given all of these once it is made, some of which the process's own mask may take.</param>
     private readonly record struct FileToOpen(
-        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, int Permissions, bool IsCompleted);
-
-    private static bool IsPipe(string hostPath) =>
-        HostKernel.HasStatus && HostKernel.GetStatus(hostPath, 0, out var status) == 0 && (status.Mode & ModeKind) == ModeFifo;
+        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted);
 
     /// <summary>
     /// Finds what the program is to have opened: 0 with a directory, which is open with that, or with null and the file
@@ -471,7 +470,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        if ((flags & OpenNoFollow) != 0 && IsLink(hostPath) && !EndsAsDirectory(path))
+        bool followsLink = (flags & OpenNoFollow) == 0 || EndsAsDirectory(path);
+        if (!followsLink && IsLink(hostPath))
         {
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
         }
@@ -516,8 +516,8 @@ public sealed partial class LinuxSyscallHost
         };
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
-            Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, ModeOfNew(permissions),
-            IsCompleted: create && !exists && _creationMask is not null);
+            Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
+            ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null);
         return 0;
     }
 
@@ -525,15 +525,15 @@ public sealed partial class LinuxSyscallHost
     private static long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
-        var (hostPath, mode, access, append, nonBlocking, modeOfNew, makes) = asked;
+        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes) = asked;
         SafeFileHandle handle;
         if (HostKernel.OpensFiles)
         {
             // Whether it is this call that makes the file has to be known where the file may lack some of its mode
-            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, access, append, nonBlocking, modeOfNew, out handle);
+            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, access, append, nonBlocking, followsLink, modeOfNew, out handle);
             if (makes && mode != FileMode.CreateNew && result == Error(LinuxErrno.Exists))
             {
-                (makes, result) = (false, HostKernel.Open(hostPath, mode, access, append, nonBlocking, modeOfNew, out handle));
+                (makes, result) = (false, HostKernel.Open(hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, out handle));
             }
 
             if (result < 0)

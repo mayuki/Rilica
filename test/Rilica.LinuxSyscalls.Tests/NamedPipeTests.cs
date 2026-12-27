@@ -73,15 +73,19 @@ public sealed class NamedPipeTests : IDisposable
             close(fd);
             close(other);
 
-            // A file is there without a wait, and nothing interrupts that
-            int failed = 0;
-            timer(0, 200, 200);
-            while (count < 200) {
-                if ((fd = open("/file", O_RDWR | O_CREAT, 0600)) < 0) failed++;
-                else close(fd);
+            // What is there is opened without a wait, and nothing interrupts that: a file, and a pipe with somebody at its other end
+            int both = open("/pipe", O_RDWR);
+            for (int turn = 0; turn < 2; turn++) {
+                int failed = 0;
+                timer(0, 200, 200);
+                while (count < 200) {
+                    if ((fd = open(turn ? "/pipe" : "/file", O_WRONLY | O_CREAT, 0600)) < 0) failed++;
+                    else close(fd);
+                }
+                timer(0, 0, 0);
+                printf("%s %d\n", turn ? "pipe" : "file", failed);
             }
-            timer(0, 0, 0);
-            printf("file %d\n", failed);
+            close(both);
 
             // (none was lost)
             printf("next %d\n", open("/file", O_RDONLY));
@@ -97,6 +101,7 @@ public sealed class NamedPipeTests : IDisposable
         restarts 1 1
         3 abc
         file 0
+        pipe 0
         next 3
 
         """;

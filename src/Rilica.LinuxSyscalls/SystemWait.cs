@@ -60,6 +60,12 @@ internal abstract class SystemWait
     }
 
     /// <summary>
+    /// Has the call that this thread makes next end if it waits, where <see cref="GoesOn"/> has said that it is not to: for
+    /// one that may be done without a wait, which is known only when it is made.
+    /// </summary>
+    public static void EndIfItWaits() => t_current?.Waits.Request();
+
+    /// <summary>
     /// Says how this thread is woken from now on where it does not wait in the system, or that it is as any other
     /// (null). After that it looks at <see cref="GoesOn"/> before it waits.
     /// </summary>
@@ -127,18 +133,22 @@ internal abstract class SystemWait
             return;
         }
 
-        if (!WakeFromSystem())
+        // (a thread that asks this for itself has yet to make the call)
+        if (t_current != this)
         {
-            return;
-        }
+            if (!WakeFromSystem())
+            {
+                return;
+            }
 
-        // (it takes some microseconds, as a rule)
-        const int Patience = 100;
-        long begun = Stopwatch.GetTimestamp();
-        var spin = new SpinWait();
-        while (IsAsleep && Stopwatch.GetElapsedTime(begun).TotalMicroseconds < Patience)
-        {
-            spin.SpinOnce(sleep1Threshold: -1);
+            // (it takes some microseconds, as a rule)
+            const int Patience = 100;
+            long begun = Stopwatch.GetTimestamp();
+            var spin = new SpinWait();
+            while (IsAsleep && Stopwatch.GetElapsedTime(begun).TotalMicroseconds < Patience)
+            {
+                spin.SpinOnce(sleep1Threshold: -1);
+            }
         }
 
         if (IsAsleep)
