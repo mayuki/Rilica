@@ -2332,9 +2332,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   kernel's own calls (`NtCreateSection`, `NtMapViewOfSection`), and become the file's when these are told that it has
   grown (`NtExtendSection`): the host does so when the program writes to the file or sets its length, and when it asks
   for its length (`fstat`), as a program does that expects another process to have made the file longer. An access
-  before that ends the process there too. Three things cannot be had: a mapping that is private, or of a file that was
-  opened to be read, reaches no further than the file does at the time; one that begins after the file's end is refused
-  (`EINVAL`); and a file cannot be made shorter while any process has it mapped (`EBUSY`).
+  before that ends the process there too. What `mprotect` says of such pages the host keeps for each until they are the
+  file's, for Windows takes it of no page before that. A mapping may begin after the file's end: Windows has none from
+  there, so all from the last place on that it can map the file from is mapped with it. Three things cannot be had: a
+  mapping that is private, or of a file that was opened to be read, reaches no further than the file does at the time, and
+  is refused (`EINVAL`) where it begins after that; so is any of an empty file; and a file cannot be made shorter while
+  any process has it mapped (`EBUSY`).
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
@@ -2432,7 +2435,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,
   and changes that as POSIX says. What is left of the difference: to read or to write a range that another process has
   locked for writing is refused (`EBUSY`), and to write one that is locked for reading; a lock for reading that is to
-  be one for writing, or one for writing of which a part is given back, is not held for a moment; and of a lock that
+  be one for writing, or one for writing of which a part is given back, is not held for a moment, and where another
+  process is faster then, the call returns only when that one has given it back (other threads go on with their locks
+  meanwhile, and one that asks for the same range is refused it, `EAGAIN`); and of a lock that
   another process has `F_GETLK` tells that there is one, of the range that was asked for and nobody's (`l_pid` is -1).
   A wait is the host asking again, a millisecond apart after the first few times. And within the process, what opens
   the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
