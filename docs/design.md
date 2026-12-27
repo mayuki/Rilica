@@ -3070,13 +3070,14 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   (`file.txt:stream`), a path from a drive's own directory (`C:file.txt`), a drive that is not in the root, what has
   one of `<>"|?*` or a control character in it, and what consists of dots and spaces.
 - **Other names of a file.** Windows finds `x` by `x.` and `x `, and `long directory` by `LONGDI~1`, and takes `con` for
-  a device in every directory. A server that refuses `/deny` to everybody does not know `/deny.` for the same. So the
-  host's paths are such that Windows takes them as they are (`\\?\C:\data`), and a file has one name, but for upper and
-  lower case, which are the file system's matter. What the user of a program has in its arguments, or C# code calls a
-  library with, may have short names: they are given to the program as the long ones, or taken for them. In anything
-  else a short name finds nothing (`ENOENT`). Nothing is made by a name that Windows would take for another one
-  (`EINVAL` for `x.` and `con`), since other programs could not even delete that. `nul` is `/dev/null` where a user or
-  C# code writes just that.
+  a device (before Windows 11 in every directory). A server that refuses `/deny` to everybody does not know `/deny.` for
+  the same. So the host's paths are such that Windows takes them as they are (`\\?\C:\data`), and a file has one name,
+  but for upper and lower case, which are the file system's matter. What the user of a program has in its arguments, or
+  C# code calls a library with, may have short names: they are given to the program as the long ones, or taken for them.
+  In anything else a short name finds nothing (`ENOENT`). Nothing is made by a name that Windows would take for another
+  one (`EINVAL` for `x.`, and for `con` where that is a device), since other programs could not even delete that. Windows
+  says itself which names these are (`Path.GetFullPath`), as it differs by its version: Windows 11 has files `con` and
+  `con.txt` like any others, but not `nul`. `nul` is `/dev/null` where a user or C# code writes just that.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows

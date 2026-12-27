@@ -22,7 +22,8 @@ internal static class WindowsPaths
     /// </summary>
     /// <remarks>
     /// All paths of the host's begin so. Windows would leave out a <c>.</c> and spaces at the end of any other, and take
-    /// <c>con</c> for a device: a file would have names that a program does not know for the file's.
+    /// <c>con</c> for a device (before Windows 11, in any directory): a file would have names that a program does not know
+    /// for the file's.
     /// </remarks>
     public const string Root = @"\\?\";
 

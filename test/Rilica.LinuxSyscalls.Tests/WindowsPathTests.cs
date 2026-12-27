@@ -767,7 +767,11 @@ public sealed class WindowsPathTests : IDisposable
         Directory.CreateDirectory(directory);
         File.WriteAllText(file, "content");
         File.WriteAllText(Path.Combine(_directory, "moved"), "");
-        List<string> names = ["file.txt.", "file.txt ", "file.txt. .", "./file.txt.", "long directory./long file name.txt", "con", "none."];
+        List<string> names = ["file.txt.", "file.txt ", "file.txt. .", "./file.txt.", "long directory./long file name.txt", "none."];
+
+        // (from Windows 11 on, a device's name in a directory is one like others)
+        string device = Path.Combine(_directory, "con");
+        names.AddRange(Path.GetFullPath(device) == device ? [] : ["con"]);
 
         // (Windows takes a space only from the end of a path, so that this is just a directory that is none)
         const string InNone = "long directory /long file name.txt";
