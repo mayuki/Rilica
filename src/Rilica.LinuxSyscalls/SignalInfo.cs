@@ -51,6 +51,7 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
     {
         to.Clear();
         BinaryPrimitives.WriteInt32LittleEndian(to, Number);
+        BinaryPrimitives.WriteInt32LittleEndian(to[4..], Error);
         BinaryPrimitives.WriteInt32LittleEndian(to[8..], Code);
         if (IsFault)
         {

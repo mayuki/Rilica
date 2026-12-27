@@ -1410,11 +1410,13 @@ public sealed class SignalTests : IDisposable
     private const string Readers =
         """
         #define _GNU_SOURCE
+        #include <errno.h>
         #include <pthread.h>
         #include <signal.h>
         #include <stdio.h>
         #include <sys/epoll.h>
         #include <sys/signalfd.h>
+        #include <sys/syscall.h>
         #include <sys/time.h>
         #include <unistd.h>
 
@@ -1449,6 +1451,19 @@ public sealed class SignalTests : IDisposable
             }
 
             return 0;
+        }
+
+        static volatile sig_atomic_t calls, begun, ended;
+
+        static void handler(int signal) { calls++; }
+
+        static void *interrupted(void *unused)
+        {
+            struct signalfd_siginfo found;
+            begun = 1;
+            long result = read(reads, &found, sizeof found);
+            ended = 1;
+            return result < 0 && errno == EINTR ? "EINTR" : "read";
         }
 
         int main(void)
@@ -1504,6 +1519,27 @@ public sealed class SignalTests : IDisposable
 
             for (int i = 0; i < 4; i++) pthread_join(several[i], 0);
             printf("%d\n", done);
+
+            // One that has come to this thread is nothing that another can read, whose handlers are called while it waits
+            struct sigaction action = { .sa_handler = handler };
+            sigaction(SIGURG, &action, 0);
+            pthread_kill(pthread_self(), SIGUSR2);
+            pthread_create(&thread, 0, interrupted, 0);
+            while (!begun) { }
+            usleep(20000);
+            pthread_kill(thread, SIGURG);
+            for (int i = 0; i < 2000 && !ended; i++) usleep(1000);
+            printf("%s", ended ? "" : "late ");
+            struct signalfd_siginfo found;
+            read(reads, &found, sizeof found);
+            pthread_join(thread, &wrong);
+            printf("%s %d %d\n", (char *)wrong, calls, found.ssi_signo == SIGUSR2);
+
+            // The error that the program itself gives with one
+            siginfo_t told = { .si_signo = SIGUSR1, .si_errno = 5, .si_code = SI_QUEUE };
+            syscall(SYS_rt_sigqueueinfo, getpid(), SIGUSR1, &told);
+            read(reads, &found, sizeof found);
+            printf("%d\n", found.ssi_errno);
             return 0;
         }
         """;
@@ -1512,6 +1548,8 @@ public sealed class SignalTests : IDisposable
         """
         1000 right
         504
+        EINTR 1 1
+        5
 
         """;
 
