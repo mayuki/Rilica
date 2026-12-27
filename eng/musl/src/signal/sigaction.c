@@ -166,12 +166,11 @@ hidden long __rilica_call_handlers(long n, long a, long b, long c, long d, long 
 }
 
 /* An instruction of the program has failed, as one does that the processor does not have (SIGILL, ILL_ILLOPC): the
- * handler is called here and now. One that returns would have the instruction run again, which fails as before: that is a
- * trap, as it is without a handler. */
-_Noreturn void __rilica_fault(int signal, int code)
+ * handler is called here and now. One that returns would have the instruction run again, which fails as before: whoever
+ * calls this ends the program then, as it does without a handler. */
+void __rilica_fault(int signal, int code)
 {
 	long r;
 	__pthread_self();
 	if (__rilica_syscall(RILICA_FAULT, signal, code, 0, 0, 0, 0)) call_handlers(&r, 0);
-	__builtin_trap();
 }

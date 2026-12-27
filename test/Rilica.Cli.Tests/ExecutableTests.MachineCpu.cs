@@ -99,10 +99,13 @@ public sealed partial class ExecutableTests
         Assert.StartsWith($"hwcap {aes}{sha2} found {aes}{sha2} ", Run().Output, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void AProgramThatDoesNotAskIsToldWhatItWouldNeed()
+    // (one that has asked for some signal has musl look for a handler of this one)
+    [Theory]
+    [InlineData("")]
+    [InlineData("signal(SIGUSR1, SIG_IGN);")]
+    public void AProgramThatDoesNotAskIsToldWhatItWouldNeed(string before)
     {
-        const string source = "#include <stdio.h>\nvoid try_sha1(void); int main(void) { puts(\"before\"); fflush(stdout); try_sha1(); puts(\"after\"); }";
+        string source = "#include <signal.h>\n#include <stdio.h>\nvoid try_sha1(void); int main(void) { " + before + " puts(\"before\"); fflush(stdout); try_sha1(); puts(\"after\"); }";
         Assert.Equal(0, CompileWithAssembly(["--executable", "--machine-cpu=-sha2"], source));
         var (code, output, error) = Run();
         Assert.NotEqual(0, code);

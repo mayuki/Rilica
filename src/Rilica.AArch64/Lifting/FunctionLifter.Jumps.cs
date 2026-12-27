@@ -63,7 +63,8 @@ internal sealed partial class FunctionLifter
 
     /// <summary>The places that one value is the address of: by a number, or one place. There is none for a value that is only a number.</summary>
     /// <param name="Value">The value, or the address of the element that it has its places from (<see cref="_chosenBy"/>).</param>
-    /// <param name="Table">The section with the table, and in it the places of the elements that were used.</param>
+    /// <param name="Table">The section with the table.</param>
+    /// <param name="Elements">Where the elements are in it that are the table's for certain.</param>
     private sealed record Destinations(Value Value, Value? Number, List<(long Number, CodePlace Place)> Places, ElfSection? Table, List<long> Elements);
 
     /// <summary>
@@ -586,20 +587,33 @@ internal sealed partial class FunctionLifter
             return null;
         }
 
-        if (Computed(0) is { } one && IsNoAddress(one))
+        var places = new List<(long Number, CodePlace Place)>();
+        var elements = new List<long>();
+        int size = (int)load.Type.Size, each = Math.Max(1, size / Math.Max(1, step));
+        var (end, isKnown) = number is null ? ((long)first.Number + size, true) : _source.EndOfTable(section, (long)first.Number);
+
+        // (a table may have a 0 for what there is not, also at its start)
+        long begin = 0;
+        while (number is not null && IsHole(begin) && PlaceOfElement(begin + each) + size <= end)
+        {
+            begin += each;
+        }
+
+        if (Computed((ulong)begin) is { } one && IsNoAddress(one))
         {
             // (what the table has, before the rest of the address is added)
             return None();
         }
 
-        var places = new List<(long Number, CodePlace Place)>();
-        var elements = new List<long>();
-        int size = (int)load.Type.Size, each = Math.Max(1, size / Math.Max(1, step));
-        var (end, isKnown) = number is null ? ((long)first.Number + size, true) : _source.EndOfTable(section, (long)first.Number);
-        for (long i = 0; (long)first.Number + (i * step) + size <= end; i += each)
+        // Where a table ends that has no name shows in nothing but what comes after it. What is there may be a place of the
+        // code as well, which something else has the address of: after a 0, or from where something else refers to on, an
+        // element is taken for one of the table, since it may be one, but the program finds in it what it has
+        bool isCertain = true;
+        for (long i = 0; PlaceOfElement(i) + size <= end; i += each)
         {
-            long at = (long)first.Number + (i * step);
+            long at = PlaceOfElement(i);
             var found = Computed((ulong)i);
+            isCertain &= isKnown || ofCall || i == 0 || !_source.IsReferredTo(section, at);
             if (PlaceOf(found) is { } place)
             {
                 if (places.Count == MostElements)
@@ -608,17 +622,24 @@ internal sealed partial class FunctionLifter
                 }
 
                 places.Add((i, place));
-                elements.Add(at);
+                if (isCertain)
+                {
+                    elements.Add(at);
+                }
             }
             else if (ofCall && found is { In: not (null or ElfSection) })
             {
                 // (a function of another object, or of C)
                 return null;
             }
-            else if (!isKnown && _source.ElementAt(section, at, size) is not { In: null, Less: null, Number: 0 })
+            else if (!isKnown && IsHole(i))
+            {
+                isCertain = ofCall;
+            }
+            else if (!isKnown)
             {
                 // What is no place of the code comes after the table, or the table has something else as well: a call of an
-                // address finds what that is of when the program runs. (A table may have a 0 for what there is not)
+                // address finds what that is of when the program runs
                 if (ofCall && ReferenceEquals(Known(computed), load))
                 {
                     return null;
@@ -634,6 +655,10 @@ internal sealed partial class FunctionLifter
         }
 
         return places.Count > 0 ? new Destinations(value, number, places, section, elements) : null;
+
+        long PlaceOfElement(long i) => (long)first.Number + (i * step);
+
+        bool IsHole(long i) => _source.ElementAt(section, PlaceOfElement(i), size) is { In: null, Less: null, Number: 0 };
 
         Address? AddressOfElement(ulong i) =>
             address is null ? AddressOf(load.Operands[0], number, new Address(null, null, i))

@@ -347,18 +347,18 @@ internal sealed partial class FunctionLifter
         EndIllegally(_build, _context.Fault);
     }
 
-    /// <summary>Ends a block by telling the program of an illegal instruction, or whoever runs it where it has not asked for that.</summary>
+    /// <summary>
+    /// Ends a block by telling the program of an illegal instruction, and whoever runs it where nothing in it takes that: it has
+    /// not asked for the signal, or has for others only.
+    /// </summary>
     internal static void EndIllegally(InstructionBuilder build, Function? fault)
     {
-        if (fault is null)
-        {
-            build.Call(MachineCodeFunctions.Illegal, IRTypes.Void);
-        }
-        else
+        if (fault is not null)
         {
             build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
         }
 
+        build.Call(MachineCodeFunctions.Illegal, IRTypes.Void);
         build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
     }
 
