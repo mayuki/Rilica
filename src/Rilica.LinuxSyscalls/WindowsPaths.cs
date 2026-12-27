@@ -30,8 +30,9 @@ internal static class WindowsPaths
     /// <summary>The directory in the program's root that holds the shares of other machines.</summary>
     public const string Shares = "UNC";
 
-    private const string Temporary = "tmp", Devices = "dev", Null = "null";
-    private const string ShareRoot = Root + Shares;
+    private const string Temporary = "tmp", Devices = "dev", Null = "null", ByNumber = "fd";
+    private const string ShareRoot = Root + Shares, DeviceRoot = $@"{Root}{Devices}\", HostNull = @"\\.\NUL";
+    private static readonly string[] s_standard = ["stdin", "stdout", "stderr"];
 
     /// <summary>What takes all that is written to it, <c>/dev/null</c>, which users of Windows call <c>nul</c>.</summary>
     public static readonly string[] NullDevice = [Devices, Null];
@@ -146,7 +147,7 @@ internal static class WindowsPaths
             }
         }
 
-        if (names.Count > 0 && !IsDrive(names[0]) && names[0] is not (Shares or Temporary) && names is not [Devices, Null])
+        if (names.Count > 0 && !IsDrive(names[0]) && names[0] is not (Shares or Temporary) && !IsOfDevices([.. names]))
         {
             return LinuxErrno.NoEntry;
         }
@@ -156,6 +157,13 @@ internal static class WindowsPaths
     }
 
     private static bool IsDrive(string name) => name is [_, ':'];
+
+    /// <summary>
+    /// Whether names are those of <c>/dev</c> or of what is in it. Of the descriptors it has the three that every program
+    /// starts with: any other may be somebody's connection, which nobody is to have by a path.
+    /// </summary>
+    private static bool IsOfDevices(string[] names) =>
+        names is [Devices] or [Devices, Null] or [Devices, ByNumber, "0" or "1" or "2"] || (names is [Devices, var name] && s_standard.Contains(name));
 
     /// <summary>Whether a path is one only here, and none of Linux's: with a <c>\</c>, or a drive that is not where the root holds it.</summary>
     public static bool IsWrittenAsOnWindows(string path)
@@ -172,7 +180,8 @@ internal static class WindowsPaths
     public static string HostPathOf(string[] parts, string temporary) => parts switch
     {
         [Temporary, .. var names] => AsItIs(temporary).TrimEnd('\\') + '\\' + string.Join('\\', names),
-        [Devices, ..] => @"\\.\NUL",
+        [Devices, Null] => HostNull,
+        [Devices, ByNumber, [var number]] => DeviceRoot + s_standard[number - '0'],
 
         // (the drive alone would be the directory that the process is in there)
         [var drive] when IsDrive(drive) => Root + drive + "\\",
@@ -181,7 +190,17 @@ internal static class WindowsPaths
 
     /// <summary>Whether a host's path is that of a directory which only the program has (<see cref="HostPathOf"/>).</summary>
     public static bool IsOfTheProgramAlone(string hostPath) =>
-        hostPath == Root || (hostPath.StartsWith(ShareRoot, StringComparison.Ordinal) && hostPath.AsSpan(Root.Length).Count('\\') < 2);
+        hostPath is Root or Root + Devices || (hostPath.StartsWith(ShareRoot, StringComparison.Ordinal) && hostPath.AsSpan(Root.Length).Count('\\') < 2);
+
+    /// <summary>Whether a host's path is that of what the program finds in <c>/dev</c>, which it can neither make nor take away.</summary>
+    public static bool IsDevice(string hostPath) => IsNull(hostPath) || hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal);
+
+    /// <summary>Whether it is what takes all that is written to it.</summary>
+    public static bool IsNull(string hostPath) => hostPath == HostNull;
+
+    /// <summary>The descriptor of the program's that such a device is (<c>/dev/stdout</c>, <c>/dev/fd/1</c>), or null.</summary>
+    public static int? DescriptorAt(string hostPath) =>
+        hostPath.StartsWith(DeviceRoot, StringComparison.Ordinal) ? Array.IndexOf(s_standard, hostPath[DeviceRoot.Length..]) : null;
 
     /// <summary>A whole path of the host's for Windows to take as it is.</summary>
     public static string AsItIs(string path) =>
@@ -205,6 +224,10 @@ internal static class WindowsPaths
     }
 
     /// <summary>What is in such a directory, as far as that can be told.</summary>
-    public static IEnumerable<string> EntriesOf(string hostPath) =>
-        hostPath == Root ? [.. DriveInfo.GetDrives().Select(static drive => drive.Name[..2]), Shares, Temporary] : [];
+    public static IEnumerable<string> EntriesOf(string hostPath) => hostPath switch
+    {
+        Root => [.. DriveInfo.GetDrives().Select(static drive => drive.Name[..2]), Shares, Devices, Temporary],
+        Root + Devices => [Null, .. s_standard],
+        _ => [],
+    };
 }

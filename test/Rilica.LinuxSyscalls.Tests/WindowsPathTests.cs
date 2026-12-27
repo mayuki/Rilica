@@ -140,8 +140,15 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("/unc/server/share", null)]
     [InlineData("/etc/passwd", null)]
     [InlineData("/dev/null", "dev|null")]
+    [InlineData("/dev", "dev")]
+    [InlineData("/dev/stdout", "dev|stdout")]
+    [InlineData("/dev/fd/1", "dev|fd|1")]
+    [InlineData("/dev/fd/3", null)]
+    [InlineData("/dev/fd/01", null)]
+    [InlineData("/dev/fd/-1", null)]
+    [InlineData("/dev/fd", null)]
+    [InlineData("/dev/stdout/x", null)]
     [InlineData("/dev/zero", null)]
-    [InlineData("/dev", null)]
 
     // (one that the user has not named is not asked)
     [InlineData("/UNC/other/share/x", null)]
@@ -708,6 +715,9 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("UNC|server|share|x", @"\\?\UNC\server\share\x", false)]
     [InlineData("tmp", @"\\?\C:\Temp\", false)]
     [InlineData("tmp|x", @"\\?\C:\Temp\x", false)]
+    [InlineData("dev", @"\\?\dev", true)]
+    [InlineData("dev|stdout", @"\\?\dev\stdout", false)]
+    [InlineData("dev|fd|1", @"\\?\dev\stdout", false)]
     [InlineData("dev|null", @"\\.\NUL", false)]
     public void TheHostHasAPathThatIsTakenAsItIs(string parts, string expected, bool isOfTheProgramAlone)
     {
@@ -958,6 +968,90 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal((0, ""), Call("load", "NUL"));
     }
 
+    /// <summary>What Linux has in <c>/dev</c> of what a program is started with: another descriptor of the same.</summary>
+    [Fact]
+    public void AProgramOpensItsStandardStreamsByPaths()
+    {
+        SkipUnlessWindows();
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <dirent.h>
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <limits.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            static int put(const char *path, const char *how, const char *text)
+            {
+                FILE *file = fopen(path, how);
+                return !file ? errno : fputs(text, file) < 0 || fclose(file) ? 100 : 0;
+            }
+
+            static int kind(const char *path)
+            {
+                struct stat status;
+                return stat(path, &status) ? -errno : status.st_mode >> 12;
+            }
+
+            static void list(const char *path)
+            {
+                DIR *directory = opendir(path);
+                for (struct dirent *entry; directory && (entry = readdir(directory));) if (entry->d_name[0] != '.') printf("%s:%d ", entry->d_name, entry->d_type);
+                puts(directory ? "" : "none");
+                if (directory) closedir(directory);
+            }
+
+            int main(void)
+            {
+                char text[PATH_MAX] = "";
+                setvbuf(stdout, 0, _IONBF, 0);
+                int error = put("/dev/stdout", "a", "by a path\n") | put("/dev/fd/1", "w", "by a number\n") | put("/dev/stderr", "w", "error\n") | put("/dev/null", "w", "nowhere\n");
+                FILE *input = fopen("/dev/stdin", "r");
+                printf("%d %s", error, input ? fgets(text, sizeof(text), input) : "none\n");
+
+                // (what the program has put in the place of one, where that is, whatever the file is opened with)
+                int file = open("own", O_RDWR | O_CREAT, 0600), before = dup(0);
+                write(file, "0123", 4), lseek(file, 1, SEEK_SET), dup2(file, 0);
+                int other = open("/dev/stdin", O_RDWR | O_CREAT | O_TRUNC | O_APPEND | O_NONBLOCK, 0600);
+                write(other, "x", 1), read(file, text, 1), close(other);
+                printf("%c %d %d\n", text[0], (int)lseek(0, 0, SEEK_END), fcntl(0, F_GETFL) & (O_APPEND | O_NONBLOCK));
+                dup2(before, 0), close(before), close(file);
+
+                printf("%d %d %d %d %d\n", kind("/dev"), kind("/dev/null"), kind("/dev/stdout"), kind("/dev/fd/3"), kind("/dev/none"));
+                printf("%d %d", access("/dev/stdout", W_OK), access("/dev/fd/3", 0) ? errno : 0);
+                printf(" %d", unlink("/dev/null") ? errno : 0);
+                printf(" %d", rename("own", "/dev/stdout") ? errno : 0);
+                printf(" %d", mkdir("/dev/stdout", 0700) ? errno : 0);
+                printf(" %d", open("/dev/null", O_WRONLY | O_CREAT | O_EXCL, 0600) < 0 ? errno : 0);
+                printf(" %d", open("/dev/stdin", O_WRONLY) < 0 ? errno : 0);
+                printf(" %d", open("/dev/stdout/", O_WRONLY) < 0 ? errno : 0);
+                printf(" %d", symlink("/dev/stdout", "link") ? errno : 0);
+                printf(" %d\n", open("/dev/new", O_WRONLY | O_CREAT, 0600) < 0 ? errno : 0);
+                puts(realpath("/dev/../dev/stdout", text) ? text : "none");
+                list("/dev"), list("/dev/fd");
+                struct stat null;
+                printf("%d %d %d %x\n", fstat(open("/dev/null", O_RDWR), &null), null.st_mode >> 12, (int)null.st_size, (int)null.st_rdev);
+                close(1);
+                return put("/dev/stdout", "w", "closed") != ENOENT;
+            }
+            """);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        program.Host.StandardInput = new MemoryStream("typed\n"u8.ToArray(), writable: false);
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+        [
+            "by a path", "by a number", "0 typed", "2 4 0", "4 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
+            "null:0 stdin:0 stdout:0 stderr:0 ", "none", "0 2 0 103", "",
+        ], program.Output.Split('\n'));
+        Assert.Equal("error\n", program.Error);
+        Assert.Equal(["file.txt", "own"], EntriesOf(_directory));
+        Assert.Equal("0x23", File.ReadAllText(Path.Combine(_directory, "own")));
+    }
+
     [Fact]
     public void TheRootHoldsTheDrives()
     {
@@ -966,6 +1060,7 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal(0, result);
         Assert.Contains($"{_directory[..2]} ", names);
         Assert.Contains("tmp ", names);
+        Assert.Contains("dev ", names);
         Assert.Equal((1, 1, 2), (Call("kind", "/").Result, Call("kind", $"/{_directory[..2]}").Result, Call("kind", OfTheLibrary + "/file.txt").Result));
         Assert.Equal((0, "/"), Call("change", "/"));
         Assert.Equal((0, "/C:"), Call("change", "c:"));

@@ -3021,9 +3021,19 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev/null` takes what
-  is written to it; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev` has what programs
+  are told to write to; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
   matter. Under a directory that is given as a root nothing of this holds.
+- **`/dev` on Windows** has `null`, which takes what is written to it, and `stdin`, `stdout` and `stderr`, also as
+  `fd/0` to `fd/2`. To open one of the three is to have one more descriptor of the same (`dup`), as on macOS: what
+  `access_log /dev/stdout` writes comes behind what the program has written there, and how the file is opened
+  (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) changes nothing for the descriptor that there is. Linux opens a file anew by
+  such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
+  renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
+  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
+- **`/dev` on Linux and macOS** is the system's, and the numbers in it are the process's and not the program's. So
+  `/dev/stdout` is what the process has, also where the program has put a file in its place (`dup2`) or C# code another
+  stream, and `/dev/fd/5` is not the program's 5.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
