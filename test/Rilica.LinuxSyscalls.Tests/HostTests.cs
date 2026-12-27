@@ -22,15 +22,16 @@ public abstract class HostTests(AddressModel model) : IDisposable
                 write_to(1, count == 2 ? "two:" : "not two:");
                 for (; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
                 for (p++; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
-                int page = 0, random = 0, threads = 0, others = 0;
+                int page = 0, random = 0, threads = 0, vectors = 0, others = 0;
                 for (p++; *p; p += 2)
                 {
                     if (p[0] == 6) page = p[1] == 4096;
                     else if (p[0] == 25) random = ((char *)p[1])[0] == 7 && ((char *)p[1])[15] == 7;
                     else if (p[0] == 0x10000) threads = p[1] == 1;
-                    else if (p[0] < 11 || p[0] > 14) others++;
+                    else if (p[0] == 16) vectors = p[1] >> 1 & 1;
+                    else if ((p[0] < 11 || p[0] > 14) && p[0] != 26) others++;
                 }
-                write_to(1, page && random && !others ? "ok" : "wrong");
+                write_to(1, page && random && vectors && !others ? "ok" : "wrong");
                 if (threads) write_to(1, ", of several threads");
                 CALL(94, 0x105, 0, 0, 0, 0);
                 write_to(1, "not here");
