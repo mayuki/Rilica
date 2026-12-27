@@ -65,7 +65,7 @@ internal sealed partial class FunctionLifter
             }
         }
 
-        if (_findings.Stack is StackUse.None or StackUse.Arguments)
+        if (!HasStack)
         {
             return;
         }
@@ -87,6 +87,12 @@ internal sealed partial class FunctionLifter
         _positions.Add(position);
         return position;
     }
+
+    /// <summary>
+    /// Whether there is a stack pointer: a function that C calls has none if it does nothing with the stack but read its
+    /// arguments, and nor does what it calls.
+    /// </summary>
+    private bool HasStack => _function.TakesRegisters || _findings.Stack is not (StackUse.None or StackUse.Arguments);
 
     private Value ReadStack()
     {
@@ -122,6 +128,12 @@ internal sealed partial class FunctionLifter
     /// <summary>Has the position be where the stack pointer is, before something runs that may use the stack.</summary>
     private void SetStack()
     {
+        if (!HasStack)
+        {
+            // (it may have been called from code that has one, which finds the position as it left it)
+            return;
+        }
+
         var stack = _registers.Read(_build.Block, Registers.StackPointer);
         if (!ReferenceEquals(stack, _registers.Read(_build.Block, Registers.StackPosition)))
         {
