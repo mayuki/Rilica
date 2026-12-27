@@ -10,18 +10,22 @@ namespace Rilica.Runtime.Tests;
 public sealed unsafe class AtomicExchangeTests
 {
     [Theory]
-    [InlineData(0x1234_5678_0000_0005, 5, 7)]
-    [InlineData(-1L << 32 | 5, 5, 7)]
-    [InlineData(0x1234_5678_0000_0005, 6, 6)]
-    public void WhatWasFoundIsZeroExtended(long expected, int stored, int left)
+    [InlineData(0x1234_5678_0000_0005, 5)]
+    [InlineData(-1L << 32 | 5, 5)]
+    [InlineData(0x1234_5678_8000_0005, 0x8000_0005)]
+    [InlineData(0x1234_5678_0000_0005, 6)]
+    public void WhatWasFoundIsZeroExtended(long expected, uint stored)
     {
-        long* values = stackalloc long[] { expected, 7, 0 };
-        foreach (var exchange in (Exchange[])[Exchange32, Exchange4, Exchange2, Exchange1])
+        const uint replacement = 7;
+        long* values = stackalloc long[] { expected, replacement, 0 };
+        foreach (var (exchange, bytes) in ((Exchange, int)[])[(Exchange32, 4), (Exchange4, 4), (Exchange2, 2), (Exchange1, 1)])
         {
-            int memory = stored;
+            uint memory = stored, compared = uint.MaxValue >> (32 - (8 * bytes));
             values[2] = 0;
             ulong found = exchange((nint)(&memory), values);
-            Assert.Equal(((ulong)stored, left, expected), (found, memory, values[2]));
+
+            uint left = (uint)expected == stored ? (stored & ~compared) | replacement : stored;
+            Assert.Equal((bytes, stored & compared, left, expected), (bytes, found, memory, values[2]));
         }
     }
 
