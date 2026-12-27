@@ -267,7 +267,7 @@ together may have there, whatever they touch.
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.
 - A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
-  or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
+  or a `longjmp` that leaves the function does not leave it lower.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
@@ -436,16 +436,18 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   different blocks. It differs from a processor in one thing: where another thread changed the number and changed it back in
   between, the store is done, which a processor refuses. An algorithm that relies on that (a list from which elements are
   taken with nothing but `ldxr` and `stxr`) can go wrong. A store to another address than that of the load is not done, and
-  one with no load before it in its function is an error.
+  one with no load before it in its function is an error. `clrex` clears what the function has noted, and not what its caller
+  has.
 - **Orders** are not told apart: `ldar` and `stlr` are sequentially consistent, and what changes a number in one step
   (`Interlocked`) orders all that is before and after it.
 - **Pairs of 16 bytes** (`ldxp x0, x1`, `casp x0, x1`) are not translated, since .NET has nothing that changes 16 bytes in
   one step. Pairs of 8 bytes are one number.
 - **A loop that waits** for another thread may do so with a plain load. The JIT does a load once, before the loop, if nothing in
   the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
-  volatile, and those of a function that consists of little else, which may be in a loop of its caller.
+  volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
+  more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
-  C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `x8` and `x0` to
+  C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.
 - **The thread pointer** (`tpidr_el0`) is what `__builtin_thread_pointer` gives. It can be read and not set.
 - **`dc zva`** makes 64 bytes zero, as `dczid_el0` says. The operations on caches do nothing: they are for code that a program

@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Text;
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -264,6 +266,69 @@ public class MethodPartTests
         for (int op = 0; op < 24; op++)
         {
             Assert.Equal((op, whole.Call("run", op)), (op, parted.Call("run", op)));
+        }
+    }
+
+    /// <summary>
+    /// A vector of truths that a part returns: whatever compared the elements, what the function gives has its elements by as many
+    /// bytes as the caller takes them for.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "i64", "icmp ne")]
+    [InlineData(4, "i32", "icmp ne")]
+    [InlineData(8, "i16", "icmp ne")]
+    [InlineData(16, "i8", "icmp ne")]
+    [InlineData(2, "double", "fcmp une")]
+    [InlineData(4, "float", "fcmp une")]
+    [InlineData(8, "i32", "icmp ne")]
+    public void TheResultsOfAComparisonAreReturnedFromAPart(int count, string element, string compare)
+    {
+        const int Cases = 12;
+        string type = $"<{count} x {element}>", truths = $"<{count} x i1>", numbers = $"<{count} x i32>";
+        bool isPoint = element is "double" or "float";
+        string All(Func<int, int> number) => $"<{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{element} {number(i)}{(isPoint ? ".0" : "")}"))}>";
+        string blocks = string.Concat(Enumerable.Range(0, Cases).Select(k =>
+        {
+            var steps = Enumerable.Range(0, 40).Select(i => $"""
+                  %l{k}.{i} = load volatile i32, ptr %x
+                  %m{k}.{i} = mul i32 %l{k}.{i}, {(k * 40) + i + 3}
+                  store volatile i32 %m{k}.{i}, ptr %x
+
+                """);
+            return $"b{k}:\n{string.Concat(steps)}  %c{k} = {compare} {type} %a, %b\n  ret {truths} %c{k}\n";
+        }));
+        string source = $$"""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+            @x = internal global i32 1
+            define {{truths}} @f(i32 %op, {{type}} %a, {{type}} %b, ptr %x) noinline {
+              switch i32 %op, label %b0 [{{string.Concat(Enumerable.Range(1, Cases - 1).Select(static k => $" i32 {k}, label %b{k}"))}} ]
+            {{blocks}}
+            }
+            define i32 @run(i32 %op, i32 %place) {
+              %a = load volatile {{type}}, ptr @from
+              %c = call {{truths}} @f(i32 %op, {{type}} %a, {{type}} {{All(static i => i % 3 == 1 ? 9 : i)}}, ptr @x)
+              %n = sext {{truths}} %c to {{numbers}}
+              %e = extractelement {{numbers}} %n, i32 %place
+              ret i32 %e
+            }
+            @from = internal global {{type}} {{All(static i => i)}}
+            """;
+        using var parted = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(source), "truths.ll")], new CompiledProgram.Options
+        {
+            Compile = static options =>
+            {
+                options.MethodLimits.Instructions = 1000;
+                options.MethodLimits.SmallestPart = 12;
+            },
+        });
+        Assert.True(Parts(parted) >= 4, $"{Parts(parted)} parts");
+        for (int op = 0; op < Cases; op++)
+        {
+            for (int place = 0; place < count; place++)
+            {
+                Assert.Equal((op, place, place % 3 == 1 ? -1 : 0), (op, place, parted.Call<int>("run", op, place)));
+            }
         }
     }
 

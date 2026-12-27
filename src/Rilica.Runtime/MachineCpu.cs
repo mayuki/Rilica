@@ -76,11 +76,14 @@ public static class MachineCpu
     public static long Identity(int number)
     {
         // The fields are of 4 bits each, by the names that Arm's descriptions of the registers have for them
-        const int mainId = 0b0000_000, features = 0b0100_000, instructions = 0b0110_000, moreInstructions = 0b0110_001;
+        const int mainId = 0b0000_000, multiprocessor = 0b0000_101, features = 0b0100_000, instructions = 0b0110_000, moreInstructions = 0b0110_001;
         return number switch
         {
             // midr_el1. An implementer of zero is one for software, and an architecture of 15 means that the other registers say it
             mainId => 0xF << 16,
+
+            // mpidr_el1: which of the processors it is. It says nothing of that, and has the one bit that is always set
+            multiprocessor => 1L << 31,
 
             // id_aa64pfr0_el1: programs (EL0) and the system (EL1) are of 64 bits only. Zero says that there are numbers of floating
             // point and vectors, and no halves, as AT_HWCAP does
