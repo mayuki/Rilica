@@ -223,10 +223,10 @@ warning; `--unsupported-calls error` makes such calls errors, and `ignore` says 
 
 Files of assembly (`.S`), which clang makes ELF objects of, are left out of the link, and it says so. With
 `--machine-code lift` they are linked like the rest, and the functions of them that the program calls are translated. That
-works for functions that compute with integers, in vectors too (GMP's, dav1d's and x264's, Arm's `strcmp`), and for ciphers
-(OpenSSL's, with the processor's instructions for AES); for any other the compiler says what it lacks
-([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)). A library that has C for the same functions is
-better built without its assembly until then. Assembly in C (`asm`, `asm goto`) needs no option and is translated in the
+works for functions that compute, with integers and floating point, by themselves and in vectors (FFmpeg's, dav1d's, x264's,
+GMP's and OpenBLAS's, Arm's `strcmp`), and for ciphers (OpenSSL's, with the processor's instructions for AES); for any other
+the compiler says what it lacks ([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)). A library that has
+C for such functions is better built without its assembly until then. Assembly in C (`asm`, `asm goto`) needs no option and is translated in the
 same way, with the same limits: that of mbedTLS's large numbers and of PHP's arithmetic is within them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
