@@ -97,7 +97,7 @@ weak_alias(__sigaction, sigaction);
 void __rilica_call_handler(void (*)(int), long, siginfo_t *, void *) __asm__("rilica.call.by.registers");
 
 /* Calls the handlers that there are for now: whether the system call is to be made again then, or RILICA_CANCELLED. What
- * the call gave is said with the first of them. */
+ * the call gave is said with the first of them. The place is that of a call at which the thread can be cancelled, or 0. */
 static int call_handlers(long *result, const char *place)
 {
 	int then = 0;
@@ -114,6 +114,9 @@ static int call_handlers(long *result, const char *place)
 		if (first) {
 			*result = call.result;
 			then = call.again;
+			/* (a call that has given something is done, and whoever made it is to have that: one who cancels the thread finds
+			 * it past the call, and not at it) */
+			if (*result != -EINTR) place = 0;
 		}
 		context.uc_mcontext.MC_PC = (uintptr_t)place;
 		__rilica_call_handler(call.handler, call.signal, &info, &context);

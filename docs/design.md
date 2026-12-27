@@ -1253,8 +1253,9 @@ the process.
 **Cancelling a thread** (`pthread_cancel`) is musl's own: a [signal](#signals) (`SIGCANCEL`) to that thread, which ends
 what it waits in. musl's handler looks whether the thread was at a call where POSIX has it cancelled, by the address of
 the instruction; here the library calls the handler itself, and tells it so in place of an address (`syscall_cp.c`). Any
-other call goes on (that of `fread`, and all while cancelling is off). Cancelling at any place
-(`PTHREAD_CANCEL_ASYNCHRONOUS`) is done at the thread's next system call, since no signal can interrupt a method.
+other call goes on (that of `fread`, and all while cancelling is off), and so does one that has given something by then:
+what it has read would be lost. The thread's next call ends it. Cancelling at any place (`PTHREAD_CANCEL_ASYNCHRONOUS`)
+is done at the thread's next system call, since no signal can interrupt a method.
 
 **What a thread is to the program.** Its number (`gettid`) is made of .NET's own (`ManagedThreadId`); the first thread
 of a program that is the process has the number of the process, by which programs tell it. A name (`prctl`,
@@ -1877,6 +1878,11 @@ its ordering:
 | `fence seq_cst` | An atomic operation that changes nothing, on a word of the state (`Ops.FullBarrier`): each instance has its own | 5 ns |
 | `fence acquire`, `release`, `acq_rel` | `Volatile.ReadBarrier()`, `WriteBarrier()` or both: loads stay before it, stores after it | nothing: the processor orders them so itself |
 
+An atomic load is a volatile one of CIL. One whose value nothing uses is there for its order alone (a program that has read
+a number without an order reads it once more with one, in place of a fence), and the JIT does not keep that: on Arm64 it makes
+the plain `ldr wzr` of it, and not `ldapr`. So a load with an order whose value is dropped has the barrier of `fence acquire`
+after it (`StoreResult`).
+
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
 
@@ -1896,6 +1902,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
   write, a barrier lets nothing across.
+- **Nowhere.** An instruction that nothing uses and that only computes a value is not emitted, nor is what is computed in
+  its place. That must not be a call, a volatile load or an atomic one, which are there for more than their value: it stays
+  where it is, and its value is dropped. The same goes for the few operands that an instruction has no use for (`LeavesOut`):
+  the condition of a branch whose two ways are one, an index of elements that have no size. Optimized IR has next to none
+  of them. Clang's `-O0` has many: `(void)!write(…)` is a comparison that nothing uses.
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
   of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
   number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
@@ -2640,15 +2651,16 @@ A program that never names `sigaction` has nothing of this but one comparison in
 answer, and a signal that it has a handler for is refused (`ENOSYS`).
 
 **What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
-takes it. A signal below 32 that comes twice before it is taken comes once, those from 32 on are queued. While a handler
-runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and
-what the handler leaves in `uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest
-runs first, as Linux puts one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`,
-`epoll_pwait`, `sigsuspend`) have it for just as long. A call that has moved some bytes says how many; one that has not
-ends with `EINTR`, or begins anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files and
-futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without a
-handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop it
-are refused.
+takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
+handler blocks them) leaves them to the other threads. A signal below 32 that comes twice before it is taken comes once,
+those from 32 on are queued. While a handler runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`,
+`SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in `uc_sigmask` is the mask afterwards. Of
+several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
+wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
+has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
+does that: reads, writes, connections, locks of files and futexes without a time do, `poll`, `select`, `epoll`, sleeping
+and a socket with `SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a
+process of its own also while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the

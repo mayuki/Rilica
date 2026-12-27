@@ -164,6 +164,30 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>
+    /// Has other threads take what has come to the program, where this one would have taken it until just now. It may have
+    /// been woken for several signals, and has taken one.
+    /// </summary>
+    /// <param name="signals">Those that the thread does not take any more.</param>
+    private void LeaveToOthers(ThreadSignals thread, ulong signals)
+    {
+        if (signals == 0 || !HasSignals)
+        {
+            return;
+        }
+
+        bool haveCome;
+        lock (_signalLock)
+        {
+            haveCome = (thread.Group.Pending.Set & signals) != 0;
+        }
+
+        if (haveCome)
+        {
+            FindOtherTakers(thread.Group);
+        }
+    }
+
     /// <summary>Forgets what has come to a thread that has ended, and has another take what it did not come to.</summary>
     private void EndSignalsOf(ThreadSignals thread)
     {
@@ -276,7 +300,9 @@ public sealed partial class LinuxSyscallHost
     /// <param name="endsWait">Whether the thread waited when the signal came.</param>
     private bool TakeHandler(ThreadSignals thread, bool endsWait)
     {
+        ulong mask = thread.Mask;
         bool result = FindHandler(thread, endsWait);
+        LeaveToOthers(thread, thread.Mask & ~mask);
         TellSignalQueues();
         return result;
     }
@@ -368,7 +394,7 @@ public sealed partial class LinuxSyscallHost
     };
 
     /// <summary>What a system call answers in the end: what it gave, or that there is a handler to be called first.</summary>
-    internal long AnswerWithSignals(long number, long result, long a, long b, long c)
+    internal long AnswerWithSignals(long number, long result, long a, long b, long c, long d)
     {
         if (!IsSystemCall(number))
         {
@@ -383,15 +409,15 @@ public sealed partial class LinuxSyscallHost
 
         var call = thread.Call!;
         call.Result = result;
-        call.Repeats |= call.Restarts && result == Error(LinuxErrno.Interrupted) && IsMadeAgain(number, a, b, c);
+        call.Repeats |= call.Restarts && result == Error(LinuxErrno.Interrupted) && IsMadeAgain(number, a, d);
         return SignalAnswer;
     }
 
     /// <summary>Whether Linux makes a call once more that a signal has interrupted, where the handler is of that kind (<c>SA_RESTART</c>).</summary>
-    private bool IsMadeAgain(long number, long a, long b, long c) => number switch
+    private bool IsMadeAgain(long number, long a, long d) => number switch
     {
         25 or 32 => true, // fcntl, flock
-        98 => c == 0, // futex, without a time (its argument after the value)
+        98 => d == 0, // futex, without a time (its argument after the value)
         63 or 65 or 202 or 207 or 212 or 242 or 243 => !HasTimeLimit(a, ofSending: false), // read, readv, accept, recvfrom, recvmsg, accept4, recvmmsg
         64 or 66 or 71 or 203 or 206 or 211 => !HasTimeLimit(a, ofSending: true), // write, writev, sendfile, connect, sendto, sendmsg
         _ => false,
@@ -598,6 +624,7 @@ public sealed partial class LinuxSyscallHost
         finally
         {
             thread.Awaited = 0;
+            LeaveToOthers(thread, asked & thread.Mask);
         }
     }
 
@@ -654,18 +681,13 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Changes what a thread blocks.</summary>
     private void ChangeMask(ThreadSignals thread, ulong mask)
     {
-        bool isTakenByOthers;
+        ulong before = thread.Mask;
         lock (_signalLock)
         {
-            mask &= ~SignalSet.Unblockable;
-            isTakenByOthers = (thread.Group.Pending.Set & mask & ~thread.Mask) != 0;
-            thread.Mask = mask;
+            thread.Mask = mask & ~SignalSet.Unblockable;
         }
 
-        if (isTakenByOthers)
-        {
-            FindOtherTakers(thread.Group);
-        }
+        LeaveToOthers(thread, thread.Mask & ~before);
     }
 
     private long SetSignalMask(long how, long mask, long previous, long maskSize)
