@@ -609,6 +609,7 @@ public sealed partial class LinuxSyscallHost
         {
             for (bool isInterrupted = false; ;)
             {
+                bool hasSenders = thread.Group.HasSenders;
                 SignalInfo? found;
                 lock (_signalLock)
                 {
@@ -637,7 +638,7 @@ public sealed partial class LinuxSyscallHost
                     return Error(LinuxErrno.Again);
                 }
 
-                if (deadline.Left is null && !thread.Group.HasSenders)
+                if (deadline.Left is null && !hasSenders)
                 {
                     return Error(LinuxErrno.NotImplemented);
                 }

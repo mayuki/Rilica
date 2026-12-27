@@ -98,8 +98,13 @@ public sealed unsafe partial class LinuxSyscallHost
         /// Whether there is anything that sends a signal to a thread that waits for one: another thread, the program's
         /// timer, or, where the program is a process, whoever ends that.
         /// </summary>
+        /// <remarks>
+        /// One that waits asks for this before it looks what has come: where there is none, all that they sent is there by
+        /// then. Asked for afterwards, it would miss what the last of them sent in between. (The threads come before the
+        /// timer for the same reason: the last of them may set it and end.)
+        /// </remarks>
         public bool HasSenders =>
-            Host.IsTheProcess || _timer is { IsSet: true } || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1));
+            Host.IsTheProcess || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1)) || _timer is { IsSet: true };
 
         public bool HasEnded => Volatile.Read(ref _hasEnded);
 
