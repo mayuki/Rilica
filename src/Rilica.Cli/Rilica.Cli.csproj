@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Rilica.AArch64\Rilica.AArch64.csproj" />
     <ProjectReference Include="..\Rilica.Compiler\Rilica.Compiler.csproj" />
     <ProjectReference Include="..\Rilica.IR\Rilica.IR.csproj" />
     <ProjectReference Include="..\Rilica.Linker\Rilica.Linker.csproj" />
