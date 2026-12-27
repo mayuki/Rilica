@@ -16,16 +16,16 @@ internal static unsafe partial class HostKernel
     /// <summary>Whether whatever program this process starts would have one of its descriptors, unless it is told not to.</summary>
     public static bool IsInherited(int descriptor)
     {
-        const int GetDescriptorFlags = 1, CloseOnExecute = 1;
-        using var handle = new SafeFileHandle(descriptor, ownsHandle: false);
-        return fcntl(handle, GetDescriptorFlags, 0) is >= 0 and var flags && (flags & CloseOnExecute) == 0;
+        const int CloseOnExecute = 1;
+        return GetDescriptorFlags(descriptor) is >= 0 and var flags && (flags & CloseOnExecute) == 0;
     }
 
-    /// <summary>One more descriptor of what one is of, no less than a number, which no program that is started has.</summary>
-    public static long DuplicateFrom(SafeHandle descriptor, int least, out SafeFileHandle made)
+    /// <summary>The flags of a descriptor of this process, or -1 for a number that is none.</summary>
+    private static int GetDescriptorFlags(int descriptor)
     {
-        const int OnLinux = 1030, OnMacOS = 67;
-        return Take(s_isMacOS ? MacOS.Control(descriptor, OnMacOS, least) : fcntl(descriptor, OnLinux, least), out made);
+        const int GetFlags = 1;
+        using var handle = new SafeFileHandle(descriptor, ownsHandle: false);
+        return fcntl(handle, GetFlags, 0);
     }
 
     /// <summary>Has no program that is started have a descriptor, or every one again.</summary>
@@ -37,7 +37,7 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>Held where a program is started, and where a descriptor is made that it is not to have and has at first.</summary>
-    private static readonly Lock s_starting = new();
+    internal static readonly Lock Starting = new();
 
     /// <summary>
     /// Sets what new files are not given of their mode, for the whole process and what it starts, and answers what it was.
@@ -187,7 +187,10 @@ internal static unsafe partial class HostKernel
 
         public void BeginIn(string directory) => _directory = directory;
 
-        /// <summary>Gives the program what a descriptor of this process is of, at a number, which is less than any of these descriptors.</summary>
+        /// <summary>
+        /// Gives the program what a descriptor of this process is of, at a number, which another one may have here. The
+        /// descriptor is not to be closed before the program has started.
+        /// </summary>
         public void Give(int descriptor, int number) => _given.Add((descriptor, number));
 
         public void Close(int number) => _closed.Add(number);
@@ -197,15 +200,51 @@ internal static unsafe partial class HostKernel
         /// <param name="defaults">Those that it is not to ignore (<see cref="HasDefaults"/>), whatever this process does.</param>
         public void Set(int flags, int group, ulong mask, ulong defaults) => (_flags, _group, _mask, _defaults) = (flags, group, mask, defaults);
 
+        /// <summary>
+        /// What is done to the numbers of the descriptors, one after the other: each is given what another is of, or is closed
+        /// (null). None is written over that is needed later: what has a number that may be the program's goes to one behind
+        /// all of the program's first.
+        /// </summary>
+        /// <remarks>
+        /// The other process does all of it, with its own list of descriptors. If this one made copies and closed them after
+        /// that, it would lose its locks on the files (<c>fcntl</c>): one descriptor of a file that is closed ends them all.
+        /// </remarks>
+        private List<(int Number, int? Source)> GetMoves()
+        {
+            int behind = 1 + _given.Select(static one => one.Number).Concat(_closed).DefaultIfEmpty(0).Max();
+            var (first, then, last) = (new List<(int, int?)>(), new List<(int, int?)>(), new List<(int, int?)>());
+            int free = behind;
+            foreach (var (descriptor, number) in _given)
+            {
+                int source = descriptor;
+                if (source < behind)
+                {
+                    // (one that is nothing here: the system's libraries may guard what they have open against being written over)
+                    while (GetDescriptorFlags(free) >= 0)
+                    {
+                        free++;
+                    }
+
+                    source = free++;
+                    first.Add((source, descriptor));
+                    last.Add((source, null));
+                }
+
+                then.Add((number, source));
+            }
+
+            return [.. first, .. then, .. last, .. _closed.Select(static number => (number, (int?)null))];
+        }
+
         /// <summary>Starts the program beside this one: the number of its process, or an error, after which there is none.</summary>
         /// <param name="path">The program, by a path from the directory that it begins in.</param>
         /// <param name="arguments">Its arguments, the last of which is null.</param>
         /// <param name="variables">Its environment variables, in the same way.</param>
-        public long Start(byte* path, byte** arguments, byte** variables) => Start(path, arguments, variables, 0);
+        public long Start(byte* path, byte** arguments, byte** variables) => Start(path, arguments, variables, 0, []);
 
         /// <param name="flags">What the system does besides what is said here.</param>
-        /// <param name="closesGiven">Whether the program would have the descriptors that it is given at their old numbers, too, but for being told to close them.</param>
-        private long Start(byte* path, byte** arguments, byte** variables, int flags, bool closesGiven = false)
+        /// <param name="closed">More descriptors that are closed for the program, after it was given others.</param>
+        private long Start(byte* path, byte** arguments, byte** variables, int flags, IEnumerable<int> closed)
         {
             // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
             const int Enough = 512, SessionOnMacOS = 0x400;
@@ -221,12 +260,19 @@ internal static unsafe partial class HostKernel
                     Check(posix_spawn_file_actions_addchdir_np(actions, _directory));
                 }
 
-                foreach (var (descriptor, number) in _given)
+                foreach (var (number, source) in GetMoves())
                 {
-                    Check(posix_spawn_file_actions_adddup2(actions, descriptor, number));
+                    int refusal = source is { } descriptor
+                        ? posix_spawn_file_actions_adddup2(actions, descriptor, number)
+                        : posix_spawn_file_actions_addclose(actions, number);
+                    if (refusal != 0)
+                    {
+                        // (there is no number so high)
+                        return -(long)LinuxErrno.TooManyOpenFiles;
+                    }
                 }
 
-                foreach (int number in closesGiven ? _closed.Concat(_given.Select(static one => one.Descriptor)) : _closed)
+                foreach (int number in closed)
                 {
                     Check(posix_spawn_file_actions_addclose(actions, number));
                 }
@@ -244,7 +290,7 @@ internal static unsafe partial class HostKernel
                 Check(posix_spawnattr_setsigdefault(attributes, signals));
 
                 int process, error;
-                lock (s_starting)
+                lock (Starting)
                 {
                     error = posix_spawn(&process, path, actions, attributes, arguments, variables);
                 }

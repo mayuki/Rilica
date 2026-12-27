@@ -241,17 +241,15 @@ internal sealed partial class FunctionCompiler
     {
         emitted[instruction.Id] = true;
 
-        // What these two do not compute is not emitted: a branch to one target either way, and a store to a
-        // barrier's word
-        if (instruction is BranchInst { IsConditional: true } branch && !BranchesOnCondition(branch) ||
-            instruction is StoreInst store && IsBarrierWord(store.Operands[1]))
+        // (a store to a barrier's word computes nothing)
+        if (instruction is StoreInst store && IsBarrierWord(store.Operands[1]))
         {
             return;
         }
 
         for (int i = 0; i < instruction.Operands.Length; i++)
         {
-            if (OperandOf(instruction, i) is Instruction operand && _inlined[operand.Id] && !emitted[operand.Id])
+            if (OperandOf(instruction, i) is Instruction operand && _inlined[operand.Id] && !emitted[operand.Id] && !LeavesOut(instruction, i))
             {
                 MarkEmitted(operand, emitted);
             }

@@ -412,6 +412,12 @@ public static class ProcessPrograms
             memset(&info, 0x11, sizeof info);
             say("waitid", waitid(P_ALL, 0, &info, WEXITED | WNOHANG), info.si_pid);
             say("kill 0", kill(child, 0), 0);
+
+            /* Neither is it of the group 1, nor a thread, and to ask for these changes nothing for it */
+            errno = 0;
+            say("group 1", getpgrp() == 1 ? -1 : waitid(P_PGID, 1, &info, WEXITED | WNOHANG), getpgrp() == 1 ? ECHILD : errno);
+            errno = 0;
+            say("clone", waitpid(-1, &status, __WCLONE | WNOHANG), errno);
             write(gate[1], "x\n", 2);
 
             /* What became of it is told as often as it is asked for, until it is taken */
@@ -490,6 +496,8 @@ public static class ProcessPrograms
         lives 0 55
         waitid 0 0
         kill 0 0 0
+        group 1 -1 a
+        clone -1 a
         waitid 0 7
         1 1 1 1
         waitid 0 7
@@ -544,6 +552,7 @@ public static class ProcessPrograms
         static char *which;
         static int is(const char *name) { return !strcmp(which, name); }
         static void *writes(void *to) { for (;;) write(*(int *)to, "x", 1); return 0; }
+        static void nothing(int signal) { }
         static int make(const char *name, const char *text, int mode)
         {
             int file = open(name, O_RDWR | O_CREAT | O_TRUNC, mode);
@@ -623,13 +632,16 @@ public static class ProcessPrograms
             {
                 char *none[] = { 0 }, *one[] = { "x", 0 };
                 struct stat here, there;
-                int kept = make("kept", "", 0644), other = make("other", "", 0644), before = dup(0);
+                struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+                int kept = make("kept", "", 0644), other = make("other", "", 0644), again = open("kept", O_RDWR), before = dup(0);
                 close(before);
+                fcntl(kept, F_SETLK, &lock);
                 close(make("text", "no program\n", 0755));
                 close(make("plain", "#!/bin/sh\n", 0644));
                 mkdir("inner", 0755);
                 chdir("inner");
                 FAILS(execv("/no/such", one));
+                FAILS(execve(0, one, none));
                 FAILS(execv("../text", one));
                 FAILS(execv("..", one));
                 FAILS(execv("../text/x", one));
@@ -644,7 +656,9 @@ public static class ProcessPrograms
                 stat(".", &here);
                 stat("../inner", &there);
                 printf("%d", here.st_ino == there.st_ino);
-                printf(" %d\n", dup(0) - before);
+                printf(" %d", dup(0) - before);
+                printf(" %d", fcntl(again, F_OFD_GETLK, &lock));
+                printf(" %d\n", lock.l_type == F_WRLCK);
                 printf("%d\n", system("cat ../kept ../other; exit 5"));
                 execlp("sh", "sh", "-c", "cat ../kept; echo over", (char *)0);
             }
@@ -664,6 +678,18 @@ public static class ProcessPrograms
                 read(of[0], number, 1);
                 for (int i = 0; i < 10; i++) execl("/no/such", "x", (char *)0);
                 execlp("echo", "echo", "alone", (char *)0);
+            }
+            else if (is("threads and signals"))
+            {
+                static int of[2];
+                pthread_t threads[2];
+                signal(SIGPIPE, nothing);
+                pipe2(of, O_CLOEXEC);
+                close(of[0]);
+                close(make("text", "no program\n", 0755));
+                for (int i = 0; i < 2; i++) pthread_create(threads + i, 0, writes, of + 1);
+                for (int i = 0; i < 100; i++) execl("./text", "x", (char *)0);
+                execlp("sh", "sh", "-c", "echo lives; kill -PIPE $$; echo no", (char *)0);
             }
             else if (is("children"))
             {
@@ -726,13 +752,14 @@ public static class ProcessPrograms
         = 141
         -- errors
         execv("/no/such", one): -1 2
+        execve(0, one, none): -1 14
         execv("../text", one): -1 8
         execv("..", one): -1 13
         execv("../text/x", one): -1 20
         execv("", one): -1 2
         execvp("no-such-program", one): -1 2
         fexecve(99, one, none): -1 9
-        1 0
+        1 0 0 1
         kept
         other
         1280
@@ -746,6 +773,9 @@ public static class ProcessPrograms
         -- threads
         alone
         = 0
+        -- threads and signals
+        lives
+        = 141
         -- children
         1 1 300
         = 0

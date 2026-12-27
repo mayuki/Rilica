@@ -161,9 +161,9 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
         Assert.Equal((NotSeekable, NotSeekable), (program.Call<long>("seek", reader, 0L, 1L), program.Call<long>("read_at", reader, 0L)));
 
         Assert.Equal(0, program.Call<long>("control", reader, 4L, 0L));
-        var read = Task.Run(() => program.Call<long>("read_some", reader));
+        var read = OnItsOwnThread(() => program.Call<long>("read_some", reader));
         await Task.Delay(50, TestContext.Current.CancellationToken);
-        var other = Task.Run(() => program.Call<long>("control", reader, 3L, 0L));
+        var other = OnItsOwnThread(() => program.Call<long>("control", reader, 3L, 0L));
         Assert.Equal(0, await other.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         Assert.False(read.IsCompleted);
         writer.Write("text"u8);
@@ -176,13 +176,17 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
         using var program = Build("long check(void) { return close_it(open_at(\"/\", 0)); }");
         using var output = new StuckStream();
         program.Host.StandardOutput = output;
-        var write = Task.Run(() => program.Call<long>("put", 1L));
+        var write = OnItsOwnThread(() => program.Call<long>("put", 1L));
         Assert.True(output.IsAsked.Wait(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        var other = Task.Run(() => program.Call<long>("check"));
+        var other = OnItsOwnThread(() => program.Call<long>("check"));
         Assert.Equal(0, await other.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         output.IsRead.Set();
         Assert.Equal(2, await write);
     }
+
+    /// <summary>(The threads of the pool may all be with other tests that wait, and none of them free for many seconds.)</summary>
+    private static Task<long> OnItsOwnThread(Func<long> call) =>
+        Task.Factory.StartNew(call, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     /// <summary>What is written to it waits until it is read.</summary>
     private sealed class StuckStream : MemoryStream

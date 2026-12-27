@@ -44,7 +44,7 @@ internal sealed partial class FunctionCompiler
         }
 
         int held = SlotsOf(written)[0];
-        if (!Takes(index, held))
+        if (!Reads(index, held))
         {
             // (one that no other element leads to has other work beside it, and on x64 it would take a register more)
             return false;
@@ -69,10 +69,6 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Conv_u);
         return true;
     }
-
-    /// <summary>Whether a value that is computed in place is computed from what a local holds.</summary>
-    private bool Takes(Value value, int local) => value is Instruction instruction &&
-        (IsInlined(instruction) ? instruction.Operands.Any(operand => Takes(operand, local)) : instruction is not AllocaInst && SlotsOf(instruction)[0] == local);
 
     /// <summary>
     /// How many registers it takes to compute a value where it is used, as the JIT reckons it: two that take as many are one

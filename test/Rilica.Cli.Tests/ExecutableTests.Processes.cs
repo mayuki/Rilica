@@ -51,7 +51,7 @@ public sealed partial class ExecutableTests
             string name = way[..way.IndexOf('\n')];
 
             // (an isolated program has one thread, and macOS starts no program by its descriptor)
-            if ((name == "threads" && model == "isolated") || (name == "opened" && OperatingSystem.IsMacOS()))
+            if ((name.StartsWith("threads") && model == "isolated") || (name == "opened" && OperatingSystem.IsMacOS()))
             {
                 continue;
             }
@@ -63,6 +63,80 @@ public sealed partial class ExecutableTests
         }
 
         Assert.Equal(expected.ToString(), written.ToString());
+    }
+
+    /// <summary>
+    /// A process loses all its locks on a file with any descriptor of the file that it closes, so none may be made and closed
+    /// for another program.
+    /// </summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void KeepsItsLocksWhenItStartsOthers(string model)
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <fcntl.h>
+            #include <spawn.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+            extern char **environ;
+            static int other;
+
+            /* Whether one who has opened the file for itself could not have the lock */
+            static void look(const char *when)
+            {
+                struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+                int result = fcntl(other, F_OFD_GETLK, &lock);
+                printf("%s %d %d\n", when, result, lock.l_type == F_WRLCK);
+            }
+
+            static int run(char *name, posix_spawn_file_actions_t *actions)
+            {
+                char *arguments[] = { name, "-c", "echo said >&7", 0 };
+                pid_t child;
+                int status = -1, error = posix_spawnp(&child, name, actions, 0, arguments, environ);
+                fflush(stdout);
+                return error ? error : waitpid(child, &status, 0) == child ? status : -1;
+            }
+
+            int main(void)
+            {
+                char path[] = "/tmp/rilica-locks-XXXXXX", line[10] = "";
+                struct flock lock = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+                int file = mkstemp(path), same = dup2(file, 5);
+                other = open(path, O_RDWR);
+                unlink(path);
+                look("before");
+                printf("%d\n", fcntl(file, F_SETLK, &lock));
+                look("locked");
+                posix_spawn_file_actions_t actions;
+                posix_spawn_file_actions_init(&actions);
+                posix_spawn_file_actions_adddup2(&actions, file, 7);
+                int status = run("sh", &actions);
+                printf("%x %d %s", status, (int)pread(same, line, 9, 0), line);
+                look("spawned");
+                printf("%d\n", run("no-such-program", &actions));
+                look("failed");
+                printf("%x\n", system("exit 3"));
+                look("system");
+                return 0;
+            }
+            """;
+        CheckProcesses(model, Source, "", """
+            before 0 0
+            0
+            locked 0 1
+            0 5 said
+            spawned 0 1
+            2
+            failed 0 1
+            300
+            system 0 1
+            """);
     }
 
     [Fact]

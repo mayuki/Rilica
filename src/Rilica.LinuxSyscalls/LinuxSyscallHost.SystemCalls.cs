@@ -49,11 +49,11 @@ public sealed partial class LinuxSyscallHost
             case NewProgram:
                 return StartProgram(a);
             case 221: // execve
-                return ReplaceProgram(a, b, c);
+                return a == 0 ? Error(LinuxErrno.Fault) : ReplaceProgram(a, b, c);
             case 281 when e == AtEmptyPath && _memory.GetSpan(b, 1)[0] == 0: // execveat, by which fexecve asks
                 return ReplaceProgram(0, c, d, a);
             case 95: // waitid
-                return WaitForNews(a, b, c, d);
+                return WaitForNews(a, b, c, d, e);
             case 260: // wait4
                 return WaitForProcess(a, b, c, d);
         }
@@ -192,6 +192,8 @@ public sealed partial class LinuxSyscallHost
                 return Truncate(a, b);
             case 46: // ftruncate
                 return TruncateDescriptor(a, b);
+            case 47: // fallocate
+                return Allocate(a, (int)b, c, d);
             case 48: // faccessat
                 return AccessAt(a, b, c);
             case 49: // chdir
@@ -221,6 +223,8 @@ public sealed partial class LinuxSyscallHost
             case 82: // fsync
             case 83: // fdatasync
                 return Synchronize(a);
+            case 84: // sync_file_range
+                return WriteBack(a, b, c, (uint)d);
             case 88: // utimensat
                 return ChangeTimes(a, b, c, d);
             case 166: // umask
