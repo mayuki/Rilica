@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
@@ -138,6 +139,16 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("/UNC/SERVER/share", "UNC|SERVER|share")]
     [InlineData("/unc/server/share", null)]
     [InlineData("/etc/passwd", null)]
+    [InlineData("/dev/null", "dev|null")]
+    [InlineData("/dev", "dev")]
+    [InlineData("/dev/stdout", "dev|stdout")]
+    [InlineData("/dev/fd/1", "dev|fd|1")]
+    [InlineData("/dev/fd/3", null)]
+    [InlineData("/dev/fd/01", null)]
+    [InlineData("/dev/fd/-1", null)]
+    [InlineData("/dev/fd", null)]
+    [InlineData("/dev/stdout/x", null)]
+    [InlineData("/dev/zero", null)]
 
     // (one that the user has not named is not asked)
     [InlineData("/UNC/other/share/x", null)]
@@ -229,6 +240,14 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"sub\old.c", "sub/old.c")]
     [InlineData(@"conf\my.conf", null)]
 
+    // (with the long name for a short one, by which the program would find nothing)
+    [InlineData(@"--file=C:\LONGNA~1\x", "--file=/C:/long name/x")]
+    [InlineData(@"..\LONGNA~1", "../long name")]
+    [InlineData("-o../LONGNA~1/x", "-o../long name/x")]
+    [InlineData("LONGNA~1", "long name")]
+    [InlineData("x~", null)]
+    [InlineData("file=LONGNA~1", null)]
+
     // (to be made)
     [InlineData(@"..\new.db", "../new.db")]
     [InlineData(@"--file=..\tls\new.pem", "--file=../tls/new.pem")]
@@ -265,7 +284,7 @@ public sealed class WindowsPathTests : IDisposable
     public void WhatAnArgumentNamesIsWrittenAsOnLinux(string argument, string? given)
     {
         Assert.Equal(["-x", given ?? argument], UserInWww().TakeArguments(["-x", argument]));
-        Assert.Equal(argument.StartsWith('-') || argument is ['@' or '.' or 's' or 'c', ..] ? argument : given ?? argument, UserInWww().TakeVariable(argument));
+        Assert.Equal(argument, UserInWww().TakeVariable(argument));
     }
 
     /// <summary>A program may look for one file in the directory that another argument names, which is where the user has it.</summary>
@@ -288,7 +307,7 @@ public sealed class WindowsPathTests : IDisposable
         {
             looks++;
             return parts[^1].StartsWith("directory", StringComparison.Ordinal) ? true : null;
-        });
+        }, static (_, path) => path);
         string[] arguments = [.. Enumerable.Range(0, Count).SelectMany(static i => (string[])[$@"none\x{i}", $"directory{i}", $@"--file=directory{i}\x"])];
         Assert.Equal(arguments, user.TakeArguments(arguments));
         Assert.InRange(looks, Count, 5 * arguments.Length);
@@ -358,7 +377,7 @@ public sealed class WindowsPathTests : IDisposable
     {
         const string Directory = @"none\x";
         bool? isDirectory = null;
-        var user = new WindowsUser(s_www, parts => parts is ["C:", "www", "none", "x"] ? isDirectory : null);
+        var user = new WindowsUser(s_www, parts => parts is ["C:", "www", "none", "x"] ? isDirectory : null, static (_, path) => path);
         Assert.Equal([Directory], user.TakeArguments([Directory]));
         Assert.Equal((0, Directory.Length), user.FindIn(Directory, s_www));
         (bool? IsDirectory, string Path, bool IsKnown)[] asked =
@@ -452,9 +471,9 @@ public sealed class WindowsPathTests : IDisposable
     private static WindowsUser UserInWww(bool isOfAClient = false) => new(s_www, static parts => string.Join('|', parts) switch
     {
         "C:" or "C:|www" or "C:|www|sub" or "C:|tls" or "C:|data" or "C:|data|conf" => true,
-        "C:|old.db" or "C:|tls|key.pem" or "C:|www|sub|old.c" or "C:|data|conf|my.conf" => false,
+        "C:|old.db" or "C:|LONGNA~1" or "C:|tls|key.pem" or "C:|www|sub|old.c" or "C:|data|conf|my.conf" => false,
         _ => null,
-    }, isOfAClient);
+    }, static (_, path) => string.Join('/', path.Split('/').Select(static name => name == "LONGNA~1" ? "long name" : name)), isOfAClient);
 
     /// <param name="arguments">Those of a program that is in <c>/C:/www</c>, or null for a library.</param>
     /// <param name="isElsewhere">Whether the program has gone there, and did not start in it.</param>
@@ -685,6 +704,354 @@ public sealed class WindowsPathTests : IDisposable
         ], program.Output.Split('\n'));
     }
 
+    /// <summary>Windows takes the host's paths as they are, but for those that name something else than a file.</summary>
+    [Theory]
+    [InlineData("", @"\\?\", true)]
+    [InlineData("C:", @"\\?\C:\", false)]
+    [InlineData("C:|x|y. ", @"\\?\C:\x\y. ", false)]
+    [InlineData("UNC", @"\\?\UNC", true)]
+    [InlineData("UNC|server", @"\\?\UNC\server", true)]
+    [InlineData("UNC|server|share", @"\\?\UNC\server\share", false)]
+    [InlineData("UNC|server|share|x", @"\\?\UNC\server\share\x", false)]
+    [InlineData("tmp", @"\\?\C:\Temp\", false)]
+    [InlineData("tmp|x", @"\\?\C:\Temp\x", false)]
+    [InlineData("dev", @"\\?\dev", true)]
+    [InlineData("dev|stdout", @"\\?\dev\stdout", false)]
+    [InlineData("dev|fd|1", @"\\?\dev\stdout", false)]
+    [InlineData("dev|null", @"\\.\NUL", false)]
+    public void TheHostHasAPathThatIsTakenAsItIs(string parts, string expected, bool isOfTheProgramAlone)
+    {
+        string hostPath = WindowsPaths.HostPathOf(parts.Split('|', StringSplitOptions.RemoveEmptyEntries), @"C:\Temp\");
+        Assert.Equal((expected, isOfTheProgramAlone), (hostPath, WindowsPaths.IsOfTheProgramAlone(hostPath)));
+    }
+
+    [Theory]
+    [InlineData(@"C:\data", @"\\?\C:\data")]
+    [InlineData(@"\\server\share", @"\\?\UNC\server\share")]
+    [InlineData(@"\\?\C:\data", @"\\?\C:\data")]
+    public void ADirectoryForARootIsTakenAsItIs(string root, string expected) => Assert.Equal(expected, WindowsPaths.AsItIs(root));
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode)]
+    private static extern uint GetShortPathNameW(string path, char[] name, uint length);
+
+    /// <summary>The path of a file with the name in it that the file system has made for the file's, or the same where it makes none.</summary>
+    private static string ShortPathOf(string path)
+    {
+        char[] name = new char[1000];
+        return new string(name, 0, (int)GetShortPathNameW(path, name, (uint)name.Length));
+    }
+
+    /// <summary>
+    /// Windows finds a file by other names than the one that it has. A program that refuses <c>/deny</c> to everybody
+    /// does not know them, so it finds nothing by them; nor does it make what other programs could not take away.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFileHasNoOtherNames(bool isRoot)
+    {
+        SkipUnlessWindows();
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            int main(void)
+            {
+                char path[1000];
+                while (scanf("%999[^\n]%*c", path) == 1) {
+                    struct stat status;
+                    int found = stat(path, &status) ? errno : 0;
+                    int file = open(path, O_RDONLY), read = file < 0 ? errno : 0;
+                    int made = open(path, O_WRONLY | O_CREAT, 0600), written = made < 0 ? errno : 0;
+                    close(file), close(made);
+                    int moved = rename("moved", path) ? errno : 0, directory = mkdir(path, 0700) ? errno : 0;
+                    printf("%d %d %d %d %d %s\n", found, read, written, moved, directory, path);
+                }
+                return 0;
+            }
+            """);
+        string directory = Path.Combine(_directory, "long directory"), file = Path.Combine(directory, "long file name.txt");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(file, "content");
+        File.WriteAllText(Path.Combine(_directory, "moved"), "");
+        List<string> names = ["file.txt.", "file.txt ", "file.txt. .", "./file.txt.", "long directory./long file name.txt", "none."];
+
+        // (from Windows 11 on, a device's name in a directory is one like others)
+        string device = Path.Combine(_directory, "con");
+        names.AddRange(Path.GetFullPath(device) == device ? [] : ["con"]);
+
+        // (Windows takes a space only from the end of a path, so that this is just a directory that is none)
+        const string InNone = "long directory /long file name.txt";
+
+        // (not every volume makes short names)
+        string shortDirectory = Path.GetFileName(ShortPathOf(directory)), shortFile = Path.GetFileName(ShortPathOf(file));
+        names.AddRange(shortDirectory == "long directory" ? [] : [shortDirectory, $"{shortDirectory}/long file name.txt", $"{shortDirectory}/none", $"long directory/{shortFile}"]);
+
+        program.Host.RootDirectory = isRoot ? _directory : LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = isRoot ? "/" : _directory;
+        program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', [.. names, InNone, "file.txt"]) + "\n"));
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+            [.. names.Select(static name => $"2 2 22 22 22 {name}"), $"2 2 2 2 2 {InNone}", "0 0 0 0 17 file.txt", ""],
+            program.Output.Split('\n'));
+        Assert.Equal(["file.txt", "long directory", @"long directory\long file name.txt"], EntriesOf(_directory));
+    }
+
+    private static string[] EntriesOf(string directory) =>
+        [.. Directory.GetFileSystemEntries(directory, "*", SearchOption.AllDirectories).Select(each => Path.GetRelativePath(directory, each)).Order(StringComparer.Ordinal)];
+
+    /// <summary>Those that a user writes have been the file's for longer than the program is there.</summary>
+    [Fact]
+    public void AUserMayWriteShortNames()
+    {
+        SkipUnlessWindows();
+        string directory = Path.Combine(_directory, "long directory"), file = Path.Combine(directory, "long file name.txt");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(file, "content");
+        string shortFile = ShortPathOf(file), name = Path.GetFileName(ShortPathOf(directory));
+        Assert.SkipWhen(name == "long directory", "This volume makes no short names.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            int main(int count, char **arguments)
+            {
+                char text[1000];
+                printf("%s\n", getcwd(text, sizeof(text)));
+                printf("%s\n", getenv("NAMED"));
+                for (int i = 1; i < count; i++) {
+                    char *path = strchr(arguments[i], '=') ? strchr(arguments[i], '=') + 1 : arguments[i];
+                    FILE *file = fopen(path, "r");
+                    printf("%s %s\n", arguments[i], file ? fgets(text, sizeof(text), file) : strerror(errno));
+                }
+                return 0;
+            }
+            """);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = Path.GetDirectoryName(shortFile)!;
+        program.Host.EnvironmentVariables["NAMED"] = Path.GetDirectoryName(shortFile)!;
+        string argument = $@"--file=..\{name}\{Path.GetFileName(shortFile)}", other = $"../{name}/{Path.GetFileName(shortFile)}";
+        string inside = $"if={other}";
+        program.Host.Arguments.AddRange([shortFile, argument, other, inside]);
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+            [
+                $"{OfTheLibrary}/long directory", $"{OfTheLibrary}/long directory", $"{OfTheLibrary}/long directory/long file name.txt content",
+                "--file=../long directory/long file name.txt content", "../long directory/long file name.txt content", $"{inside} content", "",
+            ],
+            program.Output.Split('\n'));
+        Assert.Equal((0, "content"), Call("load", shortFile));
+    }
+
+    /// <summary>
+    /// What looks like a short name may be a file's own, which is meant then: also where a directory that another argument
+    /// names has a file with that for its short name.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnArgumentIsAFilesOwnNameBeforeItIsAShortOne(bool isThere)
+    {
+        SkipUnlessWindows();
+        string other = Path.Combine(_directory, "archive", "long file name.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        File.WriteAllText(other, "other");
+        string name = Path.GetFileName(ShortPathOf(other));
+        Assert.SkipWhen(name == "long file name.txt", "This volume makes no short names.");
+        if (isThere)
+        {
+            File.WriteAllText(Path.Combine(_directory, name), "content");
+        }
+
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <string.h>
+
+            int main(int count, char **arguments)
+            {
+                char text[1000];
+                FILE *file = fopen(arguments[2], "r");
+                printf("%s %s", arguments[2], file ? fgets(text, sizeof(text), file) : strerror(errno));
+                return 0;
+            }
+            """);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        program.Host.Arguments.AddRange(["archive", name]);
+        Assert.Equal(0, program.Run());
+        Assert.Equal(isThere ? $"{name} content" : "long file name.txt No such file or directory", program.Output);
+    }
+
+    /// <summary>Who makes a link may write a short name in it, and the program is to find what it leads to by what it reads there.</summary>
+    [Fact]
+    public void ALinkTellsLongNames()
+    {
+        SkipUnlessWindows();
+        string directory = Path.Combine(_directory, "long directory");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "file.txt"), "content");
+        string shortDirectory = ShortPathOf(directory);
+        Assert.SkipWhen(Path.GetFileName(shortDirectory) == "long directory", "This volume makes no short names.");
+
+        // (a junction, which every user may make)
+        string link = Path.Combine(_directory, "link");
+        using (var made = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, shortDirectory]) { RedirectStandardOutput = true })!)
+        {
+            made.StandardOutput.ReadToEnd();
+            made.WaitForExit();
+        }
+
+        Assert.SkipWhen(new DirectoryInfo(link).LinkTarget is null, "This is no Windows that makes junctions.");
+        try
+        {
+            Assert.Equal((0, $"{OfTheLibrary}/long directory"), Call("lead", $"{OfTheLibrary}/link"));
+            Assert.Equal((0, $"{OfTheLibrary}/long directory/file.txt"), Call("resolve", $"{OfTheLibrary}/link/file.txt"));
+            Assert.Equal((0, "content"), Call("load", $"{OfTheLibrary}/link/file.txt"));
+        }
+        finally
+        {
+            // (not left to Dispose: .NET 10 takes a junction inside of what it deletes for a volume's mount point, and throws)
+            Directory.Delete(link);
+        }
+    }
+
+    /// <summary><c>nul</c> is a device where a user names it, or C# code, and otherwise a name as others.</summary>
+    [Theory]
+    [InlineData("NUL", "", "0 0 0")]
+    [InlineData("--output=nul", "", "0 0 0")]
+    [InlineData("-onul", "", "0 0 0")]
+    [InlineData("null", "null", "0 0 1")]
+    [InlineData("x", "nul", "22 2 2")]
+    [InlineData("x", "sub/nul", "22 2 2")]
+    [InlineData("x", "/dev/null", "0 0 0")]
+    public void WhatIsWrittenToNulIsNowhere(string argument, string path, string expected)
+    {
+        SkipUnlessWindows();
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            int main(int count, char **arguments)
+            {
+                static char given[100];
+                const char *value = strchr(arguments[1], '=');
+                const char *path = scanf("%99s", given) == 1 ? given : value ? value + 1 : arguments[1] + (arguments[1][0] == '-' ? 2 : 0);
+                FILE *file = fopen(path, "w");
+                printf("%d ", !file ? errno : fputs("text", file) < 0 || fclose(file) ? 100 : 0);
+                file = fopen(path, "r");
+                printf("%d ", !file ? errno : 0);
+                printf("%d", !file ? errno : fgetc(file) == 't');
+                return 0;
+            }
+            """);
+        Directory.CreateDirectory(Path.Combine(_directory, "sub"));
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        program.Host.Arguments.Add(argument);
+        program.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes(path));
+        Assert.Equal((0, expected), (program.Run(), program.Output));
+        Assert.Equal(["file.txt", .. path == "null" ? ["null"] : Array.Empty<string>(), "sub"], EntriesOf(_directory));
+        Assert.Equal((0, ""), Call("save", "nul"));
+        Assert.Equal((0, ""), Call("load", "NUL"));
+    }
+
+    /// <summary>What Linux has in <c>/dev</c> of what a program is started with: another descriptor of the same.</summary>
+    [Fact]
+    public void AProgramOpensItsStandardStreamsByPaths()
+    {
+        SkipUnlessWindows();
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <dirent.h>
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <limits.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            static int put(const char *path, const char *how, const char *text)
+            {
+                FILE *file = fopen(path, how);
+                return !file ? errno : fputs(text, file) < 0 || fclose(file) ? 100 : 0;
+            }
+
+            static int kind(const char *path)
+            {
+                struct stat status;
+                return stat(path, &status) ? -errno : status.st_mode >> 12;
+            }
+
+            static void list(const char *path)
+            {
+                DIR *directory = opendir(path);
+                for (struct dirent *entry; directory && (entry = readdir(directory));) if (entry->d_name[0] != '.') printf("%s:%d ", entry->d_name, entry->d_type);
+                puts(directory ? "" : "none");
+                if (directory) closedir(directory);
+            }
+
+            int main(void)
+            {
+                char text[PATH_MAX] = "";
+                setvbuf(stdout, 0, _IONBF, 0);
+                int error = put("/dev/stdout", "a", "by a path\n") | put("/dev/fd/1", "w", "by a number\n") | put("/dev/stderr", "w", "error\n") | put("/dev/null", "w", "nowhere\n");
+                FILE *input = fopen("/dev/stdin", "r");
+                printf("%d %s", error, input ? fgets(text, sizeof(text), input) : "none\n");
+
+                // (what the program has put in the place of one, where that is, whatever the file is opened with)
+                int file = open("own", O_RDWR | O_CREAT, 0600), before = dup(0);
+                write(file, "0123", 4), lseek(file, 1, SEEK_SET), dup2(file, 0);
+                int other = open("/dev/stdin", O_RDWR | O_CREAT | O_TRUNC | O_APPEND | O_NONBLOCK, 0600);
+                write(other, "x", 1), read(file, text, 1), close(other);
+                printf("%c %d %d\n", text[0], (int)lseek(0, 0, SEEK_END), fcntl(0, F_GETFL) & (O_APPEND | O_NONBLOCK));
+                dup2(before, 0), close(before), close(file);
+
+                printf("%d %d %d %d %d\n", kind("/dev"), kind("/dev/null"), kind("/dev/stdout"), kind("/dev/fd/3"), kind("/dev/none"));
+                printf("%d %d", access("/dev/stdout", W_OK), access("/dev/fd/3", 0) ? errno : 0);
+                printf(" %d", unlink("/dev/null") ? errno : 0);
+                printf(" %d", rename("own", "/dev/stdout") ? errno : 0);
+                printf(" %d", mkdir("/dev/stdout", 0700) ? errno : 0);
+                printf(" %d", open("/dev/null", O_WRONLY | O_CREAT | O_EXCL, 0600) < 0 ? errno : 0);
+                printf(" %d", open("/dev/stdin", O_WRONLY) < 0 ? errno : 0);
+                printf(" %d", open("/dev/stdout/", O_WRONLY) < 0 ? errno : 0);
+                printf(" %d", symlink("/dev/stdout", "link") ? errno : 0);
+                printf(" %d\n", open("/dev/new", O_WRONLY | O_CREAT, 0600) < 0 ? errno : 0);
+                puts(realpath("/dev/../dev/stdout", text) ? text : "none");
+                list("/dev"), list("/dev/fd");
+                struct stat null;
+                printf("%d %d %d %x\n", fstat(open("/dev/null", O_RDWR), &null), null.st_mode >> 12, (int)null.st_size, (int)null.st_rdev);
+                close(1);
+                return put("/dev/stdout", "w", "closed") != ENOENT;
+            }
+            """);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        program.Host.StandardInput = new MemoryStream("typed\n"u8.ToArray(), writable: false);
+        Assert.Equal(0, program.Run());
+        Assert.Equal(
+        [
+            "by a path", "by a number", "0 typed", "2 4 0", "4 2 1 -2 -2", "0 2 13 13 17 17 13 20 1 2", "/dev/stdout",
+            "null:0 stdin:0 stdout:0 stderr:0 ", "none", "0 2 0 103", "",
+        ], program.Output.Split('\n'));
+        Assert.Equal("error\n", program.Error);
+        Assert.Equal(["file.txt", "own"], EntriesOf(_directory));
+        Assert.Equal("0x23", File.ReadAllText(Path.Combine(_directory, "own")));
+    }
+
     [Fact]
     public void TheRootHoldsTheDrives()
     {
@@ -693,6 +1060,7 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal(0, result);
         Assert.Contains($"{_directory[..2]} ", names);
         Assert.Contains("tmp ", names);
+        Assert.Contains("dev ", names);
         Assert.Equal((1, 1, 2), (Call("kind", "/").Result, Call("kind", $"/{_directory[..2]}").Result, Call("kind", OfTheLibrary + "/file.txt").Result));
         Assert.Equal((0, "/"), Call("change", "/"));
         Assert.Equal((0, "/C:"), Call("change", "c:"));
