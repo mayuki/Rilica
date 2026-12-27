@@ -250,7 +250,7 @@ public sealed class LibraryStartTests : IDisposable
 
         // The thread has let go of the library
         Assert.Equal(1, library.Call<int>("constructed"));
-        var other = Task.Run(() => library.Call<int>("constructed"), TestContext.Current.CancellationToken);
+        var other = OwnThread.Run(() => library.Call<int>("constructed"));
         Assert.Equal(1, await other.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
     }
 

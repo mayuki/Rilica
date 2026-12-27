@@ -554,6 +554,8 @@ public static class ProcessPrograms
         static char *which;
         static int is(const char *name) { return !strcmp(which, name); }
         static void *writes(void *to) { for (;;) write(*(int *)to, "x", 1); return 0; }
+        static void *reads(void *from) { char byte; for (;;) read(*(int *)from, &byte, 1); return 0; }
+        static void *wakes(void *thread) { for (;;) pthread_kill(*(pthread_t *)thread, SIGUSR1); return 0; }
         static void nothing(int signal) { }
         static int make(const char *name, const char *text, int mode)
         {
@@ -683,11 +685,18 @@ public static class ProcessPrograms
             }
             else if (is("threads and signals"))
             {
-                static int of[2];
-                pthread_t threads[2];
-                signal(SIGPIPE, nothing);
+                /* Two write to nobody, and one waits for what nobody writes and is woken by another one's signals */
+                static int of[2], empty[2];
+                static pthread_t waits;
+                pthread_t threads[3];
+                struct sigaction action = { .sa_handler = nothing };
+                sigaction(SIGPIPE, &action, 0);
+                sigaction(SIGUSR1, &action, 0);
+                pipe2(empty, O_CLOEXEC);
                 pipe2(of, O_CLOEXEC);
                 close(of[0]);
+                pthread_create(&waits, 0, reads, empty);
+                pthread_create(threads + 2, 0, wakes, &waits);
                 close(make("text", "no program\n", 0755));
                 for (int i = 0; i < 2; i++) pthread_create(threads + i, 0, writes, of + 1);
                 for (int i = 0; i < 100; i++) execl("./text", "x", (char *)0);
@@ -781,5 +790,125 @@ public static class ProcessPrograms
         -- children
         1 1 300
         = 0
+        """;
+
+    /// <summary>Signals that come while a program waits for another one.</summary>
+    public const string Signals =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <signal.h>
+        #include <spawn.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <sys/stat.h>
+        #include <sys/time.h>
+        #include <sys/wait.h>
+        #include <unistd.h>
+
+        extern char **environ;
+        static volatile int count;
+
+        static void note(int signal) { count++; }
+
+        static void handle(int signal, int flags)
+        {
+            struct sigaction action = { .sa_handler = note, .sa_flags = flags };
+            sigaction(signal, &action, 0);
+        }
+
+        static pid_t start(const char *script)
+        {
+            char *arguments[] = { "sh", "-c", (char *)script, 0 };
+            pid_t process;
+            if (posix_spawn(&process, "/bin/sh", 0, 0, arguments, environ) != 0 || process <= 1) abort();
+            return process;
+        }
+
+        static void ring(void)
+        {
+            struct itimerval time = { .it_value.tv_usec = 50000 };
+            count = 0;
+            setitimer(ITIMER_REAL, &time, 0);
+        }
+
+        #define say(what, result, status) do { long result_ = (result); printf("%s %ld %x %d\n", what, result_, (int)(status), count); fflush(stdout); } while (0)
+
+        int main(void)
+        {
+            int status = 0x55, gate[2];
+            siginfo_t info;
+
+            /* A handler for the end of one does not have it ignored */
+            handle(SIGCHLD, 0);
+            for (int i = 1; i < 4; i++)
+            {
+                char script[] = "exit 0";
+                script[5] += i;
+                pid_t child = start(script);
+                pid_t found;
+                while ((found = waitpid(child, &status, 0)) == -1 && errno == EINTR) { }
+                printf("%d %x\n", found == child, status);
+            }
+
+            signal(SIGCHLD, SIG_DFL);
+
+            pipe(gate);
+            fcntl(gate[1], F_SETFD, FD_CLOEXEC);
+            char script[100];
+            snprintf(script, sizeof script, "read x <&%d; exit 7", gate[0]);
+            pid_t child = start(script);
+            handle(SIGALRM, 0);
+            ring();
+            errno = 0;
+            say("one", waitpid(child, &status, 0), errno);
+
+            /* What the host wakes a thread by stays the host's, whatever the program says of it */
+            signal(SIGSTKFLT, SIG_IGN);
+            ring();
+            errno = 0;
+            say("any", wait(&status), errno);
+            ring();
+            errno = 0;
+            say("news", waitid(P_ALL, 0, &info, WEXITED), errno);
+
+            /* A wait that a handler lets go on */
+            handle(SIGALRM, SA_RESTART);
+            ring();
+            pid_t other = start("sleep 0.3; exit 3");
+            say("again", waitpid(other, &status, 0) == other, status);
+            write(gate[1], "x\n", 2);
+            say("one", waitpid(child, &status, 0) == child, status);
+
+            /* Nobody writes to it */
+            char path[] = "/tmp/rilica-pipe-XXXXXX";
+            close(mkstemp(path));
+            unlink(path);
+            snprintf(script, sizeof script, "mkfifo %s", path);
+            system(script);
+            int both = open(path, O_RDWR);
+            unlink(path);
+            handle(SIGALRM, 0);
+            ring();
+            errno = 0;
+            say("pipe", read(both, script, 1), errno);
+            return 0;
+        }
+        """;
+
+    /// <summary>What <see cref="Signals"/> writes.</summary>
+    public const string OutputOfSignals =
+        """
+        1 100
+        1 200
+        1 300
+        one -1 4 1
+        any -1 4 1
+        news -1 4 1
+        again 1 300 1
+        one 1 700 1
+        pipe -1 4 1
         """;
 }

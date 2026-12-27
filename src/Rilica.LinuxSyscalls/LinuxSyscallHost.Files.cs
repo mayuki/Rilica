@@ -70,6 +70,9 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
+        public SafeFileHandle? Handle { get; init; }
+
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
         public bool IsNonBlocking { get; set; }
 
@@ -92,6 +95,11 @@ public sealed partial class LinuxSyscallHost
         public bool CanRead { get; } = (access & FileAccess.Read) != 0;
         public bool CanWrite { get; } = (access & FileAccess.Write) != 0;
         public override bool StaysOpen => StandardStream is not null;
+
+        /// <summary>Whether a read or a write may have to wait for somebody else: what has no place in it is a pipe among the files.</summary>
+        public bool MayWait => _mayWait ??= HostKernel.Seek(Handle, 0, HostKernel.FromHere) < 0;
+
+        private bool? _mayWait;
 
         /// <summary>Of the flags of an open file, those that a program can change (<c>O_APPEND</c>, <c>O_NONBLOCK</c>).</summary>
         public long GetFlags()
@@ -641,6 +649,12 @@ public sealed partial class LinuxSyscallHost
         if (CopiesPagesOfFiles && AreOfFiles(buffers))
         {
             return TransferCopies(file, buffers, at, write);
+        }
+
+        using var wait = file.MayWait ? CurrentSignals.Enter() : default;
+        if (file.MayWait && !SystemWait.GoesOn)
+        {
+            return Error(LinuxErrno.Interrupted);
         }
 
         long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);

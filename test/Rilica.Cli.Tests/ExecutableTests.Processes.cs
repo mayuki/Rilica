@@ -40,6 +40,11 @@ public sealed partial class ExecutableTests
     [Theory]
     [InlineData("host")]
     [InlineData("isolated")]
+    public void IsBroughtBackFromAWaitByASignal(string model) => CheckProcesses(model, ProcessPrograms.Signals, "", ProcessPrograms.OutputOfSignals);
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
     public void PutsAnotherProgramInItsPlace(string model)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);

@@ -57,7 +57,7 @@ internal static unsafe partial class HostKernel
         {
             result = wait4(process, &found, s_isMacOS ? MacOS.WaitOptionsOf(options) : options, usage);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         long answer = Answer(result);
         if (s_isMacOS && answer > 0)
@@ -84,7 +84,7 @@ internal static unsafe partial class HostKernel
         {
             result = waitid(kind, (uint)number, &found, s_isMacOS ? MacOS.NewsOptionsOf(options) : options);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         news = s_isMacOS && result == 0 ? MacOS.Convert(in found) : found;
         return Answer(result);
@@ -130,8 +130,9 @@ internal static unsafe partial class HostKernel
     /// </summary>
     public static void Ignore(int signal, bool ignores)
     {
-        // (faults, abort, what goes on after a stop, and those that stop its threads)
-        const long OfTheRuntime = 1L << 4 | 1L << 5 | 1L << 6 | 1L << 7 | 1L << 8 | 1L << 11 | 1L << 18;
+        // (faults, abort, what goes on after a stop, those that stop its threads, and what this library wakes one by:
+        // SIGSTKFLT, see Interruption)
+        const long OfTheRuntime = 1L << 4 | 1L << 5 | 1L << 6 | 1L << 7 | 1L << 8 | 1L << 11 | 1L << 16 | 1L << 18;
         const int FirstOfRealTime = 32, Enough = 256;
         int number = s_isMacOS ? MacOS.SignalOf(signal) : signal;
         if (!HasProcesses || number == 0 || signal >= FirstOfRealTime || (OfTheRuntime >> signal & 1) != 0)

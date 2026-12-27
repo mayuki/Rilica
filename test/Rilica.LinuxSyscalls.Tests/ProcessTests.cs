@@ -102,6 +102,18 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfWaits.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public void AreNotWaitedForWhereASignalComes(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        using var program = Build(ProcessPrograms.Signals, model);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal(ProcessPrograms.OutputOfSignals.ReplaceLineEndings("\n") + "\n", program.Output);
+    }
+
     /// <summary>There is no other program in the place of a part of a process.</summary>
     [Fact]
     public void AreNotPutInThePlaceOfTheWholeProcess()

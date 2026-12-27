@@ -244,9 +244,8 @@ public sealed class UnsupportedCallTests : IDisposable
             pid_t process;
             pthread_t thread;
             thrd_t other_thread;
-            struct timespec moment = { 0, 1 }, now;
+            struct timespec now;
             struct timeval now_too;
-            struct itimerval interval = { { 0, 0 }, { 0, 0 } };
             struct statfs fs;
             struct statvfs vfs;
             struct rusage usage;
@@ -256,7 +255,6 @@ public sealed class UnsupportedCallTests : IDisposable
             timer_t timer;
             sigset_t signals;
             siginfo_t information;
-            stack_t stack;
             sigemptyset(&signals);
             sigaddset(&signals, SIGCHLD);
             clock_gettime(CLOCK_REALTIME, &now);
@@ -277,11 +275,7 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
             FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs);
 
-            LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);
-            FAILS(setitimer, ITIMER_REAL, &interval, NULL); FAILS(getitimer, ITIMER_REAL, &interval); FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
-            LEAVES_ERROR(sigsuspend, &signals); LEAVES_ERROR(sigwait, &signals, &status); LEAVES_ERROR(sigwaitinfo, &signals, &information);
-            LEAVES_ERROR(sigtimedwait, &signals, &information, &moment); FAILS(sigpending, &signals);
-            FAILS(sigqueue, getpid(), 0, (union sigval){ 0 }); FAILS(sigaltstack, NULL, &stack);
+            FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
 
             FAILS(getrusage, RUSAGE_SELF, &usage); LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
             say("times", times(&used) == -ENOSYS); FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
