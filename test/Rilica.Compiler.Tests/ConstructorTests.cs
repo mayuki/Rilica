@@ -80,6 +80,20 @@ public class ConstructorTests
     }
 
     [Fact]
+    public void AWeakReferenceIsEnoughForTheFunctionThatCallsThem()
+    {
+        // It is the linker's own and in no library, so there is nothing to leave out. (With a constructor it would be there
+        // without a reference too.)
+        using var program = CompiledProgram.Build(
+            """
+            extern void __wasm_call_ctors(void) __attribute__((weak));
+            int start(void) { if (!__wasm_call_ctors) return 0; __wasm_call_ctors(); return 7; }
+            """,
+            new CompiledProgram.Options { Link = static options => { options.ExportAllFunctions = false; options.Exports.Add("start"); } });
+        Assert.Equal(7, program.Call<int>("start"));
+    }
+
+    [Fact]
     public void TheHostCanCallTheConstructorsOfAProgramThatDoesNot()
     {
         const string Library =

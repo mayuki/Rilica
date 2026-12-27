@@ -161,6 +161,34 @@ public abstract unsafe class VectorIdiomTests(int widest)
         }
     }
 
+    /// <summary>
+    /// A stretch out of two vectors whose bytes are all widened, as a filter that looks at the points beside each has it: the
+    /// upper half is widened where it is, and is not a stretch of its own that is put into the lower half for it.
+    /// </summary>
+    [Fact]
+    public void BothHalvesOfAStretchAreWidenedInPlace()
+    {
+        using var program = Build<byte, ushort>(16, $"""
+            %s = shufflevector <16 x i8> %a, <16 x i8> %b, <16 x i32> <{string.Join(", ", Enumerable.Range(15, 16).Select(static i => $"i32 {i}"))}>
+            %w = zext <16 x i8> %s to <16 x i16>
+            %n = zext <16 x i8> %b to <16 x i16>
+            %r = add <16 x i16> %w, %n
+            """);
+        byte[] first = [.. Enumerable.Range(0, 16).Select(static i => (byte)(i * 17))], second = [.. Enumerable.Range(0, 16).Select(static i => (byte)(255 - (i * 9)))];
+        var result = new ushort[16];
+        fixed (byte* a = first, b = second)
+        fixed (ushort* r = result)
+        {
+            program.Call("run", (nint)a, (nint)b, (nint)r);
+        }
+
+        Assert.Equal(Enumerable.Range(0, 16).Select(i => (ushort)((i == 0 ? first[15] : second[i - 1]) + second[i])), result);
+        if (widest == 128)
+        {
+            Assert.Equal(["VectorExtract"], MethodCode.CallsOf(program, "run").Where(static name => name.EndsWith("Extract", StringComparison.Ordinal)));
+        }
+    }
+
     /// <summary>Truth values of a comparison as numbers of another width than those that were compared.</summary>
     [Theory]
     [InlineData(4)]
