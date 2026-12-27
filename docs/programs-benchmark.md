@@ -171,7 +171,7 @@ SQLite. So:
   phis in the main. With a phi and
   its values in one local it is 21,295 bytes with 88 locals, and `bzip2.decompress` is 1.16 for 2.74.
   `sqlite3VdbeExec`, the loop that runs SQLite's bytecode, was 78,418 bytes (43,750 instructions, 3,269 blocks),
-  and still 65,014 with the phis' locals shared. It is compiled as 40 methods now, the loop with the short
+  and still 65,014 with the phis' locals shared. It was compiled as 40 methods from then on, the loop with the short
   instructions (28,725 bytes) and 39 of the long ones, each of which the JIT optimizes: SQLite's paths take 0.76 of
   the time they took (`sqlite.insert` 0.62, `sqlite.scan` 0.71). Both are in [design.md](design.md) (Where values
   are held, A function as several methods). No other function of the five is past a limit (the next are 27,790
@@ -1138,6 +1138,34 @@ on Arm64 of `native`'s and with the JIT; time on the M4 of nine runs, on the Xeo
 
 To leave in registers what the loop only carries along was tried too: 0.795 and 0.648 on the M4, and 1.015 on the Xeon with the JIT, whose
 processor has fewer registers.
+
+### Where a large function is divided
+
+Three interpreters are past the JIT's limits and compiled as several methods: SQLite's `sqlite3VdbeExec`, PCRE2's `match` and QuickJS's
+`JS_CallInternal`. Which of their blocks are a method was decided by size alone until then, and SQLite's loop called one 34.2 million times for
+75.1 million instructions of its bytecode. It is decided by how often a block is estimated to run now, and the methods hand less to each other
+([design.md](design.md#a-function-as-several-methods)): 17.8 million calls. New divided by old, with the JIT and addresses of the host
+(instructions on Arm64; time on the M4 of nine runs, on the Xeon of six pairs, medians):
+
+| | Instructions | M4 | Xeon |
+|---|---:|---:|---:|
+| `sqlite.insert` | | 0.959 | 0.976 |
+| `sqlite.index` | | 0.973 | 1.001 |
+| `sqlite.lookup` | | 0.970 | 0.960 |
+| `sqlite.scan` | | 0.869 | 0.899 |
+| `sqlite.group` | | 0.970 | 0.993 |
+| `sqlite.join` | | 0.984 | 0.988 |
+| `sqlite.change` | | 0.901 | 0.949 |
+| SQLite, all of them | 0.942 | 0.946 | 0.966 |
+| `pcre2.words` | 1.063 | 1.057 | 1.011 |
+| `pcre2.calls` | 0.893 | 0.803 | 0.937 |
+| `pcre2.lines` | 0.933 | 0.844 | 0.941 |
+| `pcre2.numbers` | 0.900 | 0.771 | 0.872 |
+| `quickjs.calls` | 0.969 | 0.884 | 0.862 |
+| `quickjs`, the other five | 1.011 | 0.990 | 0.998 |
+
+In `pcre2.words` the place where a try of the pattern returns to is a part, which is called at each of them. An estimate from the function alone
+cannot tell that. PCRE2 is not one of the script's programs: it is 10.44, `pcre2_match` with four patterns over the first MB of the input.
 
 ### Compiled ahead with a measured profile
 
