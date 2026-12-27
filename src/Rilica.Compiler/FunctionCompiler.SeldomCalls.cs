@@ -25,9 +25,10 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// How much of the reads and writes of a value in its loops the stores and loads around calls may come to, and how often a call may be
-    /// made for each time that a block runs that reads or writes it.
+    /// made for each time that a block runs that reads or writes it. It is less than a half, which says nothing: a condition of which
+    /// nothing is known is estimated so, and the call behind it may be made each time.
     /// </summary>
-    private const double SeldomCall = 0.5;
+    private const double SeldomCall = 0.3;
 
     /// <summary>
     /// After how many calls a value may be needed: that each of so many is seldom made does not say that they are together. A <c>printf</c>
@@ -53,14 +54,14 @@ internal sealed partial class FunctionCompiler
     private HashSet<int> FindValuesAcrossSeldomCalls(
         List<Instruction> tracked, int[] number, int[] united, int[] written, Dictionary<long, int> lastRead, Liveness live)
     {
-        if (HasJumps || CallsWithAcross() is not { Count: > 0 } calls)
+        if (HasJumps || !_function.Blocks.Exists(static block => block.Instructions.Exists(static i => i is CallInst)))
         {
             return [];
         }
 
         var dominators = new Dominators(_function);
         var frequencies = BlockFrequencies.Of(_function, dominators);
-        if (FrequenciesInLoops(dominators, frequencies) is not { } often)
+        if (FrequenciesInLoops(dominators, frequencies) is not { } often || CallsWithAcross() is not { } calls)
         {
             return [];
         }
@@ -118,7 +119,7 @@ internal sealed partial class FunctionCompiler
         }
 
         return [.. Enumerable.Range(0, tracked.Count)
-            .Where(v => crossed[v] is > 0 and <= MostSeldomCalls && aside[v] <= SeldomCall * uses[v] && called[v] <= SeldomCall * used[v])
+            .Where(v => crossed[v] is > 0 and <= MostSeldomCalls && uses[v] > 0 && aside[v] <= SeldomCall * uses[v] && called[v] <= SeldomCall * used[v])
             .OrderByDescending(v => uses[v] - aside[v]).ThenBy(static v => v).Take(MostSetAside)];
 
         void Use(int v, double times)
@@ -134,10 +135,11 @@ internal sealed partial class FunctionCompiler
         List<(int Block, HashSet<int> Across)>? CallsWithAcross()
         {
             var all = new List<(int Block, HashSet<int> Across)>();
-            int[]? held = null;
+            int[] held = [.. Enumerable.Range(0, tracked.Count).Where(v => IsHeldInRegister(tracked[v]))];
+            var computed = held.ToLookup(v => tracked[v].Parent.Index);
+            var into = live.IntoEach(held);
             foreach (var block in _function.Blocks)
             {
-                int[]? here = null;
                 foreach (var instruction in block.Instructions)
                 {
                     if (instruction is not CallInst made || !IsRealCall(made) || IsTailCall(made))
@@ -145,9 +147,7 @@ internal sealed partial class FunctionCompiler
                         continue;
                     }
 
-                    held ??= [.. Enumerable.Range(0, tracked.Count).Where(v => IsHeldInRegister(tracked[v]))];
-                    here ??= Array.FindAll(held, v => tracked[v].Parent == block || live.IsInto(block.Index, v));
-                    var across = here.Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
+                    var across = (into[block.Index] ?? []).Concat(computed[block.Index]).Where(v => IsAcross(made, v)).Select(v => united[v]).ToHashSet();
                     if (across.Count > MostAcrossSeldomCall)
                     {
                         return null;

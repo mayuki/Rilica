@@ -20,7 +20,7 @@ public class SeldomCallTests
 
     /// <summary>
     /// The loop of a decoder: it goes over numbers and asks for more bits where one is not 0. The variables beside its own make up how
-    /// many values there are after the call, and there may be more calls, which are never made.
+    /// many values there are after the call, and there may be more calls, some of which are made.
     /// </summary>
     private static string Decoder(int variables, string condition, int more = 0) => $$"""
         __attribute__((noinline)) long more(long left) { static long given; return left + (given += 3); }
@@ -33,7 +33,7 @@ public class SeldomCallTests
                 if ({{condition}})
                 {
                     if (bits < 5) bits = more(bits);
-                    {{string.Concat(Enumerable.Range(0, more).Select(static i => $"if (__builtin_expect(bits == {i + 100_000}, 0)) bits = more(bits * {i + 3});\n"))}}
+                    {{string.Concat(Enumerable.Range(0, more).Select(static i => $"if (__builtin_expect((bits & 63) == {i + 9}, 0)) bits = more(bits * {i + 3});\n"))}}
                     bits -= at[k];
                     found += k {{string.Concat(Enumerable.Range(0, variables).Select(static i => $"^ (v{i} += k)"))}};
                 }
@@ -45,6 +45,7 @@ public class SeldomCallTests
     [Theory]
     [InlineData(2, "at[k] != 0", 0, false)]
     [InlineData(9, "at[k] != 0", 0, true)]
+    [InlineData(9, "1", 0, false)]
     [InlineData(9, "__builtin_expect(at[k] != 0, 0)", 0, true)]
     [InlineData(30, "__builtin_expect(at[k] != 0, 0)", 0, false)]
     [InlineData(9, "at[k] != 0", 20, true)]
@@ -68,12 +69,22 @@ public class SeldomCallTests
         long Expected(short[] at)
         {
             long bits = 1, found = 0, given = 0;
+            int moreMade = 0;
             long[] v = [.. Enumerable.Range(0, variables).Select(static i => 5L * (i + 3))];
             for (int k = 0; k < at.Length; k++)
             {
-                if (at[k] != 0)
+                if (condition == "1" || at[k] != 0)
                 {
                     bits = bits < 5 ? bits + (given += 3) : bits;
+                    for (int i = 0; i < moreCalls; i++)
+                    {
+                        if ((bits & 63) == i + 9)
+                        {
+                            bits = (bits * (i + 3)) + (given += 3);
+                            moreMade++;
+                        }
+                    }
+
                     bits -= at[k];
                     long all = k;
                     for (int i = 0; i < v.Length; i++)
@@ -85,6 +96,7 @@ public class SeldomCallTests
                 }
             }
 
+            Assert.Equal(moreCalls > 0, moreMade > 0);
             return (found * 31) + bits + v.Select(static (value, i) => value * i).Sum();
         }
     }

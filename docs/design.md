@@ -2748,8 +2748,9 @@ puts the store into the block that calls.
 
 The compiler sets such values aside around the calls, as those of an interpreter's `switch`
 (`FunctionCompiler.SeldomCalls.cs`). That costs a store and a load at each call for each, so it is done for a value only where the
-estimated frequencies say that the loops read and write it at least twice as often, and that a block which does runs at least twice as often as
-any of these calls. Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
+estimated frequencies say that these are at most 0.3 of its reads and writes in loops, and that each of the calls is made at most 0.3 times as often as
+a block runs that has one. A half would not do: an `if` of which nothing is known counts for a half, and if its call is made each time the loop
+takes twice as long (x64, 12 values). Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
 interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls stays as it is, for the
 estimate of each may be right and that of all together wrong. Two kinds of functions are left as they are:
 
