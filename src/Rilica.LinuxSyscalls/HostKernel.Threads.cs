@@ -94,6 +94,22 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>
+    /// Whether the process may have only so many addresses (<c>ulimit -v</c>). A limit that comes later is not seen.
+    /// macOS does not hold a process to one, and Windows has none of a process's own.
+    /// </summary>
+    public static bool HasLimitOfAddresses { get; } = OperatingSystem.IsLinux() && getrlimit(9, out var addresses) == 0 && addresses.Current != ulong.MaxValue;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ResourceLimit
+    {
+        public ulong Current;
+        public ulong Highest;
+    }
+
+    [LibraryImport("libc")]
+    private static partial int getrlimit(int resource, out ResourceLimit limit);
+
+    /// <summary>
     /// The functions of Linux's C library for its threads. They are looked up in the process and not imported from
     /// "libc": glibc has them in a library of their own before 2.34.
     /// </summary>
