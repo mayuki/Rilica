@@ -234,12 +234,13 @@ among them if its values show that.
   declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
 - **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
   by it.
-- **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
-  neither whether machine code or C is behind the address nor how that is called. The type's number in the table of
-  functions does not say it: a pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each
-  function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
-  parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
-  of that type for each shape, or with the registers for a function of machine code.
+- **A call through a register** (`blr`) of an address that is known is a call of that function, and one by a table of
+  the object's own functions is a `switch` with a call of each (below). Of any other it is known neither whether machine
+  code or C is behind the address nor how that is called. The type's number in the table of functions does not say it: a
+  pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each function of C whose address
+  the program takes gets the number of its shape, which is its type and what is said of the parameters, in its entry of
+  the table (`Function.CallShape`), and one function of the program calls by it: with a call of that type for each
+  shape, or with the registers for a function of machine code.
 - **C's call through a pointer** of machine code that C does not declare: OpenSSL's assembly chooses a function for the
   processor and stores its address in a structure of C. The caller's type is all that a processor would go by, so each type
   of such a call has a function that puts the arguments in registers and on the stack (`CallInst.ForMachineCode`). It is
@@ -274,7 +275,14 @@ element that is no place in the code; what is after its end in truth and looks l
 larger.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
-  place has a number then, and these are joined as the addresses are.
+  place has a number then, and these are joined as the addresses are. The same is done where not the address but that of
+  the element is one of several.
+- **A call by a table** (`blr`; dav1d has functions of a few instructions in one) is found the same way and is a branch to
+  a block with a call for each function. So it is known what these change, and that they can be in the table by a distance,
+  by which nothing could be called at run time. A call that nothing is known of may change every register, also the one
+  with the table's address, which the next call in a loop goes by. So the calls are looked for as if such calls changed
+  none, and then the function is translated with what was found, which shows whether it holds. Where it does not, and where
+  one of the table's elements is no function of the object, it is a call through a pointer.
 - The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
   distance to code, of which a warning tells.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.

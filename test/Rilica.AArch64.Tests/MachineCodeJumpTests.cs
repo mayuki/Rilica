@@ -354,4 +354,178 @@ public sealed class MachineCodeJumpTests
         Assert.Contains("1 distance(s) in its data are to code", Assert.Single(log.Messages));
         Assert.EndsWith("(.rodata+0x8)", log.Messages[0]);
     }
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ACallGoesByATable(AddressModel model)
+    {
+        var log = new WarningLog();
+        using var program = Build(
+            """
+                .globl in_a_loop, one_of_two, by_addresses, by_two_tables, of_others, itself, one_element_or_another
+            in_a_loop:
+                // The parts take and leave registers as they like, and the table stays in one
+                mov x15, x30
+                mov x9, #0
+                adrp x8, parts
+                add x8, x8, :lo12:parts
+            1:  ldrb w10, [x0], #1
+                sub w1, w1, #1
+                add x12, x8, x10, lsl #3
+                ldr w13, [x12]
+                ldrsw x11, [x12, #4]
+                add x11, x8, x11
+                blr x11
+                cbnz w1, 1b
+                mov x0, x9
+                ret x15
+            10: add x9, x9, x13
+                ret
+            20: add x9, x9, x9, lsl #1
+                ret
+            30: movi v7.16b, #1
+                addv b7, v7.16b
+                umov w14, v7.b[0]
+                add x9, x9, x14
+                ret
+
+            one_of_two:
+                stp x29, x30, [sp, #-16]!
+                adr x13, 40f
+                adr x14, 50f
+                tst x1, #1
+                csel x15, x13, x14, ne
+                blr x15
+                add x0, x0, #1
+                blr x15
+                ldp x29, x30, [sp], #16
+                ret
+            40: add x0, x0, x0
+                ret
+            50: neg x0, x0
+                ret
+
+            by_addresses:
+                // One of the functions has another table
+                stp x29, x30, [sp, #-32]!
+                str x19, [sp, #16]
+                mov x19, x1
+                adrp x9, functions
+                add x9, x9, :lo12:functions
+            1:  and x10, x19, #3
+                ldr x10, [x9, x10, lsl #3]
+                blr x10
+                lsr x19, x19, #2
+                cbnz x19, 1b
+                ldr x19, [sp, #16]
+                ldp x29, x30, [sp], #32
+                ret
+            60: add x0, x0, #1
+                ret
+            70: lsl x0, x0, #4
+                ret
+            80: adrp x9, others
+                add x9, x9, :lo12:others
+                ret
+            90: sub x0, x0, #1
+                ret
+
+            by_two_tables:
+                stp x29, x30, [sp, #-16]!
+                and x11, x2, #1
+                adr x9, 8f
+                ldrsw x10, [x9, x11, lsl #2]
+                cbz x1, 1f
+                adr x9, 9f
+                ldrsw x10, [x9, x11, lsl #2]
+                add x9, x9, x10
+                b 2f
+            1:  add x9, x9, x10
+            2:  blr x9
+                ldp x29, x30, [sp], #16
+                ret
+            8:  .word 40b - 8b, 50b - 8b
+            9:  .word 60b - 9b, 40b - 9b
+
+            one_element_or_another:
+                // Where the element is, is one of several places: the start of the table, one by a number, a certain one
+                stp x29, x30, [sp, #-16]!
+                adrp x8, parts
+                add x8, x8, :lo12:parts
+                add x9, x8, w2, uxtw #3
+                add x10, x8, #24
+                cmp x1, #1
+                csel x9, x9, x10, lo
+                b.ne 1f
+                mov x9, x8
+            1:  ldrsw x11, [x9, #4]
+                ldr w13, [x9]
+                add x11, x8, x11
+                mov x9, #1
+                blr x11
+                mov x0, x9
+                ldp x29, x30, [sp], #16
+                ret
+
+            of_others:
+                // One is a function of C
+                adrp x9, some
+                add x9, x9, :lo12:some
+                ldr x9, [x9, x1, lsl #3]
+                stp x29, x30, [sp, #-16]!
+                blr x9
+                ldp x29, x30, [sp], #16
+                ret
+
+            itself:
+                // One is the function itself
+                cbz x0, 2f
+                str x30, [sp, #-16]!
+                adr x9, 9f
+                and x10, x0, #1
+                ldrsw x10, [x9, x10, lsl #2]
+                add x9, x9, x10
+                sub x0, x0, #1
+                stp x19, x20, [sp, #-16]!
+                mov x19, x0
+                blr x9
+                add x0, x0, x19
+                ldp x19, x20, [sp], #16
+                ldr x30, [sp], #16
+            2:  ret
+            9:  .word 40b - 9b, itself - 9b
+
+                .section .rodata
+                .p2align 3
+            parts:
+                .word 5, 10b - parts, 0, 20b - parts, 7, 10b - parts, 0, 30b - parts
+            functions: .quad 60b, 70b, 80b, 90b
+            others: .quad 90b, 60b, 80b, 70b
+            some: .quad 70b, thrice
+            """,
+            [
+                """
+                long in_a_loop(const unsigned char *, int), one_of_two(long, long), by_addresses(long, long), by_two_tables(long, long, long);
+                long of_others(long, long), itself(long), one_element_or_another(long, long, int);
+                long thrice(long x) { return x * 3; }
+                int check(void)
+                {
+                    CHECK(in_a_loop((unsigned char[]){ 0, 1, 2, 3, 1 }, 5) == ((5 * 3 + 7) + 16) * 3);
+                    CHECK(one_of_two(5, 1) == 22 && one_of_two(5, 0) == 4);
+                    CHECK(by_addresses(3, 0) == 4 && by_addresses(3, 1) == 48 && by_addresses(3, 1 + 4 * 3) == 47);
+                    CHECK(by_addresses(3, 2 + 4 * 3) == 48 && by_addresses(3, 1 + 4 * (2 + 4 * (1 + 4 * 3))) == 49 * 16);
+                    CHECK(by_two_tables(3, 0, 0) == 6 && by_two_tables(3, 0, 1) == -3 && by_two_tables(3, 1, 0) == 4 && by_two_tables(3, 1, 1) == 6);
+                    CHECK(of_others(2, 0) == 32 && of_others(2, 1) == 6);
+                    CHECK(one_element_or_another(0, 1, 9) == 6 && one_element_or_another(0, 2, 9) == 17);
+                    CHECK(one_element_or_another(0, 0, 0) == 6 && one_element_or_another(0, 0, 1) == 3 && one_element_or_another(0, 0, 2) == 8 && one_element_or_another(0, 0, 3) == 17);
+                    CHECK(itself(0) == 0 && itself(1) == 0 && itself(2) == 3 && itself(5) == 13);
+                    return 0;
+                }
+                """,
+            ],
+            model,
+            log: log);
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Empty(log.Messages);
+    }
 }

@@ -152,16 +152,38 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>A call of what an address in a register is (<c>blr</c>).</summary>
-    private void CallThrough(Value address)
+    private void CallThrough(Value address, CodeBlock block)
     {
+        if (_callsOf.TryGetValue(block, out var calls) && _place == block.PlaceOf(block.Instructions.Count - 1))
+        {
+            CallOneOf(address, calls, block);
+            return;
+        }
+
         if (ReferenceOf(address) is { } known)
         {
             Call(_context.CalleeOf(_source, known));
             return;
         }
 
+        _callsOfAny.Add((_place, address));
         var function = _context.PointerCall;
         CallWithRegisters(CallSummary.Anything, block => _build.Call(function, function.FunctionType, [], [block, address]));
+    }
+
+    /// <summary>
+    /// A call of one of several functions that are known, as by a table: each has a block of its own, and which of them it is
+    /// to be is written with the jumps by tables (<see cref="JumpWithin"/>).
+    /// </summary>
+    private void CallOneOf(Value address, (CodePlace Place, BasicBlock Block)[] calls, CodeBlock block)
+    {
+        _jumpsWithin.Add((_build.Block, _place, address, calls, IsCall: true));
+        foreach (var (place, call) in calls)
+        {
+            _build.Block = call;
+            Call(_context.CalleeOf(_source, new Reference(null, 0, place)));
+            Leave(block);
+        }
     }
 
     private void CallWithRegisters(CallSummary summary, Action<Value> call)

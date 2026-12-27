@@ -270,7 +270,8 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
         return value;
     }
 
-    private static bool AreSame(Value one, Value other) =>
+    /// <summary>Whether two values are one, or constants that say the same.</summary>
+    public static bool AreSame(Value one, Value other) =>
         ReferenceEquals(one, other) ||
         (one is ConstantInt left && other is ConstantInt right && left.Value == right.Value && left.Bits == right.Bits) ||
         (one is ConstantUndef && other is ConstantUndef) ||

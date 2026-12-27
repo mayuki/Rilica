@@ -65,6 +65,9 @@ internal sealed partial class FunctionLifter
     private readonly Findings _findings;
     private readonly Dictionary<CodeBlock, BasicBlock> _blockOf;
 
+    /// <summary>For each block that ends with a call by a table, the blocks with a call of one function each.</summary>
+    private readonly Dictionary<CodeBlock, (CodePlace Place, BasicBlock Block)[]> _callsOf = [];
+
     /// <summary>What the flags were set from, by each of the values that they have.</summary>
     private readonly Dictionary<Value, FlagSource> _flagSources = new(ReferenceEqualityComparer.Instance);
 
@@ -102,6 +105,14 @@ internal sealed partial class FunctionLifter
             function.AddBlock(_blocks[i]);
         }
 
+        foreach (var block in graph.Blocks)
+        {
+            if (block.Callees.Count > 0)
+            {
+                _callsOf.Add(block, [.. block.Callees.Select(place => (place, function.AddBlock(new BasicBlock { Type = IRTypes.Label })))]);
+            }
+        }
+
         // (in the order in which they are written, so that the first of them is written before the block)
         var predecessors = new Dictionary<BasicBlock, List<BasicBlock>> { [_entry] = [] };
         foreach (var block in _blocks)
@@ -112,9 +123,16 @@ internal sealed partial class FunctionLifter
         predecessors[_blocks[0]].Add(_entry);
         for (int i = 0; i < _blocks.Length; i++)
         {
+            BasicBlock[] ends = [_blocks[i]];
+            if (_callsOf.TryGetValue(graph.Blocks[i], out var calls))
+            {
+                ends = [.. calls.Select(static call => call.Block)];
+                Array.ForEach(ends, call => predecessors.Add(call, [_blocks[i]]));
+            }
+
             foreach (var next in graph.Blocks[i].Followers)
             {
-                predecessors[_blockOf[next]].Add(_blocks[i]);
+                predecessors[_blockOf[next]].AddRange(ends);
             }
         }
 
@@ -127,17 +145,27 @@ internal sealed partial class FunctionLifter
     public static CallSummary Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
-        var jumps = new Dictionary<CodePlace, List<CodePlace>>();
-        var graph = CodeGraph.Of(source, entry, jumps);
+        Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
+        var callsOfAny = new HashSet<CodePlace>();
+        var graph = CodeGraph.Of(source, entry, jumps, calls);
         var findings = Findings.None;
         while (true)
         {
             function.Blocks.Clear();
             var lifter = new FunctionLifter(context, source, graph, function, findings);
             var found = lifter.Run();
-            if (lifter.FindJumps(jumps))
+            bool isMistaken = lifter._mistakenCalls.Count > 0;
+            if (isMistaken)
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps), Findings.None);
+                // (what else was found may be so only with these calls)
+                callsOfAny.UnionWith(lifter._mistakenCalls);
+                jumps.Clear();
+                calls.Clear();
+            }
+
+            if (isMistaken || lifter.FindJumps(jumps) | lifter.FindCallees(calls, callsOfAny))
+            {
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls), Findings.None);
                 continue;
             }
 
@@ -196,7 +224,7 @@ internal sealed partial class FunctionLifter
                 }
             }
 
-            if (block.Targets.Count == 0 && _blocks[i].Instructions is not [.., { IsTerminator: true }])
+            if (block.Targets.Count == 0 && block.Callees.Count == 0 && _blocks[i].Instructions is not [.., { IsTerminator: true }])
             {
                 Leave(block);
             }
@@ -211,7 +239,11 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>What stands for a value, once all of the function is translated.</summary>
-    private Value Known(Value value) => Registers.Replaced(value, _replaced);
+    private Value Known(Value value)
+    {
+        value = Registers.Replaced(value, _replaced);
+        return _isGuessing ? BeforeCalls(value) : value;
+    }
 
     /// <summary>The name of a relocation as a message has it.</summary>
     internal static string NameOf(ElfRelocationType type) => Enum.IsDefined(type) ? $"R_AARCH64_{type}" : $"number {(uint)type}";
@@ -558,7 +590,7 @@ internal sealed partial class FunctionLifter
             switch (instruction.Encoding)
             {
                 case A64Encoding.BLR_64_branch_reg:
-                    CallThrough(Read64(instruction.Rn));
+                    CallThrough(Read64(instruction.Rn), block);
                     break;
                 case A64Encoding.BR_64_branch_reg or A64Encoding.RET_64R_branch_reg:
                     Jump(instruction, block);

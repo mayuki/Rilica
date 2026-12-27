@@ -2,7 +2,7 @@ using Rilica.IR;
 
 namespace Rilica.AArch64.Lifting;
 
-/// <summary>Jumps to a place that is in a register: returns, and jumps by a table.</summary>
+/// <summary>Jumps to a place that is in a register: returns, and jumps and calls by a table.</summary>
 /// <remarks>
 /// <para>
 /// Where a jump goes is read from the value of the register: a place of the code itself, or one that is computed from an
@@ -14,6 +14,12 @@ namespace Rilica.AArch64.Lifting;
 /// go. More of them than there are: a table for two jumps, one after the other, is one that each goes by all of. So the
 /// register may have one of several values in the end. Each that is a place then has a number, and what is joined for the
 /// jump are the numbers.
+/// </para>
+/// <para>
+/// A call by a table is a branch by a number as well, to a call of each function. One that is not understood is a call of
+/// whatever the register has (<see cref="CallThrough"/>), of which nothing is known. That such a call leaves the address of
+/// the table alone which the next goes by is not known either, before both are found. So they are looked for as if calls left
+/// everything alone, and what is found so has to be true of the next translation, which knows the functions.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionLifter
@@ -29,10 +35,30 @@ internal sealed partial class FunctionLifter
     /// <summary>What the constants stand for that this function has the address of.</summary>
     private readonly Dictionary<Constant, Reference> _references = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The jumps to places of the function, which are written once it is known what the register has.</summary>
-    private readonly List<(BasicBlock Block, CodePlace Place, Value Value, CodeBlock Code)> _jumpsWithin = [];
+    /// <summary>
+    /// The jumps to places of the function, and the calls of functions, which are written once it is known what the register
+    /// has: with a block for each place.
+    /// </summary>
+    private readonly List<(BasicBlock Block, CodePlace Place, Value Value, (CodePlace Place, BasicBlock Block)[] Targets, bool IsCall)> _jumpsWithin = [];
+
+    /// <summary>The calls of what is in a register, with what it has.</summary>
+    private readonly List<(CodePlace Place, Value Value)> _callsOfAny = [];
+
+    /// <summary>The calls by a table that turned out not to go by it.</summary>
+    private readonly List<CodePlace> _mistakenCalls = [];
+
+    /// <summary>Whether calls are taken to leave all registers alone, to find out what they call.</summary>
+    private bool _isGuessing;
+    private readonly Dictionary<Value, Value> _guesses = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// The addresses, one of several, that the elements are at from which a register has its value, by this value: they say
+    /// which place it is.
+    /// </summary>
+    private readonly Dictionary<Value, Value> _chosenBy = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The places that one value is the address of: by a number, or one place. There is none for a value that is only a number.</summary>
+    /// <param name="Value">The value, or the address of the element that it has its places from (<see cref="_chosenBy"/>).</param>
     /// <param name="Table">The section with the table, and in it the places of the elements that were used.</param>
     private sealed record Destinations(Value Value, Value? Number, List<(long Number, CodePlace Place)> Places, ElfSection? Table, List<long> Elements);
 
@@ -73,7 +99,7 @@ internal sealed partial class FunctionLifter
         _jumps.Add((_place, value));
         if (block.Targets.Count > 0)
         {
-            _jumpsWithin.Add((_build.Block, _place, value, block));
+            _jumpsWithin.Add((_build.Block, _place, value, [.. block.Targets.Select(target => (target.Start, _blockOf[target]))], IsCall: false));
         }
         else if (isReturn || IsWayBack(value))
         {
@@ -99,20 +125,28 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    /// <summary>Writes the jumps to places of the function, once all else is there.</summary>
+    /// <summary>Writes the jumps to places of the function and the calls by tables, once all else is there.</summary>
     private void JumpWithin()
     {
-        foreach (var (at, place, value, code) in _jumpsWithin)
+        foreach (var (at, place, value, targets, isCall) in _jumpsWithin)
         {
             (_build.Block, _place) = (at, place);
-            var ways = FindDestinations(value);
+            var ways = FindDestinations(value, isCall);
             var found = ways?.SelectMany(static way => way.Places).Select(static way => way.Place).ToHashSet();
             bool isReturn = ways?.Exists(static way => IsWayBack(way.Value)) is true;
-            if (isReturn || found is null || !found.SetEquals(code.Targets.Select(static target => target.Start)))
+            if (isReturn || found is null || !found.SetEquals(targets.Select(static target => target.Place)))
             {
                 // (the branches are there, so the code has to have them)
-                Missing(isReturn ? ReturnOrJump : "a jump of machine code by a table that is chosen in a way which is not understood");
-                _build.Switch(InstructionBuilder.Constant(IRTypes.I64, -1), code.Targets.Select((target, i) => ((long)i, _blockOf[target])), TrapBlock());
+                if (isCall)
+                {
+                    _mistakenCalls.Add(place);
+                }
+                else
+                {
+                    Missing(isReturn ? ReturnOrJump : "a jump of machine code by a table that is chosen in a way which is not understood");
+                }
+
+                _build.Switch(InstructionBuilder.Constant(IRTypes.I64, -1), targets.Select(static (target, i) => ((long)i, target.Block)), TrapBlock());
                 continue;
             }
 
@@ -121,7 +155,7 @@ internal sealed partial class FunctionLifter
                 way.Elements.ForEach(element => _context.NoteTable(way.Table!, element));
             }
 
-            var blocks = code.Targets.ToDictionary(static target => target.Start, target => _blockOf[target]);
+            var blocks = targets.ToDictionary(static target => target.Place, static target => target.Block);
             if (ways is [var only] && ReferenceEquals(only.Value, Known(value)))
             {
                 if (only.Number is null)
@@ -181,6 +215,7 @@ internal sealed partial class FunctionLifter
         Value Number(Value of)
         {
             of = Known(of);
+            of = _chosenBy.TryGetValue(of, out var address) ? address : of;
             if (numbers.TryGetValue(of, out var number))
             {
                 return number;
@@ -268,6 +303,28 @@ internal sealed partial class FunctionLifter
         return isMore;
     }
 
+    /// <summary>
+    /// Finds what the calls by registers call, once all of the function is translated, and adds it to what is known. Returns
+    /// whether there is more than before.
+    /// </summary>
+    /// <param name="ofAny">The calls that were taken for ones by a table and are none.</param>
+    private bool FindCallees(Dictionary<CodePlace, List<CodePlace>> known, HashSet<CodePlace> ofAny)
+    {
+        bool isMore = false;
+        _isGuessing = true;
+        foreach (var (at, value) in _callsOfAny)
+        {
+            if (!ofAny.Contains(at) && FindDestinations(value, ofCall: true) is { } ways)
+            {
+                known.Add(at, [.. ways.SelectMany(static way => way.Places).Select(static way => way.Place).Distinct()]);
+                isMore = true;
+            }
+        }
+
+        _isGuessing = false;
+        return isMore;
+    }
+
     /// <summary>What shows only when all of the function is there.</summary>
     private Dictionary<CodePlace, string> FindProblems()
     {
@@ -305,62 +362,138 @@ internal sealed partial class FunctionLifter
         }
     }
 
+    /// <summary>
+    /// What a value is if calls leave all registers alone: that from before the calls after which it was read, also where a
+    /// loop has them.
+    /// </summary>
+    private Value BeforeCalls(Value value)
+    {
+        if (_guesses.TryGetValue(value, out var known))
+        {
+            return known;
+        }
+
+        var (asked, only) = (value, default(Value));
+        var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<Value>([value]);
+        while (pending.TryPop(out var next))
+        {
+            next = Registers.Replaced(next, _replaced);
+            if (!seen.Add(next))
+            {
+                continue;
+            }
+
+            if (_beforeCall.TryGetValue(next, out var before))
+            {
+                pending.Push(before);
+            }
+            else if (next is PhiInst phi)
+            {
+                Array.ForEach(phi.Operands, pending.Push);
+            }
+            else if (only is null)
+            {
+                only = next;
+            }
+            else if (!Registers.AreSame(only, next))
+            {
+                // (several values: whoever asks looks at each)
+                only = null;
+                break;
+            }
+        }
+
+        for (; only is null && _beforeCall.TryGetValue(value, out var before); value = Registers.Replaced(before, _replaced))
+        {
+        }
+
+        return _guesses[asked] = only ?? value;
+    }
+
     // ---- Tables ----
 
     /// <summary>
     /// Where a jump goes that a value is the address of, for each of those that the value may be; null where that is not
     /// known of one, or none is a place.
     /// </summary>
-    private List<Destinations>? FindDestinations(Value value)
+    /// <param name="ofCall">
+    /// Whether it is a call, which may go to other functions than those of the object: then all have to be places.
+    /// </param>
+    private List<Destinations>? FindDestinations(Value value, bool ofCall = false)
     {
         var result = new List<Destinations>();
-        var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
-        return Find(value) && result.Exists(static way => way.Places.Count > 0) ? result : null;
+        var seen = new Dictionary<Value, Value?>(ReferenceEqualityComparer.Instance);
+        return Find(value, null) && result.Exists(static way => way.Places.Count > 0) ? result : null;
 
-        bool Find(Value value)
+        // (an address of elements says which place it is for one value only)
+        bool Find(Value value, (Value Value, Value Address)? element)
         {
             value = Known(value);
-            if (!seen.Add(value))
+            if (!seen.TryAdd(value, element?.Value))
             {
-                return true;
+                return ReferenceEquals(seen[value], element?.Value);
             }
 
             switch (value)
             {
                 case PhiInst phi:
-                    return Array.TrueForAll(phi.Operands, Find);
+                    return Array.TrueForAll(phi.Operands, operand => Find(operand, element));
                 case Instruction { Op: Opcode.Select, Operands: [_, var one, var other] }:
-                    return Find(one) && Find(other);
+                    return Find(one, element) && Find(other, element);
             }
 
-            if (FindDestinationsOfOne(value) is not { } way)
+            if (FindDestinationsOfOne(value, element, ofCall) is { } way)
             {
-                return false;
+                result.Add(way);
+                return true;
             }
 
-            result.Add(way);
-            return true;
+            // The table is one of several, or the element is
+            if (element is null && FindElement(value, []) is { } load && FindNumber(load.Operands[0]) is ({ } address, { In: null }, _) &&
+                address is PhiInst or Instruction { Op: Opcode.Select })
+            {
+                _chosenBy[value] = address;
+                return Find(address, (value, address));
+            }
+
+            return false;
         }
     }
 
-    private Destinations? FindDestinationsOfOne(Value value)
+    /// <param name="value">What is computed from an element of a table, or a place.</param>
+    /// <param name="element">What is computed from an element that is at an address, one of whose values the first one is.</param>
+    private Destinations? FindDestinationsOfOne(Value value, (Value Value, Value Address)? element, bool ofCall)
     {
-        if (AddressOf(value, null, 0) is { } known)
+        var (computed, address) = element is var (last, chosen) ? (last, chosen) : (value, null);
+        if (AddressOf(value) is { } known && address is null)
         {
             return PlaceOf(known) is { } only ? new Destinations(value, null, [(0, only)], null, []) : IsNoAddress(known) ? None() : null;
         }
 
-        if (value is ConstantUndef or Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: <= 32 } }] })
+        if (address is null && value is ConstantUndef or Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: <= 32 } }] })
         {
             return None();
         }
 
-        if (FindElement(value, []) is not { } load || FindNumber(load) is not var (number, start, step) || start.In is not ElfSection section || start.Less is not null)
+        if (FindElement(computed, []) is not { } load)
         {
             return null;
         }
 
-        if (AddressOf(value, number, 0) is { } first && IsNoAddress(first))
+        // Where the elements are, by a number, if there is not only one
+        var (number, start, step) = FindNumber(address is null ? load.Operands[0] : value) ?? default;
+        if (number is null && (address is null || AddressOf(value) is null))
+        {
+            return null;
+        }
+
+        if (AddressOfElement(0) is not { In: ElfSection section, Less: null } first)
+        {
+            return null;
+        }
+
+        if (Computed(0) is { } one && IsNoAddress(one))
         {
             // (what the table has, before the rest of the address is added)
             return None();
@@ -368,23 +501,44 @@ internal sealed partial class FunctionLifter
 
         var places = new List<(long Number, CodePlace Place)>();
         var elements = new List<long>();
-        int size = (int)load.Type.Size, each = Math.Max(1, size / step);
-        var (end, isKnown) = _source.EndOfTable(section, (long)start.Number);
-        for (long i = 0; places.Count < MostElements && (long)start.Number + (i * step) + size <= end; i += each)
+        int size = (int)load.Type.Size, each = Math.Max(1, size / Math.Max(1, step));
+        var (end, isKnown) = number is null ? ((long)first.Number + size, true) : _source.EndOfTable(section, (long)first.Number);
+        for (long i = 0; places.Count < MostElements && (long)first.Number + (i * step) + size <= end; i += each)
         {
-            if (PlaceOf(AddressOf(value, number, (ulong)i)) is { } place)
+            var found = Computed((ulong)i);
+            if (PlaceOf(found) is { } place)
             {
                 places.Add((i, place));
-                elements.Add((long)start.Number + (i * step));
+                elements.Add((long)first.Number + (i * step));
+            }
+            else if (ofCall && (found is { In: not null } || (found is null && isKnown)))
+            {
+                // (a function of another object, or of C)
+                return null;
             }
             else if (!isKnown)
             {
                 // (what is no place of the code comes after the table)
                 break;
             }
+
+            if (number is null)
+            {
+                break;
+            }
         }
 
         return places.Count > 0 ? new Destinations(value, number, places, section, elements) : null;
+
+        Address? AddressOfElement(ulong i) =>
+            address is null ? AddressOf(load.Operands[0], number, new Address(null, null, i))
+            : AddressOf(value, number, new Address(null, null, i)) is { } at ? AddressOf(load.Operands[0], address, at)
+            : null;
+
+        Address? Computed(ulong i) =>
+            address is null ? AddressOf(value, number, new Address(null, null, i))
+            : AddressOf(value, number, new Address(null, null, i)) is { } at ? AddressOf(computed, address, at)
+            : null;
 
         Destinations None() => new(value, null, [], null, []);
 
@@ -428,17 +582,17 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>
-    /// What a load finds an element of a table by: the number that is not known, where the element for 0 is, and the bytes from
-    /// one to the next.
+    /// What an address of an element of a table is by: the number that is not known, where the element for 0 is, and the bytes
+    /// from one to the next.
     /// </summary>
-    private (Value Number, Address Start, int Step)? FindNumber(LoadInst load)
+    private (Value? Number, Address Start, int Step)? FindNumber(Value address)
     {
         Value? number = null;
-        var pending = new Stack<Value>([load.Operands[0]]);
+        var pending = new Stack<Value>([address]);
         while (pending.TryPop(out var next))
         {
             var part = Known(next);
-            if (AddressOf(part, null, 0) is not null)
+            if (AddressOf(part) is not null)
             {
                 continue;
             }
@@ -478,16 +632,16 @@ internal sealed partial class FunctionLifter
             (number, step) = (Known(shifted), 1 << (int)by);
         }
 
-        return AddressOf(load.Operands[0], number, 0) is { } start ? (number, start, step) : null;
+        return AddressOf(address, number) is { } start ? (number, start, step) : null;
     }
 
-    /// <summary>Computes a value, with a number in place of one of those that it is computed from; null where there is more that is not known.</summary>
-    private Address? AddressOf(Value value, Value? unknown, ulong number)
+    /// <summary>Computes a value, with a number or an address in place of one of those that it is computed from; null where there is more that is not known.</summary>
+    private Address? AddressOf(Value value, Value? unknown = null, Address known = default)
     {
         value = Known(value);
         if (ReferenceEquals(value, unknown))
         {
-            return new Address(null, null, Cut(number, value.Type));
+            return known with { Number = Cut(known.Number, value.Type) };
         }
 
         switch (value)
@@ -499,31 +653,31 @@ internal sealed partial class FunctionLifter
                 return ReferenceOf(value) is { } reference && _source.AddressOf(reference) is var (within, distance) ? new Address(within, null, distance) : null;
 
             case Instruction { Op: Opcode.IntToPtr or Opcode.PtrToInt, Operands: [var same] }:
-                return AddressOf(same, unknown, number);
+                return AddressOf(same, unknown, known);
 
             case GetElementPtrInst { SourceElementType: IntType { Bits: 8 }, Operands: [var pointer, var offset] }:
-                return Sum(AddressOf(pointer, unknown, number), AddressOf(offset, unknown, number), IRTypes.I64);
+                return Sum(AddressOf(pointer, unknown, known), AddressOf(offset, unknown, known), IRTypes.I64);
 
             case Instruction { Op: Opcode.Add, Operands: [var left, var right] }:
-                return Sum(AddressOf(left, unknown, number), AddressOf(right, unknown, number), value.Type);
+                return Sum(AddressOf(left, unknown, known), AddressOf(right, unknown, known), value.Type);
 
             case Instruction { Op: Opcode.Sub, Operands: [var left, var right] }:
-                return AddressOf(right, unknown, number) is var (positive, negative, subtracted)
-                    ? Sum(AddressOf(left, unknown, number), new Address(negative, positive, unchecked(0 - subtracted)), value.Type)
+                return AddressOf(right, unknown, known) is var (positive, negative, subtracted)
+                    ? Sum(AddressOf(left, unknown, known), new Address(negative, positive, unchecked(0 - subtracted)), value.Type)
                     : null;
 
             // (a distance between two sections fits into what a table has of it, or the linker would tell)
             case Instruction { Op: Opcode.SExt or Opcode.ZExt or Opcode.Trunc, Operands: [var narrow] } conversion:
-                return AddressOf(narrow, unknown, number) is not { } converted ? null
+                return AddressOf(narrow, unknown, known) is not { } converted ? null
                     : converted is { In: null, Less: null }
                         ? converted with { Number = Cut(conversion.Op == Opcode.SExt ? Extended(converted.Number, narrow.Type) : converted.Number, value.Type) }
                         : converted;
 
             case Instruction { Op: Opcode.Shl, Operands: [var shifted, ConstantInt { Value: var by }] } when by < 64:
-                return AddressOf(shifted, unknown, number) is { In: null, Less: null, Number: var one } ? new Address(null, null, Cut(one << (int)by, value.Type)) : null;
+                return AddressOf(shifted, unknown, known) is { In: null, Less: null, Number: var one } ? new Address(null, null, Cut(one << (int)by, value.Type)) : null;
 
             case LoadInst { Operands: [var place], Type: IntType { Bits: <= 64 } type }:
-                return AddressOf(place, unknown, number) is { In: ElfSection section, Less: null, Number: var at }
+                return AddressOf(place, unknown, known) is { In: ElfSection section, Less: null, Number: var at }
                     && _source.ElementAt(section, (long)at, (int)type.Size) is var (element, start, bytes)
                     ? new Address(element, start, bytes)
                     : null;
