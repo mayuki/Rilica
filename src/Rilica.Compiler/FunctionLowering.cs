@@ -735,6 +735,7 @@ internal sealed partial class FunctionLowering
             ArgumentAttributes = [.. attributes],
             IsTailCall = false,
             IsMustTail = call.IsMustTail,
+            ForMachineCode = call.ForMachineCode,
         });
 
         if (call.Type.IsVoid)

@@ -8,6 +8,9 @@ namespace Rilica.AArch64;
 // is noted with a number for how it is called (Function.CallShape), and one function of the program calls by these.
 //
 // The number of a type in CIL would not do: what is in x8 there (a place for a structure) and what is in x0 have the same.
+//
+// The other way round, C calls a pointer as its type says, and a function of machine code that no C declares has none. Each
+// type of such a call has a function that puts the arguments into registers (CallInst.ForMachineCode).
 internal sealed partial class MachineCodeBinding
 {
     /// <summary>The functions that machine code calls and that are translated, with what their callers are to know.</summary>
@@ -227,6 +230,79 @@ internal sealed partial class MachineCodeBinding
 
         build.Block = entry;
         build.Switch(build.Call(MachineCodeFunctions.Shape, IRTypes.I32, pointer), targets, other);
+    }
+
+    /// <summary>
+    /// Has C call machine code through pointers whose type it does not say. C knows the type of its call, and a processor asks
+    /// for no more: the arguments are where that type has them, and what is called takes what it looks for. So there is a
+    /// function for each type of a call, which does as those do that C calls by their names.
+    /// </summary>
+    /// <returns>The functions, none in a program that has no pointer to machine code without a type.</returns>
+    private List<Function> MakeCallsOfC()
+    {
+        if (!FunctionsWithAddresses().Any(static function => function.TakesRegisters))
+        {
+            return [];
+        }
+
+        var made = new Dictionary<string, Function?>(StringComparer.Ordinal);
+        foreach (var call in ModulesOfC
+            .SelectMany(static module => module.Functions)
+            .SelectMany(static function => function.Blocks)
+            .SelectMany(static block => block.Instructions)
+            .OfType<CallInst>()
+            .Where(static call => call.Callee is not (GlobalValue or InlineAsm)))
+        {
+            string key = KeyOf(call.FunctionType, call.ArgumentAttributes);
+            if (!made.TryGetValue(key, out var function))
+            {
+                made.Add(key, function = MakeCallOfC(call.FunctionType, call.ArgumentAttributes));
+            }
+
+            call.ForMachineCode = function;
+        }
+
+        return [.. made.Values.OfType<Function>()];
+    }
+
+    /// <summary>
+    /// Makes a function that calls what a pointer is, machine code, with the arguments of a type; the pointer, as a number, is
+    /// one more. Null for a type with which C cannot call machine code by its name either: such a call is a trap.
+    /// </summary>
+    private Function? MakeCallOfC(FunctionType type, ParameterAttributes[] attributes)
+    {
+        if (type.IsVarArg || CallingConvention.Result(type.Return) is not { } result || result.Exists(static scalar => scalar.IsInVector))
+        {
+            return null;
+        }
+
+        var function = Shell($"C's call of machine code as {type}", Linkage.Internal, new FunctionType { Return = type.Return, Params = [.. type.Params, IRTypes.I64] }, attributes);
+        var build = BuilderOf(function);
+        var arguments = CallingConvention.Take(build, type, function.Arguments[..^1]);
+        if (arguments.Problem is not null)
+        {
+            return null;
+        }
+
+        var block = RegisterBlock.Allocate(build.Block);
+        foreach (var (register, value) in arguments.InRegisters)
+        {
+            RegisterBlock.Store(build, block, register, value);
+        }
+
+        // (what is called may use the stack, which is given back when this function is left)
+        var stack = build.Subtract(
+            build.Call(MachineCodeFunctions.EnterStack, IRTypes.I64),
+            InstructionBuilder.Constant(IRTypes.I64, CallingConvention.AlignUp(arguments.StackSize, CallingConvention.StackAlign)));
+        foreach (var (scalar, value) in arguments.OnStack)
+        {
+            build.Store(value, build.PointerTo(stack, scalar.StackOffset));
+        }
+
+        build.Call(MachineCodeFunctions.SetStack, IRTypes.Void, stack);
+        build.Call(MachineCodeFunctions.Call, IRTypes.Void, block, function.Arguments[^1]);
+        build.Return(type.Return.IsVoid ? null : CallingConvention.Give(build, type.Return, result, register => RegisterBlock.Load(build, block, register)));
+        return function;
     }
 
     /// <summary>The functions that a pointer of the program may be of, and all declarations of those that it does not define.</summary>

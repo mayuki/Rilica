@@ -229,6 +229,12 @@ among them if its values show that.
   function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
   parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
   of that type for each shape, or with the registers for a function of machine code.
+- **C's call through a pointer** of machine code that C does not declare: OpenSSL's assembly chooses a function for the
+  processor and stores its address in a structure of C. The caller's type is all that a processor would go by, so each type
+  of such a call has a function that puts the arguments in registers and on the stack (`CallInst.ForMachineCode`). It is
+  called where the type of the table's entry is not the call's and the entry is machine code. This is a second way out of the
+  check, which costs the other calls something (`qsort` 1 to 3% with host addresses, 5 to 7% in the isolated model), so
+  only a program that has the address of such a function is compiled with it.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
@@ -312,8 +318,8 @@ calls, and the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
-- A function of machine code that C does not declare can have its address taken, and machine code can call it by that. C
-  that does so ends the program, as with a function of another type: the caller's type would have to be the one.
+- C can call a function of machine code that it does not declare only if the call's type has nothing in vector registers for
+  the result, and not as a function that takes any number of arguments. Such a call ends the program.
 - Machine code cannot call functions of C that take any number of arguments, take or return numbers of floating point or
   vectors in registers, or return twice (`setjmp`, `vfork`).
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the

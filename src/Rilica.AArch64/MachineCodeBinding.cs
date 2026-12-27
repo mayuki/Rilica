@@ -241,7 +241,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
 
     /// <summary>
     /// The function whose address is that of a place in the code: one for a type that C has, if there is one, and else the one
-    /// that machine code calls. C that calls such an address calls a function of another type, and that is a trap.
+    /// that machine code calls, which C calls as well if it comes to its address (<see cref="MakeCallsOfC"/>).
     /// </summary>
     private Version AddressedVersion(MachineCodeObject source, CodePlace place) =>
         _versions.GetValueOrDefault((source, place))?.Find(static version => version.Type is not null) ?? MachineVersion(source, place);
@@ -329,6 +329,13 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             pending.Enqueue((_objects[0].Module, _pointerCall));
             TakePending();
         }
+
+        foreach (var function in MakeCallsOfC())
+        {
+            pending.Enqueue((_objects[0].Module, function));
+        }
+
+        TakePending();
 
         foreach (var source in _objects)
         {

@@ -239,40 +239,18 @@ internal sealed partial class FunctionLifter
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
 
-        var places = CallingConvention.Arguments(_function.FunctionType, [.. _function.Arguments.Select(static argument => argument.Attributes)], out long stackSize, out string? problem);
-        if (problem is not null)
+        var arguments = CallingConvention.Take(_build, _function.FunctionType, _function.Arguments);
+        if (arguments.Problem is not null)
         {
-            Missing(problem);
+            Missing(arguments.Problem);
         }
 
-        var onStack = new List<(PassedScalar Scalar, Value Value)>();
-        for (int i = 0; i < places.Length; i++)
+        foreach (var (register, value) in arguments.InRegisters)
         {
-            foreach (var scalar in places[i])
-            {
-                if (scalar is { IsInVector: true, IsOnStack: false })
-                {
-                    // (nothing that reads a vector register is translated yet)
-                    continue;
-                }
-
-                var value = _build.ExtractLeaf(_function.Arguments[i], scalar.Path, scalar.Type);
-                bool isSigned = _function.Arguments[i].Attributes.SignExtend;
-                if (scalar.IsOnStack)
-                {
-                    // (a narrow one has all of its place)
-                    onStack.Add((scalar, scalar.Type is PointerType or IntType { Bits: <= 64 } ? CallingConvention.NumberOf(_build, scalar.Type, value, isSigned) : value));
-                    continue;
-                }
-
-                foreach (var (register, number) in CallingConvention.ToRegisters(_build, scalar, value, isSigned))
-                {
-                    _registers.Begin(_entry, register, number);
-                }
-            }
+            _registers.Begin(_entry, register, value);
         }
 
-        EnterStack(onStack, stackSize);
+        EnterStack(arguments.OnStack, arguments.StackSize);
     }
 
     private void Return()
@@ -290,13 +268,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        Value result = InstructionBuilder.Undefined(_function.FunctionType.Return);
-        foreach (var scalar in _result)
-        {
-            result = _build.InsertLeaf(result, CallingConvention.FromRegisters(_build, scalar, Read64), scalar.Path);
-        }
-
-        _build.Return(result);
+        _build.Return(CallingConvention.Give(_build, _function.FunctionType.Return, _result, Read64));
     }
 
     // ---- What is not translated ----

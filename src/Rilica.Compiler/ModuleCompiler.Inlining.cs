@@ -103,6 +103,11 @@ internal sealed partial class ModuleCompiler
         {
             foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
             {
+                if (call.ForMachineCode is { } other)
+                {
+                    _inlining[_inliningPositions[other]].Facts.IsAddressTaken = true;
+                }
+
                 var target = call.Callee switch
                 {
                     Function callee => Program.ResolveFunction(callee),

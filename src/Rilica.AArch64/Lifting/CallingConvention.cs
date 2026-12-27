@@ -200,6 +200,55 @@ internal static class CallingConvention
         };
     }
 
+    /// <summary>What a function has as arguments, by where machine code looks for them.</summary>
+    /// <param name="Problem">What is not supported of the function's type, or null.</param>
+    public sealed record TakenArguments(List<(int Register, Value Value)> InRegisters, List<(PassedScalar Scalar, Value Value)> OnStack, long StackSize, string? Problem);
+
+    /// <summary>Takes the arguments of a function apart as its type says, for machine code that is to have them.</summary>
+    public static TakenArguments Take(InstructionBuilder build, FunctionType type, Argument[] arguments)
+    {
+        var places = Arguments(type, [.. arguments.Select(static argument => argument.Attributes)], out long stackSize, out string? problem);
+        var taken = new TakenArguments([], [], stackSize, problem);
+        foreach (var (argument, scalars) in arguments.Zip(places))
+        {
+            foreach (var scalar in scalars)
+            {
+                if (scalar is { IsInVector: true, IsOnStack: false })
+                {
+                    // (nothing that reads a vector register is translated yet)
+                    continue;
+                }
+
+                var value = build.ExtractLeaf(argument, scalar.Path, scalar.Type);
+                bool isSigned = argument.Attributes.SignExtend;
+                if (scalar.IsOnStack)
+                {
+                    // (a narrow one has all of its place)
+                    taken.OnStack.Add((scalar, scalar.Type is PointerType or IntType { Bits: <= 64 } ? NumberOf(build, scalar.Type, value, isSigned) : value));
+                }
+                else
+                {
+                    taken.InRegisters.AddRange(ToRegisters(build, scalar, value, isSigned));
+                }
+            }
+        }
+
+        return taken;
+    }
+
+    /// <summary>Puts a result together of what machine code has left in registers.</summary>
+    /// <param name="places">Where it is (<see cref="Result"/>).</param>
+    public static Value Give(InstructionBuilder build, IRType type, List<PassedScalar> places, Func<int, Value> read)
+    {
+        Value result = InstructionBuilder.Undefined(type);
+        foreach (var scalar in places)
+        {
+            result = build.InsertLeaf(result, FromRegisters(build, scalar, read), scalar.Path);
+        }
+
+        return result;
+    }
+
     /// <summary>The general registers that a function takes arguments from.</summary>
     public static IEnumerable<int> RegistersOf(FunctionType type, ParameterAttributes[] attributes) =>
         Arguments(type, attributes, out _, out _)

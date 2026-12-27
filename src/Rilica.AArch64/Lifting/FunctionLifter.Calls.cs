@@ -128,25 +128,7 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>The block for those that this function calls.</summary>
-    private Value Block()
-    {
-        if (_block is null)
-        {
-            var variable = new AllocaInst
-            {
-                Op = Opcode.Alloca,
-                Type = IRTypes.Pointer,
-                AllocatedType = RegisterBlock.Type,
-                Align = RegisterBlock.Align,
-                Operands = [InstructionBuilder.Constant(IRTypes.I32, 1)],
-                Parent = _entry,
-            };
-            _entry.Instructions.Insert(0, variable);
-            _block = variable;
-        }
-
-        return _block;
-    }
+    private Value Block() => _block ??= RegisterBlock.Allocate(_entry);
 
     // ---- Calls ----
 
