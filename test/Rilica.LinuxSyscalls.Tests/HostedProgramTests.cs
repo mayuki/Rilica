@@ -126,7 +126,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 {
                     char *all = malloc(64 << 20);
                     memset(all, 1, 64 << 20);
-                    for (int i = 0; i < 20; i++) CHECK(open("/proc/self/exe", O_RDONLY) >= 0);
+                    for (int i = 0; i < 20; i++) CHECK(open("left open", O_RDWR | O_CREAT, 0666) >= 0);
                     return 0;
                 }
 
@@ -249,6 +249,9 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         Assert.DoesNotContain(false, await Task.WhenAll(runs).WaitAsync(s_patience, Cancellation));
     }
 
+    /// <summary>What a program calls a directory of the system.</summary>
+    private static string PathForProgram(string directory) => OperatingSystem.IsWindows() ? "/" + directory.Replace('\\', '/') : directory;
+
     [Fact]
     public async Task HasWhatItIsGiven()
     {
@@ -265,7 +268,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 StandardOutput = output,
             };
             Assert.Equal(0, await _program.RunAsync(options, Cancellation));
-            Assert.Equal($"name|arguments||ü|value|{directory}\n", TextOf(output));
+            Assert.Equal($"name|arguments||ü|value|{PathForProgram(directory)}\n", TextOf(output));
             Assert.Null(Environment.GetEnvironmentVariable("RILICA_TEST"));
         }
         finally
@@ -273,7 +276,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
             Directory.Delete(directory);
         }
 
-        Assert.Equal((0, $"{_program.Name}|arguments|(null)|{Environment.CurrentDirectory}\n"), await RunAsync("arguments"));
+        Assert.Equal((0, $"{_program.Name}|arguments|(null)|{PathForProgram(Environment.CurrentDirectory)}\n"), await RunAsync("arguments"));
         Assert.Throws<DirectoryNotFoundException>(() => _program.Start(new ProgramOptions { WorkingDirectory = directory }));
     }
 
@@ -300,21 +303,25 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
     [Fact]
     public async Task GivesBackWhatTheProgramLeaves()
     {
-        await RunAsync("leak");
+        string directory = Directory.CreateTempSubdirectory("rilica-hosted-").FullName;
+        var options = new ProgramOptions { Arguments = ["leak"], WorkingDirectory = directory };
+        Assert.Equal(0, await _program.RunAsync(options, Cancellation));
         long before = Environment.WorkingSet;
         for (int i = 0; i < 30; i++)
         {
-            var (exitCode, output) = await RunAsync("leak");
-            Assert.Equal((0, ""), (exitCode, output));
+            Assert.Equal(0, await _program.RunAsync(options, Cancellation));
         }
 
         Assert.InRange(Environment.WorkingSet - before, long.MinValue, 500 << 20);
+        string file = Path.Combine(directory, "left open");
         if (OperatingSystem.IsLinux())
         {
-            // (others of these tests have some open meanwhile, but not on this file)
-            string program = Environment.ProcessPath!;
-            Assert.InRange(Directory.GetFiles("/proc/self/fd").Count(file => new FileInfo(file).LinkTarget == program), 0, 20);
+            Assert.DoesNotContain(Directory.GetFiles("/proc/self/fd"), descriptor => new FileInfo(descriptor).LinkTarget == file);
         }
+
+        // (on Windows, this fails for a file that is open)
+        File.Delete(file);
+        Directory.Delete(directory);
     }
 
     [Fact]
