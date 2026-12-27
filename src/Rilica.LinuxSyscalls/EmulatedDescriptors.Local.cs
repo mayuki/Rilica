@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
-// What needs no system: a counter, a pipe, and the two sockets of a socketpair.
+// What needs no system, a counter, a pipe, and the two sockets of a socketpair; and a pipe of the system's.
 internal sealed unsafe partial class EmulatedDescriptors
 {
     /// <summary>Bytes that one end has written and the other has not read, first come first served.</summary>
@@ -306,6 +308,74 @@ internal sealed unsafe partial class EmulatedDescriptors
                     return written > 0 ? written : -(long)errno;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// An end of a pipe that is the system's. A program that is started may have it as well, and what it reads and
+    /// writes nobody tells here: so all is the system's to know, also whether it waits.
+    /// </summary>
+    private sealed class SystemPipeEnd(EmulatedDescriptors owner, SafeFileHandle handle, bool writes) : OpenFile(owner, SystemKind.Pipe)
+    {
+        private bool _isShared;
+
+        protected override int AccessMode => writes ? 1 : 0;
+        public override int SystemNumber => (int)handle.DangerousGetHandle();
+        public override bool IsUsedHereAlone => !_isShared;
+
+        public override SafeHandle SystemHandle
+        {
+            get
+            {
+                _isShared = true;
+                return handle;
+            }
+        }
+
+        public override short Look() => 0;
+
+        public override short Find(short found)
+        {
+            bool isOver = (found & Always) != 0;
+            if (writes)
+            {
+                return (short)((found & HostKernel.PollOutput) | (isOver ? HostKernel.PollOutput | HostKernel.PollError : 0));
+            }
+
+            // (macOS says that there is something to read when nothing comes any more)
+            return !isOver ? (short)(found & HostKernel.PollInput)
+                : HostKernel.CountOf(handle, out int count) == 0 && count > 0 ? (short)(HostKernel.PollInput | HostKernel.PollHangUp)
+                : HostKernel.PollHangUp;
+        }
+
+        protected override void End() => handle.Dispose();
+
+        public override long GetFlags()
+        {
+            long result = HostKernel.GetFileFlags(handle, out _, out bool nonBlocking);
+            return result < 0 ? result : (uint)AccessMode | (nonBlocking ? (uint)NonBlocking : 0);
+        }
+
+        public override long SetNonBlocking(bool nonBlocking) => HostKernel.SetFileFlags(handle, append: false, nonBlocking);
+
+        public override long Control(uint request, void* argument)
+        {
+            const uint Readable = 0x541b;
+            return request == Readable ? HostKernel.CountOf(handle, out *(int*)argument) : base.Control(request, argument);
+        }
+
+        public override long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollInput, HostKernel.ReadFile(handle, buffers));
+
+        public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => HasUsed(HostKernel.PollOutput, HostKernel.WriteFile(handle, buffers, append: false));
+
+        private long HasUsed(short what, long result)
+        {
+            lock (Lock)
+            {
+                HasUsed(what);
+            }
+
+            return result;
         }
     }
 

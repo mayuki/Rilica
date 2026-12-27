@@ -42,7 +42,7 @@ internal static unsafe partial class StandardStreams
             nint handle = HandleOf(number);
             if (IsConsole(handle))
             {
-                return new ConsoleStream(null, characters => WriteConsole(handle, characters));
+                return OpenConsoleOutput(handle, HostProcess.IsTheProgram ? ProgramConsoles.Escapes : null);
             }
 
             // (a file is never closed at the other end, and .NET's stream is as good for it, or for nothing at all)
@@ -53,6 +53,44 @@ internal static unsafe partial class StandardStreams
         }
 
         return number == 1 ? Console.OpenStandardOutput() : Console.OpenStandardError();
+    }
+
+    /// <param name="escapes">What has the console understand escape sequences, or null to leave it as it is.</param>
+    internal static ConsoleStream OpenConsoleOutput(nint handle, ConsoleEscapes? escapes) => new(null, characters =>
+    {
+        escapes?.Prepare(handle, characters);
+        return WriteConsole(handle, characters);
+    });
+
+    internal static ConsoleEscapes MakeEscapes() => new(
+        static console => GetConsoleMode(console, out uint mode) ? mode : null,
+        static (console, mode) => SetConsoleMode(console, mode));
+
+    /// <summary>The consoles of a program that is all of its process, which are put back whichever way that ends but by force.</summary>
+    private static class ProgramConsoles
+    {
+        public static readonly ConsoleEscapes Escapes = Begin();
+
+        private static ConsoleEscapes Begin()
+        {
+            var escapes = MakeEscapes();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => escapes.PutBack();
+            AppDomain.CurrentDomain.UnhandledException += (_, _) => escapes.PutBack();
+
+            // Ctrl+C ends a process without a word to .NET. The handler that was registered last is called first, and the
+            // next one only where that did nothing. This one is there before the program runs: when it is called, no other
+            // has kept the process from its end.
+            SetConsoleCtrlHandler(&EndByControl, true);
+            return escapes;
+        }
+
+        /// <returns>Zero: the system's own handler is next, which ends the process.</returns>
+        [UnmanagedCallersOnly]
+        private static int EndByControl(uint kind)
+        {
+            Escapes.PutBack();
+            return 0;
+        }
     }
 
     /// <summary>What the system has a standard stream by, or null where it says at once that it is no file.</summary>
@@ -134,6 +172,14 @@ internal static unsafe partial class StandardStreams
     [LibraryImport("kernel32")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetConsoleMode(nint handle, out uint mode);
+
+    [LibraryImport("kernel32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetConsoleMode(nint handle, uint mode);
+
+    [LibraryImport("kernel32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetConsoleCtrlHandler(delegate* unmanaged<uint, int> handler, [MarshalAs(UnmanagedType.Bool)] bool add);
 
     [LibraryImport("kernel32")]
     [return: MarshalAs(UnmanagedType.Bool)]

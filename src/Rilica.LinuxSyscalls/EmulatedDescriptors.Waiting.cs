@@ -238,6 +238,9 @@ internal sealed unsafe partial class EmulatedDescriptors
         /// <summary>Whether it waits for something of which nobody says when it has changed (<see cref="OpenFile.TellsWhenAsked"/>).</summary>
         public bool LooksAgain { get; set; }
 
+        /// <summary>The number of this look at what is watched, which no other has.</summary>
+        public long Look { get; set; }
+
         /// <summary>All that is watched, with what the epolls among them watch after each.</summary>
         public List<Probe> Probes { get; } = [];
 
@@ -251,7 +254,8 @@ internal sealed unsafe partial class EmulatedDescriptors
     /// <summary>One look at what an epoll watches.</summary>
     /// <param name="Outer">Where the epoll is among the others whose watch this is, or -1 for the one that is waited in.</param>
     /// <param name="Entry">Where it is among what the system is asked, or -1 where it is not.</param>
-    private record struct Probe(Watch Watch, int Outer, int Entry, bool IsNoisy)
+    /// <param name="Asked">What the system is asked for this one, and maybe more for others in the same entry.</param>
+    private record struct Probe(Watch Watch, int Outer, int Entry, bool IsNoisy, short Asked)
     {
         /// <summary>What is found that is to be told.</summary>
         public short News { get; set; }
@@ -265,6 +269,8 @@ internal sealed unsafe partial class EmulatedDescriptors
 
     /// <summary>Those that no thread uses now.</summary>
     private readonly Stack<Waiter> _waiters = [];
+
+    private long _lastLook;
 
     private bool _isDisposed;
 
@@ -342,6 +348,7 @@ internal sealed unsafe partial class EmulatedDescriptors
                     waiter.Quiet.Clear();
                     waiter.Noisy.Clear();
                     waiter.LooksAgain = false;
+                    waiter.Look = ++_lastLook;
                     if (Gather(waiter, epoll, -1))
                     {
                         left = TimeSpan.Zero;
@@ -416,20 +423,16 @@ internal sealed unsafe partial class EmulatedDescriptors
             }
 
             int number = watch.IsOver ? -1 : watch.File.SystemNumber, entry = -1;
-            bool isNoisy = false;
-            if (number >= 0)
+            bool isNoisy = number >= 0 && watch.IsNoisy;
+            short asked = 0;
+            if (number >= 0 && AskedOf(watch) is { } wanted)
             {
-                isNoisy = watch.IsNoisy;
-                var entries = isNoisy ? waiter.Noisy : waiter.Quiet;
-                if (AskedOf(watch) is { } asked)
-                {
-                    entry = entries.Count;
-                    entries.Add(new() { Descriptor = number, Asked = asked });
-                }
+                asked = wanted;
+                entry = Ask(waiter, watch.File, number, asked, isNoisy);
             }
 
             int place = waiter.Probes.Count;
-            waiter.Probes.Add(new(watch, outer, entry, isNoisy));
+            waiter.Probes.Add(new(watch, outer, entry, isNoisy, asked));
             if (watch.File is Epoll inner)
             {
                 hasNews |= Gather(waiter, inner, place);
@@ -442,6 +445,31 @@ internal sealed unsafe partial class EmulatedDescriptors
         }
 
         return hasNews;
+    }
+
+    /// <summary>Adds to what the system is asked, and says where: the one entry of a file that several watch.</summary>
+    private static int Ask(Waiter waiter, OpenFile file, int number, short asked, bool isNoisy)
+    {
+        var entries = isNoisy ? waiter.Noisy : waiter.Quiet;
+        var (look, entry) = isNoisy ? file.Noisy : file.Quiet;
+        if (look == waiter.Look)
+        {
+            CollectionsMarshal.AsSpan(entries)[entry].Asked |= asked;
+            return entry;
+        }
+
+        entry = entries.Count;
+        entries.Add(new() { Descriptor = number, Asked = asked });
+        if (isNoisy)
+        {
+            file.Noisy = (waiter.Look, entry);
+        }
+        else
+        {
+            file.Quiet = (waiter.Look, entry);
+        }
+
+        return entry;
     }
 
     /// <summary>What the system is asked for one, or null where nothing can come any more that would be told.</summary>
@@ -544,7 +572,10 @@ internal sealed unsafe partial class EmulatedDescriptors
                 continue;
             }
 
-            short seen = probe.Entry < 0 ? (short)0 : CollectionsMarshal.AsSpan(probe.IsNoisy ? waiter.Noisy : waiter.Quiet)[probe.Entry].Found;
+            // (without what was asked for another, which would make this one noisy)
+            short seen = probe.Entry < 0 ? (short)0
+                : (short)(CollectionsMarshal.AsSpan(probe.IsNoisy ? waiter.Noisy : waiter.Quiet)[probe.Entry].Found
+                    & (probe.Asked | Always | HostKernel.PollInvalid));
             short found = probe.Entry >= 0 ? watch.File.Find(seen)
                 : watch.File is Epoll ? probe.HasInner ? HostKernel.PollInput : (short)0
                 : watch.File.SystemNumber < 0 ? watch.File.Look() : (short)0;
