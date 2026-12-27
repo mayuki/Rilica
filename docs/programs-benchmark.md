@@ -1122,6 +1122,23 @@ changes of this section and after them:
 `musl` and Native AOT are with addresses of the host again, but for the columns that say isolated. A value of QuickJS's is 8 bytes on a
 machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
 
+What the interpreter carries from one instruction to the next then was in memory still, since it is needed after calls
+([design.md](design.md#the-registers-of-an-interpreters-loop)). With that changed, new divided by old, with addresses of the host (instructions
+on Arm64 of `native`'s and with the JIT; time on the M4 of nine runs, on the Xeon of six pairs, medians):
+
+| | Instructions before | Instructions | M4, JIT | M4, Native AOT | Xeon, JIT | Xeon, Native AOT |
+|---|---:|---:|---:|---:|---:|---:|
+| `quickjs.calls` | 2.15 | 1.51 | 0.775 | 0.569 | 0.908 | 0.662 |
+| `quickjs.loops` | 2.04 | 1.52 | 0.611 | 0.402 | 0.867 | 0.986 |
+| `quickjs.sort` | 1.67 | 1.51 | 0.961 | 0.993 | 0.935 | 1.038 |
+| `quickjs.strings` | 0.81 | 0.80 | 0.991 | 0.987 | 1.004 | 0.998 |
+| `quickjs.arrays` | 1.88 | 1.50 | 0.679 | 0.498 | 0.883 | 0.930 |
+| `quickjs.objects` | 1.38 | 1.17 | 0.938 | 0.735 | 0.935 | 1.024 |
+| Geometric mean | | | 0.812 | 0.659 | 0.921 | 0.929 |
+
+To leave in registers what the loop only carries along was tried too: 0.795 and 0.648 on the M4, and 1.015 on the Xeon with the JIT, whose
+processor has fewer registers.
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
