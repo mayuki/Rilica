@@ -3025,9 +3025,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
   renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
   path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
-- **`/dev` on Linux and macOS** is the system's, and the numbers in it are the process's and not the program's. So
-  `/dev/stdout` is what the process has, also where the program has put a file in its place (`dup2`) or C# code another
-  stream, and `/dev/fd/5` is not the program's 5.
+- **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
+  system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
+  on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
+  put a stream in its place (`FindDescriptor`). They are opened as the system opens its own: a file on Linux anew,
+  with a place of its own in it, and on macOS as a `dup`. What only the host has is a `dup` everywhere. A directory of
+  a number (`/proc/self/fd/5/name`) is known by its own names from there on, since another one may have the number
+  later. Where the root is another directory than the system's, there is nothing of this but what is in it.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names

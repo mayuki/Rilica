@@ -1,0 +1,127 @@
+using Rilica.Linker;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>
+/// The paths of a program's own descriptors (<c>/dev/stdout</c>, <c>/dev/fd/3</c>, <c>/proc/self/fd/3</c>), whose numbers the
+/// process has for other things. The programs say what they say as built for Linux by itself.
+/// </summary>
+public sealed class DescriptorPathTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-descriptor-paths-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private const string Program =
+        """
+        #include <dirent.h>
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <sys/stat.h>
+        #include <unistd.h>
+
+        static char text[4096], name[4096];
+
+        static const char *path(const char *directory, int number)
+        {
+            sprintf(name, "%s/%d", directory, number);
+            return name;
+        }
+
+        static int put(const char *path, const char *text)
+        {
+            int fd = open(path, O_WRONLY | O_APPEND);
+            if (fd < 0) return errno;
+            int written = write(fd, text, strlen(text));
+            return written == (int)strlen(text) ? close(fd) : -1;
+        }
+
+        static int is(const char *path, int fd)
+        {
+            struct stat one, other;
+            return stat(path, &one) ? -errno : !fstat(fd, &other) && one.st_ino == other.st_ino && one.st_mode == other.st_mode;
+        }
+
+        static void look(const char *directory)
+        {
+            int file = open("file", O_RDWR | O_CREAT | O_TRUNC | O_APPEND, 0600), folder = open("folder", O_RDONLY), before = dup(1);
+            printf("%d %d %d\n", file, folder, before);
+            fflush(stdout);
+
+            // What the program has put in the place of its output is that by any name
+            dup2(file, 1);
+            int errors = put("/dev/stdout", "output\n") | put(path(directory, 1), "by number\n") | put(path(directory, file), "own\n");
+            int same = is("/dev/stdout", file) & is(path(directory, 1), file) & is(path(directory, file), file);
+            dup2(before, 1);
+            printf("%d %d %d", errors, same, is(path(directory, before), before));
+            fflush(stdout);
+            printf("%d\n", put("/dev/stdout", " to the stream "));
+            lseek(file, 0, SEEK_SET);
+            printf("%.*s", (int)read(file, text, sizeof text), text);
+
+            // Nothing but what is open, whatever the process has
+            printf("%d %d %d", is(path(directory, before + 1), 0), is(path(directory, 63), 0), put(path(directory, 200), ""));
+            sprintf(name, "%s/0%d", directory, file);
+            printf(" %d", is(name, file));
+            sprintf(name, "%s/%d/x", directory, file);
+            printf(" %d\n", is(name, file));
+
+            // A directory leads to what is in it
+            sprintf(name, "%s/%d/inner", directory, folder);
+            printf("%d %d", is(name, 0) >= 0, is(path(directory, folder), folder));
+            printf(" %s", strstr(realpath(path(directory, folder), text), "/folder"));
+            printf(" %s\n", strstr(realpath(path(directory, file), text), "/file"));
+
+            DIR *list = opendir(directory);
+            for (struct dirent *entry; (entry = readdir(list));) {
+                if (entry->d_name[0] != '.') printf("%s ", entry->d_name);
+            }
+            printf("\n%s\n", faccessat(dirfd(list), "2", W_OK, 0) ? "none" : "2");
+            closedir(list);
+            close(file), close(folder), close(before);
+        }
+
+        int main(int count, char **arguments)
+        {
+            for (int i = 1; i < count; i++) look(arguments[i]);
+            return 0;
+        }
+        """;
+
+    private const string Output =
+        """
+        3 4 5
+        0 1 1 to the stream 0
+        output
+        by number
+        own
+        -2 -2 2 -2 -20
+        1 1 /folder /file
+        0 1 2 3 4 5 6 
+        2
+
+        """;
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void LeadToWhatTheProgramHas(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What Windows' files have of this is tried with their paths.");
+        Directory.CreateDirectory(Path.Combine(_directory, "folder", "inner"));
+        using var program = LinuxProgram.BuildWithLibc(Program, model);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        string[] names = OperatingSystem.IsLinux() ? ["/dev/fd", "/proc/self/fd", $"/proc/{Environment.ProcessId}/fd"] : ["/dev/fd"];
+        foreach (string name in names)
+        {
+            program.Host.Arguments.Add(name);
+        }
+
+        int code = program.Run();
+        Assert.Equal((string.Concat(names.Select(static _ => Output)), "", 0), (program.Output, program.Error, code));
+    }
+}

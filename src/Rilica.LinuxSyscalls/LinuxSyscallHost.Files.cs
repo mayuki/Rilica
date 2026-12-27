@@ -234,7 +234,66 @@ public sealed partial class LinuxSyscallHost
 
     private string HostPathOf(string[] parts) =>
         HasDrives ? WindowsPaths.HostPathOf(parts, Path.GetTempPath()) :
-        parts.Length == 0 ? _hostRoot : Path.Join(_hostRoot, string.Join(Path.DirectorySeparatorChar, parts));
+        parts.Length == 0 ? _hostRoot :
+        FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
+        Path.Join(_hostRoot, string.Join(Path.DirectorySeparatorChar, parts));
+
+    /// <summary>
+    /// Whether names are those by which the system has the descriptors of the process that asks (<c>/dev/stdout</c>,
+    /// <c>/proc/self/fd/1</c>), and of which one. The system would take the number for one of the process's, which the
+    /// program's is not: it may be a file of .NET's own.
+    /// </summary>
+    /// <param name="rest">The names behind it, which only a directory has.</param>
+    private bool FindDescriptor(string[] parts, out int number, out string[] rest)
+    {
+        (number, rest) = (-1, []);
+        if (HasDrives || _root != FileSystemRoot)
+        {
+            return false;
+        }
+
+        if (parts is ["dev", "stdin" or "stdout" or "stderr", ..])
+        {
+            (number, rest) = (parts[1] switch { "stdin" => 0, "stdout" => 1, _ => 2 }, parts[2..]);
+            return true;
+        }
+
+        int count = parts is ["dev", "fd", _, ..] ? 2 : parts.Length > 3 && AreDescriptors(parts[..3]) ? 3 : 0;
+        if (count == 0)
+        {
+            return false;
+        }
+
+        // (there is none by any other name: "01", "x")
+        (number, rest) = (int.TryParse(parts[count], out int parsed) && parsed.ToString() == parts[count] ? parsed : -1, parts[(count + 1)..]);
+        return true;
+    }
+
+    /// <summary>Whether names are those of a directory that has the descriptors of the process that asks.</summary>
+    private bool AreDescriptors(string[] parts) => !HasDrives && _root == FileSystemRoot
+        && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux() && parts is ["proc", var process, "fd"]
+            && (process is "self" or "thread-self" || process == Environment.ProcessId.ToString())));
+
+    /// <summary>Where the system has what a descriptor of the program's is of, or a path of nothing.</summary>
+    private string HostPathOf(int number, string[] rest)
+    {
+        // (a container of Linux may do without /dev/fd)
+        string descriptors = OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
+        string? path = Get(number) switch
+        {
+            null => descriptors + "none",
+            DirectoryDescriptor directory => HostPathOf(directory.Parts),
+            FileDescriptor file => descriptors + file.Handle.DangerousGetHandle(),
+            StreamDescriptor { IsOfTheSystem: true } standard => descriptors + standard.Number,
+            SystemDescriptor { Signals: null, Underlying.SystemHandle: { } handle } => descriptors + handle.DangerousGetHandle(),
+            _ => null,
+        };
+        return path is null ? (rest.Length == 0 ? OwnDevice + number : "/dev/null/none")
+            : rest.Length == 0 ? path : path + "/" + string.Join('/', rest);
+    }
+
+    /// <summary>What a path begins with that no system has: that of a descriptor whose number follows, which the host alone knows.</summary>
+    private const string OwnDevice = "\0fd/";
 
     /// <summary>Whether a path is a directory's, one of Windows' or one that only the program has.</summary>
     private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
@@ -246,7 +305,11 @@ public sealed partial class LinuxSyscallHost
     private bool IsOfTheProgramAlone(string hostPath) => HasDrives && WindowsPaths.IsOfTheProgramAlone(hostPath);
 
     /// <summary>Whether a host's path is that of <c>/dev/null</c> or of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as files.</summary>
-    private bool IsDevice(string hostPath) => HasDrives && WindowsPaths.IsDevice(hostPath);
+    private bool IsDevice(string hostPath) => HasDrives ? WindowsPaths.IsDevice(hostPath) : hostPath.StartsWith(OwnDevice, StringComparison.Ordinal);
+
+    /// <summary>The descriptor that such a device is, or null for <c>/dev/null</c>.</summary>
+    private int? DescriptorAt(string hostPath) =>
+        HasDrives ? WindowsPaths.DescriptorAt(hostPath) : int.Parse(hostPath.AsSpan(OwnDevice.Length));
 
     /// <summary>
     /// Follows a path name by name from a directory of the program's. One that would leave the root is refused, also
@@ -420,6 +483,28 @@ public sealed partial class LinuxSyscallHost
     private static bool IsThere(string hostPath) =>
         HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
 
+    /// <summary>The names from the root down that a path is of which the program gives with a directory's descriptor, or <c>AT_FDCWD</c>.</summary>
+    private LinuxErrno Follow(long directory, string path, out string[] parts)
+    {
+        parts = [];
+        if (path.Length > 4095)
+        {
+            return LinuxErrno.NameTooLong;
+        }
+
+        if ((int)directory == CurrentDirectoryDescriptor || path.StartsWith('/'))
+        {
+            return Follow(_currentDirectory, path, out parts);
+        }
+
+        return Get((int)directory) switch
+        {
+            null => LinuxErrno.BadDescriptor,
+            DirectoryDescriptor found => Follow(found.Parts, path, out parts),
+            _ => LinuxErrno.NotDirectory,
+        };
+    }
+
     /// <summary>
     /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
     /// name means is the call's to know: a directory can be made by <c>new/</c>, and a file cannot.
@@ -427,32 +512,17 @@ public sealed partial class LinuxSyscallHost
     private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end)
     {
         string text = _memory.ReadCString(path, 4097);
-        string[] from = _currentDirectory;
-        parts = [];
         hostPath = "";
         end = EndOf(text);
-        if (text.Length > 4095)
-        {
-            return LinuxErrno.NameTooLong;
-        }
-
-        if ((int)directory != CurrentDirectoryDescriptor && !text.StartsWith('/'))
-        {
-            switch (Get((int)directory))
-            {
-                case null:
-                    return LinuxErrno.BadDescriptor;
-                case DirectoryDescriptor found:
-                    from = found.Parts;
-                    break;
-                default:
-                    return LinuxErrno.NotDirectory;
-            }
-        }
-
-        var errno = Follow(from, text, out parts);
+        var errno = Follow(directory, text, out parts);
         if (errno == LinuxErrno.None)
         {
+            if (FindDescriptor(parts, out int number, out string[] rest) && Get(number) is DirectoryDescriptor open)
+            {
+                // (by its own names from here on: the number may be another's when they are used again)
+                parts = [.. open.Parts, .. rest];
+            }
+
             hostPath = HostPathOf(parts);
             if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath)
                 && WindowsPaths.OfOtherPrograms(hostPath) is null && !Path.Exists(hostPath))
@@ -568,7 +638,7 @@ public sealed partial class LinuxSyscallHost
                 return Error((flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.Exists);
             }
 
-            if (WindowsPaths.DescriptorAt(hostPath) is { } number)
+            if (DescriptorAt(hostPath) is { } number)
             {
                 return OpenAnother(number, read, write, out opened);
             }
@@ -1433,7 +1503,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return WindowsPaths.DescriptorAt(hostPath) is not { } number ? StatNull(buffer)
+            return DescriptorAt(hostPath) is not { } number ? StatNull(buffer)
                 : Get(number) is null ? Error(LinuxErrno.NoEntry)
                 : StatDescriptor(number, buffer);
         }
@@ -1558,7 +1628,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && !IsDevice(hostPath))
         {
             return HostKernel.Access(hostPath, (int)mode);
         }
@@ -1571,7 +1641,7 @@ public sealed partial class LinuxSyscallHost
 
         if (IsDevice(hostPath))
         {
-            return WindowsPaths.DescriptorAt(hostPath) is { } number && Get(number) is null ? Error(LinuxErrno.NoEntry) : 0;
+            return DescriptorAt(hostPath) is { } number && Get(number) is null ? Error(LinuxErrno.NoEntry) : 0;
         }
 
         return !HostKernel.HasStatus ? (File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath)))
@@ -1640,7 +1710,9 @@ public sealed partial class LinuxSyscallHost
         {
             // In an order that is the same wherever the program runs
             var entries = new List<(string, byte)> { (".", EntryDirectory), ("..", EntryDirectory) };
-            entries.AddRange(IsOfTheProgramAlone(hostPath)
+            entries.AddRange(AreDescriptors(directory.Parts)
+                ? Enumerable.Range(0, _descriptors.Count).Where(number => _descriptors[number] is not null).Select(static number => (number.ToString(), EntrySymbolicLink))
+                : IsOfTheProgramAlone(hostPath)
                 ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, IsDevice(HostPathOf([.. directory.Parts, name])) ? EntryOfAnyKind : EntryDirectory))
                 : new DirectoryInfo(hostPath).EnumerateFileSystemInfos().OrderBy(static i => i.Name, StringComparer.Ordinal).Select(
                     static i => (i.Name, i.LinkTarget is not null ? EntrySymbolicLink : i is DirectoryInfo ? EntryDirectory : EntryRegularFile)));
@@ -1898,7 +1970,10 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (EndsAsDirectory(path) || LinkTargetOf(_memory.ReadCString(path, 4097), parts, hostPath) is not { } target)
+        string text = _memory.ReadCString(path, 4097);
+        bool isOpenDirectory = !HasDrives && IsDirectory(hostPath) && Follow(directory, text, out string[] names) == LinuxErrno.None
+            && FindDescriptor(names, out _, out string[] rest) && rest.Length == 0;
+        if (EndsAsDirectory(path) || (isOpenDirectory ? "/" + string.Join('/', parts) : LinkTargetOf(text, parts, hostPath)) is not { } target)
         {
             return Error(IsDirectory(hostPath) || IsDevice(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
         }
