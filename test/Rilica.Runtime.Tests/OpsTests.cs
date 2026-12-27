@@ -159,6 +159,33 @@ public unsafe class OpsTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1 << 20)]
+    public void AProgramWithoutDataHasAnAddressOfItsOwn(long alignment)
+    {
+        nint made = Ops.CreateImage(0, 0, 0, 0, 0, alignment), other = Ops.CreateImage(0, 0, 0, 0, 0, alignment);
+        Assert.All([made, other], address => Assert.True(address != 0 && address % alignment == 0));
+        Assert.NotEqual(made, other);
+        Ops.ReleaseImage(made, 0);
+        Ops.ReleaseImage(other, 0);
+    }
+
+    [Fact]
+    public void GivesTheDataOfAProgramBack()
+    {
+        // In all more than a process has addresses for, if any of it stayed. (Windows takes milliseconds for each, by how large it
+        // is, and counts it as memory in use before any of it is touched: so there it is more than a machine has memory for)
+        const long Size = 1L << 30;
+        int count = OperatingSystem.IsWindows() ? 1000 : 150_000;
+        for (int i = 0; i < count; i++)
+        {
+            byte* made = (byte*)Ops.CreateImage(0, 0, 0, 0, Size, i % 2 == 0 ? 1 : 1 << 20);
+            made[Size - 1] = 1;
+            Ops.ReleaseImage((nint)made, Size);
+        }
+    }
+
     [Fact]
     public void CopiesAndFillsBlocksAtAddressesOfTheHost()
     {
@@ -188,5 +215,37 @@ public unsafe class OpsTests
                 NativeMemory.Free(memory);
             }
         }
+    }
+
+    [Fact]
+    public void ComparesBlocksAsMemcmpDoes()
+    {
+        // At the end of a memory, behind which a byte that is read is a fault. (The runs are at other places of a word.)
+        using var memory = LinearMemory.TryAllocateGuarded(65536) ?? throw new InvalidOperationException("no guarded memory on this host");
+        byte* end = (byte*)memory.Pointer + 65536, other = end - 20_000;
+        foreach (int count in Enumerable.Range(0, 100).Concat([255, 256, 257, 5000]))
+        {
+            byte* left = end - count, right = other - count;
+            for (int i = 0; i < count; i++)
+            {
+                left[i] = right[i] = (byte)(i * 37);
+            }
+
+            Assert.Equal(0, Ops.CompareBlocks((nint)left, (nint)right, count));
+            Assert.Equal(0, Ops.MemoryCompare((nint)right, (nint)left, count));
+            foreach (int at in count < 100 ? Enumerable.Range(0, count) : [0, 7, 8, 63, count - 9, count - 1])
+            {
+                // The byte is greater without a sign and less with one, and what comes after it says the other
+                (byte byteThere, byte last) = (right[at], right[count - 1]);
+                right[count - 1] = (byte)(last - 1);
+                (left[at], right[at]) = (0x7F, 0x80);
+                Assert.InRange(Ops.CompareBlocks((nint)left, (nint)right, count), int.MinValue, -1);
+                Assert.InRange(Ops.MemoryCompare((nint)right, (nint)left, count), 1, int.MaxValue);
+                (left[at], right[at]) = (byteThere, byteThere);
+                right[count - 1] = last;
+            }
+        }
+
+        Assert.Throws<TrapException>(() => Ops.MemoryCompare(memory.Pointer, memory.Pointer, (1L << 32) + 1));
     }
 }

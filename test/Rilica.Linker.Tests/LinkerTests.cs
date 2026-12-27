@@ -59,6 +59,50 @@ public class LinkerTests
         Assert.Same(program.Modules[1].Globals.Single(g => g.Name == "shared"), declaration.Resolved);
     }
 
+    /// <summary>
+    /// What C defines without a value in several files (<c>-fcommon</c>) is one variable with room for the largest, at the
+    /// largest alignment. Such a definition goes before a weak one and after any other, as with lld.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACommonVariableHasRoomForTheLargestDefinition(bool isReversed)
+    {
+        string[] sources =
+        [
+            """
+            char larger[4];
+            __attribute__((aligned(64))) char aligned[4];
+            __attribute__((weak)) char weak[2] = { 1, 1 };
+            char defined[2] = { 7, 8 };
+            char *in_first(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+            """
+            char larger[64], aligned[8], weak[16], defined[32];
+            char *in_second(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+        ];
+        var linker = new Linker();
+        foreach (string source in isReversed ? sources.Reverse() : sources)
+        {
+            linker.Add(Clang.CompileToModule(source, "-fcommon"));
+        }
+
+        var program = linker.Link();
+        Assert.Equal(64, SizeOf("larger"));
+        Assert.Equal(8, SizeOf("aligned"));
+        Assert.Equal(0, Address(program, "aligned") % 64);
+        Assert.Equal(16, SizeOf("weak"));
+        Assert.Equal([7, 8], Memory(program, Address(program, "defined"), 2));
+        Assert.Equal(2, SizeOf("defined"));
+
+        long SizeOf(string name) => Assert.IsType<GlobalVariable>(Assert.Single(program.Modules
+            .SelectMany(static module => module.Globals)
+            .Where(variable => variable.Name == name)
+            .Select(static variable => variable.Resolved)
+            .Distinct())).ValueType.Size;
+    }
+
     [Fact]
     public void ReportsDuplicateAndUndefinedSymbols()
     {
@@ -175,6 +219,32 @@ public class LinkerTests
         Assert.Equal(3, import.TableIndex);
     }
 
+    [Theory]
+    [InlineData(Clang.Triple, 1)]
+    [InlineData(Clang.Triple32, 1)]
+    [InlineData(Clang.TripleAArch64, 3)]
+    public void NoFunctionOfALinuxProgramHasANumberThatStandsForWhatASignalDoes(string triple, int first)
+    {
+        // (SIG_IGN is 1 and SIG_HOLD 2 where a handler's address could be. WebAssembly's numbers are its linker's.)
+        var linker = new Rilica.Linker.Linker(new LinkOptions { ExportAllFunctions = true });
+        linker.Add(Clang.CompileToModule(
+            """
+            void one(void) {}
+            __attribute__((section("kept"))) void two(void) {}
+            extern void (*__start_kept)(void);
+            void (*handlers[2])(void) = { two, one };
+            void *begin(void) { return &__start_kept; }
+            """,
+            triple,
+            []));
+        var program = linker.Link();
+
+        Assert.Equal(first + 2, program.Table.Count);
+        Assert.All(program.Table.Take(first), Assert.Null);
+        Assert.Equal(["one", "two"], program.Table.Skip(first).Select(static entry => entry!.Name));
+        Assert.Equal(Enumerable.Range(first, 2), program.Table.Skip(first).Select(static entry => entry!.TableIndex));
+    }
+
     [Fact]
     public void AnImportWithoutAPrototypeHasTheTypeThatItIsCalledWith()
     {
@@ -218,6 +288,42 @@ public class LinkerTests
         Assert.Equal(target + 12, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, pointers + 4, 4)));
         Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "handler"), 4)));
         Assert.Equal(64, Link(null, "int value = 1;").PointerBits);
+    }
+
+    /// <summary>
+    /// Elements of a vector that are no whole bytes follow each other bit by bit in memory. The bytes are those that
+    /// LLVM writes for AArch64.
+    /// </summary>
+    [Fact]
+    public void WritesVectorsOfNoWholeBytesBitByBit()
+    {
+        var linker = new Linker();
+        linker.Add(ModuleLoader.Load(
+            """
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            target triple = "aarch64-unknown-linux-musl"
+            @threes = global <8 x i3> <i3 1, i3 -2, i3 3, i3 -4, i3 0, i3 2, i3 -1, i3 1>
+            @truths = global <10 x i1> <i1 1, i1 0, i1 1, i1 1, i1 0, i1 0, i1 0, i1 1, i1 0, i1 1>
+            @among_others = global { i8, <3 x i7>, [2 x <4 x i12>] } { i8 -1, <3 x i7> <i7 1, i7 undef, i7 -1>, [2 x <4 x i12>] [<4 x i12> <i12 1, i12 -1, i12 291, i12 1110>, <4 x i12> zeroinitializer] }
+            @wide = global <2 x i65> <i65 -1, i65 18446744073709551617>
+            @wider = global <3 x i129> <i129 -1, i129 5, i129 -2>
+            @computed = global <2 x i4> <i4 trunc (i64 sub (i64 ptrtoint (ptr getelementptr (i8, ptr @wide, i64 5) to i64), i64 ptrtoint (ptr @wide to i64)) to i4), i4 3>
+            @address = global <2 x i129> <i129 ptrtoint (ptr getelementptr (i8, ptr null, i64 5) to i129), i129 1>
+            """u8,
+            "packed.ll"));
+        var program = linker.Link();
+
+        Assert.Equal("F1083D00", BytesOf("threes", 4));
+        Assert.Equal("8D02", BytesOf("truths", 2));
+        Assert.Equal("FF00000001C01F0001F0FF23614500000000000000000000", BytesOf("among_others", 24));
+        Assert.Equal("FFFFFFFFFFFFFFFF03000000000000000200000000000000" + "0000000000000000", BytesOf("wide", 32));
+        Assert.Equal(
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0B000000000000000000000000000000F8FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF07" + new string('0', 30),
+            BytesOf("wider", 64));
+        Assert.Equal("35", BytesOf("computed", 1));
+        Assert.Equal("05" + new string('0', 30) + "02" + new string('0', 62), BytesOf("address", 48));
+
+        string BytesOf(string name, int size) => Convert.ToHexString(Memory(program, Address(program, name), size));
     }
 
     [Fact]
@@ -1110,6 +1216,65 @@ public class LinkerTests
     private static LinkOptions WithHostAddresses => new() { AddressModel = AddressModel.Host };
 
     [Fact]
+    public void PutsWhatLoopsUseFirstWithAddressesOfTheHost()
+    {
+        const string Source =
+            """
+            const int table[2000] = { 1 };
+            const char rare[16] = { 2 };
+            const char often[64] = { 3 };
+            const char oftener[64] = { 4 };
+            const char unused[8] = { 5 };
+            const char own[8] __attribute__((section("own"))) = { 6 };
+            int zeroed[4];
+            int sum(const unsigned char *p, long n)
+            {
+                int all = rare[n & 15] + own[n & 7];
+                for (long i = 0; i < n; i++)
+                {
+                    zeroed[p[i] & 3]++;
+                    all += table[p[i]] + often[p[i] & 63];
+                    for (long j = 0; j < p[i]; j++) { all ^= oftener[p[j] & 63]; }
+                }
+                return all;
+            }
+            """;
+        string[] InOrder(LinkOptions options, string more = "")
+        {
+            var program = Link(options, Source + more);
+            Assert.Equal([1, 0, 0, 0], Memory(program, Address(program, "table"), 4));
+            Assert.Equal(new byte[16], Memory(program, Address(program, "zeroed"), 16));
+            string[] names = ["table", "rare", "often", "oftener", "unused", "own", "zeroed"];
+            return [.. names.OrderBy(name => Address(program, name))];
+        }
+
+        // What is used in more loops, for its size, is before others: the counters are smaller than either table. The
+        // large table would take their room, what nothing uses gains nothing there, and a section's variables stay in it
+        Assert.Equal(["oftener", "zeroed", "often", "rare", "table", "unused", "own"], InOrder(WithHostAddresses));
+
+        // Where a program asks for the start of what is zeroed at first, all of that is behind it
+        Assert.Equal(["oftener", "often", "rare", "table", "unused", "zeroed", "own"], InOrder(WithHostAddresses, "extern char edata[]; char *data(void) { return edata; }"));
+
+        // In a memory of its own the program's data keeps the order of the link: its stack is before it at any rate
+        Assert.Equal(["table", "rare", "often", "oftener", "unused", "zeroed", "own"], InOrder(new LinkOptions()));
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(0x2000L, 0x2000)]
+    public void BeginsTheDataAtTheStartWithAddressesOfTheHost(long? start, long expected)
+    {
+        var options = WithHostAddresses;
+        options.DefaultBase = start;
+        var program = Link(options, "char first = 1; char read(void) { return first; } char *const pointers[] = { &first, 0 };");
+
+        // No pointer is an offset, so nothing has to be left unused for null; and an offset of 0 is an address all the same
+        Assert.Equal(expected, Address(program, "first"));
+        Assert.Equal([".near.data.first", ".rodata.pointers"], program.Chunks.Select(static chunk => chunk.Section));
+        Assert.Equal([Address(program, "pointers")], program.Relocations);
+    }
+
+    [Fact]
     public void ListsWhereTheImageHasAddressesForAProgramOfHostAddresses()
     {
         const string Source =
@@ -1142,8 +1307,8 @@ public class LinkerTests
         Assert.Equal(target + 4, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, loose + 10, 8)));
         Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[5], 8)));
 
-        // (and is the same as in a memory of the program's own, but for the stack that is before it there)
-        var isolated = Link(new LinkOptions { DefaultStackSize = 0 }, Source);
+        // (and is the same as in a memory of the program's own, but for where that begins and the stack that is before it there)
+        var isolated = Link(new LinkOptions { DefaultBase = 0, DefaultStackSize = 0 }, Source);
         Assert.Equal(AddressModel.Isolated, isolated.AddressModel);
         Assert.Empty(isolated.Relocations);
         Assert.Equal(program.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))), isolated.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))));
@@ -1270,6 +1435,19 @@ public class LinkerTests
         sized.DefaultStackSize = 0x4000;
         Assert.Equal(0x4000, StackOf(Link(sized, Named)));
         Assert.Contains("stack", Assert.Throws<LinkException>(() => Link(sized, Plain)).Message);
+    }
+
+    /// <summary>A variable without a size (an empty array of C) has an address, which may lie past the last byte of the data or before the first.</summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Host, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Isolated, "_Alignas(64) char empty[0]; char flag = 1;")]
+    [InlineData(AddressModel.Host, "_Alignas(64) char empty[0]; char flag = 1;")]
+    public void AVariableOfNoSizeMayLieOutsideTheData(AddressModel model, string variables)
+    {
+        var program = Link(new LinkOptions { AddressModel = model }, variables + " char *where(void) { return empty; } char *other(void) { return &flag; }");
+        Assert.Equal(1, Memory(program, Address(program, "flag"), 1)[0]);
+        Assert.Equal(0, Address(program, "empty") % 64);
     }
 
     [Fact]

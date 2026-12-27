@@ -10,6 +10,7 @@ internal sealed class Dominators
 {
     private readonly int[] _numberOf;
     private readonly int[] _of;
+    private readonly List<int>[] _predecessors;
 
     public Dominators(Function function)
     {
@@ -55,7 +56,7 @@ internal sealed class Dominators
         }
 
         Order = order;
-        var predecessors = new List<int>[count];
+        var predecessors = _predecessors = new List<int>[count];
         for (int b = 0; b < count; b++)
         {
             predecessors[b] = [];
@@ -132,6 +133,34 @@ internal sealed class Dominators
     /// <summary>Whether every way to a block leads through another, or to that itself. None does to one that nothing reaches.</summary>
     public bool IsDominatedBy(int block, int by) => _of[block] >= 0 && Common(block, by) == by;
 
+    /// <summary>
+    /// The loops that are entered by one block alone, by that: the blocks that lead back to it, and all from which one of those
+    /// is reached without it.
+    /// </summary>
+    public IEnumerable<(int Header, IReadOnlyList<int> Latches, IReadOnlySet<int> Blocks)> Loops()
+    {
+        foreach (int header in Order)
+        {
+            var latches = _predecessors[header].FindAll(b => IsDominatedBy(b, header));
+            if (latches.Count == 0)
+            {
+                continue;
+            }
+
+            var blocks = new HashSet<int> { header };
+            var next = new Stack<int>(latches);
+            while (next.TryPop(out int block))
+            {
+                if (blocks.Add(block))
+                {
+                    _predecessors[block].ForEach(next.Push);
+                }
+            }
+
+            yield return (header, latches, blocks);
+        }
+    }
+
     /// <summary>Whether some way leads from a block back to it.</summary>
     public bool IsInLoop(int block)
     {
@@ -156,7 +185,7 @@ internal sealed class Dominators
         return false;
     }
 
-    private static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch
+    internal static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch
     {
         BranchInst branch => branch.IsConditional ? [branch.TrueTarget, branch.FalseTarget!] : [branch.TrueTarget],
         SwitchInst @switch => @switch.Cases.Select(static c => c.Target).Append(@switch.DefaultTarget),

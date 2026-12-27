@@ -14,7 +14,6 @@ namespace Rilica.TestSupport;
 public sealed class CompiledProgram : IDisposable
 {
     private readonly AssemblyLoadContext _context;
-    private readonly Type _exports;
     private readonly LinearMemory? _memory;
 
     private CompiledProgram(AssemblyLoadContext context, Assembly assembly, LinkedProgram linked, LinearMemory? memory, byte[] image)
@@ -24,8 +23,6 @@ public sealed class CompiledProgram : IDisposable
         Linked = linked;
         _memory = memory;
         Image = image;
-        string @namespace = assembly.GetName().Name!;
-        _exports = assembly.GetType(@namespace + ".Exports", throwOnError: true)!;
     }
 
     public Assembly Assembly { get; }
@@ -65,7 +62,7 @@ public sealed class CompiledProgram : IDisposable
         /// </summary>
         public bool Initialize { get; set; } = true;
 
-        /// <summary>What the compiler says of the program.</summary>
+        /// <summary>What the linker and the compiler say of the program.</summary>
         public ILogger? Log { get; set; }
     }
 
@@ -83,7 +80,7 @@ public sealed class CompiledProgram : IDisposable
         options ??= new Options();
         var linkOptions = new LinkOptions { ExportAllFunctions = true };
         options.Link?.Invoke(linkOptions);
-        var linker = new Linker.Linker(linkOptions);
+        var linker = new Linker.Linker(linkOptions, options.Log);
         foreach (var module in modules)
         {
             linker.Add(module);
@@ -139,7 +136,7 @@ public sealed class CompiledProgram : IDisposable
 
     private object? Invoke(string name, object[] arguments)
     {
-        var method = _exports.GetMethod(name) ?? throw new MissingMethodException($"the program exports no function '{name}'");
+        var method = Type("Exports").GetMethod(name) ?? throw new MissingMethodException($"the program exports no function '{name}'");
         try
         {
             // (reflection takes an nint for a pointer, and gives a box of its own back)

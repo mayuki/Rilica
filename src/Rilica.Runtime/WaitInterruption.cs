@@ -4,12 +4,13 @@ namespace Rilica.Runtime;
 
 /// <summary>
 /// What a thread's waits can be ended by from another thread, as a signal ends them on Linux: a wait on a word of memory
-/// (<see cref="AtomicWaiters"/>), and one for a time to pass. A request that comes while the thread does not wait ends
-/// its next wait at once.
+/// (<see cref="AtomicWaiters"/>), one for a time to pass, and whatever else the thread waits in. A request that comes
+/// while the thread does not wait ends its next wait at once.
 /// </summary>
-internal sealed unsafe class WaitInterruption
+/// <param name="wake">Ends what the thread waits in that is none of the two, if it does.</param>
+internal sealed unsafe class WaitInterruption(Action? wake = null)
 {
-    private bool _isRequested;
+    private bool _isRequested, _isAsleep;
 
     // The word that the thread waits on, or 0
     private nint _address;
@@ -31,10 +32,21 @@ internal sealed unsafe class WaitInterruption
         {
             Monitor.PulseAll(this);
         }
+
+        wake?.Invoke();
     }
 
+    /// <summary>Has the thread's next wait end, by the thread itself, which is in none.</summary>
+    internal void Note() => Volatile.Write(ref _isRequested, true);
+
+    /// <summary>Whether a request was made that the thread has not seen yet.</summary>
+    internal bool IsRequested => Volatile.Read(ref _isRequested);
+
+    /// <summary>Whether the thread waits just now, for a word or for a time to pass.</summary>
+    internal bool IsWaiting => Volatile.Read(ref _isAsleep) || Volatile.Read(ref _address) != 0;
+
     /// <summary>Whether a request was made, which is done with then.</summary>
-    internal bool Take() => Volatile.Read(ref _isRequested) && Interlocked.Exchange(ref _isRequested, false);
+    internal bool Take() => IsRequested && Interlocked.Exchange(ref _isRequested, false);
 
     /// <summary>Says which word the thread is going to wait on, or that it does no longer (null).</summary>
     internal void WaitAt(void* address)
@@ -58,7 +70,9 @@ internal sealed unsafe class WaitInterruption
                     return true;
                 }
 
+                Volatile.Write(ref _isAsleep, true);
                 Monitor.Wait(this, (int)Math.Min(Math.Ceiling(left.TotalMilliseconds), int.MaxValue));
+                Volatile.Write(ref _isAsleep, false);
             }
 
             return false;

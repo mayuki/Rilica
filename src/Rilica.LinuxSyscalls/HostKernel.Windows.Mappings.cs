@@ -149,7 +149,8 @@ internal static unsafe partial class HostKernel
             }
 
             void* address = null;
-            nuint size = (nuint)whole;
+            // (what the file has of its last page, since a view may be no longer than what it is of; the rest of the page is there)
+            nuint size = (nuint)(mayGrow ? whole : Math.Min(whole, standard.Size - from));
             status = NtMapViewOfSection(section, ThisProcess, &address, 0, 0, &from, &size, NotInherited, mayGrow ? Reserve : 0, access);
             if (status < 0)
             {

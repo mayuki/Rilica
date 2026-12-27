@@ -24,7 +24,7 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
 		- Rilica.Wasm: reads objects of WebAssembly (files of assembly, a library's member that is no bitcode)
-		- Rilica.AArch64: reads ELF objects for AArch64 and decodes their instructions
+		- Rilica.AArch64: reads ELF objects for AArch64 as modules, decodes their instructions and translates them to IR (`Lifting`) when the program is linked
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
@@ -106,6 +106,14 @@ before such a change, and again after a change of `eng/musl`.
 `src/Rilica.AArch64/A64Encodings.g.cs` is written by `eng/aarch64/encodings.sh`: run it after a change of
 `eng/aarch64/encodings` and commit what it writes, never a change made by hand. It fetches Arm's description of the
 instructions (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` names its `Instructions.json`.
+
+What a processor does for the instructions of machine code is recorded in
+`test/Rilica.AArch64.Tests/Instructions/*.expected`, which the hosts compare with that cannot run code for AArch64.
+After a change of the pieces (`IntegerInstructions.cs`, `VectorInstructions.cs` and the others there) write the record
+again: run `InstructionTests` with `RILICA_RECORD` set to that directory, on Linux with `aarch64-linux-gnu-gcc` and
+`qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on a host with such a processor, which
+needs the sums of products of bytes (I8MM: an Apple M2 has them, an M1 has not). A test that runs where it can compares
+the record with it.
 
 The tests that publish a program (`ExecutableTests.Publish.cs`) have the .NET SDK fetch what it needs for a single file and
 for Native AOT from NuGet the first time, and fail without a network until it has done so (NU1301).

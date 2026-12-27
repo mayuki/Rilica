@@ -19,6 +19,8 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | bzip2 | 1.0.8 | compression in blocks of 900 kB, decompression |
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
+| Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
+| QuickJS | 2024-01-13 | its interpreter over programs of JavaScript: calls, loops of integers, a sort that calls back, strings and regular expressions, typed arrays, objects of a class |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -881,10 +883,90 @@ code's, JIT and Native AOT alike), and `image.resize`, 0.90 (1.27 to 1.14): as m
 of its turn is an addition. The mean of all 36 paths is 0.995 under the JIT and 0.998 as Native AOT. `webp.scale` takes 1.085
 as Native AOT and 1.001 under the JIT, by the same instructions as before: its loops lie 32 bytes further on.
 
-What is left there, by how much more it runs:
+**Values that one branch uses.** The optimizer computes ahead what is cheap, also what only one way behind a jump uses. That
+is computed on the way that uses it now ([design.md](design.md#values)). On Arm64 LZ4 runs 0.972 of the instructions and
+Zstandard 0.983. On the M4, measured as above:
 
-- **Addresses.** The address of an array on the stack is computed at each access.
-- **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `zstd.compress.3` | 0.947 | 1.32 to 1.25 | 0.943 | 1.32 to 1.25 |
+| `zstd.compress.19` | 0.982 | 1.05 to 1.03 | 0.987 | 1.04 to 1.03 |
+| `lz4.compress.9` | 0.958 | 1.23 to 1.18 | 0.972 | 1.22 to 1.19 |
+| `lz4.compress` | 1.007 | 1.20 to 1.21 | 1.008 | 1.20 to 1.21 |
+| SQLite, the mean of 7 paths | 1.001 | 1.153 to 1.154 | 0.989 | 1.071 to 1.059 |
+| all 36 paths | 0.996 | 1.166 to 1.161 | 0.993 | 1.149 to 1.140 |
+
+`webp.scale` as Native AOT is where it was before the products of a counter, 1.18 times native code's time: its loops lie
+elsewhere again.
+
+**`memcmp`.** musl's compares byte by byte, and is the runtime's comparison now
+([design.md](design.md#musl-for-linux-on-aarch64-engmusl)). On the M4 a call for two runs that are the same takes (ns, the
+median of three runs, with a `memcmp` that `native` calls in the system's library):
+
+| bytes | musl's C | now | `native` |
+|---|---:|---:|---:|
+| 4 | 1.36 | 1.68 | 1.57 |
+| 8 | 2.26 | 1.64 | 1.57 |
+| 16 | 4.65 | 1.88 | 1.12 |
+| 32 | 8.35 | 2.28 | 1.12 |
+| 64 | 15.6 | 4.3 | 2.0 |
+| 256 | 68.3 | 7.6 | 4.8 |
+| 4,096 | 984 | 76 | 74 |
+
+No program of the benchmark compares runs like the longer of these often. SQLite's sorts compare names that differ in their
+first three bytes, where a loop over bytes is the least: `sqlite.index` and `sqlite.group` take 1.017 and 1.009 of the time,
+`sqlite.lookup` 0.991, and the other four 0.994 to 1.002.
+
+**Variables near the start of the data.** An address in the program's data was two instructions more than the JIT needs for
+one that is within 4 KiB of its start. The variables that loops use are there now
+([design.md](design.md#the-linker-rilicalinker)). On Arm64 `zstd.compress.19` runs 0.956 of the instructions,
+`zstd.compress.3` 0.981, libwebp 0.990, zlib 0.993, and bzip2 and SQLite 0.994. On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `zstd.decompress` | 0.914 | 1.23 to 1.12 | 0.928 | 1.24 to 1.15 |
+| `zlib.crc32` | 0.919 | 6.03 to 5.54 | 0.919 | 6.03 to 5.54 |
+| `webp.lossy.encode` | 0.989 | 1.18 to 1.17 | 0.995 | 1.15 to 1.14 |
+| `zstd.compress.19` | 0.993 | 1.04 to 1.03 | 0.994 | 1.03 to 1.02 |
+| `sqlite.group` | 1.001 | 1.11 to 1.11 | 1.013 | 1.03 to 1.04 |
+| all 36 paths | 0.994 | 1.163 to 1.156 | 0.995 | 1.141 to 1.135 |
+
+Fewer of these instructions are less time than of others: a processor makes such a number beside the rest.
+
+**Choices in loops.** The JIT makes a jump of each choice between two values that is in a loop, which data decides in the
+compressors, so that a processor predicts many of them wrongly. Some are computed without a jump now
+([design.md](design.md#where-values-are-held), A choice in a loop). On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.edges` | 0.928 | 0.69 to 0.64 | 0.938 | 0.68 to 0.64 |
+| `zstd.compress.1` | 0.957 | 1.19 to 1.13 | 0.953 | 1.19 to 1.13 |
+| `zstd.compress.9` | 0.959 | 1.31 to 1.26 | 0.954 | 1.32 to 1.25 |
+| `lz4.compress` | 0.961 | 1.22 to 1.17 | 0.968 | 1.21 to 1.17 |
+| `zstd.compress.3` | 0.969 | 1.25 to 1.21 | 0.977 | 1.24 to 1.21 |
+| `lz4.compress.9` | 0.970 | 1.19 to 1.15 | 0.981 | 1.18 to 1.16 |
+| `webp.lossy.encode` | 0.984 | 1.17 to 1.15 | 0.995 | 1.14 to 1.13 |
+| `sqlite.scan` | 1.002 | 1.23 to 1.23 | 1.013 | 1.06 to 1.07 |
+| all 36 paths | 0.994 | 1.155 to 1.148 | 0.994 | 1.134 to 1.127 |
+
+`sqlite.scan` and `sqlite.lookup` (1.012) take longer as Native AOT and not with the JIT. Why has not been looked for.
+
+**Points of three and four elements.** Pixels that are read or written as a whole are one instruction of Arm64's now, `ld3`,
+`ld4`, `st3` or `st4`, and so is a vector that is widened and shifted ([design.md](design.md#vectors)). On the M4,
+measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.ycc` | 0.922 | 0.96 to 0.88 | 0.924 | 0.96 to 0.88 |
+| `webp.lossy.decode` | 0.937 | 1.19 to 1.12 | 0.942 | 1.18 to 1.11 |
+| `image.blur` | 1.001 | 1.13 to 1.13 | 0.977 | 1.15 to 1.13 |
+| `webp.lossless.encode` | 0.999 | 1.14 to 1.14 | 1.017 | 1.12 to 1.14 |
+| `zstd.decompress` | 1.022 | 1.13 to 1.16 | 1.000 | 1.13 to 1.13 |
+| all 36 paths | 0.997 | 1.148 to 1.144 | 0.995 | 1.127 to 1.122 |
+
+The last two paths before the mean are slower only in one of the two ways to compile them. Why has not been looked for.
+
+What is left there: the address of an array on the stack is computed at each access.
 
 ### The compressors and SQLite
 
@@ -963,6 +1045,83 @@ What is left:
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
 
+### An interpreter
+
+Lua's `luaV_execute` is one function with the code of all 83 instructions, each of which ends with a jump by a table of
+addresses to the next (`goto *`), as the interpreters of many languages are written. Rilica compared the address with that of
+each block in turn, so that an instruction in the middle of the table was forty comparisons away. It is one jump by a table
+of the JIT's now ([design.md](design.md#a-jump-to-the-address-of-a-block)). On Arm64 `lua.calls` and
+`lua.loops` run 0.40 of the instructions, `lua.nbody` 0.58, and the others 0.76 to 0.87. Times on a Xeon of 2.3 GHz with .NET 11.0.1 (the
+least of five runs, and by `native`'s; `node` runs the module for WASI):
+
+| | `native` | WASI before | WASI | `node` | `musl` before | `musl` | Native AOT before | Native AOT |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `lua.calls` | 9.3 ms | 3.26 | 1.25 | 1.30 | 3.21 | 1.13 | 5.96 | 1.17 |
+| `lua.loops` | 2.4 ms | 4.32 | 1.51 | 1.46 | 4.32 | 1.26 | 8.18 | 1.41 |
+| `lua.sort` | 4.7 ms | 1.15 | 1.01 | 1.32 | 0.86 | 0.70 | 1.44 | 1.07 |
+| `lua.strings` | 2.0 ms | 1.26 | 1.08 | 1.66 | 1.09 | 0.93 | 1.75 | 1.29 |
+| `lua.nbody` | 3.4 ms | 2.64 | 1.64 | 1.57 | 2.44 | 1.24 | 3.92 | 1.15 |
+| `lua.objects` | 4.2 ms | 1.39 | 1.04 | 1.31 | 1.62 | 1.23 | 2.25 | 1.23 |
+| Geometric mean | | 2.05 | 1.23 | 1.43 | 1.93 | 1.06 | 3.20 | 1.22 |
+
+`musl` and Native AOT are with addresses of the host.
+
+On an Apple M4 (nine runs, medians), new divided by before, and of `native`'s time:
+
+| | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|
+| `lua.calls` | 0.169 | 1.69 | 0.157 | 1.57 |
+| `lua.loops` | 0.142 | 1.09 | 0.135 | 1.03 |
+| `lua.sort` | 0.689 | 1.06 | 0.683 | 1.03 |
+| `lua.strings` | 0.709 | 1.22 | 0.691 | 1.18 |
+| `lua.nbody` | 0.289 | 1.73 | 0.268 | 1.59 |
+| `lua.objects` | 0.550 | 1.32 | 0.506 | 1.18 |
+| Geometric mean | 0.351 | 1.33 | 0.333 | 1.24 |
+
+What else lay between two instructions of the interpreter was taken out after that
+([design.md](design.md#from-one-instruction-of-an-interpreter-to-the-next)). Instructions on Arm64 of `native`'s, in the program's own functions:
+
+| | Jump by a table | Now |
+|---|---:|---:|
+| `lua.calls` | 1.58 | 1.28 |
+| `lua.loops` | 1.90 | 1.41 |
+| `lua.sort` | 1.17 | 1.13 |
+| `lua.strings` | 1.14 | 1.10 |
+| `lua.nbody` | 1.63 | 1.31 |
+| `lua.objects` | 1.12 | 1.05 |
+
+On the M4 (nine runs, medians), new divided by the jump by a table alone, and of `native`'s time:
+
+| | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|
+| `lua.calls` | 0.827 | 1.41 | 0.846 | 1.34 |
+| `lua.loops` | 0.873 | 1.04 | 1.015 | 1.04 |
+| `lua.sort` | 0.978 | 1.05 | 0.997 | 1.03 |
+| `lua.strings` | 0.978 | 1.19 | 0.982 | 1.15 |
+| `lua.nbody` | 0.672 | 1.20 | 0.736 | 1.16 |
+| `lua.objects` | 0.973 | 1.29 | 0.971 | 1.14 |
+| Geometric mean | 0.876 | 1.19 | 0.919 | 1.14 |
+
+LZ4, Zstandard and libwebp take as long as before (0.994 to 1.000 in the mean of each).
+
+QuickJS's `JS_CallInternal` is such a function too, and past every limit of the JIT by itself, so that it was never optimized:
+functions with a frame of variable size weren't compiled as several methods
+([design.md](design.md#a-function-as-several-methods)). Times on the Xeon by `native`'s (the least of three runs), before the three
+changes of this section and after them:
+
+| | `native` | WASI before | WASI | `node` | `musl`, isolated before | `musl`, isolated | `musl` before | `musl` | Native AOT before | Native AOT |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `quickjs.calls` | 3.1 ms | 34.4 | 1.53 | 1.42 | 37.0 | 2.34 | 13.9 | 1.41 | 25.0 | 1.55 |
+| `quickjs.loops` | 5.2 ms | 14.7 | 1.52 | 1.57 | 16.0 | 2.75 | 14.3 | 1.53 | 26.3 | 1.77 |
+| `quickjs.sort` | 3.0 ms | 16.4 | 1.38 | 1.35 | 18.8 | 2.04 | 6.5 | 1.28 | 11.5 | 1.32 |
+| `quickjs.strings` | 7.2 ms | 1.32 | 1.03 | 1.38 | 2.88 | 2.51 | 2.00 | 1.79 | 2.21 | 1.71 |
+| `quickjs.arrays` | 2.5 ms | 9.55 | 1.44 | 1.39 | 10.6 | 2.76 | 9.28 | 1.45 | 17.0 | 1.42 |
+| `quickjs.objects` | 1.9 ms | 10.2 | 1.23 | 1.36 | 11.9 | 2.47 | 5.74 | 1.67 | 9.72 | 1.79 |
+| Geometric mean | | 10.1 | 1.34 | 1.41 | 12.6 | 2.46 | 7.19 | 1.51 | 11.8 | 1.58 |
+
+`musl` and Native AOT are with addresses of the host again, but for the columns that say isolated. A value of QuickJS's is 8 bytes on a
+machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
@@ -991,5 +1150,4 @@ of the time and zlib 0.97, and Zstandard is between 0.93 and 1.02. It is not a p
   under it the JIT gives up optimizing some methods and compiles them without (its listing has the method twice,
   the second time as `MinOpts`; `handle_compress` and `BZ2_compressBlock` were such), so an assembly ran twice the
   instructions of the module on Wasmtime there, which it does not on a processor.
-- **Other kinds of program**: C++, floating point, and an interpreter (Lua runs, with `longjmp` as an exception
-  of .NET, and is not measured here). Every path here is in memory: what a file costs through the host of WASI is not measured.
+- **Other kinds of program**: C++, floating point, and an error in Lua (`longjmp`, an exception of .NET). Every path here is in memory: what a file costs through the host of WASI is not measured.

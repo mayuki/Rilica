@@ -154,6 +154,92 @@ public abstract unsafe class VectorGroupTests(int widest)
         Assert.Equal(Taken(from, size, Split(ways, count, 1).Concat(Split(ways, count, 2))), Made(program, "apart", 2 * each, from));
     }
 
+    /// <summary>The order that blocks are written in is any: one may take what another computes that is written after it.</summary>
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void BlocksMayBeWrittenBeforeThoseThatLeadToThem(int ways, int count, string element)
+    {
+        int size = SizeOf(element), each = count * size, total = ways * count;
+        string points = $"<{total} x {element}>", vector = $"<{count} x {element}>";
+        using var program = Build($$"""
+            define void @apart(ptr %to, ptr %from) {
+              br label %read
+            taken:
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, ways - 1))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            read:
+              %points = load {{points}}, ptr %from, align 1
+              br label %taken
+            }
+            define void @computed(ptr %to, ptr %from) {
+              br label %read
+            taken:
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, 0))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            combined:
+              %points = shufflevector {{points}} %a, {{points}} %b, <{{total}} x i32> {{Mask(Enumerable.Range(0, total).Select(i => i % 2 == 0 ? i : i + total))}}
+              br label %taken
+            read:
+              %a = load {{points}}, ptr %from, align 1
+              %p = getelementptr i8, ptr %from, i64 {{ways * each}}
+              %b = load {{points}}, ptr %p, align 1
+              br label %combined
+            }
+            define void @together(ptr %to, ptr %from) {
+              br label %read
+            stored:
+              store {{points}} %points, ptr %to, align 1
+              ret void
+            joined:
+              %points = shufflevector {{points}} %all, {{points}} poison, <{{total}} x i32> {{Mask(Join(ways, count))}}
+              br label %stored
+            read:
+              %all = load {{points}}, ptr %from, align 1
+              br label %joined
+            }
+            """);
+        byte[] from = Bytes(2 * ways * each);
+        Assert.Equal(Taken(from, size, Split(ways, count, ways - 1)), Made(program, "apart", each, from));
+        Assert.Equal(Taken(from, size, Split(ways, count, 0).Select(i => i % 2 == 0 ? i : i + total)), Made(program, "computed", each, from));
+        Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "together", ways * each, from));
+    }
+
+    /// <summary>A program may ask for vectors of any length, of which only a part is a vector of 128 bits.</summary>
+    [Theory]
+    [InlineData(4, 24, "i8")]
+    [InlineData(4, 40, "i8")]
+    [InlineData(4, 48, "i8")]
+    [InlineData(4, 12, "i16")]
+    [InlineData(4, 24, "i16")]
+    [InlineData(4, 12, "i32")]
+    [InlineData(3, 24, "i8")]
+    [InlineData(3, 48, "i8")]
+    [InlineData(3, 24, "i16")]
+    public void VectorsOfThreeEighthsAreAsAnyOther(int ways, int count, string element)
+    {
+        int size = SizeOf(element), each = count * size, total = ways * count;
+        string points = $"<{total} x {element}>", vector = $"<{count} x {element}>";
+        using var program = Build($$"""
+            define void @apart(ptr %to, ptr %from) {
+              %points = load {{points}}, ptr %from, align 1
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, ways - 1))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            }
+            define void @together(ptr %to, ptr %from) {
+              %all = load {{points}}, ptr %from, align 1
+              %points = shufflevector {{points}} %all, {{points}} poison, <{{total}} x i32> {{Mask(Join(ways, count))}}
+              store {{points}} %points, ptr %to, align 1
+              ret void
+            }
+            """);
+        byte[] from = Bytes(ways * each);
+        Assert.Equal(Taken(from, size, Split(ways, count, ways - 1)), Made(program, "apart", each, from));
+        Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "together", ways * each, from));
+    }
+
     [Theory]
     [MemberData(nameof(Shapes))]
     public void PointsArePutTogether(int ways, int count, string element)
@@ -212,6 +298,7 @@ public abstract unsafe class VectorGroupTests(int widest)
     public static TheoryData<int, int, string> LaneShapes => new()
     {
         { 4, 8, "i8" }, { 4, 16, "i8" }, { 2, 8, "i8" }, { 2, 16, "i8" }, { 2, 4, "i16" }, { 2, 8, "i16" }, { 4, 8, "i16" }, { 4, 4, "i16" }, { 2, 4, "i32" }, { 2, 2, "float" },
+        { 3, 8, "i8" }, { 3, 16, "i8" }, { 3, 4, "i16" }, { 3, 8, "i16" }, { 3, 2, "i32" }, { 3, 4, "float" }, { 3, 2, "i64" },
     };
 
     /// <summary>
@@ -273,8 +360,11 @@ public abstract unsafe class VectorGroupTests(int widest)
         Assert.Equal(first.Chunk(each).Zip(second.Chunk(each)).SelectMany(static pair => (byte[])[.. pair.First, .. pair.Second]), Made(program, "both", 2 * ways * each, from));
         Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "stored", ways * each, from));
 
-        Assert.Equal(count, MethodCode.CallsOf(program, "one").Count(static call => call == "VectorLoadElement"));
-        Assert.Equal(count, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStoreElement"));
+        // (a point of two or four is an element of its bits, one of three with each number of up to 32 is stored in one step)
+        bool isStep = ways == 3 && size < 8;
+        Assert.Equal(ways == 3 ? 3 * count : count, MethodCode.CallsOf(program, "one").Count(static call => call == "VectorLoadElement"));
+        Assert.Equal(isStep ? count : 0, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStorePoint"));
+        Assert.Equal(isStep ? 0 : ways == 3 ? 3 * count : count, MethodCode.CallsOf(program, "stored").Count(static call => call == "VectorStoreElement"));
         Assert.DoesNotContain("GetElement", MethodCode.CallsOf(program, "stored"));
         Assert.DoesNotContain("WithElement", MethodCode.CallsOf(program, "both"));
     }
@@ -327,7 +417,7 @@ public abstract unsafe class VectorGroupTests(int widest)
         Assert.Equal(2 * 512 / widest, MethodCode.Of(program, "f").CountOf(OpCodes.Volatile));
     }
 
-    /// <summary>The colours of 16 points: 11 instructions on x64 for three of four, and seven on Arm64.</summary>
+    /// <summary>The colours of 16 points: 11 instructions on x64 for three of four, and one on Arm64.</summary>
     [Fact]
     public void ThreeColoursOfFourAreSharedWork()
     {
@@ -346,10 +436,72 @@ public abstract unsafe class VectorGroupTests(int widest)
         using var program = Build(ir);
         byte[] from = Bytes(64);
         Assert.Equal(Enumerable.Range(0, 16).Select(i => (byte)(from[4 * i] + from[(4 * i) + 1] + from[(4 * i) + 2])), Made(program, "gray", 16, from));
-        string[] calls = [.. MethodCode.CallsOf(program, "gray").Where(static name => name.StartsWith("Vector", StringComparison.Ordinal) || name is "Shuffle" or "GetLower" or "GetUpper")];
-        Assert.Equal(4, calls.Count(static name => name == "VectorArrange"));
-        Assert.Equal(11, calls.Length);
+        Assert.Equal(["VectorLoadPoints"], StepsOf(program, "gray"));
     }
+
+    /// <summary>What <c>ld3</c>, <c>ld4</c>, <c>st3</c> and <c>st4</c> are for: one step each, whether a loop became vectors or the program asks for it.</summary>
+    [Theory]
+    [InlineData(3, 8, "i8")]
+    [InlineData(3, 16, "i8")]
+    [InlineData(3, 4, "i16")]
+    [InlineData(3, 8, "i16")]
+    [InlineData(4, 8, "i8")]
+    [InlineData(4, 16, "i8")]
+    [InlineData(4, 4, "i16")]
+    [InlineData(4, 8, "i16")]
+    [InlineData(4, 4, "i32")]
+    [InlineData(4, 4, "float")]
+    public void PointsInMemoryAreOneStep(int ways, int count, string element)
+    {
+        int size = SizeOf(element), each = count * size, total = ways * count;
+        string points = $"<{total} x {element}>", vector = $"<{count} x {element}>", pair = $"<{2 * count} x {element}>", all = Mask(Enumerable.Range(0, 2 * count));
+        string vectors = string.Join(", ", Enumerable.Repeat(vector, ways)), name = $"v{count}{(element == "float" ? "f32" : element)}";
+        string kept = Mask(Enumerable.Range(0, 2 * count).Select(i => ways == 4 || i < count ? i : -1));
+        using var program = Build($$"""
+            declare { {{vectors}} } @llvm.aarch64.neon.ld{{ways}}.{{name}}.p0(ptr)
+            declare void @llvm.aarch64.neon.st{{ways}}.{{name}}.p0({{vectors}}, ptr)
+            declare void @llvm.aarch64.neon.st{{ways}}lane.{{name}}.p0({{vectors}}, i64, ptr)
+            define void @loop(ptr %to, ptr %from) {
+              %points = load {{points}}, ptr %from, align 1
+              {{string.Join("\n  ", Enumerable.Range(0, ways).Select(way => $"%v{way} = shufflevector {points} %points, {points} poison, <{count} x i32> {Mask(Split(ways, count, way))}"))}}
+              %first = shufflevector {{vector}} %v{{ways - 1}}, {{vector}} %v1, <{{2 * count}} x i32> {{all}}
+              %second = shufflevector {{vector}} %v{{ways - 2}}, {{vector}} {{(ways == 4 ? "%v0" : "poison")}}, <{{2 * count}} x i32> {{kept}}
+              %joined = shufflevector {{pair}} %first, {{pair}} %second, <{{total}} x i32> {{Mask(Join(ways, count))}}
+              store {{points}} %joined, ptr %to, align 1
+              ret void
+            }
+            define void @asked(ptr %to, ptr %from) {
+              %points = call { {{vectors}} } @llvm.aarch64.neon.ld{{ways}}.{{name}}.p0(ptr %from)
+              {{string.Join("\n  ", Enumerable.Range(0, ways).Select(way => $"%v{way} = extractvalue {{ {vectors} }} %points, {way}"))}}
+              call void @llvm.aarch64.neon.st{{ways}}.{{name}}.p0({{string.Join(", ", Order(ways).Select(way => $"{vector} %v{way}"))}}, ptr %to)
+              ret void
+            }
+            define void @lane(ptr %to, ptr %from) {
+              %points = call { {{vectors}} } @llvm.aarch64.neon.ld{{ways}}.{{name}}.p0(ptr %from)
+              {{string.Join("\n  ", Enumerable.Range(0, ways).Select(way => $"%v{way} = extractvalue {{ {vectors} }} %points, {way}"))}}
+              call void @llvm.aarch64.neon.st{{ways}}lane.{{name}}.p0({{string.Join(", ", Order(ways).Select(way => $"{vector} %v{way}"))}}, i64 {{count - 1}}, ptr %to)
+              ret void
+            }
+            """);
+        byte[] from = Bytes(ways * each), expected = Taken(from, size, Enumerable.Range(0, count).SelectMany(i => Order(ways).Select(way => (i * ways) + way)));
+        foreach (string function in (string[])["loop", "asked"])
+        {
+            Assert.Equal(expected, Made(program, function, ways * each, from));
+            Assert.Equal(["VectorLoadPoints", "VectorStorePoints"], StepsOf(program, function));
+        }
+
+        Assert.Equal(expected[^(ways * size)..], Made(program, "lane", ways * size, from));
+        if (ways == 3)
+        {
+            Assert.Equal(["VectorLoadPoints", "VectorStorePoint"], StepsOf(program, "lane"));
+        }
+
+        // (the last element of a point first)
+        static int[] Order(int ways) => ways == 4 ? [3, 1, 2, 0] : [2, 1, 1];
+    }
+
+    private static string[] StepsOf(CompiledProgram program, string function) =>
+        [.. MethodCode.CallsOf(program, function).Where(static name => name.StartsWith("Vector", StringComparison.Ordinal) || name is "Shuffle" or "GetLower" or "GetUpper")];
 }
 
 public class VectorGroupTestsWith128Bits() : VectorGroupTests(128);

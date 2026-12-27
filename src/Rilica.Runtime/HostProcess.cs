@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -14,8 +16,12 @@ namespace Rilica.Runtime;
 /// </remarks>
 internal static unsafe partial class HostProcess
 {
-    /// <summary>The size of a program's stack: what Linux gives the first thread of a process.</summary>
-    private const int StackSize = 8 << 20;
+    /// <summary>
+    /// The size of the stack of the thread that runs a program. Linux gives the first thread of a process 8 MiB, but .NET's
+    /// frames are larger than a C compiler's, and a program with a memory of its own has its variables there besides. So a
+    /// program that recurses as deep as it may natively would end here. What is not used of it takes addresses and no memory.
+    /// </summary>
+    private const int StackSize = 256 << 20;
 
     /// <summary>
     /// The name that the process was started by, as a native program has it in <c>argv[0]</c>: a program that is several
@@ -192,15 +198,63 @@ internal static unsafe partial class HostProcess
     /// Runs a program and returns its exit code. It has a thread of its own, because the first thread's stack is as large
     /// as the system or whoever started the process says, and on Windows smaller than C programs are written for.
     /// </summary>
+    /// <remarks>
+    /// That thread is there until the process ends, also once the program is over: natively all threads are stopped at once,
+    /// and one that still computes until then may read what another has on its stack.
+    /// </remarks>
     public static int Run(Func<int> program)
     {
+        IsTheProgram = true;
+        (s_exitCode, s_error) = (null, null);
         FindClosedStreams();
-        int exitCode = 0;
-        var thread = new Thread(() => exitCode = program(), StackSize);
+        var thread = new Thread(() =>
+        {
+            End(program());
+            Stay();
+        }, StackSize) { IsBackground = true };
         thread.Start();
-        thread.Join();
-        return exitCode;
+        lock (s_end)
+        {
+            while (s_exitCode is null)
+            {
+                Monitor.Wait(s_end);
+            }
+
+            s_error?.Throw();
+            return s_exitCode.Value;
+        }
     }
+
+    /// <summary>Has <see cref="Run"/> return, whichever thread says so: the first one that does says with what.</summary>
+    /// <param name="error">What went wrong as the program was ended, which <see cref="Run"/> throws then.</param>
+    public static void End(int exitCode, Exception? error = null)
+    {
+        lock (s_end)
+        {
+            if (s_exitCode is null)
+            {
+                (s_exitCode, s_error) = (exitCode, error is null ? null : ExceptionDispatchInfo.Capture(error));
+                Monitor.PulseAll(s_end);
+            }
+        }
+    }
+
+    /// <summary>Keeps a thread of a program that is over where it is, with its stack, until the process ends.</summary>
+    [DoesNotReturn]
+    public static void Stay()
+    {
+        while (true)
+        {
+            Thread.Sleep(Timeout.Infinite);
+        }
+    }
+
+    private static readonly object s_end = new();
+    private static int? s_exitCode;
+    private static ExceptionDispatchInfo? s_error;
+
+    /// <summary>Whether the process is a program that <see cref="Run"/> runs, and not one that has a program of C in it.</summary>
+    public static bool IsTheProgram { get; private set; }
 
     /// <summary>
     /// The standard streams that whoever started the process closed (<c>>&amp;-</c>), a bit for each. .NET would read and

@@ -162,6 +162,36 @@ public unsafe class HostAddressTests
         Assert.Equal(60, program.Call<int>("read"));
     }
 
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void AVariableAtTheStartOfTheDataIsNotNull(string level)
+    {
+        using var program = CompiledProgram.Build(
+            """
+            extern int first __attribute__((visibility("default")));
+            int *volatile pointers[3] = { &first, 0, &first };
+            int first = 7;
+            int *where(void) { return &first; }
+            int same(int *p) { return p == &first; }
+            int read(long i) { return pointers[i] ? *pointers[i] : -1; }
+            void set(void) { pointers[0] = 0; pointers[1] = &first; pointers[2] = &first; }
+            double bits(void) { union { int *p; double d; } u = { &first }; return u.d; }
+            int often(int n) { for (int i = 0; i < n; i++) { for (int j = 0; j < i; j++) { first ^= i * first + j; } } return first; }
+            """,
+            new CompiledProgram.Options { ClangOptions = [level], Link = static options => options.AddressModel = AddressModel.Host });
+
+        // The variable that is used most has the number 0 in the layout, as null has everywhere
+        Assert.Equal(0, program.AddressOf("first"));
+        Assert.Equal(program.Base, program.Call<nint>("where"));
+        Assert.Equal(1, program.Call<int>("same", program.Base));
+        Assert.Equal(0, program.Call<int>("same", (nint)0));
+        Assert.Equal(program.Base, (nint)BitConverter.DoubleToInt64Bits(program.Call<double>("bits")));
+        Assert.Equal([7, -1, 7], Enumerable.Range(0, 3).Select(i => program.Call<int>("read", (long)i)));
+        program.Call("set");
+        Assert.Equal([-1, 7, 7], Enumerable.Range(0, 3).Select(i => program.Call<int>("read", (long)i)));
+    }
+
     private const string Counter = "int count = 5; int *at = &count; int next(void) { return ++*at; }";
 
     [Fact]

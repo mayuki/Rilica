@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -76,19 +77,47 @@ public static unsafe partial class Ops
 
     // ---- Integers of widths that are no CIL type ----
 
-    /// <summary>Loads an integer of 3, 5, 6 or 7 bytes, zero-extended.</summary>
+    /// <summary>
+    /// Loads an integer of 3, 5, 6 or 7 bytes, zero-extended: its first bytes and its last, which may have some in common.
+    /// (Copied to a local and read there as one, it would wait until both parts are written.)
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long LoadBytes(nint address, int count)
+    public static long LoadBytes(nint address, int count) => count == 3
+        ? (uint)(Unsafe.ReadUnaligned<ushort>((void*)address) | *((byte*)address + 2) << 16)
+        : Unsafe.ReadUnaligned<uint>((void*)address) | (long)Unsafe.ReadUnaligned<uint>((byte*)address + count - 4) << (8 * (count - 4));
+
+    /// <summary>Stores the low bytes of an integer, 3, 5, 6 or 7 of them, in the same way.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreBytes(nint address, long value, int count)
     {
-        ulong value = 0;
-        Unsafe.CopyBlockUnaligned(&value, (void*)address, (uint)count);
-        return (long)value;
+        if (count == 3)
+        {
+            Unsafe.WriteUnaligned((void*)address, (ushort)value);
+            *((byte*)address + 2) = (byte)(value >> 16);
+            return;
+        }
+
+        Unsafe.WriteUnaligned((void*)address, (uint)value);
+        Unsafe.WriteUnaligned((byte*)address + count - 4, (uint)(value >> (8 * (count - 4))));
     }
 
-    /// <summary>Stores the low bytes of an integer: 3, 5, 6 or 7 of them.</summary>
+    /// <summary>
+    /// Loads an integer of 9 to 15 bytes, zero-extended: its first eight bytes and its last eight, which have some in common.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StoreBytes(nint address, long value, int count) =>
-        Unsafe.CopyBlockUnaligned((void*)address, &value, (uint)count);
+    public static UInt128 LoadBytes128(nint address, int count) => new(
+        Unsafe.ReadUnaligned<ulong>((byte*)address + count - 8) >> (8 * (16 - count)),
+        Unsafe.ReadUnaligned<ulong>((void*)address));
+
+    /// <summary>Stores the low bytes of an integer, 9 to 15 of them, in the same way.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreBytes128(nint address, UInt128 value, int count)
+    {
+        ulong low = (ulong)value, high = (ulong)(value >> 64);
+        int common = 8 * (16 - count);
+        Unsafe.WriteUnaligned((void*)address, low);
+        Unsafe.WriteUnaligned((byte*)address + count - 8, high << common | low >> (64 - common));
+    }
 
     // ---- 128-bit integers ----
 
@@ -180,6 +209,42 @@ public static unsafe partial class Ops
         return count == 0 ? low : (long)(((ulong)low >> count) | ((ulong)high << (64 - count)));
     }
 
+    /// <summary><c>llvm.fshl</c> of 33 to 63 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FunnelShiftLeftPart64(long high, long low, long amount, int bits)
+    {
+        ulong mask = (1UL << bits) - 1, h = (ulong)high & mask, l = (ulong)low & mask;
+        int count = (int)((ulong)amount % (ulong)bits);
+        return count == 0 ? (long)h : (long)(((h << count) | (l >> (bits - count))) & mask);
+    }
+
+    /// <summary><c>llvm.fshr</c> of 33 to 63 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FunnelShiftRightPart64(long high, long low, long amount, int bits)
+    {
+        ulong mask = (1UL << bits) - 1, h = (ulong)high & mask, l = (ulong)low & mask;
+        int count = (int)((ulong)amount % (ulong)bits);
+        return count == 0 ? (long)l : (long)(((l >> count) | (h << (bits - count))) & mask);
+    }
+
+    /// <summary><c>llvm.fshl</c> of 65 to 128 bits. The amount has nothing above its width, the halves may.</summary>
+    public static UInt128 FunnelShiftLeft128(UInt128 high, UInt128 low, UInt128 amount, int bits)
+    {
+        int count = (int)(amount % (UInt128)bits);
+        return count == 0 ? high : (high << count) | ((low & (UInt128.MaxValue >> (128 - bits))) >> (bits - count));
+    }
+
+    /// <summary><c>llvm.fshr</c> of 65 to 128 bits. The amount has nothing above its width, the halves may.</summary>
+    public static UInt128 FunnelShiftRight128(UInt128 high, UInt128 low, UInt128 amount, int bits)
+    {
+        int count = (int)(amount % (UInt128)bits);
+        return count == 0 ? low : ((low & (UInt128.MaxValue >> (128 - bits))) >> count) | (high << (bits - count));
+    }
+
+    /// <summary>Reverses the low <paramref name="bits"/> bits of a value of 65 to 128.</summary>
+    public static UInt128 BitReverse128(UInt128 value, int bits) =>
+        new UInt128((ulong)BitReverse((long)(ulong)value, 64), (ulong)BitReverse((long)(ulong)(value >> 64), 64)) >> (128 - bits);
+
     /// <summary>Reverses the low <paramref name="bits"/> bits of a value.</summary>
     public static long BitReverse(long value, int bits)
     {
@@ -232,6 +297,25 @@ public static unsafe partial class Ops
         Int128 maximum = (Int128.One << (bits - 1)) - 1, minimum = -(Int128.One << (bits - 1));
         return (long)Int128.Clamp(difference, minimum, maximum);
     }
+
+    /// <summary>
+    /// The sum of two values of a width of 65 to 128 bits, both extended as their sign says, or the end of the width that
+    /// it lies beyond: that of the first one's sign, since both have one.
+    /// </summary>
+    public static UInt128 AddSaturate128(UInt128 left, UInt128 right, int bits, int signed) =>
+        AddOverflows128(left, right, bits, signed) == 0 ? left + right
+        : signed == 0 ? UInt128.MaxValue >> (128 - bits)
+        : EndOfWidth(left, bits);
+
+    /// <summary>The difference of two such values, or the end of the width that it lies beyond.</summary>
+    public static UInt128 SubtractSaturate128(UInt128 left, UInt128 right, int bits, int signed) =>
+        SubtractOverflows128(left, right, bits, signed) == 0 ? left - right
+        : signed == 0 ? UInt128.Zero
+        : EndOfWidth(left, bits);
+
+    /// <summary>The least number of a width where a number is negative, else the greatest.</summary>
+    private static UInt128 EndOfWidth(UInt128 value, int bits) =>
+        (Int128)value < 0 ? UInt128.MaxValue << (bits - 1) : (UInt128.One << (bits - 1)) - 1;
 
     /// <summary>
     /// Four unsigned shorts, each decreased by the same unsigned amount, stopping at zero. (The compiler makes a vector's
@@ -298,7 +382,7 @@ public static unsafe partial class Ops
     private const ulong LongestRun = 1UL << 32;
 
     private static Exception RunTooLong(long count) =>
-        new TrapException($"a copy or a fill of {(ulong)count} bytes: more than any memory has behind an address");
+        new TrapException($"a copy, a fill or a comparison of {(ulong)count} bytes: more than any memory has behind an address");
 
     /// <summary>
     /// The length above which a block's first byte is written before the block is cleared or copied to. The runtime
@@ -385,6 +469,122 @@ public static unsafe partial class Ops
     public static void FillBlock(nint destination, int value, long count) =>
         NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
 
+    /// <summary>
+    /// Compares two runs of bytes as C's <c>memcmp</c> does: by the first that differs, as numbers without a sign. All of both
+    /// may be read, whichever differs.
+    /// </summary>
+    public static int MemoryCompare(nint left, nint right, long count)
+    {
+        if ((ulong)count > LongestRun)
+        {
+            throw RunTooLong(count);
+        }
+
+        return CompareBlocks(left, right, count);
+    }
+
+    /// <summary>Compares bytes at addresses of the host (<see cref="CopyBlock"/>).</summary>
+    /// <remarks>
+    /// The first byte is compared in the caller: where a program compares what is mostly different (a name with those of a list),
+    /// it is in that.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareBlocks(nint left, nint right, long count)
+    {
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        int first = *(byte*)left - *(byte*)right;
+        return first != 0 ? first : CompareAll(left, right, count);
+    }
+
+    /// <summary>Compares a byte or more.</summary>
+    /// <remarks>
+    /// Most runs are short: a sort's keys, a name that is looked up. How long they are and where they differ is then as good as
+    /// random to a processor, and a jump that it predicts wrongly takes longer than all of the comparison. So there is none on
+    /// either below 16 bytes, but those that tell three kinds of length apart.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CompareAll(nint left, nint right, long count)
+    {
+        if ((ulong)count >= (ulong)Vector128<byte>.Count)
+        {
+            return CompareVectors(left, right, count);
+        }
+
+        if (count >= sizeof(uint))
+        {
+            // The first four bytes and the last four, and between them the four after the first and the four before the last
+            // where there are eight or more
+            nint second = (nint)((count & sizeof(ulong)) >> 1), last = (nint)count - sizeof(uint), third = last - second;
+            return (Order(Eight(left, 0, second), Eight(right, 0, second)) * 2) + Order(Eight(left, third, last), Eight(right, third, last));
+        }
+
+        return Three(left, (nint)count) - Three(right, (nint)count);
+
+        // One, two or three bytes as a number that is greater where the first that differs is: some are in it twice
+        static int Three(nint from, nint count) => (*(byte*)from << 16) | (((byte*)from)[count >> 1] << 8) | ((byte*)from)[count - 1];
+
+        static ulong Eight(nint from, nint first, nint second) =>
+            Unsafe.ReadUnaligned<uint>((void*)(from + first)) | ((ulong)Unsafe.ReadUnaligned<uint>((void*)(from + second)) << 32);
+    }
+
+    /// <summary>Compares 16 bytes or more.</summary>
+    private static int CompareVectors(nint left, nint right, long count)
+    {
+        // (.NET's own is faster from there on, which compares longer vectors)
+        const int Many = 64;
+        if (count >= Many)
+        {
+            return CompareSpans(left, right, count);
+        }
+
+        nint at = 0, last = (nint)count - Vector128<byte>.Count;
+        while (Vector128.Load((byte*)left + at) == Vector128.Load((byte*)right + at))
+        {
+            if (at == last)
+            {
+                return 0;
+            }
+
+            // (the last 16 may be some of those before)
+            at = Math.Min(at + Vector128<byte>.Count, last);
+        }
+
+        return (Order(Eight(left + at), Eight(right + at)) * 2) + Order(Eight(left + at + sizeof(ulong)), Eight(right + at + sizeof(ulong)));
+
+        static ulong Eight(nint from) => Unsafe.ReadUnaligned<ulong>((void*)from);
+    }
+
+    private static int CompareSpans(nint left, nint right, long count)
+    {
+        for (; count > int.MaxValue; left += int.MaxValue, right += int.MaxValue, count -= int.MaxValue)
+        {
+            if (Compare(left, right, int.MaxValue) is not 0 and var first)
+            {
+                return first;
+            }
+        }
+
+        return Compare(left, right, (int)count);
+
+        static int Compare(nint left, nint right, int count) =>
+            new ReadOnlySpan<byte>((void*)left, count).SequenceCompareTo(new ReadOnlySpan<byte>((void*)right, count));
+    }
+
+    /// <summary>
+    /// -1, 0 or 1, as the first of eight bytes that differ says: as numbers with that in the highest place they compare so. Two
+    /// of these are one without a jump, twice the first and the second.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Order(ulong left, ulong right)
+    {
+        (left, right) = (BinaryPrimitives.ReverseEndianness(left), BinaryPrimitives.ReverseEndianness(right));
+        return (left > right ? 1 : 0) - (left < right ? 1 : 0);
+    }
+
     // ---- The initial memory of a memory that several instances of a program run on ----
 
     /// <summary>
@@ -462,7 +662,7 @@ public static unsafe partial class Ops
     /// <summary>
     /// Makes the data of a program whose pointers are addresses of the host: allocates it, copies its image there, and
     /// adds its address to the words of the image that are addresses. Returns the address, which stays the program's
-    /// for as long as the process runs, as a library's data does.
+    /// for as long as the process runs, as a library's data does, unless <see cref="ReleaseImage"/> is called.
     /// </summary>
     /// <param name="image">The image, as <see cref="LoadImage"/> takes it.</param>
     /// <param name="relocations">The offsets of the words to add the address to, 64 bits each. A word may be unaligned.</param>
@@ -480,6 +680,10 @@ public static unsafe partial class Ops
 
         return (nint)memory;
     }
+
+    /// <summary>Gives the data of a program back that <see cref="CreateImage"/> made: no code of the program is to run after that.</summary>
+    /// <param name="size">The size it was made with.</param>
+    public static void ReleaseImage(nint memory, long size) => VirtualMemory.ReleaseZeroed((byte*)memory, (nuint)size);
 
     /// <summary>
     /// Makes the thread-local variables of a program for the thread that calls it: a copy of what every thread's begin
@@ -557,7 +761,7 @@ public static unsafe partial class Ops
     /// <summary>The value found is returned; the exchange was made when it equals <paramref name="expected"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int AtomicCompareExchange32(nint address, int expected, int replacement) =>
-        Interlocked.CompareExchange(ref *(int*)address, replacement, expected);
+        Interlocked.CompareExchange(ref *(int*)address, replacement, Comparand(expected));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long AtomicCompareExchange64(nint address, long expected, long replacement) =>
@@ -593,9 +797,23 @@ public static unsafe partial class Ops
     {
         1 => Interlocked.CompareExchange(ref *(byte*)address, (byte)replacement, (byte)expected),
         2 => Interlocked.CompareExchange(ref *(ushort*)address, (ushort)replacement, (ushort)expected),
-        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, (int)expected),
+        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, Comparand(expected)),
         _ => Interlocked.CompareExchange(ref *(long*)address, replacement, expected),
     };
+
+    /// <summary>
+    /// The lower 32 bits of a value, to be compared by an exchange, with zeros above them in its register. An
+    /// <see cref="int"/> may have anything there. x64's instruction leaves that register alone where the values are
+    /// equal, and it is what was found then; but the JIT (of .NET 10.0.16 and 11.0.1) takes it for written and leaves
+    /// out a zero extension that follows. Arm64's instruction always writes it.
+    /// </summary>
+    /// <remarks>
+    /// (It is asked for the architecture, a constant for the JIT: <c>X86Base.X64.IsSupported</c> is false where a setting
+    /// takes the methods for single instructions away.)
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Comparand(long expected) =>
+        RuntimeInformation.ProcessArchitecture == Architecture.X64 ? (int)((ulong)(expected << 32) >> 32) : (int)expected;
 
     /// <summary>The numbers of <see cref="AtomicReadModifyWrite"/>'s operations.</summary>
     public const int RmwExchange = 0, RmwAdd = 1, RmwSubtract = 2, RmwAnd = 3, RmwNand = 4, RmwOr = 5, RmwXor = 6,
@@ -723,6 +941,20 @@ public static unsafe partial class Ops
     public static void Store128(nint address, UInt128 value) => Unsafe.WriteUnaligned((void*)address, value);
 
     // ---- What the processor has an instruction for ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 ReverseEndianness128(UInt128 value) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 PopCount128(UInt128 value) => UInt128.PopCount(value);
+
+    /// <summary>The bits that are clear above the highest set one, of a value of a width with nothing above it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 LeadingZeroCount128(UInt128 value, int bits) => UInt128.LeadingZeroCount(value) - (UInt128)(128 - bits);
+
+    /// <summary>The bits that are clear below the lowest set one, of a value of a width: that width where none is set.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 TrailingZeroCount128(UInt128 value, int bits) => UInt128.Min(UInt128.TrailingZeroCount(value), (UInt128)bits);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ReverseEndianness16(int value) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ushort)value);

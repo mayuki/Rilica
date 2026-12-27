@@ -119,7 +119,7 @@ internal static unsafe partial class HostKernel
             {
                 result = fcntl(file, number, 0, 0, 0, 0, 0, 0, ref asked);
             }
-            while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             if (result != -1)
             {
@@ -134,6 +134,18 @@ internal static unsafe partial class HostKernel
             }
 
             return HostKernel.Answer(result);
+        }
+
+        /// <summary>Calls <c>fcntl</c> with a number.</summary>
+        public static int SetFlags(SafeFileHandle file, int command, int flags) => fcntl(file, command, 0, 0, 0, 0, 0, 0, (nint)flags);
+
+        /// <inheritdoc cref="HostKernel.PathOf"/>
+        public static string? PathOf(int descriptor)
+        {
+            // (F_GETPATH, which writes up to MAXPATHLEN bytes. /dev/fd has no links here)
+            const int GetPath = 50, MaximumPath = 1024;
+            byte* path = stackalloc byte[MaximumPath];
+            return fcntl(descriptor, GetPath, 0, 0, 0, 0, 0, 0, path) == -1 ? null : Marshal.PtrToStringUTF8((nint)path);
         }
 
         public static long GetStatus(SafeFileHandle file, out FileStatus status) => Convert(fstat(file, out var found), in found, out status);
@@ -191,7 +203,7 @@ internal static unsafe partial class HostKernel
             _ => LinuxErrno.IO,
         };
 
-        // The last argument of these two is one that the C function does not name. Such ones are on the stack here,
+        // The last argument of these is one that the C function does not name. Such ones are on the stack here,
         // wherever the others are: the numbers before it take the registers that are left
         [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
         private static partial int open(string path, int flags, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, int permissions);
@@ -199,6 +211,12 @@ internal static unsafe partial class HostKernel
         [LibraryImport("libc", SetLastError = true)]
         private static partial int fcntl(
             SafeFileHandle file, int command, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, ref Range argument);
+
+        [LibraryImport("libc", SetLastError = true)]
+        private static partial int fcntl(SafeFileHandle file, int command, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, nint argument);
+
+        [LibraryImport("libc")]
+        private static partial int fcntl(int file, int command, nint x2, nint x3, nint x4, nint x5, nint x6, nint x7, byte* argument);
 
         [LibraryImport("libc", SetLastError = true)]
         private static partial int fstat(SafeFileHandle file, out Status status);

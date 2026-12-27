@@ -91,6 +91,7 @@ internal sealed partial class FunctionCompiler
         _displacement = new long[count];
         _omittedConstant = new long[count];
         FindJumps();
+        FindMachineStack();
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -169,6 +170,7 @@ internal sealed partial class FunctionCompiler
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
         BeginJumps();
+        BeginMachineStack();
         var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
@@ -235,7 +237,10 @@ internal sealed partial class FunctionCompiler
             EndParts(method);
         }
 
+        EndMachineStack();
+        int end = _il.Count;
         EmitPrologue();
+        int moved = _il.Count - end;
         byte[]? locals = null, partLocals = null;
         if (_locals.Count > 0)
         {
@@ -269,7 +274,7 @@ internal sealed partial class FunctionCompiler
             definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
         }
 
-        PlanNext(method, blockStarts, blocksEnd);
+        PlanNext(method, blockStarts, blocksEnd, moved);
     }
 
     // ---- What is not compiled ----
@@ -316,6 +321,14 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var instruction in block.Instructions)
             {
+                if (instruction is UnsupportedInst { Place: { } place } ofMachineCode)
+                {
+                    // (what it is says it all: it is no instruction of the IR)
+                    _module.Report(_function, ofMachineCode.Description, instruction.Line, place, ofMachineCode.Note);
+                    ok = false;
+                    continue;
+                }
+
                 if (instruction is UnsupportedInst unsupported)
                 {
                     Report($"the instruction '{unsupported.Description}' is not supported", instruction);
@@ -426,7 +439,7 @@ internal sealed partial class FunctionCompiler
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
         // the former is an address that is rounded, and nothing is given back)
-        _needsEntryStack = _frameAlign > 16 && !_module.UsesHostAddresses;
+        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -441,6 +454,8 @@ internal sealed partial class FunctionCompiler
                 }
             }
         }
+
+        CheckFrame();
     }
 
     private void PlaceValues()
@@ -631,6 +646,7 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitNoJump(prologue);
+        EmitEnterMachineStack(prologue);
         if (_module.UsesHostAddresses)
         {
             EmitFrameOnThreadStack(prologue);
@@ -1218,13 +1234,7 @@ internal sealed partial class FunctionCompiler
             }
             else
             {
-                type = type switch
-                {
-                    ArrayType array => array.Element,
-                    VectorType vector => vector.Element,
-                    _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
-                };
-                size = type.Size;
+                size = StepInto(ref type);
             }
 
             if (index is ConstantInt known)
@@ -1239,6 +1249,20 @@ internal sealed partial class FunctionCompiler
         }
 
         return (constant, hasVariable);
+    }
+
+    /// <summary>Goes from an array or a vector to its elements, as a getelementptr does, and answers how far these are from each other.</summary>
+    private static long StepInto(ref IRType type)
+    {
+        (type, long size) = type switch
+        {
+            ArrayType array => (array.Element, array.Element.Size),
+
+            // (they follow each other with nothing in between, where those of an array have places by their alignment)
+            VectorType vector => (vector.Element, vector.Element.StoreSize),
+            _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+        };
+        return size;
     }
 
     /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>
@@ -1515,9 +1539,9 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (HasJumps)
+        if (HasJumps || KeepsMachineStack)
         {
-            EmitReturnAfterJumps(instruction);
+            EmitReturnFromTry(instruction, HasJumps ? _jumpsReturn : _machineStackReturn);
             return;
         }
 
@@ -2002,19 +2026,31 @@ internal sealed partial class FunctionCompiler
 
     private void EmitIndirectBranch(IndirectBrInst instruction)
     {
-        // The address of a block is its number in the function (BasicBlock.Number)
+        // The address of a block is its number in the function (BasicBlock.Number): a jump table finds it, as long as there are
+        // no gaps. A block that has none cannot be jumped to
         var block = instruction.Parent;
         var stubs = new List<(ILLabel, BasicBlock)>();
-        int address = NewLocal(_module.PointerType);
+        var destinations = instruction.Destinations.Where(static destination => destination.Number > 0).ToArray();
+        var elsewhere = _il.DefineLabel();
         EmitValue(instruction.Operands[0]);
-        _il.StoreLocal(address);
-        foreach (var destination in instruction.Destinations.Distinct())
+        if (destinations.Length > 0)
         {
-            _il.LoadLocal(address);
-            EmitPointerConstant(destination.Number);
-            _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
+            var targets = new ILLabel[destinations.Max(static destination => destination.Number) + 1];
+            Array.Fill(targets, elsewhere);
+            foreach (var destination in destinations)
+            {
+                targets[destination.Number] = EdgeLabel(block, destination, stubs);
+            }
+
+            EmitConvert(_module.PointerType, CilType.I4, signed: false);
+            _il.Switch(targets);
+        }
+        else
+        {
+            _il.Emit(ILOpCode.Pop);
         }
 
+        _il.MarkLabel(elsewhere);
         EmitUnreachable();
         EmitEdgeStubs(block, stubs);
     }

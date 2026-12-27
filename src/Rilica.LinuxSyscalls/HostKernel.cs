@@ -124,8 +124,15 @@ internal static unsafe partial class HostKernel
     public static bool OpensFiles => s_isLinux || s_isMacOS;
 
     /// <summary>Opens a file: 0, or an error.</summary>
+    /// <param name="append">Whether it is written behind its end, wherever that is by then.</param>
+    /// <param name="nonBlocking">
+    /// Whether neither this nor what is done with the file waits for the other end, where it is a pipe. A wait here is ended by
+    /// what ends one of <see cref="SystemWait"/>.
+    /// </param>
+    /// <param name="followsLink">Whether a link is what it leads to, and no error (<c>ELOOP</c>).</param>
     /// <param name="permissions">Those of a file that is made.</param>
-    public static long Open(string path, FileMode mode, FileAccess access, int permissions, out SafeFileHandle file)
+    public static long Open(
+        string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, bool followsLink, int permissions, out SafeFileHandle file)
     {
         var (create, exclusive, truncate, closeOnExecute) = s_isMacOS ? (0x200, 0x800, 0x400, 0x1000000) : (0x40, 0x80, 0x200, 0x80000);
         int flags = closeOnExecute
@@ -142,14 +149,15 @@ internal static unsafe partial class HostKernel
                 FileMode.OpenOrCreate => create,
                 FileMode.Truncate => truncate,
                 _ => 0,
-            };
+            }
+            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow);
 
         int result;
         do
         {
             result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         // (a socket cannot be opened, which macOS says otherwise)
         long answer = Answer(result);
@@ -161,25 +169,34 @@ internal static unsafe partial class HostKernel
     /// Asks for a lock on a range of a file, or of the one that is in its way (<c>fcntl</c>). A command that waits does so
     /// here, and the descriptor is not closed before it is done.
     /// </summary>
-    public static long Lock(SafeFileHandle file, int command, ref FileLock range)
+    /// <param name="program">
+    /// Whose lock it is, unless it is the open file's: the process's by its number, or that of a program of which the process has several.
+    /// </param>
+    public static long Lock(SafeFileHandle file, int command, ref FileLock range, int program)
     {
+        const int SetLockAndWait = 7;
+        if (s_isWindows)
+        {
+            return Windows.Lock(file, command, ref range, program);
+        }
+
+        if (program != Environment.ProcessId && command <= SetLockAndWait && HasStatus)
+        {
+            return ProgramLocks.Lock(file, command, ref range, program);
+        }
+
         if (s_isMacOS)
         {
             return MacOS.Lock(file, command, ref range);
         }
 
-        if (s_isWindows)
-        {
-            return Windows.Lock(file, command, ref range);
-        }
-
-        // (a signal is not the program's, which has none: it is .NET's, or its user's)
+        // (a signal need not be one for the program: it may be .NET's, or its user's)
         int result;
         do
         {
             result = fcntl(file, command, ref range);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return result == -1 ? -Marshal.GetLastPInvokeError() : result;
     }
@@ -199,29 +216,50 @@ internal static unsafe partial class HostKernel
         {
             result = flock(file, operation);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return Answer(result);
     }
 
     /// <summary>
-    /// Ends the locks that go with a descriptor which the program closes: those that the process has on the file, and
-    /// those of the open file with its last descriptor. Linux and macOS do that where it is closed; on Windows a handle
-    /// has locks of its own alone.
+    /// Ends the locks that go with a descriptor which the program closes: those that the program has on the file, and
+    /// those of the open file with its last descriptor. Linux and macOS do that for a process where it is closed; on Windows a
+    /// handle has locks of its own alone.
     /// </summary>
     /// <param name="staysOpen">Whether the program has other descriptors of the open file, so that the system's stays.</param>
-    public static void EndLocks(SafeFileHandle file, bool staysOpen)
+    /// <param name="program">The process, or one of several programs in it (<see cref="Lock"/>).</param>
+    public static void EndLocks(SafeFileHandle file, bool staysOpen, int program)
     {
         if (s_isWindows)
         {
-            Windows.EndLocks(file, staysOpen);
+            Windows.EndLocks(file, staysOpen, program);
         }
-        else if (staysOpen && HasLocks)
+        else if (HasLocks && HasStatus && program != Environment.ProcessId)
+        {
+            ProgramLocks.EndLocks(file, program);
+        }
+        else if (HasLocks && staysOpen)
         {
             const int SetLock = 6;
             const short Unlocked = 2;
             var all = new FileLock { Type = Unlocked };
-            Lock(file, SetLock, ref all);
+            Lock(file, SetLock, ref all, program);
+        }
+    }
+
+    /// <summary>
+    /// Ends the locks that one of several programs in the process has yet as it ends: those on files that stay open, which are the
+    /// process's own standard streams.
+    /// </summary>
+    public static void EndLocks(int program)
+    {
+        if (s_isWindows)
+        {
+            Windows.EndLocks(program);
+        }
+        else if (HasLocks)
+        {
+            ProgramLocks.EndLocks(program);
         }
     }
 
@@ -265,10 +303,19 @@ internal static unsafe partial class HostKernel
             return Windows.Map(file, ref length, protection, shared, offset, out before);
         }
 
-        const int Shared = 1, Private = 2;
         before = offset % Environment.SystemPageSize;
-        void* result = mmap(null, (nuint)(length + before), protection, shared ? Shared : Private, file, offset - before);
-        return result == (void*)-1 ? Answer(-1) : (long)result + before;
+        long result = MapAt(0, file, length + before, protection, shared, offset - before);
+        return result < 0 ? result : result + before;
+    }
+
+    /// <summary>Maps a file into memory where the caller says, on Linux and macOS: the address, or an error.</summary>
+    /// <param name="at">Where to put it, in place of what is there, or 0 for a place of the system's choice.</param>
+    /// <param name="offset">From which place of the file on: a multiple of the system's pages.</param>
+    public static long MapAt(long at, SafeFileHandle file, long length, int protection, bool shared, long offset)
+    {
+        const int Shared = 1, Private = 2, Fixed = 0x10;
+        void* result = mmap((void*)at, (nuint)length, protection, (shared ? Shared : Private) | (at != 0 ? Fixed : 0), file, offset);
+        return result == (void*)-1 ? Answer(-1) : (long)result;
     }
 
     /// <summary>Gives back all that <see cref="Map"/> mapped, by where that begins and how much it is.</summary>
@@ -283,6 +330,28 @@ internal static unsafe partial class HostKernel
             VirtualMemory.Release((byte*)address, (nuint)length);
         }
     }
+
+    /// <summary>
+    /// Whether the system gives a range of a file its place where the file is kept (<see cref="Allocate"/>), and begins to
+    /// write one there (<see cref="WriteBack"/>).
+    /// </summary>
+    public static bool HasRangesOfFiles => s_isLinux;
+
+    /// <summary>Has a range of a file have its place where the file is kept, or gives that up, or moves what is there (<c>fallocate</c>).</summary>
+    public static long Allocate(SafeFileHandle file, int mode, long offset, long length)
+    {
+        int result;
+        do
+        {
+            result = fallocate(file, mode, offset, length);
+        }
+        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+
+        return Answer(result);
+    }
+
+    /// <summary>Has what was written to a range of a file go to where the file is kept, or waits for that (<c>sync_file_range</c>).</summary>
+    public static long WriteBack(SafeFileHandle file, long offset, long length, uint flags) => Answer(sync_file_range(file, offset, length, flags));
 
     /// <param name="flags">Those of <c>msync</c>, of which the program has asked for no two that exclude each other.</param>
     public static long Synchronize(long address, long length, int flags) =>
@@ -337,6 +406,12 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int statx(int directory, string path, int flags, uint mask, out FileStatus status);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int fallocate(SafeFileHandle file, int mode, long offset, long length);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int sync_file_range(SafeFileHandle file, long offset, long length, uint flags);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial void* mmap(void* address, nuint length, int protection, int flags, SafeFileHandle file, long offset);

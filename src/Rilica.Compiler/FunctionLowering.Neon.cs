@@ -27,7 +27,7 @@ internal sealed partial class FunctionLowering
         "shadd", "uhadd", "srhadd", "urhadd", "shsub", "uhsub",
         "sshl", "ushl", "srshl", "urshl", "sqshl", "uqshl", "sqrshl", "uqrshl", "sqshlu", "vsli", "vsri",
         "smull", "umull", "sqdmull", "sqdmulls.scalar", "pmul", "pmull",
-        "sqdmulh", "sqdmulh.lane", "sqdmulh.laneq", "sqrdmulh", "sqrdmulh.lane", "sqrdmulh.laneq",
+        "sqdmulh", "sqdmulh.lane", "sqdmulh.laneq", "sqrdmulh", "sqrdmulh.lane", "sqrdmulh.laneq", "sqrdmlah", "sqrdmlsh",
         "sqxtn", "uqxtn", "sqxtun", "scalar.sqxtn", "scalar.uqxtn", "scalar.sqxtun",
         "rshrn", "sqshrn", "uqshrn", "sqshrun", "sqrshrn", "uqrshrn", "sqrshrun", "raddhn", "rsubhn", "addhn", "subhn",
         "fcvtzs", "fcvtzu", "fcvtns", "fcvtnu", "fcvtas", "fcvtau", "fcvtms", "fcvtmu", "fcvtps", "fcvtpu",
@@ -38,6 +38,9 @@ internal sealed partial class FunctionLowering
         "addp", "faddp", "smaxp", "sminp", "umaxp", "uminp", "fmaxp", "fminp", "fmaxnmp", "fminnmp", "saddlp", "uaddlp",
         "saddv", "uaddv", "saddlv", "uaddlv", "smaxv", "sminv", "umaxv", "uminv",
         "faddv", "fmaxv", "fminv", "fmaxnmv", "fminnmv",
+
+        // Of four products of bytes, and of eight
+        "sdot", "udot", "usdot", "smmla", "ummla", "usmmla",
 
         "tbl1", "tbl2", "tbl3", "tbl4", "tbx1", "tbx2", "tbx3", "tbx4",
 
@@ -52,7 +55,17 @@ internal sealed partial class FunctionLowering
         s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
 
     /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
-    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code) => ComputeNeon(call, name, MapAll(call.Operands), code);
+    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
+    {
+        // Neither clang nor an optimizer writes these, and LLVM has no code for them. What follows takes each operand for one
+        // vector of the runtime, which wider ones may not be
+        if (Array.Exists(call.Operands, static operand => operand.Type is VectorType { Size: > 16 }))
+        {
+            throw new CompileException($"the intrinsic '{name}' of vectors that have more than 128 bits is not supported");
+        }
+
+        return ComputeNeon(call, name, MapAll(call.Operands), code);
+    }
 
     private Value[] ComputeNeon(CallInst call, string name, Value[] operands, List<Instruction> code)
     {
@@ -122,6 +135,8 @@ internal sealed partial class FunctionLowering
             "sqdmulh" or "sqrdmulh" => HighHalfOfProduct(b),
             "sqdmulh.lane" or "sqdmulh.laneq" or "sqrdmulh.lane" or "sqrdmulh.laneq" => HighHalfOfProduct(
                 Shuffle(code, call, b, null, [.. Enumerable.Repeat(ConstantOf(name, operands[2]), CountOf(a))])),
+            "sqrdmlah" or "sqrdmlsh" => HighHalfAndSum(),
+            "smmla" or "ummla" or "usmmla" => ProductOfMatrices(),
             "pmul" => ProductOfBits(a, b),
             "pmull" => ProductOfBits(Widen(a, isSigned: false), Widen(b, isSigned: false)),
 
@@ -166,6 +181,7 @@ internal sealed partial class FunctionLowering
             "uhadd" or "urhadd" => bits == 32,
             "shadd" or "srhadd" or "shsub" or "uhsub" or "sabd" or "uabd" or "saddlp" or "uaddlp" => true,
             "addp" => a.Type.Size == 16 && bits <= 32,
+            "sdot" or "udot" or "usdot" or "sqrdmlah" or "sqrdmlsh" => true,
             _ => false,
         }
             ? Append(code, call, IntrinsicOf(FusedOperations.Neon + operation, call.Type, operands))
@@ -229,6 +245,30 @@ internal sealed partial class FunctionLowering
 
             var high = on.Do(Opcode.AShr, product, on.Number(product.Type, (uint)bits - 1));
             return on.Cast(Opcode.Trunc, on.Call("smin", high, on.Number(high.Type, (UInt128.One << (bits - 1)) - 1)), a.Type);
+        }
+
+        // The same added to a number, or taken from it, before the lower half is cut off and the sum brought into its range
+        // (all of it is half as much here, so that the least number by itself is not too much)
+        Value HighHalfAndSum()
+        {
+            var sum = on.Do(Opcode.Shl, Widen(a, isSigned: true), on.Number(WithBits(a.Type, 2 * bits), (uint)bits - 1));
+            var product = on.Do(Opcode.Mul, Widen(b, isSigned: true), Widen(operands[2], isSigned: true));
+            sum = on.Do(operation == "sqrdmlah" ? Opcode.Add : Opcode.Sub, sum, product);
+            return Narrow(on, ShiftRight(on, sum, bits - 1, isSigned: true, rounds: true), a.Type, isSigned: true, toUnsigned: false);
+        }
+
+        // Two rows of eight bytes by two columns: a row beside itself by both columns is half of each of two sums, and the
+        // sums of pairs are those of all
+        Value ProductOfMatrices()
+        {
+            string products = FusedOperations.Neon + operation[..^4] + "dot";
+            return on.Do(Opcode.Add, a, Append(code, call, IntrinsicOf(FusedOperations.Neon + "addp", a.Type, [OfRow(0), OfRow(1)])));
+
+            Value OfRow(int row)
+            {
+                var twice = Shuffle(code, call, b, null, [.. Enumerable.Range(0, 16).Select(i => (row * 8) + (i % 8))]);
+                return Append(code, call, IntrinsicOf(products, a.Type, [on.Number(a.Type, 0), twice, operands[2]]));
+            }
         }
 
         // Polynomials whose coefficients are bits: the first by each power that the second has
@@ -314,25 +354,16 @@ internal sealed partial class FunctionLowering
             }
         }
 
-        // A count for all elements is computed once, and shifts them all by one instruction, which has no count of all
-        // the bits: two shifts then make that. Where each element has its own, a shift gives what a count of all the bits
-        // or more leaves (Rilica.Runtime.Ops.VectorShiftLeft and those after it)
-        bool isUniform = value.Type is not VectorType || FunctionCompiler.IsSplat(by);
-        var counts = by.Type is VectorType && isUniform ? on.ElementOf(by, 0) : by;
-        var type = counts.Type;
+        if (value.Type is VectorType)
+        {
+            return on.Call(FusedOperations.Neon + operation + (FunctionCompiler.IsSplat(by) ? FusedOperations.OfSame : ""), value, by);
+        }
+
+        var (counts, type) = (by, by.Type);
         if (bits > 8)
         {
             var rest = on.Number(type, (uint)bits - 8);
             counts = on.Do(Opcode.AShr, on.Do(Opcode.Shl, counts, rest), rest);
-        }
-
-        // A negative count is one of more than all the bits to a shift, which leaves nothing: that of the opposite count
-        // is the result then, and nothing itself otherwise (or the sign)
-        if (!isUniform && !saturates && !rounds)
-        {
-            var toLeft = on.Do(Opcode.Shl, value, counts);
-            var toRight = on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Do(Opcode.Sub, on.Number(type, 0), counts));
-            return isSigned ? on.If(IntPredicate.Slt, counts, on.Number(type, 0), toRight, toLeft) : on.Do(Opcode.Or, toLeft, toRight);
         }
 
         // One of the two is zero, and shifts nothing. More than one bit further than all of them is no different
@@ -347,26 +378,18 @@ internal sealed partial class FunctionLowering
             // (the highest bit that is lost, where there is one)
             var isRight = on.If(IntPredicate.Eq, right, zero, zero, on.Number(type, 1));
             var lost = Shift(Opcode.LShr, value, on.Do(Opcode.Sub, right, isRight));
-            shifted = on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, isUniform ? ForAll(isRight) : isRight));
+            shifted = on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, isRight));
         }
 
         var result = Shift(Opcode.Shl, shifted, left);
         return saturates ? Saturated(result, Shift(isSigned ? Opcode.AShr : Opcode.LShr, result, left), shifted) : result;
 
-        Value ForAll(Value count) => value.Type is VectorType ? on.Splat(count, value.Type) : count;
-
+        // (one shift has no count of all the bits, two then make that)
         Value Shift(Opcode shift, Value of, Value count)
         {
-            if (!isUniform)
-            {
-                return on.Do(shift, of, count);
-            }
-
             var first = on.Call("umin", count, on.Number(type, (uint)bits - 1));
-            var made = on.Do(shift, of, ForAll(first));
-            return shift == Opcode.AShr
-                ? made
-                : on.Do(shift, made, ForAll(on.Call("umin", on.Do(Opcode.Sub, count, first), on.Number(type, (uint)bits - 1))));
+            var made = on.Do(shift, of, first);
+            return shift == Opcode.AShr ? made : on.Do(shift, made, on.Call("umin", on.Do(Opcode.Sub, count, first), on.Number(type, (uint)bits - 1)));
         }
 
         // What was shifted to the left, where shifting it back gives what it was, and otherwise the furthest number there is
@@ -492,6 +515,18 @@ internal sealed partial class FunctionLowering
     private Value[] LoadStructures(Computation on, string operation, IRType type, Value[] operands)
     {
         var address = operands[^1];
+        if (operation.Length == 3 && ((StructType)type).Elements is [VectorType part, ..] parts && ArePoints(parts.Length, part))
+        {
+            // (as bytes, whatever they are)
+            var bytes = WithBytes(part);
+            var points = Append(on.Code, on.At, IntrinsicOf(
+                VectorIdioms.LoadPoints,
+                new StructType { Elements = [.. parts.Select(_ => (IRType)bytes)], Offsets = [.. parts.Select((_, i) => (long)i * bytes.Count)] },
+                [address, Int64(BitsOf(part) / 8)]));
+            return [.. parts.Select((_, i) => on.Copied(
+                Append(on.Code, on.At, new ExtractValueInst { Type = bytes, Op = Opcode.ExtractValue, Indices = [i], Operands = [points] }), part))];
+        }
+
         if (operation.StartsWith("ld1x", StringComparison.Ordinal) || operation.Length == 3)
         {
             var vectors = LoadLeaves(on.Code, on.At, type, address, 0, 1, isVolatile: false);
@@ -515,6 +550,12 @@ internal sealed partial class FunctionLowering
         var address = operands[^1];
         if (operation.EndsWith("lane", StringComparison.Ordinal))
         {
+            if (operands is [{ Type: VectorType type }, _, _, ConstantInt place, _] && ArePoints(3, type) && place.ZExtValue < (ulong)type.Count)
+            {
+                Points(VectorIdioms.StorePoint, operands[..3], place);
+                return;
+            }
+
             for (int i = 0; i < operands.Length - 2; i++)
             {
                 Store(on.Code, on.At, on.ElementOf(operands[i], operands[^2]), address, i * BitsOf(operands[i].Type) / 8, 1);
@@ -526,6 +567,12 @@ internal sealed partial class FunctionLowering
         var vectors = operands[..^1];
         if (operation.Length == 3)
         {
+            if (ArePoints(vectors.Length, (VectorType)vectors[0].Type))
+            {
+                Points(VectorIdioms.StorePoints, vectors);
+                return;
+            }
+
             vectors = Interleave(on.Code, on.At, vectors);
         }
 
@@ -533,7 +580,19 @@ internal sealed partial class FunctionLowering
         {
             Store(on.Code, on.At, vectors[i], address, i * vectors[i].Type.Size, 1);
         }
+
+        void Points(string name, Value[] parts, params Value[] place)
+        {
+            var part = (VectorType)parts[0].Type;
+            Append(on.Code, on.At, IntrinsicOf(
+                name, _void, [.. parts.Select(each => on.Copied(each, WithBytes(part))), address, Int64(BitsOf(part) / 8), .. place]));
+        }
     }
+
+    /// <summary>Whether there is one step for so many vectors of the elements of points in memory (<see cref="VectorIdioms.LoadPoints"/>).</summary>
+    private static bool ArePoints(int ways, VectorType type) => ways is 3 or 4 && type.Size is 8 or 16 && BitsOf(type) is 8 or 16 or 32;
+
+    private static VectorType WithBytes(VectorType type) => Aggregates.VectorOf(IntegerOf(8), (int)type.Size);
 
     /// <summary>
     /// Of vectors that follow each other, the first element and each that is their number after it, the second and those

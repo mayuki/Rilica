@@ -42,6 +42,12 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (BaseName(name) is VectorIdioms.LoadPoints or VectorIdioms.StorePoints or VectorIdioms.StorePoint)
+        {
+            EmitPoints(call, BaseName(name));
+            return;
+        }
+
         if (IsVectorCall(call))
         {
             EmitVectorIntrinsic(call);
@@ -215,9 +221,18 @@ internal sealed partial class FunctionCompiler
             case "frameaddress" when arguments[0] is ConstantInt { IsZero: true }:
                 // A program compares it with the addresses of variables and of other frames, to end a recursion before the
                 // stack does: it is a place on the stack that the program's variables are on
-                if (_module.UsesHostAddresses)
+                // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                if (_module.UsesHostAddresses && IsSplit)
                 {
-                    // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                    // In the function's frame: the method of a part ends before the function does
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.LoadConstant(0L);
+                    EmitHand(CilType.I8);
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+                else if (_module.UsesHostAddresses)
+                {
                     int place = NewLocal(CilType.I8);
                     _il.LoadConstant(0L);
                     _il.StoreLocal(place);
@@ -238,7 +253,35 @@ internal sealed partial class FunctionCompiler
 
             case "bswap":
                 EmitValue(arguments[0], Extension.Zero);
-                Ops(bits switch { 16 => "ReverseEndianness16", 32 => "ReverseEndianness32", 64 => "ReverseEndianness64", _ => throw Unsupported(name) }, type, type);
+                if (bits == 16)
+                {
+                    Ops("ReverseEndianness16", type, type);
+                }
+                else
+                {
+                    // All bytes of the CIL type are turned: those of a number with fewer of them come to its upper end
+                    int above = CilTypes.BitsOf(type) - bits;
+                    Ops("ReverseEndianness" + CilTypes.BitsOf(type), type, type);
+                    if (above != 0)
+                    {
+                        _il.LoadConstant(above);
+                        if (type == CilType.I128)
+                        {
+                            Ops("ShiftRight128", type, type, CilType.I4);
+                        }
+                        else
+                        {
+                            _il.Emit(ILOpCode.Shr_un);
+                        }
+                    }
+                }
+
+                break;
+
+            case "bitreverse" when type == CilType.I128:
+                EmitValue(arguments[0]);
+                _il.LoadConstant(bits);
+                Ops("BitReverse128", type, type, CilType.I4);
                 break;
 
             case "bitreverse":
@@ -251,7 +294,13 @@ internal sealed partial class FunctionCompiler
 
             case "ctpop":
                 EmitValue(arguments[0], Extension.Zero);
-                Ops(type == CilType.I8 ? "PopCount64" : "PopCount32", type, type);
+                Ops("PopCount" + CilTypes.BitsOf(type), type, type);
+                break;
+
+            case "ctlz" or "cttz" when type == CilType.I128:
+                EmitValue(arguments[0], Extension.Zero);
+                _il.LoadConstant(bits);
+                Ops(BaseName(name) == "ctlz" ? "LeadingZeroCount128" : "TrailingZeroCount128", type, type, CilType.I4);
                 break;
 
             case "ctlz":
@@ -387,12 +436,12 @@ internal sealed partial class FunctionCompiler
                     arguments[2] is ConstantInt { Value: var constant } && (int)(constant % (UInt128)bits) is > 0 and var by)
                 {
                     // By a constant: two shifts and an or, for which nothing is called
-                    EmitValue(arguments[left ? 0 : 1]);
+                    EmitValue(arguments[0]);
                     _il.LoadConstant(left ? by : bits - by);
-                    _il.Emit(left ? ILOpCode.Shl : ILOpCode.Shr_un);
-                    EmitValue(arguments[left ? 1 : 0]);
+                    _il.Emit(ILOpCode.Shl);
+                    EmitValue(arguments[1]);
                     _il.LoadConstant(left ? bits - by : by);
-                    _il.Emit(left ? ILOpCode.Shr_un : ILOpCode.Shl);
+                    _il.Emit(ILOpCode.Shr_un);
                     _il.Emit(ILOpCode.Or);
                     break;
                 }
@@ -418,17 +467,14 @@ internal sealed partial class FunctionCompiler
                     EmitValue(arguments[2]);
                     Ops(left ? "RotateLeft32" : "RotateRight32", type, type, type);
                 }
-                else if (type == CilType.I4)
+                else
                 {
                     EmitValue(arguments[0]);
                     EmitValue(arguments[1]);
                     EmitValue(arguments[2], Extension.Zero);
                     _il.LoadConstant(bits);
-                    Ops(left ? "FunnelShiftLeft" : "FunnelShiftRight", type, type, type, type, CilType.I4);
-                }
-                else
-                {
-                    throw Unsupported(name);
+                    string part = type switch { CilType.I4 => "", CilType.I8 => "Part64", _ => "128" };
+                    Ops((left ? "FunnelShiftLeft" : "FunnelShiftRight") + part, type, type, type, type, CilType.I4);
                 }
 
                 break;
@@ -442,6 +488,16 @@ internal sealed partial class FunctionCompiler
                 or "sadd.with.overflow" or "ssub.with.overflow" or "smul.with.overflow":
                 EmitWithOverflow(call, BaseName(name));
                 return;
+
+            case IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct:
+                EmitProductOfWords(call, isSigned: BaseName(name) == IntegersOfTwoWords.SignedProduct);
+                return;
+
+            case IntegersOfTwoWords.Joined:
+                EmitValue(arguments[1]);
+                EmitValue(arguments[0]);
+                Ops("Create128", CilType.I128, CilType.I8, CilType.I8);
+                break;
 
             case "modf":
                 EmitParts(call);
@@ -757,13 +813,18 @@ internal sealed partial class FunctionCompiler
 
     private void EmitSaturating(CallInst call, string operation, CilType type, int bits)
     {
-        if (type == CilType.I128)
-        {
-            throw Unsupported(call.IntrinsicName!);
-        }
-
         bool unsigned = operation[0] == 'u';
         var extension = unsigned ? Extension.Zero : Extension.Sign;
+        if (type == CilType.I128)
+        {
+            EmitValue(call.Operands[0], extension);
+            EmitValue(call.Operands[1], extension);
+            _il.LoadConstant(bits);
+            _il.LoadConstant(unsigned ? 0 : 1);
+            Ops(operation[1..4] == "add" ? "AddSaturate128" : "SubtractSaturate128", type, type, type, CilType.I4, CilType.I4);
+            return;
+        }
+
         EmitValue(call.Operands[0], extension);
         EmitConvert(type, CilType.I8, signed: !unsigned);
         EmitValue(call.Operands[1], extension);
@@ -814,21 +875,32 @@ internal sealed partial class FunctionCompiler
         var slots = SlotsOf(call);
         int result = slots[0], overflow = slots[1];
         Value left = call.Operands[0], right = call.Operands[1];
-        bool isNatural = bits == CilTypes.BitsOf(type);
+        bool isNatural = bits == CilTypes.BitsOf(type), isProduct = operation[1..4] == "mul";
+        var extension = unsigned ? Extension.Zero : Extension.Sign;
 
-        if (type == CilType.I128)
+        if (type == CilType.I128 || (type == CilType.I8 && !isNatural && isProduct))
         {
-            // Of more than 64 bits (the exact result of two operands of 64 with different signs has 65): the
-            // result is the operation's, and the runtime says of the operands' true values whether it fits the width
+            // Of more than 64 bits (the exact result of two operands of 64 with different signs has 65), or a product
+            // that can have that many: the result is the operation's, and the runtime says of the operands' true
+            // values whether it fits the width
             string name = operation[1..4] switch { "add" => "Add", "sub" => "Subtract", _ => "Multiply" };
-            var extension = unsigned ? Extension.Zero : Extension.Sign;
             EmitValue(left, extension);
             EmitValue(right, extension);
-            Ops(name + "128", CilType.I128, CilType.I128, CilType.I128);
+            if (type == CilType.I128)
+            {
+                Ops(name + "128", CilType.I128, CilType.I128, CilType.I128);
+            }
+            else
+            {
+                _il.Emit(ILOpCode.Mul);
+            }
+
             _il.StoreLocal(result);
 
             EmitValue(left, extension);
+            EmitConvert(type, CilType.I128, signed: !unsigned);
             EmitValue(right, extension);
+            EmitConvert(type, CilType.I128, signed: !unsigned);
             _il.LoadConstant(bits);
             _il.LoadConstant(unsigned ? 0 : 1);
             Ops(name + "Overflows128", CilType.I4, CilType.I128, CilType.I128, CilType.I4, CilType.I4);
@@ -836,31 +908,26 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (!isNatural || (bits == 32 && operation.EndsWith("mul.with.overflow", StringComparison.Ordinal)))
+        if (!isNatural || (bits == 32 && isProduct))
         {
-            // The operation is done exactly in 64 bits, where a result of up to 32 bits cannot wrap, and the
-            // result overflowed when it is not itself after being cut to the width and extended again
-            if (type != CilType.I4)
-            {
-                throw Unsupported(call.IntrinsicName!);
-            }
-
+            // The operation is done exactly in 64 bits, where a result of up to 32 bits cannot wrap, nor a sum or a
+            // difference of up to 63, and the result overflowed when it is not itself after being cut to the width
+            // and extended again
             int wide = NewLocal(CilType.I8);
-            var extension = unsigned ? Extension.Zero : Extension.Sign;
             EmitValue(left, extension);
-            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            EmitConvert(type, CilType.I8, signed: !unsigned);
             EmitValue(right, extension);
-            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            EmitConvert(type, CilType.I8, signed: !unsigned);
             _il.Emit(operation[1..4] switch { "add" => ILOpCode.Add, "sub" => ILOpCode.Sub, _ => ILOpCode.Mul });
             _il.StoreLocal(wide);
 
             _il.LoadLocal(wide);
-            _il.Emit(ILOpCode.Conv_i4);
+            EmitConvert(CilType.I8, type, signed: false);
             _il.StoreLocal(result);
 
             _il.LoadLocal(result);
-            EmitExtend(bits, CilType.I4, extension);
-            _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);
+            EmitExtend(bits, type, extension);
+            EmitConvert(type, CilType.I8, signed: !unsigned);
             _il.LoadLocal(wide);
             _il.Emit(ILOpCode.Ceq);
             EmitNot();
@@ -946,6 +1013,22 @@ internal sealed partial class FunctionCompiler
         }
 
         _il.StoreLocal(overflow);
+    }
+
+    /// <summary>
+    /// The product of two words as two (<see cref="IntegersOfTwoWords"/>). .NET's method is an instruction or two of the processor:
+    /// it is called in place, since each method around it is one more for the JIT to inline.
+    /// </summary>
+    private void EmitProductOfWords(CallInst call, bool isSigned)
+    {
+        var word = isSigned ? SigType.Int64 : SigType.UInt64;
+        int[] slots = SlotsOf(call);
+        EmitValue(call.Operands[0]);
+        EmitValue(call.Operands[1]);
+        _il.LoadLocalAddress(slots[0]);
+        _il.EmitToken(
+            ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
+        _il.StoreLocal(slots[1]);
     }
 
     /// <summary>

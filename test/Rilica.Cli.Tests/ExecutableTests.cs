@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.LinuxSyscalls;
 using Rilica.TestSupport;
@@ -200,6 +202,187 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(42, Run().ExitCode);
     }
 
+    /// <summary>
+    /// A program that recurses until its own stack of 8 MiB is nearly full does so here too, though a frame of .NET's is
+    /// larger than one of a C compiler's (48 bytes natively).
+    /// </summary>
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--address-model", "isolated")]
+    [InlineData(Library.Wasi)]
+    public void RecursesAsDeepAsNatively(Library library, params string[] options)
+    {
+        const string Source =
+            """
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            int main(void) { return sum(150000, (int[]) { 1, 2, 3, 4 }) % 100; }
+            """;
+        Assert.Equal(0, Compile(library, Source, ["--executable", .. options]));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
+    /// <summary>The same in a thread that asks for as much, which a program does that recurses in one.</summary>
+    [Fact]
+    public void RecursesAsDeepInAThread()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            static void *recurse(void *result)
+            {
+                *(int *)result = sum(150000, (int[]) { 1, 2, 3, 4 }) % 100;
+                return 0;
+            }
+            int main(void)
+            {
+                pthread_attr_t attributes;
+                pthread_t thread;
+                int result = 0;
+                pthread_attr_init(&attributes);
+                if (pthread_attr_setstacksize(&attributes, 8 << 20)) return 1;
+                if (pthread_create(&thread, &attributes, recurse, &result)) return 2;
+                pthread_join(thread, 0);
+                return result;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
+    /// <summary>
+    /// A program that asks how much stack it may use (PostgreSQL's <c>max_stack_depth</c>) is told how much there is where
+    /// its variables are: the thread's own with addresses of the host, and what Linux gives a process in its own memory.
+    /// </summary>
+    [Theory]
+    [InlineData(32)]
+    [InlineData(1, "--address-model", "isolated")]
+    public void SaysHowDeepTheStackIs(int eights, params string[] options)
+    {
+        const string Source =
+            """
+            #include <sys/resource.h>
+            int main(void)
+            {
+                struct rlimit limit;
+                return getrlimit(RLIMIT_STACK, &limit) ? 1 : limit.rlim_max != RLIM_INFINITY ? 2 : (limit.rlim_cur + (4 << 20)) / (8 << 20);
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, ["--executable", .. options]));
+        Assert.Equal(eights, Run().ExitCode);
+    }
+
+    /// <summary>Starts a thread that asks for 8 MiB and waits, and tells how many MiB it has, or 0 if it is refused.</summary>
+    private const string ThreadOfEightMegabytes =
+        """
+        #include <pthread.h>
+        #include <semaphore.h>
+        #include <stdio.h>
+        #include <sys/mman.h>
+        #include <sys/resource.h>
+        #include <unistd.h>
+        static sem_t told;
+        static int size;
+        static void *tell(void *unused)
+        {
+            struct rlimit limit;
+            size = getrlimit(RLIMIT_STACK, &limit) ? 0 : limit.rlim_cur >> 20;
+            sem_post(&told);
+            for (;;) pause();
+        }
+        static int start(void)
+        {
+            pthread_attr_t attributes;
+            pthread_t thread;
+            sem_init(&told, 0, 0);
+            pthread_attr_init(&attributes);
+            pthread_attr_setstacksize(&attributes, 8 << 20);
+            if (pthread_create(&thread, &attributes, tell, 0)) return 0;
+            sem_wait(&told);
+            return size;
+        }
+
+        """;
+
+    /// <summary>
+    /// A larger stack takes no memory but addresses. Where a process may have only so many of them, a thread has the stack
+    /// that it asks for: with larger ones there would be fewer threads, and none left for .NET itself, which ends the process.
+    /// </summary>
+    [Fact]
+    public void HasAsManyThreadsWhereAddressesAreLimited()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
+        const string Source =
+            """
+            int main(void)
+            {
+                int threads = 0;
+                for (int size; threads < 200 && (size = start()) >= 7 && size < 100;) threads++;
+                printf("%d", threads);
+                return 3;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, ThreadOfEightMegabytes + Source, "--executable"));
+
+        // (.NET's heap takes most of the addresses unless it is told not to)
+        const string Limited = "ulimit -v 16777216 && DOTNET_GCHeapHardLimit=0x10000000 exec \"$0\" \"$1\"";
+        Assert.Equal((3, "200", ""), RunCommand("/bin/sh", "", "-c", Limited, Dotnet, At("program.dll")));
+    }
+
+    /// <summary>
+    /// A thread that is refused with the larger stack has what it asks for. The limit comes here when the first thread is
+    /// there already, since threads have no larger stacks where there is one from the start.
+    /// </summary>
+    [Fact]
+    public void HasThreadsWhereLargerStacksAreRefused()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
+        const string Source =
+            """
+            int main(void)
+            {
+                // (what is kept is given back if no thread can be made at all, since what is left may be less than 8 MiB)
+                void *kept = mmap(0, 64 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (start() < 200) return 1;
+                puts("ready");
+                fflush(stdout);
+                getchar();
+                for (int i = 0; i < 1000; i++) {
+                    int size = start();
+                    if (size == 0) {
+                        if (!kept || munmap(kept, 64 << 20)) return 2;
+                        kept = 0;
+                    } else if (size < 200) {
+                        return size >= 7 && size < 100 ? 3 : 4;
+                    }
+                }
+                return 5;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, ThreadOfEightMegabytes + Source, "--executable"));
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        Assert.Equal("ready", process.StandardOutput.ReadLine());
+        string used = File.ReadLines($"/proc/{process.Id}/status").First(line => line.StartsWith("VmSize:", StringComparison.Ordinal));
+        long limit = (long.Parse(used.Split(default(char[]), StringSplitOptions.RemoveEmptyEntries)[^2], CultureInfo.InvariantCulture) << 10) + (2L << 30);
+        Assert.Equal(0, SetLimit(process.Id, LimitOfAddresses, [limit, limit], 0));
+        process.StandardInput.WriteLine();
+        process.WaitForExit();
+        Assert.Equal(3, process.ExitCode);
+    }
+
+    private const int LimitOfAddresses = 9;
+
+    [LibraryImport("libc", EntryPoint = "prlimit")]
+    private static partial int SetLimit(int process, int resource, ReadOnlySpan<long> limit, nint previous);
+
     [Fact]
     public void EndsAsAProgramThatAborts()
     {
@@ -322,6 +505,61 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal((3, "1"), RunAndStopReading());
     }
 
+    /// <summary>Starts <c>program.dll</c> with an input that nothing comes from, and that is not closed.</summary>
+    private (int ExitCode, string Output) RunWithoutAWord()
+    {
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync();
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program does not end by itself.");
+            return (process.ExitCode, output.Result);
+        }
+        finally
+        {
+            process.Kill();
+        }
+    }
+
+    /// <summary>A signal ends a wait for the standard input, and one that the program does nothing about ends it also while it computes.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void IsInterruptedAsItReadsAndComputes(string model)
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <poll.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/time.h>
+            #include <unistd.h>
+            static volatile int handled;
+            static void handler(int signal) { handled++; }
+            static void after(int milliseconds) { setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, milliseconds * 1000 } }, 0); }
+            int main(void)
+            {
+                char byte;
+                struct sigaction action = { .sa_handler = handler };
+                struct pollfd entry = { 0, POLLIN, 0 };
+                sigaction(SIGALRM, &action, 0);
+                after(50);
+                long result = read(0, &byte, 1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                after(50);
+                result = poll(&entry, 1, -1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                fflush(stdout);
+                signal(SIGALRM, SIG_DFL);
+                after(50);
+                for (volatile unsigned long i = 0;; i++) { }
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable", "--address-model", model));
+        Assert.Equal((128 + 14, "-1 1 1\n-1 1 2\n"), RunWithoutAWord());
+    }
+
     [Fact]
     public void EndsWithASocketOfItsOwnUnlessItAsksForNoSignal()
     {
@@ -434,6 +672,67 @@ public sealed partial class ExecutableTests : IDisposable
 
         Assert.Equal((0, "0 2", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <&- 2>&-"));
         Assert.Equal("error", File.ReadAllText(At("second.txt")));
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void SharesItsPlacesInFilesWithTheProcessesBesideIt(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that starts several with one file.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <string.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                struct stat in, out;
+                char text[8];
+                if (fstat(0, &in) || !S_ISREG(in.st_mode) || in.st_size != 14 || fstat(1, &out) || !S_ISREG(out.st_mode)) return 1;
+
+                /* What it has read too much it leaves to the next, as a shell does with its script */
+                if (read(0, text, 8) != 8 || memcmp(text, "one\ntwo\n", 8) || lseek(0, -4, SEEK_CUR) != 4) return 2;
+                if (lseek(1, 0, SEEK_CUR) != 7 || write(1, "program\n", 8) != 8 || lseek(1, 0, SEEK_END) != 15) return 3;
+                return fstat(2, &out) || !S_ISCHR(out.st_mode) ? 4 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        File.WriteAllText(At("in"), "one\ntwo\nthree\n");
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"{{ echo before; {Dotnet} program.dll 2>/dev/null && cat; }} <in >out"));
+        Assert.Equal("before\nprogram\ntwo\nthree\n", File.ReadAllText(At("out")));
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void FindsWhatIsInADirectoryThatIsItsInput(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that gives a program a directory for its input.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <fcntl.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                static char path[4096];
+                if (access("/dev/stdin/inner", F_OK) || !realpath("/dev/stdin", path) || strcmp(strrchr(path, '/'), "/folder")) return 1;
+
+                /* The directory is not to be the one that the number is of from here on, which is itself */
+                int folder = open("/dev/stdin", O_RDONLY | O_DIRECTORY);
+                if (folder < 0 || dup2(folder, 0) || faccessat(0, "inner", F_OK, 0) || access("/dev/stdin/inner", F_OK)) return 2;
+                return close(folder) || faccessat(0, "inner", F_OK, 0) || !access("/dev/stdin/outer", F_OK) ? 3 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        Directory.CreateDirectory(At("folder/inner"));
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <folder"));
     }
 
     [Fact]
@@ -580,6 +879,166 @@ public sealed partial class ExecutableTests : IDisposable
         File.Delete(At("Own.dll"));
         Assert.Equal((7, "own;inside.txt;outside.txt;changed;typed;inside;none", "told"), Run("typed", "inside.txt", "outside.txt"));
         Assert.Equal("made", File.ReadAllText(At("files/made.txt")));
+    }
+
+    /// <summary>
+    /// The threads of a program read each other's variables, and natively all of them are there until the process ends,
+    /// which stops all threads at once. The host is one of one's own that takes its time once the program is over.
+    /// </summary>
+    [Theory]
+    [InlineData("return", 7)]
+    [InlineData("exit", 7)]
+    [InlineData("exit of another", 7)]
+    [InlineData("signal", 128 + 15)]
+    [InlineData("signal to another", 128 + 15)]
+    [InlineData("signal of a timer", 128 + 14)]
+    public void LeavesWhatItsThreadsHaveUntilTheProcessEnds(string end, int exitCode)
+    {
+        const string Host =
+            """
+            using System.IO;
+            using System.Threading;
+            namespace Own;
+            public static unsafe class Host
+            {
+                public static int Run(string[] arguments, delegate*<void*, void> start)
+                {
+                    int exitCode = Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start);
+                    Thread.Sleep(300);
+                    File.WriteAllText("ended.txt", exitCode.ToString());
+                    return exitCode;
+                }
+            }
+            """;
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/time.h>
+            #include <unistd.h>
+            #define SIZE 5000
+            static volatile int running, sum;
+            struct data { volatile int items[SIZE]; };
+
+            // (these make no system call, by which the host would hold them)
+            static void *checks(void *argument)
+            {
+                struct data *data = argument;
+                __atomic_fetch_add(&running, 1, __ATOMIC_SEQ_CST);
+                for (;;) for (int i = 0; i < SIZE; i++) if (data->items[i] != i) __builtin_trap();
+            }
+
+            static void *reads(void *argument)
+            {
+                struct data *data = argument;
+                __atomic_fetch_add(&running, 1, __ATOMIC_SEQ_CST);
+                for (;;) for (int i = 0; i < SIZE; i += 100) sum += data->items[i];
+            }
+
+            static void have(struct data *data, void *(*use)(void *))
+            {
+                pthread_t thread;
+                int before = running;
+                for (int i = 0; i < SIZE; i++) data->items[i] = i;
+                pthread_create(&thread, 0, use, data);
+                while (running == before) { }
+            }
+
+            static void *worker(void *end)
+            {
+                struct data data;
+                have(&data, checks);
+                if (end) exit(7);
+                running++;
+                for (;;) usleep(100);
+            }
+
+            int main(int argc, char **argv)
+            {
+                struct data data;
+                pthread_t thread;
+                int ends = !strcmp(argv[1], "exit of another");
+                pthread_create(&thread, 0, worker, ends ? argv : 0);
+                if (ends) for (;;) pause();
+                while (running < 2) { }
+
+                // (what main had is no longer its own once it has returned, but there is still something)
+                int returns = !strcmp(argv[1], "return");
+                have(&data, returns ? reads : checks);
+                if (returns) return 7;
+                if (!strcmp(argv[1], "exit")) exit(7);
+                if (!strcmp(argv[1], "signal")) kill(getpid(), SIGTERM);
+
+                // (another thread takes it, and this one does nothing after it, as one that checks would see)
+                if (!strcmp(argv[1], "signal to another")) {
+                    sigset_t set;
+                    sigemptyset(&set);
+                    sigaddset(&set, SIGTERM);
+                    pthread_sigmask(SIG_BLOCK, &set, 0);
+                    kill(getpid(), SIGTERM);
+                    data.items[0] = 1;
+                }
+
+                ualarm(1000, 0);
+                for (;;) { }
+            }
+            """;
+        File.WriteAllBytes(At("Own.dll"), CSharp.CompileLibrary("Own", Host, File.ReadAllBytes(typeof(LinuxSyscallHost).Assembly.Location)));
+        Assert.Equal(0, Compile(Library.Musl, Source, "--main", "Own.Host,Own", "--reference", At("Own.dll")));
+        Assert.Equal((exitCode, "", ""), Run("", end));
+        Assert.Equal(exitCode.ToString(CultureInfo.InvariantCulture), File.ReadAllText(At("ended.txt")));
+    }
+
+    /// <summary>What goes wrong as a program ends, of which the last output is written then, is for the host to see.</summary>
+    [Theory]
+    [InlineData("exit(7);")]
+    [InlineData("pthread_t thread; pthread_create(&thread, 0, ends, 0); for (;;) pause();")]
+    [InlineData("alarm(1); for (;;) { }")]
+    public void EndsWhereItsOutputCannotBeWritten(string end)
+    {
+        const string Host =
+            """
+            using System.IO;
+            namespace Own;
+            public static unsafe class Host
+            {
+                private sealed class Full : MemoryStream
+                {
+                    public override void Flush() => throw new IOException("There is no room.");
+                }
+
+                public static int Run(string[] arguments, delegate*<void*, void> start)
+                {
+                    try
+                    {
+                        return Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start, static host => host.StandardOutput = new Full());
+                    }
+                    catch (IOException exception)
+                    {
+                        File.WriteAllText(Path.Combine(Path.GetDirectoryName(System.Environment.GetCommandLineArgs()[0])!, "error.txt"), exception.Message);
+                        return 5;
+                    }
+                }
+            }
+            """;
+        File.WriteAllBytes(At("Own.dll"), CSharp.CompileLibrary("Own", Host, File.ReadAllBytes(typeof(LinuxSyscallHost).Assembly.Location)));
+        string source =
+            $$"""
+            #include <pthread.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+            static void *ends(void *argument) { exit(7); }
+            int main(void)
+            {
+                write(1, "text", 4);
+                {{end}}
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, source, "--main", "Own.Host,Own", "--reference", At("Own.dll")));
+        Assert.Equal((5, ""), RunWithoutAWord());
+        Assert.Equal("There is no room.", File.ReadAllText(At("error.txt")));
     }
 
     [Fact]

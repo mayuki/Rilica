@@ -46,6 +46,13 @@ internal static partial class A64Table
         return end < 0 ? "" : name[..end].ToLowerInvariant();
     }
 
+    /// <summary>The group of an encoding, whose instructions have the same fields.</summary>
+    public static A64Group GroupOf(A64Encoding encoding)
+    {
+        int found = FirstOfGroups.BinarySearch((ushort)encoding);
+        return (A64Group)(found >= 0 ? found + 1 : ~found);
+    }
+
     public static A64Requirement RequirementOf(A64Encoding encoding, uint word)
     {
         if (encoding == A64Encoding.None)
@@ -79,6 +86,20 @@ internal static partial class A64Table
         }
 
         throw new InvalidOperationException($"{encoding} has no field {field}");
+    }
+
+    /// <summary>Whether an encoding has a field, rather than bits that are the same in all of its words.</summary>
+    internal static bool HasField(A64Encoding encoding, A64Field field)
+    {
+        foreach (var (name, _, _) in Layouts[Column(encoding, ColumnLayout)])
+        {
+            if (name == field)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The bits that are the same in every word of an encoding: which they are, and what they are.</summary>

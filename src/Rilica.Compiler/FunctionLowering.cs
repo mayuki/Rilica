@@ -119,7 +119,7 @@ internal sealed partial class FunctionLowering
         CallInst { Callee: InlineAsm asm } => instruction.Type is StructType && InlineAssembly.TryParse(asm) is { Results.Length: > 1 },
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
-            IsNeon(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
+            IsNeon(name) || IsCipher(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
         _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
@@ -483,11 +483,14 @@ internal sealed partial class FunctionLowering
                 }
 
                 var count = Append(code, call, IntrinsicOf("cttz", bits, [truths, new ConstantInt { Type = _int1, Value = UInt128.Zero }]));
-                return [Resize(code, call, count, (IntType)call.Type, isSigned: false)];
+                return [WordArithmetic.Resize(code, call, count, (IntType)call.Type, isSigned: false)];
             }
 
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
                 return LowerNeon(call, name, code);
+
+            case CallInst { IntrinsicName: { } name } call when IsCipher(name):
+                return [LowerCipher(call, name, code)];
 
             case CallInst { Callee: InlineAsm asm } call when IsNeededBy(call):
                 return LowerTemplate(call, InlineAssembly.Parse(asm), code);
@@ -735,6 +738,7 @@ internal sealed partial class FunctionLowering
             ArgumentAttributes = [.. attributes],
             IsTailCall = false,
             IsMustTail = call.IsMustTail,
+            ForMachineCode = call.ForMachineCode,
         });
 
         if (call.Type.IsVoid)
@@ -875,6 +879,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] LoadLeaves(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         var values = new Value[leaves.Count];
         for (int i = 0; i < values.Length; i++)
@@ -887,10 +892,19 @@ internal sealed partial class FunctionLowering
 
     private void StoreLeaves(List<Instruction> code, Instruction at, IRType type, Value[] values, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         for (int i = 0; i < values.Length; i++)
         {
             Store(code, at, values[i], address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);
+        }
+    }
+
+    private void CheckInMemory(Instruction at, IRType type)
+    {
+        if (Aggregates.IsPacked(type))
+        {
+            _module.Report(_function, $"a load or a store of {type} is not supported", at.Line);
         }
     }
 
@@ -926,7 +940,7 @@ internal sealed partial class FunctionLowering
 
     /// <summary>Adds an instruction to what stands in another's place, as of its block and its line.</summary>
     [return: NotNull]
-    private static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
+    internal static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
     {
         code.Add(At(at, instruction));
         return instruction;

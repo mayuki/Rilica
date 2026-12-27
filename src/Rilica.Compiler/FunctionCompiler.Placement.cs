@@ -230,13 +230,13 @@ internal sealed partial class FunctionCompiler
                             _ => true,
                         };
 
-                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true }:
+                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsMemoryComparison: true } or Function { IsForMachineCode: true }:
                         return true;
 
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            or FunctionLowering.OneTable
+                            or FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined
                             || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
                             || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
 
@@ -322,8 +322,12 @@ internal sealed partial class FunctionCompiler
                     case Function { IsRegisterAccessor: true } accessor:
                         return accessor.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal) ? Effects.Reads : Effects.Writes;
 
-                    case Function { IsMethodAddress: true }:
+                    case Function { IsMethodAddress: true }
+                        or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape or MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2 }:
                         return Effects.None;
+
+                    case Function { IsMemoryComparison: true } or Function { Name: MachineCodeFunctions.Stack }:
+                        return Effects.Reads;
 
                     // The size of a memory that can grow is read where the program reads it, not after a call
                     // that may have grown it
@@ -364,8 +368,9 @@ internal sealed partial class FunctionCompiler
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
-            ChecksumLoops.Words => Effects.Reads,
-            FunctionLowering.OneTable => Effects.None,
+            ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
+            VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
+            FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,

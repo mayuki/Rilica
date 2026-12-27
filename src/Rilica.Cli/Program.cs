@@ -1,5 +1,6 @@
 using System.CommandLine;
 using Microsoft.Extensions.Logging;
+using Rilica.AArch64;
 using Rilica.Cli;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
@@ -34,6 +35,7 @@ var publicTypes = new Option<string[]>("--public-type") { Description = "With --
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
 var executable = new Option<bool>("--executable") { Description = "Make a program that starts by itself of one with main that is linked with its C library and the library's start (crt1.o of musl, crt1-command.o of wasi-libc): `dotnet NAME.dll` runs it as the process that it is then in, with the arguments, the environment, the standard streams and the files of this process (of WASI: the current directory as /). NAME.dll has all that it needs in itself, as with --static-link, and NAME.runtimeconfig.json is written beside it. The imports of the C library are bound to Rilica's host for it, whose assembly is taken from beside this tool unless --reference names it" };
 var main = new Option<string?>("--main") { Description = "TYPE,ASSEMBLY: as --executable, and the type whose method Run runs the program instead of Rilica.LinuxSyscalls.ProgramStart or Rilica.Wasi.ProgramStart, to give it another root directory or other streams. Its parameters are those of theirs, which it can call (the assembly is one of --reference)" };
+var hosted = new Option<string?>("--hosted") { Description = "NAMESPACE.CLASS: make of a program with main, linked with musl and the library's start (crt1.o), a class by which an application of .NET runs it inside of its own process, as often as it likes and several times at once: `await CLASS.RunAsync(arguments)` returns its exit code, and CLASS.Start gives what there is to do with it while it runs. Its standard streams, environment and directory are those of the process unless Rilica.LinuxSyscalls.ProgramOptions says otherwise. The assembly refers to Rilica.LinuxSyscalls, which the application refers to as well, and has all else that it needs in itself. Only for Linux on AArch64, with addresses of the host; a wrong access of the program's can end the application" };
 var widestVector = new Option<int>("--widest-vector") { DefaultValueFactory = static _ => 256, Description = "The bits of the widest vector of the runtime that a vector of the program becomes, 128, 256 or 512; one that has more becomes several. 128 for Native AOT and Arm64, whose vectors have no more (default: 256)" };
 var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
@@ -41,7 +43,7 @@ var @namespace = new Option<string?>("--namespace") { Description = "The namespa
 var stateMode = new Option<string?>("--state") { Description = "static: the program's state is in static fields; instance: in an object that every function takes last, so that several instances run on one memory (default: static, and instance for a program linked for a shared memory)" };
 var addressModel = new Option<string?>("--address-model") { Description = "What a pointer of the program is. isolated (default, but for an --executable of Linux on AArch64): an address in a memory of the program's own, which a host makes and gives it; host: an address of the process, as in a native library, so that .NET code passes the program its own pointers and reads the program's. Only for 64-bit pointers, and an access by a wrong pointer is not kept from the rest of the process (not with --script, --max-memory, --unused-low-memory or --host rulidot)" };
 var atomics = new Option<bool>("--atomics") { Description = "Several threads run the program at once: atomic operations are compiled as such" };
-var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536)" };
+var baseAddress = new Option<long?>("--base") { Description = "The first address of the default layout (default: 65536, and 0 with addresses of the host)" };
 var stackSize = new Option<long?>("--stack-size") { Description = "The size of the stack of the default layout, which is before the data (default: 1 MiB, and 8 MiB with --executable). A program that needs more ends with an access outside its memory. Not with --address-model host, where a program's variables are on the stack of the thread that runs it" };
 var unusedLowMemory = new Option<long?>("--unused-low-memory") { Description = "How many bytes at the start of its memory the program never accesses: a constant offset below this is added to a masked address instead of to the pointer (default: the lowest address the link placed anything at, 65536 at most; 0: every address is masked whole)" };
 var wholeFunctions = new Option<bool>("--whole-functions") { Description = "Compile every function as one method, also one that is then more than the JIT optimizes" };
@@ -53,14 +55,17 @@ var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "T
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
 var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, pipes, ...), and one that must be a tail call and passes a variable of its caller. warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
+var machineCode = new Option<string?>("--machine-code") { Description = "What is done with objects of AArch64's machine code, which assembly is made into (clang -c of a .S file), for a program of Linux on AArch64. skip (default): they are left out, and the functions in them are missing to the program; lift: they are linked like any other object, and the functions of them that the program calls are translated, as is the assembly between the functions of a C file. (Assembly in a function is translated in either case.)" };
+var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects (--machine-code lift) and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
+var machineCpu = new Option<string?>("--machine-cpu") { Description = "With --executable or --main: instructions for ciphers that a program of Linux on AArch64 is to find, or not to find, whatever the processor has that it runs on: +aes (AES and the products of GCM), +sha2 (SHA-1 and SHA-256), +crypto for both, and the same with -, several with commas (--machine-cpu=-aes,+sha2). The default is those that this processor has something like. Of any other program it is the setting Rilica.MachineCpu of the process (runtimeconfig.json)" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, hosted, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -119,6 +124,28 @@ compile.SetAction(result =>
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
     request.MaxMemory = result.GetValue(maxMemory) ?? request.MaxMemory;
     request.LinkedPasses = result.GetValue(lto) ? Rilica.Llvm.ModuleLoader.DefaultPasses : null;
+
+    if (result.GetValue(machineCode) is { } machineCodeMode)
+    {
+        if (!LinkRequest.TryParse(machineCodeMode, out MachineCodeMode mode))
+        {
+            Console.Error.WriteLine("rilica: error: --machine-code takes skip or lift");
+            return 2;
+        }
+
+        request.MachineCode = mode;
+    }
+
+    if (result.GetValue(missingMachineCode) is { } whatIsMissing)
+    {
+        if (!LinkRequest.TryParse(whatIsMissing, out MissingMachineCode mode))
+        {
+            Console.Error.WriteLine("rilica: error: --machine-code-missing takes error or trap");
+            return 2;
+        }
+
+        request.MissingMachineCode = mode;
+    }
 
     string outputPath = result.GetRequiredValue(output);
     var options = new CompilerOptions
@@ -236,6 +263,19 @@ compile.SetAction(result =>
         request.ExportsIfDefined.Add("_initialize");
     }
 
+    string? cpu = result.GetValue(machineCpu);
+    if (cpu is not null && !ExecutableRequest.IsMachineCpu(cpu))
+    {
+        Console.Error.WriteLine($"rilica: error: --machine-cpu takes +aes, +sha2, +crypto and the same with -, with commas between them, not '{cpu}'");
+        return 2;
+    }
+
+    if (cpu is not null && result.GetValue(main) is null && !result.GetValue(executable))
+    {
+        Console.Error.WriteLine("rilica: error: --machine-cpu is for --executable: any other program is told by the setting Rilica.MachineCpu of its process");
+        return 2;
+    }
+
     ExecutableRequest? program = null;
     if (result.GetValue(main) is { } mainType)
     {
@@ -245,11 +285,11 @@ compile.SetAction(result =>
             return 2;
         }
 
-        program = new ExecutableRequest(runs, model);
+        program = new ExecutableRequest(runs, model, cpu);
     }
     else if (result.GetValue(executable))
     {
-        program = new ExecutableRequest(host: null, model);
+        program = new ExecutableRequest(host: null, model, cpu);
     }
 
     if (program is not null && Path.GetExtension(outputPath) is not (".dll" or ".exe"))
@@ -257,6 +297,32 @@ compile.SetAction(result =>
         // (it would take the file for the name of a command of its own)
         Console.Error.WriteLine($"rilica: error: `dotnet` runs an assembly whose file is named NAME.dll, and not '{outputPath}'");
         return 2;
+    }
+
+    HostedRequest? hostedProgram = null;
+    if (result.GetValue(hosted) is { } hostedName)
+    {
+        if (HostedRequest.ClassOf(hostedName) is not { } hostedClass)
+        {
+            Console.Error.WriteLine($"rilica: error: --hosted takes the name of a class (NAMESPACE.CLASS), not '{hostedName}'");
+            return 2;
+        }
+
+        // (what else does not go with it, the compiler says)
+        string? contradiction =
+            program is not null ? "--executable or --main, which make a program that is a process by itself" :
+            model == AddressModel.Isolated ? "--address-model isolated: the program's pointers are addresses of the process" :
+            result.GetValue(stateMode) == "static" ? "--state static: each run has a state of its own" :
+            result.GetValue(staticLink) ? "--static-link: Rilica.LinuxSyscalls is what programs and their application share, and all else is in the assembly already" :
+            options.PublicTypes.Count > 0 ? "--public-type: the types of the host are those of Rilica.LinuxSyscalls, which the application refers to" :
+            null;
+        if (contradiction is not null)
+        {
+            Console.Error.WriteLine($"rilica: error: --hosted does not go with {contradiction}");
+            return 2;
+        }
+
+        hostedProgram = new HostedRequest(hostedClass);
     }
 
     // TYPE,ASSEMBLY
@@ -332,7 +398,7 @@ compile.SetAction(result =>
             return 2;
     }
 
-    return CompileCommand.Run(request, options, program, outputPath, logger);
+    return CompileCommand.Run(request, options, program, outputPath, logger, hostedProgram);
 });
 root.Add(compile);
 

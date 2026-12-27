@@ -97,6 +97,11 @@ internal sealed class LinuxProgram : IDisposable
     /// <inheritdoc cref="BuildWithLibc(string, AddressModel, string[])"/>
     public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, AddressModel.Isolated, clangOptions);
 
+    /// <summary>A program linked with musl whose system calls are counted on their way to the host (<see cref="CountedSyscallImports"/>).</summary>
+    public static LinuxProgram BuildCounted(string source, AddressModel model) => BuildWithLibc(
+        source, "crt1.o", ["_start_c"], [], model,
+        options => options.ImportBindings["env"] = new ImportBinding(typeof(CountedSyscallImports).Assembly.GetName().Name!, typeof(CountedSyscallImports).FullName!));
+
     /// <summary>A program linked with musl that exports more than its start.</summary>
     public static LinuxProgram BuildWithLibc(string source, AddressModel model, string start, string[] exports) =>
         BuildWithLibc(source, start, exports, [], model);
@@ -136,6 +141,20 @@ internal sealed class LinuxProgram : IDisposable
             options.References.Add(s_runtime);
             options.PublicTypes.AddRange(publicTypes);
         });
+
+    /// <summary>A program for an application to run inside of its own process (<see cref="CompilerOptions.Hosted"/>).</summary>
+    public static CompiledProgram BuildHosted(string source, params string[] clangOptions) => CompileWithLibc(
+        source, ["crt1.o"], ["_start_c"], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, static options =>
+        {
+            options.Hosted = new HostedClass("Rilica.Test.Hosted");
+            options.StateMode = StateMode.Instance;
+            options.ImportBindings["env"] = options.Hosted.Imports;
+            options.References.AddRange([s_reference, s_runtime]);
+        });
+
+    /// <summary>What such a program shows of itself.</summary>
+    public static HostedProgram HostedIn(CompiledProgram program) =>
+        (HostedProgram)program.Assembly.GetType("Rilica.Test.Hosted", throwOnError: true)!.GetProperty("Program")!.GetValue(null)!;
 
     private static LinuxProgram BuildWithLibc(
         string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)

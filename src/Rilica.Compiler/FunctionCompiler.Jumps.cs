@@ -118,8 +118,8 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    /// <summary>A return: out of the <c>try</c>, to the code that returns.</summary>
-    private void EmitReturnAfterJumps(Instruction instruction)
+    /// <summary>A return: out of the <c>try</c> that the function's blocks are in, to the code that returns.</summary>
+    private void EmitReturnFromTry(Instruction instruction, ILLabel end)
     {
         if (instruction.Operands.Length == 1)
         {
@@ -127,15 +127,25 @@ internal sealed partial class FunctionCompiler
             EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
+        }
+
+        EmitLeave(instruction.Operands.Length == 1 ? CilTypes.Of(instruction.Operands[0].Type) : CilType.Void, end);
+    }
+
+    /// <summary>Leaves the <c>try</c> with the value of the function, if it has one, that is on the stack.</summary>
+    private void EmitLeave(CilType type, ILLabel end)
+    {
+        if (type != CilType.Void)
+        {
             if (_returnLocal < 0)
             {
-                _returnLocal = NewLocal(CilTypes.Of(instruction.Operands[0].Type));
+                _returnLocal = NewLocal(type);
             }
 
             _il.StoreLocal(_returnLocal);
         }
 
-        _il.Branch(ILOpCode.Leave, _jumpsReturn);
+        _il.Branch(ILOpCode.Leave, end);
     }
 
     /// <summary>

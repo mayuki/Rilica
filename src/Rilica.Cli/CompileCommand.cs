@@ -7,13 +7,15 @@ namespace Rilica.Cli;
 
 internal static class CompileCommand
 {
-    /// <param name="executable">What makes the program one that starts by itself, or null for a library.</param>
-    public static int Run(LinkRequest request, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger)
+    /// <param name="executable">What makes the program one that starts by itself, or null.</param>
+    /// <param name="hosted">What makes the program one that an application runs, or null.</param>
+    public static int Run(LinkRequest request, CompilerOptions options, ExecutableRequest? executable, string output, ILogger logger, HostedRequest? hosted = null)
     {
         try
         {
             var inputs = request.Load(logger);
             executable?.Complete(InputFiles.TargetOf(inputs), request, options);
+            hosted?.Complete(InputFiles.TargetOf(inputs), request, options);
             var program = request.Link(inputs, logger);
             using var stream = new MemoryStream();
 
@@ -32,7 +34,7 @@ internal static class CompileCommand
 
             if (executable is not null)
             {
-                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", ExecutableRequest.WriteRuntimeConfiguration(output), output);
+                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", executable.WriteRuntimeConfiguration(output), output);
             }
 
             return 0;

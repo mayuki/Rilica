@@ -21,8 +21,8 @@ namespace Rilica.Compiler;
 /// </para>
 /// <para>
 /// What a local holds at a block is known of the locals that values share by their lifetimes (the values that are
-/// live into the block, and its phis). Of every other local it is not, and such a local is handed over wherever it
-/// is touched.
+/// live into the block, and its phis), and of the offsets that are kept. Of every other local it is not, and such a
+/// local is handed over wherever it is touched.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionCompiler
@@ -49,7 +49,8 @@ internal sealed partial class FunctionCompiler
     private Part[] _parts = [];
     private int _part;
 
-    // Where in the frame the parts hand back what they wrote: by the local, and -1 for the value returned
+    // Where in the frame the parts hand back what they wrote: by the local, and by a number below zero for what is no local
+    private const int ReturnedPlace = -1, FramePlace = -2;
     private readonly Dictionary<int, long> _handed = [];
     private long _handedBase, _handedSize;
 
@@ -166,8 +167,10 @@ internal sealed partial class FunctionCompiler
         {
             var attributes = _function.ReturnAttributes;
             var type = CilTypes.Of(instruction.Operands[0].Type);
-            EmitHandedAddress(-1, type);
-            EmitValue(
+            EmitHandedAddress(ReturnedPlace, type);
+
+            // (what compared the elements gives them as wide as those were, and the function's type does not)
+            EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
             EmitHand(type);
@@ -178,13 +181,16 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Ret);
     }
 
-    /// <summary>Pushes the address of the place in the frame where a local, or the value returned (-1), is handed over.</summary>
+    /// <summary>
+    /// Pushes the address of the place in the frame where a local, or the value returned, is handed over. The places
+    /// follow each other without gaps, whatever their sizes are: the frame has as many bytes for them as the locals have.
+    /// </summary>
     private void EmitHandedAddress(int local, CilType type)
     {
         if (!_handed.TryGetValue(local, out long offset))
         {
             int size = CilTypes.SizeOf(type);
-            offset = AlignUp(_handedSize, size);
+            offset = _handedSize;
             if (offset + size > _plan!.Reserve)
             {
                 throw new CompileException("the frame has no room for what the parts of the function hand over");
@@ -298,7 +304,7 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
-            if (!_sharedLocals.Contains(local) || live.Contains(local))
+            if (OffsetHeldAt(block, local) ?? (!_sharedLocals.Contains(local) || live.Contains(local)))
             {
                 held.Add(local);
             }
@@ -436,16 +442,30 @@ internal sealed partial class FunctionCompiler
         {
             if (signature.Return != CilType.Void)
             {
-                EmitHandedAddress(-1, signature.Return);
+                EmitHandedAddress(ReturnedPlace, signature.Return);
                 EmitTake(signature.Return);
             }
 
-            EmitFrameRelease();
-            _il.Emit(ILOpCode.Ret);
+            if (KeepsMachineStack)
+            {
+                EmitLeave(signature.Return, _machineStackReturn);
+            }
+            else
+            {
+                EmitFrameRelease();
+                _il.Emit(ILOpCode.Ret);
+            }
         }
         else
         {
             EmitUnreachable();
+        }
+
+        // What was kept for the hand-overs is for all locals. Nothing has the size of a frame on the thread's stack in it yet,
+        // and the JIT needs one more instruction on Arm64 for each variable of its own that lies more than 256 bytes away
+        if (_module.UsesHostAddresses)
+        {
+            _frameSize = AlignUp(_handedBase + _handedSize, 16);
         }
     }
 
@@ -453,12 +473,13 @@ internal sealed partial class FunctionCompiler
     /// Looks at the methods that were made, and says how to compile the function again where one of them is past
     /// what the JIT optimizes (<see cref="NextPlan"/>).
     /// </summary>
-    private void PlanNext(MethodDef method, int[]? blockStarts, int blocksEnd)
+    /// <param name="moved">By how much the positions of the blocks are others since the prologue was put in front of them.</param>
+    private void PlanNext(MethodDef method, int[]? blockStarts, int blocksEnd, int moved)
     {
         var limits = _module.Options.MethodLimits;
         // (an assembly for Rulidot's host says of itself that its functions are whole)
         // (and a function that a jump goes back to is the one method that catches it)
-        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps)
+        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps || HasNoFrame)
         {
             return;
         }
@@ -466,13 +487,12 @@ internal sealed partial class FunctionCompiler
         if (_plan is null)
         {
             var whole = _il.Measure();
-            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length) || _needsEntryStack)
+            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length))
             {
                 return;
             }
 
-            // (the positions of the blocks are from before the prologue was put in front of them)
-            int count = _function.Blocks.Count, moved = _il.Count - blocksEnd;
+            int count = _function.Blocks.Count;
             var costs = new ILMeasure[count];
             for (int b = 0; b < count; b++)
             {
@@ -483,7 +503,7 @@ internal sealed partial class FunctionCompiler
             long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
             NextPlan = MethodPlan.Make(
                 _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.75,
-                reserve: 16 + (8 * (_locals.Count + wide + 32)));
+                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses);
             return;
         }
 
@@ -502,7 +522,7 @@ internal sealed partial class FunctionCompiler
         // Smaller methods, and at last the one method that it was
         _module.Writer.DropLateMethods(_parts.Length - 1);
         NextPlan = (_plan.Share > 0.4
-            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, _plan.Share - 0.15, _plan.Reserve)
+            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, _plan.Share - 0.15, _plan.Reserve, _plan.OwnsAllocas)
             : null) ?? MethodPlan.Whole;
     }
 }

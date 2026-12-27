@@ -33,7 +33,7 @@ public sealed class UnsupportedCallTests : IDisposable
             """,
             "-g", "-fno-inline");
 
-        Assert.Matches(@"^start \(.*program\.c:8\) calls fork: .*the only process", Assert.Single(program.Warnings));
+        Assert.Matches(@"^start \(.*program\.c:8\) calls fork: .*cannot be copied", Assert.Single(program.Warnings));
         Assert.Equal(0, program.Run());
         Assert.Equal("fork: Function not implemented\n", program.Error);
     }
@@ -52,10 +52,9 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void SaysNothingOfWhatTheLibraryCallsItself()
     {
-        // (popen's own part of the library is linked with a call through a pointer, which is no call of it, and has
-        // calls of posix_spawn and pipe2)
+        // (wordexp's own part of the library has a call of fork)
         using var program = LinuxProgram.BuildWithLibc(
-            Heading + "FILE *(*volatile start)(const char *, const char *) = popen;\nint main(void) { printf(\"%d\", start(\"a\", \"r\") == NULL); return 0; }");
+            Heading + "#include <wordexp.h>\nint main(void) { wordexp_t words; printf(\"%d\", wordexp(\"a\", &words, 0) == WRDE_NOSPACE); return 0; }");
 
         Assert.Empty(program.Warnings);
         Assert.Equal(0, program.Run());
@@ -65,11 +64,11 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void AHeaderDeclaresNoMoreThanItDidWithoutItsMarks()
     {
-        // execvpe is no function of POSIX: a program that does not ask for it may have its own
+        // copy_file_range is no function of POSIX: a program that does not ask for it may have its own
         SkipWithoutSysroot();
-        var module = MuslSysroot.Compile("#include <unistd.h>\nint execvpe(int a, int b) { return a + b; }", "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-Werror", "-Wall");
+        var module = MuslSysroot.Compile("#include <unistd.h>\nint copy_file_range(int a, int b) { return a + b; }", "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-Werror", "-Wall");
 
-        Assert.DoesNotContain(module.Functions.Single(static f => f.Name == "execvpe").Attributes.Keys, static key => key.StartsWith("dontcall", StringComparison.Ordinal));
+        Assert.DoesNotContain(module.Functions.Single(static f => f.Name == "copy_file_range").Attributes.Keys, static key => key.StartsWith("dontcall", StringComparison.Ordinal));
     }
 
     /// <summary>The list: each function with its header and whether a call of it is an error.</summary>
@@ -141,10 +140,35 @@ public sealed class UnsupportedCallTests : IDisposable
         string[] lines = program.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.All(lines, static line => Assert.EndsWith(" fails", line));
 
-        // (ftw stops the program, and is called below)
+        // (ftw stops the program, and is called below. A semaphore that has a name is one for the threads of a process)
         Assert.Equal(
-            ReadList().Where(static f => !f.IsError && f.Name != "ftw").Select(static f => f.Name).Order(StringComparer.Ordinal),
+            ReadList().Where(static f => !f.IsError && f.Name is not ("ftw" or "sem_open")).Select(static f => f.Name).Order(StringComparer.Ordinal),
             lines.Select(static line => line.Split(' ')[0]).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ASemaphoreWithANameWorksInTheProcess()
+    {
+        const string Use =
+            """
+            #include <fcntl.h>
+            #include <semaphore.h>
+            #include <sys/stat.h>
+            int main(void)
+            {
+                int value;
+                mkdir("/dev", 0755);
+                mkdir("/dev/shm", 0755);
+                sem_t *one = sem_open("/semaphore", O_CREAT, 0600, 1), *same = sem_open("/semaphore", 0);
+                if (one == SEM_FAILED || same != one) return 1;
+                return sem_wait(one) || sem_trywait(same) != -1 || sem_post(same) || sem_getvalue(one, &value) || value != 1 ? 2 : 0;
+            }
+            """;
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows puts no pages of a file into a program's own memory.");
+        using var program = LinuxProgram.BuildWithLibc(Heading + Use);
+        program.Host.RootDirectory = _directory;
+        Assert.Contains("another process", Assert.Single(program.Warnings.Distinct()));
+        Assert.Equal(0, program.Run());
     }
 
     [Fact]
@@ -179,7 +203,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sched.h>
         #include <semaphore.h>
         #include <signal.h>
-        #include <spawn.h>
         #include <stdarg.h>
         #include <stdio.h>
         #include <stdlib.h>
@@ -192,14 +215,12 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/resource.h>
         #include <sys/sem.h>
         #include <sys/shm.h>
-        #include <sys/signalfd.h>
         #include <sys/stat.h>
         #include <sys/statfs.h>
         #include <sys/statvfs.h>
         #include <sys/sysinfo.h>
         #include <sys/time.h>
         #include <sys/timerfd.h>
-        #include <sys/times.h>
         #include <sys/wait.h>
 
         extern char **environ;
@@ -221,19 +242,15 @@ public sealed class UnsupportedCallTests : IDisposable
             pid_t process;
             pthread_t thread;
             thrd_t other_thread;
-            struct timespec moment = { 0, 1 }, now;
+            struct timespec now;
             struct timeval now_too;
-            struct itimerval interval = { { 0, 0 }, { 0, 0 } };
             struct statfs fs;
             struct statvfs vfs;
-            struct rusage usage;
-            struct tms used;
             struct sysinfo system_information;
             cpu_set_t cpus;
             timer_t timer;
             sigset_t signals;
             siginfo_t information;
-            stack_t stack;
             sigemptyset(&signals);
             sigaddset(&signals, SIGCHLD);
             clock_gettime(CLOCK_REALTIME, &now);
@@ -241,50 +258,34 @@ public sealed class UnsupportedCallTests : IDisposable
             if (file < 0 || directory < 0) return 1;
 
             FAILS(fork); FAILS(vfork); FAILS(_Fork); FAILS(daemon, 1, 1);
-            FAILS(execv, "/file", arguments); FAILS(execve, "/file", arguments, environ); FAILS(execvp, "/file", arguments);
-            FAILS(execvpe, "/file", arguments, environ); FAILS(execl, "/file", "file", (char *)NULL);
-            FAILS(execle, "/file", "file", (char *)NULL, environ); FAILS(execlp, "/file", "file", (char *)NULL); FAILS(fexecve, file, arguments, environ);
-            GIVES_ERROR(posix_spawn, &process, "/file", NULL, NULL, arguments, environ);
-            GIVES_ERROR(posix_spawnp, &process, "/file", NULL, NULL, arguments, environ);
-            FAILS(system, "true"); GIVES_NOTHING(popen, "true", "r");
-            LEAVES_ERROR(wait, &status); LEAVES_ERROR(waitpid, -1, &status, WNOHANG); LEAVES_ERROR(wait3, &status, WNOHANG, NULL);
-            LEAVES_ERROR(wait4, -1, &status, WNOHANG, NULL); LEAVES_ERROR(waitid, P_ALL, 0, &information, WEXITED | WNOHANG);
-
             errno = 0;
             say("pthread_create", pthread_create(&thread, NULL, of_thread, NULL) == EAGAIN);
             say("thrd_create", thrd_create(&other_thread, of_other_thread, NULL) == thrd_nomem);
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
             FAILS(mkfifo, "/pipe", 0600); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
-            FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
+            FAILS(inotify_init); FAILS(inotify_init1, 0);
 
             FAILS(fchdir, directory);
-            FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
+            FAILS(copy_file_range, file, NULL, file, NULL, 1, 0);
             FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
             FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs);
 
-            LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);
-            FAILS(setitimer, ITIMER_REAL, &interval, NULL); FAILS(getitimer, ITIMER_REAL, &interval); FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
-            LEAVES_ERROR(sigsuspend, &signals); LEAVES_ERROR(sigwait, &signals, &status); LEAVES_ERROR(sigwaitinfo, &signals, &information);
-            LEAVES_ERROR(sigtimedwait, &signals, &information, &moment); FAILS(sigpending, &signals);
-            FAILS(sigqueue, getpid(), 0, (union sigval){ 0 }); FAILS(sigaltstack, NULL, &stack);
+            FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
 
-            FAILS(getrusage, RUSAGE_SELF, &usage); LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
-            say("times", times(&used) == -ENOSYS); FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
+            LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
+            FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
             CPU_ZERO(&cpus);
             FAILS(sched_setaffinity, 0, sizeof cpus, &cpus); FAILS(sched_getcpu);
 
             FAILS(setuid, getuid()); FAILS(setgid, getgid()); FAILS(seteuid, getuid()); FAILS(setegid, getgid());
             FAILS(setreuid, getuid(), getuid()); FAILS(setregid, getgid(), getgid());
-            FAILS(setsid); FAILS(getsid, 0); FAILS(setpgid, 0, 0); FAILS(getpgid, 0); say("getpgrp", getpgrp() < 0);
+            FAILS(setsid); FAILS(setpgid, 0, 0);
             FAILS(clock_settime, CLOCK_REALTIME, &now); FAILS(settimeofday, &now_too, NULL);
 
             FAILS(semget, IPC_PRIVATE, 1, 0600); FAILS(msgget, IPC_PRIVATE, 0600);
             errno = 0;
             say("mq_open", mq_open("/queue", O_RDWR | O_CREAT, 0600, NULL) == (mqd_t)-1);
-            mkdir("/dev", 0755);
-            mkdir("/dev/shm", 0755);
-            say("sem_open", sem_open("/semaphore", O_CREAT, 0600, 1) == SEM_FAILED);
             return 0;
         }
         """;

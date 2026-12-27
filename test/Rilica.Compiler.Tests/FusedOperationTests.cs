@@ -171,6 +171,28 @@ public abstract unsafe class FusedOperationTests(int widest)
         Run(count, bits, $"{x}%r = add {type} %x, %x", static (a, _, _) => a + a, isSigned);
     }
 
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void ElementsAreWidenedAndShifted(int count, int bits, bool isSigned)
+    {
+        string type = $"<{count} x i{2 * bits}>", x = Widen("x", "a", count, bits, isSigned);
+        foreach (int by in (int[])[1, bits - 1, bits, (2 * bits) - 1])
+        {
+            string places = string.Join(", ", Enumerable.Repeat($"i{2 * bits} {by}", count));
+            var calls = Run(count, bits, $"{x}%r = shl {type} %x, <{places}>", (a, _, _) => a << by, isSigned);
+            int size = 2 * bits * count;
+            if (Math.Min(size, widest) <= 128 && size <= 256)
+            {
+                // (the instruction shifts by less than an element of what is widened has bits)
+                Assert.Equal(by < bits ? 1 : 0, calls.Count(static call => call == "VectorShiftLeftWidened"));
+                Assert.Equal(by < bits && size > widest ? 1 : 0, calls.Count(static call => call == "VectorShiftLeftWidenedUpper"));
+            }
+
+            // What is widened and used otherwise too is widened by itself
+            Run(count, bits, $"{x}%s = shl {type} %x, <{places}>\n%r = xor {type} %s, %x", (a, _, _) => (a << by) ^ a, isSigned);
+        }
+    }
+
     private static BigInteger Signed(BigInteger value, int bits) => value >= BigInteger.One << (bits - 1) ? value - (BigInteger.One << bits) : value;
 
     [Theory]
@@ -242,6 +264,9 @@ public abstract unsafe class FusedOperationTests(int widest)
         Assert.Contains("VectorAddWidenedUpper", Run(all, bits, $"{x}%r = add {type} %c, %x", static (a, _, c) => c + a, isSigned, count));
         Assert.Contains("VectorAddBothWidenedUpper", Run(all, bits, $"{x}{y}%r = add {type} %x, %y", static (a, b, _) => a + b, isSigned, count));
         Assert.Contains("VectorSubtractBothWidenedUpper", Run(all, bits, $"{x}{y}%r = sub {type} %x, %y", static (a, b, _) => a - b, isSigned, count));
+        Assert.Contains(
+            "VectorShiftLeftWidenedUpper",
+            Run(all, bits, $"{x}%r = shl {type} %x, <{string.Join(", ", Enumerable.Repeat($"i{2 * bits} 3", count))}>", static (a, _, _) => a << 3, isSigned, count));
         Assert.Contains("VectorMultiplyWidenedUpper", Run(all, bits, $"{x}{y}%r = mul {type} %x, %y", static (a, b, _) => a * b, isSigned, count));
         Assert.Contains(
             "VectorMultiplyWidenedUpperAndAdd", Run(all, bits, $"{x}{y}%p = mul {type} %x, %y\n%r = add {type} %p, %c", static (a, b, c) => c + (a * b), isSigned, count));
@@ -273,6 +298,55 @@ public abstract unsafe class FusedOperationTests(int widest)
             }
         }
     }
+
+    /// <summary>Shifts by what the lowest bytes of another vector's elements say: to the left, or to the right where it is negative.</summary>
+    [Theory]
+    [InlineData(16, 8)]
+    [InlineData(8, 8)]
+    [InlineData(8, 16)]
+    [InlineData(4, 16)]
+    [InlineData(4, 32)]
+    [InlineData(2, 32)]
+    [InlineData(2, 64)]
+    public void AShiftByCountsWithASignIsOneCall(int count, int bits)
+    {
+        string type = $"<{count} x i{bits}>";
+        foreach (bool isSigned in (bool[])[false, true])
+        {
+            foreach (var (name, method, rounds, saturates) in ((string, string, bool, bool)[])
+            [
+                ("shl", "", false, false), ("rshl", "Rounded", true, false), ("qshl", "Saturated", false, true), ("qrshl", "RoundedSaturated", true, true),
+            ])
+            {
+                BigInteger Expected(BigInteger value, BigInteger counts)
+                {
+                    int by = (sbyte)(byte)(counts & 0xFF);
+                    var shifted = by >= 0 ? value << by : (value + (rounds ? BigInteger.One << (-by - 1) : 0)) >> -by;
+                    var most = (BigInteger.One << (isSigned ? bits - 1 : bits)) - 1;
+                    return saturates ? BigInteger.Clamp(shifted, isSigned ? -most - 1 : 0, most) : shifted;
+                }
+
+                // (each by its own and, where one is known to be the count of all, by that)
+                string shift = $"call {type} @llvm.aarch64.neon.{(isSigned ? "s" : "u")}{name}.v{count}i{bits}({type} %a, {type}";
+                var calls = Run(count, bits, count, bits, bits, $"%r = {shift} %b)", (i, a, b, _) => Expected(a(i), b(i)), isSigned);
+                Assert.Single(calls, "VectorShiftBySigned" + method);
+                calls = Run(
+                    count, bits, count, bits, bits, $"%s = shufflevector {type} %b, {type} poison, <{count} x i32> zeroinitializer\n%r = {shift} %s)", (i, a, b, _) => Expected(a(i), b(0)), isSigned);
+                Assert.Single(calls, "VectorShiftAllBySigned" + method);
+            }
+        }
+    }
+
+    /// <summary>No instruction takes so much, and LLVM has no code for it either. It is no other result, and no message that says something else.</summary>
+    [Theory]
+    [InlineData("sshl")]
+    [InlineData("uhadd")]
+    [InlineData("smax")]
+    public void AnIntrinsicOfVectorsThatAreTooWideIsRefused(string operation) =>
+        Assert.Contains(
+            $"'llvm.aarch64.neon.{operation}.v8i32' of vectors that have more than 128 bits",
+            Assert.Throws<CompileException>(() => Run(8, 32, 8, 32, 32, $"%r = call <8 x i32> @llvm.aarch64.neon.{operation}.v8i32(<8 x i32> %a, <8 x i32> %b)", static (_, _, _, _) => 0, false)).Message,
+            StringComparison.Ordinal);
 
     /// <summary>Elements that are shifted, cut to half of their bits and put behind each other, by all shifts that there are.</summary>
     [Theory]
@@ -337,6 +411,78 @@ public abstract unsafe class FusedOperationTests(int widest)
                         (i, a, b, _) => Expected(i < count ? a(i) : b(i - count)), shift == "ashr");
                     Assert.Equal(by <= half ? 1 : 0, calls.Count(call => call == method));
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Elements that are widened and added to what an instruction of Arm64's gives in half a register. (The JIT of .NET 11.0 took
+    /// the instruction there that widens both.)
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WidenedElementsAreAddedToHalfARegister(bool isAll)
+    {
+        string All(int number) => $"<{string.Join(", ", Enumerable.Repeat($"i16 {number}", 8))}>";
+        string limited = $"""
+            %h = call <8 x i16> @llvm.umin.v8i16(<8 x i16> %a, <8 x i16> {All(255)})
+            %t = trunc <8 x i16> %h to <8 x i8>
+
+            """;
+        static BigInteger Pair(int i, Func<int, BigInteger> a) => BigInteger.Min(a(2 * i), 255) + (BigInteger.Min(a((2 * i) + 1), 255) << 8);
+        if (isAll)
+        {
+            // (what is in the upper half of the register is nothing's value)
+            Run(8, 16, 4, 16, 8, $"""
+                {limited}
+                %w = shufflevector <8 x i8> %t, <8 x i8> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+                %x = bitcast <16 x i8> %w to <8 x i16>
+                %d = shufflevector <4 x i8> %c, <4 x i8> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 poison, i32 poison, i32 poison, i32 poison>
+                %y = zext <8 x i8> %d to <8 x i16>
+                %s = add <8 x i16> %x, %y
+                %r = shufflevector <8 x i16> %s, <8 x i16> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+                """, (i, a, _, c) => Pair(i, a) + c(i), isSigned: false);
+        }
+        else
+        {
+            Run(8, 16, 4, 16, 8, $"""
+                {limited}
+                %x = bitcast <8 x i8> %t to <4 x i16>
+                %y = zext <4 x i8> %c to <4 x i16>
+                %r = add <4 x i16> %x, %y
+                """, (i, a, _, c) => Pair(i, a) + c(i), isSigned: false);
+        }
+    }
+
+    /// <summary>
+    /// The same of two vectors of less than 128 bits, whose elements are not one half each of what the instruction for two
+    /// vectors gives.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 16)]
+    [InlineData(4, 16)]
+    [InlineData(2, 32)]
+    public void ShiftedElementsOfSmallVectorsAreCut(int count, int bits)
+    {
+        int half = bits / 2;
+        string type = $"<{count} x i{bits}>", cut = $"<{2 * count} x i{half}>";
+        string All(BigInteger number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
+        string places = string.Join(", ", Enumerable.Range(0, 2 * count).Select(static i => $"i32 {2 * i}"));
+        foreach (int by in (int[])[1, half - 1, half, half + 1])
+        {
+            foreach (string shift in (string[])["lshr", "ashr"])
+            {
+                Run(
+                    count, bits, 2 * count, half, half,
+                    $"""
+                    %s = {shift} {type} %a, {All(by)}
+                    %t = {shift} {type} %b, {All(by)}
+                    %x = bitcast {type} %s to {cut}
+                    %y = bitcast {type} %t to {cut}
+                    %r = shufflevector {cut} %x, {cut} %y, <{2 * count} x i32> <{places}>
+                    """,
+                    (i, a, b, _) => (i < count ? a(i) : b(i - count)) >> by, shift == "ashr");
             }
         }
     }
