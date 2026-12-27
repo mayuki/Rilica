@@ -13,7 +13,7 @@ namespace Rilica.LinuxSyscalls;
 public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
-/// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
+/// What a program built for Linux on AArch64 asks of its kernel, as a process that does not fork needs it: its arguments
 /// and environment, memory, files under one directory of the host, sockets, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
@@ -24,9 +24,10 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// A program starts no process, and gets no signals but its own: those that it sends itself, and those of its timer. A
-/// handler is called at the end of a system call, or where one waits, and nowhere else. A system call that is not here
-/// answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// A program can start others where <see cref="StartsProcesses"/> says so, but not a copy of itself (<c>fork</c>). It gets
+/// no signals but its own: those that it sends itself, and those of its timer. A handler is called at the end of a system
+/// call, or where one waits, and nowhere else. A system call that is not here answers <c>ENOSYS</c> and is told to
+/// <see cref="Log"/>.
 /// </para>
 /// <para>
 /// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
@@ -48,7 +49,9 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <para>
 /// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
 /// operating system's on Linux (x64 and Arm64). On Windows and on macOS (Arm64) the host makes them of the system's
-/// sockets, with some limits (docs/design.md). The network is a program's where <see cref="HasNetwork"/> says so.
+/// sockets, with some limits (docs/design.md). The network is a program's where <see cref="HasNetwork"/> says so, and with
+/// it the names of machines: those that the system finds, unless the program's own files name the servers to ask
+/// (<c>/etc/resolv.conf</c>).
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
@@ -280,7 +283,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             (HasOwners, _user) = (true, HostKernel.GetUser());
         }
 
-        HasNetwork = HasSurroundings = true;
+        HasNetwork = HasSurroundings = StartsProcesses = true;
         RootDirectory = FileSystemRoot;
         try
         {
@@ -415,6 +418,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
+        ForgetChildren();
         foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
         {
             descriptor?.Dispose();
@@ -575,6 +579,57 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
+    /// <summary>
+    /// What the process, the thread that asks or the children of the process have used (<c>struct rusage</c>). With a clock
+    /// of the host's own that is the clock's time and nothing else: all the rest differs from one run to the next.
+    /// </summary>
+    private void ReadUsage(int of, Span<long> usage)
+    {
+        usage.Clear();
+        if (_time == TimeProvider.System)
+        {
+            HostKernel.GetUsage(of, usage);
+        }
+        else if (of != HostKernel.UsageOfChildren && Now(2) is { } now)
+        {
+            (usage[0], usage[1]) = (now / NanosecondsPerSecond, now % NanosecondsPerSecond / 1000);
+        }
+    }
+
+    private long GetUsage(long of, long usage)
+    {
+        if (of is < HostKernel.UsageOfChildren or > HostKernel.UsageOfThread)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        Span<long> values = stackalloc long[HostKernel.UsageFields];
+        ReadUsage((int)of, values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            _memory.WriteInt64(usage + i * sizeof(long), values[i]);
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// For how long processors have worked for the process and for its children, by code of their own and by the system's
+    /// (<c>struct tms</c>), and what a clock says that goes on by itself: all in hundredths of a second.
+    /// </summary>
+    private long GetTimes(long times)
+    {
+        Span<long> usage = stackalloc long[HostKernel.UsageFields];
+        for (int i = 0; times != 0 && i < 4; i += 2)
+        {
+            ReadUsage(i == 0 ? HostKernel.UsageOfProcess : HostKernel.UsageOfChildren, usage);
+            _memory.WriteInt64(times + i * sizeof(long), usage[0] * 100 + usage[1] / 10_000);
+            _memory.WriteInt64(times + (i + 1) * sizeof(long), usage[2] * 100 + usage[3] / 10_000);
+        }
+
+        return Now(1)!.Value / (NanosecondsPerSecond / 100);
+    }
+
     private long GetClockResolution(long clock, long resolution)
     {
         if (Now(ClockOf(clock)) is null)
@@ -693,7 +748,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
-    /// <summary>The limits of the process: none, and none can be set but that on descriptors.</summary>
+    /// <summary>
+    /// The limits of the process: none but that of the stack, and none can be set but that on descriptors. A program that
+    /// recurses asks for that of the stack to know how far the addresses of its variables may come from where it began. With
+    /// addresses of the host that is the stack of the thread that asks. In a memory of its own it is what the linker gave
+    /// it, which the host does not know: it is told what an executable has, and Linux gives a process.
+    /// </summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
         if (process != 0 && process != _processId)
@@ -706,8 +766,13 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        const long Descriptors = 7;
-        var (limit, highest) = resource == Descriptors ? (_descriptorLimit, _highestDescriptorLimit) : (ulong.MaxValue, ulong.MaxValue);
+        const long Stack = 3, Descriptors = 7;
+        var (limit, highest) = resource switch
+        {
+            Stack => (TakesHostAddresses && HostKernel.GetStackBounds() is var (low, high) ? (ulong)(high - low) : 8 << 20, ulong.MaxValue),
+            Descriptors => (_descriptorLimit, _highestDescriptorLimit),
+            _ => (ulong.MaxValue, ulong.MaxValue),
+        };
         if (changed != 0)
         {
             ulong newLimit = (ulong)_memory.ReadInt64(changed), newHighest = (ulong)_memory.ReadInt64(changed + 8);

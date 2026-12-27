@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -24,6 +25,9 @@ internal enum SystemKind
 internal abstract unsafe class HostDescriptor(SystemKind kind)
 {
     public SystemKind Kind { get; } = kind;
+
+    /// <summary>What another program can be given that is started, or null where this library alone knows what it is of.</summary>
+    public virtual SafeHandle? SystemHandle => null;
 
     /// <summary>Takes one of the program's descriptors away from it, with which it ends when there is no other.</summary>
     public abstract void Close();

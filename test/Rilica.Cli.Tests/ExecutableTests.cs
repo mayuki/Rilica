@@ -200,6 +200,137 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(42, Run().ExitCode);
     }
 
+    /// <summary>
+    /// A program that recurses until its own stack of 8 MiB is nearly full does so here too, though a frame of .NET's is
+    /// larger than one of a C compiler's (48 bytes natively).
+    /// </summary>
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--address-model", "isolated")]
+    [InlineData(Library.Wasi)]
+    public void RecursesAsDeepAsNatively(Library library, params string[] options)
+    {
+        const string Source =
+            """
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            int main(void) { return sum(150000, (int[]) { 1, 2, 3, 4 }) % 100; }
+            """;
+        Assert.Equal(0, Compile(library, Source, ["--executable", .. options]));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
+    /// <summary>The same in a thread that asks for as much, which a program does that recurses in one.</summary>
+    [Fact]
+    public void RecursesAsDeepInAThread()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            static void *recurse(void *result)
+            {
+                *(int *)result = sum(150000, (int[]) { 1, 2, 3, 4 }) % 100;
+                return 0;
+            }
+            int main(void)
+            {
+                pthread_attr_t attributes;
+                pthread_t thread;
+                int result = 0;
+                pthread_attr_init(&attributes);
+                if (pthread_attr_setstacksize(&attributes, 8 << 20)) return 1;
+                if (pthread_create(&thread, &attributes, recurse, &result)) return 2;
+                pthread_join(thread, 0);
+                return result;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
+    /// <summary>
+    /// A program that asks how much stack it may use (PostgreSQL's <c>max_stack_depth</c>) is told how much there is where
+    /// its variables are: the thread's own with addresses of the host, and what Linux gives a process in its own memory.
+    /// </summary>
+    [Theory]
+    [InlineData(32)]
+    [InlineData(1, "--address-model", "isolated")]
+    public void SaysHowDeepTheStackIs(int eights, params string[] options)
+    {
+        const string Source =
+            """
+            #include <sys/resource.h>
+            int main(void)
+            {
+                struct rlimit limit;
+                return getrlimit(RLIMIT_STACK, &limit) ? 1 : limit.rlim_max != RLIM_INFINITY ? 2 : (limit.rlim_cur + (4 << 20)) / (8 << 20);
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, ["--executable", .. options]));
+        Assert.Equal(eights, Run().ExitCode);
+    }
+
+    /// <summary>
+    /// Where the process may have no more addresses, a thread is given the stack that it asks for when there is no room for
+    /// the larger one that it has otherwise.
+    /// </summary>
+    [Fact]
+    public void HasThreadsWhereAddressesAreFew()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <stdio.h>
+            #include <sys/mman.h>
+            #include <sys/resource.h>
+            #include <unistd.h>
+            static sem_t told;
+            static long size;
+            static void *wait(void *unused)
+            {
+                struct rlimit limit;
+                size = getrlimit(RLIMIT_STACK, &limit) ? 0 : limit.rlim_cur >> 20;
+                sem_post(&told);
+                for (;;) pause();
+            }
+            int main(void)
+            {
+                // (what is kept is given back if no thread can be made at all, since what is left may be less than 8 MiB)
+                void *kept = mmap(0, 64 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                pthread_attr_t attributes;
+                pthread_t thread;
+                sem_init(&told, 0, 0);
+                pthread_attr_init(&attributes);
+                pthread_attr_setstacksize(&attributes, 8 << 20);
+                for (int i = 0; i < 1000; i++) {
+                    if (pthread_create(&thread, &attributes, wait, 0)) {
+                        if (!kept || munmap(kept, 64 << 20)) return 1;
+                        kept = 0;
+                        continue;
+                    }
+                    sem_wait(&told);
+                    if (size < 200) {
+                        printf("%d", i > 0 && size >= 7 && size < 100);
+                        return 3;
+                    }
+                }
+                return 2;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((3, "1", ""), RunCommand("/bin/sh", "", "-c", "ulimit -v 16777216 && exec \"$0\" \"$1\"", Dotnet, At("program.dll")));
+    }
+
     [Fact]
     public void EndsAsAProgramThatAborts()
     {
