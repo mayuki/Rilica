@@ -20,7 +20,8 @@ internal static unsafe partial class HostKernel
     /// Two things remain that a program can see. Windows refuses to read and write what another handle has locked (and
     /// to write what is locked for reading), where POSIX's locks are for those who ask. And a lock that is held cannot
     /// be made one for writing, nor one for writing be made smaller, without giving it back for a moment; where another
-    /// process gets it then, the call waits until it has it again.
+    /// process gets it then, the call waits until the lock is had again. It does so as one that waits for any lock: other
+    /// threads go on with theirs, one of which that other process may wait for in turn.
     /// </para>
     /// </remarks>
     private static partial class Windows
@@ -28,7 +29,10 @@ internal static unsafe partial class HostKernel
         private const short ForReading = 0, ForWriting = 1, Unlocked = 2;
 
         /// <summary>A range that is locked as one, which Windows takes back as one only.</summary>
-        private readonly record struct Range(long Start, long End, bool ForWriting)
+        /// <param name="IsLost">
+        /// Whether Windows does not have it so for now: it was given back for a moment, and another process has it since.
+        /// </param>
+        private readonly record struct Range(long Start, long End, bool ForWriting, bool IsLost = false)
         {
             public bool Overlaps(long start, long end) => Start < end && End > start;
         }
@@ -103,17 +107,29 @@ internal static unsafe partial class HostKernel
             // Asked for again and again, and not waited for by Windows: that would keep all else that is done with the
             // handle waiting too, so that no thread could give back what this one waits for
             var delay = new SpinWait();
+            var lost = new List<Range>();
+            long? result = null;
             while (true)
             {
-                long result;
                 lock (s_owners)
                 {
-                    result = Set(file, key, ofProcess, start, end, type);
-                }
+                    if (result is null)
+                    {
+                        if (file.IsClosed)
+                        {
+                            return -(long)LinuxErrno.BadDescriptor;
+                        }
 
-                if (result != -(long)LinuxErrno.Again || !waits)
-                {
-                    return result;
+                        long answer = Set(file, key, ofProcess, start, end, type, lost);
+                        result = answer != -(long)LinuxErrno.Again || !waits ? answer : null;
+                    }
+
+                    // (what another call has lost is waited for there)
+                    if (result is not null && (lost.Count == 0 || Find(OwnersOf(key), file, ofProcess) is not { } own
+                        || TakeLost(own, range => lost.Exists(other => range.Overlaps(other.Start, other.End)))))
+                    {
+                        return result.Value;
+                    }
                 }
 
                 delay.SpinOnce(sleep1Threshold: 10);
@@ -167,7 +183,7 @@ internal static unsafe partial class HostKernel
 
             lock (s_owners)
             {
-                var owners = s_owners.GetValueOrDefault(key) ?? [];
+                var owners = OwnersOf(key);
                 var own = Find(owners, file, ofProcess);
                 if (InTheWay(owners, own, start, end, forWriting) is var (owner, found))
                 {
@@ -183,7 +199,7 @@ internal static unsafe partial class HostKernel
 
                 // Windows tells nothing of its locks but whether one can be had: whose it is remains unknown, and of
                 // the range what was asked for. (Where the process may read itself, that others do too cannot be told)
-                foreach (var (from, to) in Without(own?.Ranges ?? [], start, end))
+                foreach (var (from, to) in Without(own?.Ranges.FindAll(static range => !range.IsLost) ?? [], start, end))
                 {
                     if (TryTake(file, new Range(from, to, forWriting)) is var error && error == 0)
                     {
@@ -216,6 +232,21 @@ internal static unsafe partial class HostKernel
 
             asked.Type = Unlocked;
             return 0;
+        }
+
+        /// <summary>
+        /// Who has locks on a file. One whose handle is closed has none any more, for Windows ended them with it: a thread may
+        /// have got them while another closed the handle.
+        /// </summary>
+        private static List<Owner> OwnersOf(in FileKey key)
+        {
+            var owners = s_owners.GetValueOrDefault(key) ?? [];
+            if (owners.RemoveAll(static owner => owner.Handle.IsClosed) > 0 && owners.Count == 0)
+            {
+                s_owners.Remove(key);
+            }
+
+            return owners;
         }
 
         private static Owner? Find(List<Owner> owners, SafeFileHandle file, bool ofProcess) =>
@@ -259,9 +290,10 @@ internal static unsafe partial class HostKernel
             return left;
         }
 
-        private static long Set(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, short type)
+        /// <param name="lost">Gets what the process is to have, and another process got while it was given back.</param>
+        private static long Set(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, short type, List<Range> lost)
         {
-            var owners = s_owners.GetValueOrDefault(key) ?? [];
+            var owners = OwnersOf(key);
             var own = Find(owners, file, ofProcess);
             if (type == Unlocked)
             {
@@ -269,10 +301,10 @@ internal static unsafe partial class HostKernel
                 {
                     foreach (var range in own.Ranges.FindAll(range => range.Overlaps(start, end)))
                     {
-                        Shrink(own, range, start, end);
+                        Shrink(own, range, start, end, lost);
                     }
 
-                    Forget(key, owners, own);
+                    Keep(key, owners, own);
                 }
 
                 return 0;
@@ -284,34 +316,40 @@ internal static unsafe partial class HostKernel
                 return -(long)LinuxErrno.Again;
             }
 
-            if (own is null)
-            {
-                own = new Owner(file, ofProcess);
-                owners.Add(own);
-                s_owners[key] = owners;
-            }
-
-            var error = Take(own, start, end, forWriting);
-            Forget(key, owners, own);
+            // (kept once it has something: the handle may be closed by now, which is an exception)
+            own ??= new Owner(file, ofProcess);
+            var error = Take(own, start, end, forWriting, lost);
+            Keep(key, owners, own);
             return -(long)error;
         }
 
-        private static void Forget(in FileKey key, List<Owner> owners, Owner own)
+        /// <summary>Keeps who has locks on a file, and forgets who has none.</summary>
+        private static void Keep(in FileKey key, List<Owner> owners, Owner own)
         {
-            if (own.Ranges.Count == 0)
+            owners.Remove(own);
+            if (own.Ranges.Count > 0)
             {
-                owners.Remove(own);
+                owners.Add(own);
             }
 
-            if (owners.Count == 0)
+            if (owners.Count > 0)
+            {
+                s_owners[key] = owners;
+            }
+            else
             {
                 s_owners.Remove(key);
             }
         }
 
         /// <summary>Has an owner have a range for one thing: all of it, or nothing is changed.</summary>
-        private static LinuxErrno Take(Owner own, long start, long end, bool forWriting)
+        private static LinuxErrno Take(Owner own, long start, long end, bool forWriting, List<Range> lost)
         {
+            if (!TakeLost(own, range => range.Overlaps(start, end)))
+            {
+                return LinuxErrno.Again;
+            }
+
             // First what it has nothing of, since that may be refused
             var taken = new List<Range>();
             LinuxErrno error = LinuxErrno.None;
@@ -334,19 +372,17 @@ internal static unsafe partial class HostKernel
                 if (!forWriting)
                 {
                     // (who may write is given the lock for reading beside it, and gives back the other then)
-                    TakeSurely(own.Handle, part);
-                    Shrink(own, range, start, end);
+                    part = TakeAgain(own, part, lost);
+                    Shrink(own, range, start, end, lost);
                     own.Ranges.Add(part);
                     continue;
                 }
 
-                Shrink(own, range, start, end);
+                Shrink(own, range, start, end, lost);
                 error = TryTake(own.Handle, part);
                 if (error != LinuxErrno.None)
                 {
-                    var before = part with { ForWriting = false };
-                    TakeSurely(own.Handle, before);
-                    own.Ranges.Add(before);
+                    own.Ranges.Add(TakeAgain(own, part with { ForWriting = false }, lost));
                     break;
                 }
 
@@ -363,17 +399,17 @@ internal static unsafe partial class HostKernel
             taken.ForEach(range => GiveBack(own.Handle, range));
             foreach (var (before, after) in changed)
             {
-                TakeSurely(own.Handle, before);
+                var again = TakeAgain(own, before, lost);
                 GiveBack(own.Handle, after);
                 own.Ranges.Remove(after);
-                own.Ranges.Add(before);
+                own.Ranges.Add(again);
             }
 
             return error;
         }
 
         /// <summary>Has an owner keep of a range what is not in another.</summary>
-        private static void Shrink(Owner own, Range range, long start, long end)
+        private static void Shrink(Owner own, Range range, long start, long end, List<Range> lost)
         {
             var left = new List<Range>();
             if (range.Start < start)
@@ -392,7 +428,7 @@ internal static unsafe partial class HostKernel
                 GiveBack(own.Handle, range);
             }
 
-            left.ForEach(part => TakeSurely(own.Handle, part));
+            left = left.ConvertAll(part => part.IsLost ? part : TakeAgain(own, part, lost));
             if (!range.ForWriting)
             {
                 GiveBack(own.Handle, range);
@@ -410,28 +446,53 @@ internal static unsafe partial class HostKernel
         {
             lock (s_owners)
             {
-                if (s_owners.Count == 0 || !TryGetKey(file, out var key) || !s_owners.TryGetValue(key, out var owners))
+                if (s_owners.Count == 0 || !TryGetKey(file, out var key))
                 {
                     return;
                 }
 
+                var owners = OwnersOf(key);
                 foreach (var owner in owners.FindAll(owner => owner.IsProcess || (!staysOpen && owner.Handle == file)))
                 {
                     owner.Ranges.ForEach(range => GiveBack(owner.Handle, range));
                     owner.Ranges.Clear();
-                    Forget(key, owners, owner);
+                    Keep(key, owners, owner);
                 }
             }
         }
 
-        /// <summary>Locks a range that is this process's to have, however long another has it.</summary>
-        private static void TakeSurely(SafeFileHandle file, Range range)
+        /// <summary>Locks a range that is an owner's to have: where another process was there first, it is lost for now.</summary>
+        private static Range TakeAgain(Owner own, Range range, List<Range> lost)
         {
-            var delay = new SpinWait();
-            while (TryTake(file, range) == LinuxErrno.Again)
+            if (TryTake(own.Handle, range) == LinuxErrno.Again)
             {
-                delay.SpinOnce(sleep1Threshold: 10);
+                range = range with { IsLost = true };
+                lost.Add(range);
             }
+
+            return range;
+        }
+
+        /// <summary>Locks again what is lost of some of an owner's ranges, and tells whether none of them is lost any more.</summary>
+        private static bool TakeLost(Owner own, Predicate<Range> isAsked)
+        {
+            bool isWhole = true;
+            for (int i = 0; i < own.Ranges.Count; i++)
+            {
+                if (own.Ranges[i] is { IsLost: true } range && isAsked(range))
+                {
+                    var again = range with { IsLost = false };
+                    if (TryTake(own.Handle, again) == LinuxErrno.Again)
+                    {
+                        isWhole = false;
+                        continue;
+                    }
+
+                    own.Ranges[i] = again;
+                }
+            }
+
+            return isWhole;
         }
 
         private static LinuxErrno TryTake(SafeFileHandle file, Range range)
@@ -450,6 +511,11 @@ internal static unsafe partial class HostKernel
 
         private static void GiveBack(SafeFileHandle file, Range range)
         {
+            if (range.IsLost)
+            {
+                return;
+            }
+
             var (overlapped, length) = PlaceOf(range);
             bool wasLocked = UnlockFileEx(file, 0, (uint)length, (uint)(length >> 32), ref overlapped);
             Debug.Assert(wasLocked, $"{range} was not locked ({Marshal.GetLastPInvokeError()})");

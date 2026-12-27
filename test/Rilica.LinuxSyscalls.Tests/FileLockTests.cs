@@ -371,6 +371,10 @@ public sealed class HostAddressFileLockTests() : FileLockTests(AddressModel.Host
         Assert.Equal(Again, Call("take_own", 0, Write, 5, 1));
     }
 
+    /// <summary>Calls a function that does not wait. (One that does nevertheless would keep the whole test waiting.)</summary>
+    private Task<long> CallInTime(string name, params object[] arguments) =>
+        Task.Run(() => Call(name, arguments)).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
     /// <summary>
     /// Has the program lock ten bytes and give back the first five, while another process waits for the others.
     /// </summary>
@@ -399,18 +403,19 @@ public sealed class HostAddressFileLockTests() : FileLockTests(AddressModel.Host
         Assert.InRange(Call("open_beside"), 3, 100);
         using var other = new OtherProcess(FilePath);
         var getting = GiveBackAPartThatAnotherWaitsFor(other, out var giving);
-        var beside = Task.Run(() => Call("take_beside", Write, 0, 10));
-        Assert.Equal(0, await beside.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-        Assert.Equal(0, Call("take", Write, 20, 1));
+        Assert.Equal(0, await CallInTime("take_beside", Write, 0, 10));
+        Assert.Equal(0, await CallInTime("take", Write, 10, 1));
 
         // What the program keeps is its own, also where the other was first
         if (!giving.IsCompleted)
         {
             Assert.Equal("0", await getting);
-            Assert.Equal(Again, Call("take", Write, 5, 5));
+            Assert.Equal(Again, await CallInTime("take", Write, 5, 5));
+            Assert.Equal(0, await CallInTime("take", Unlock, 8, 3));
             Assert.Equal("0", other.Ask("lock u 5 5"));
             Assert.Equal(0, await giving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
-            Assert.Equal($"{Again}", other.Ask("lock r 9 1"));
+            Assert.Equal($"{Again}", other.Ask("lock r 7 1"));
+            Assert.Equal("0", other.Ask("lock r 8 1"));
             return;
         }
 
@@ -427,8 +432,7 @@ public sealed class HostAddressFileLockTests() : FileLockTests(AddressModel.Host
     {
         using var other = new OtherProcess(FilePath);
         var getting = GiveBackAPartThatAnotherWaitsFor(other, out var giving);
-        var ending = Task.Run(() => how == "take" ? Call(how, Unlock, 5, 5) : Call(how));
-        Assert.Equal(0, await ending.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal(0, await (how == "take" ? CallInTime(how, Unlock, 5, 5) : CallInTime(how)));
         Assert.Equal(0, await giving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
         Assert.Equal("0", await getting.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
 

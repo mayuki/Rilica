@@ -2419,7 +2419,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,
   and changes that as POSIX says. What is left of the difference: to read or to write a range that another process has
   locked for writing is refused (`EBUSY`), and to write one that is locked for reading; a lock for reading that is to
-  be one for writing, or one for writing of which a part is given back, is not held for a moment; and of a lock that
+  be one for writing, or one for writing of which a part is given back, is not held for a moment, and where another
+  process is faster then, the call returns only when that one has given it back (other threads go on with their locks
+  meanwhile, and one that asks for the same range is refused it, `EAGAIN`); and of a lock that
   another process has `F_GETLK` tells that there is one, of the range that was asked for and nobody's (`l_pid` is -1).
   A wait is the host asking again, a millisecond apart after the first few times. And within the process, what opens
   the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
