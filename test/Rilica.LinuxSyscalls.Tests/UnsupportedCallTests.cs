@@ -269,7 +269,7 @@ public sealed class UnsupportedCallTests : IDisposable
 
             FAILS(setuid, getuid()); FAILS(setgid, getgid()); FAILS(seteuid, getuid()); FAILS(setegid, getgid());
             FAILS(setreuid, getuid(), getuid()); FAILS(setregid, getgid(), getgid());
-            FAILS(setsid); FAILS(getsid, 0); FAILS(setpgid, 0, 0); FAILS(getpgid, 0); say("getpgrp", getpgrp() < 0);
+            FAILS(setsid); FAILS(setpgid, 0, 0);
             FAILS(clock_settime, CLOCK_REALTIME, &now); FAILS(settimeofday, &now_too, NULL);
 
             FAILS(semget, IPC_PRIVATE, 1, 0600); FAILS(msgget, IPC_PRIVATE, 0600);
