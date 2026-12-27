@@ -270,12 +270,16 @@ all that was computed for it (flags, mostly). A function that a pointer may lead
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
-of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
-(`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
-touch. A page above the first position may be read, as the frame of a caller is there on a processor. Windows takes the
-whole 8 MiB as promised to the program: 100 threads that use it at once count as 800 MiB of the memory that all programs
-together may have there, whatever they touch.
+of the function that C called. With host addresses it is one for each thread, which is made when a function needs it
+(`Rilica.Runtime.MachineStack`), with addresses before and behind it that nobody may touch. A page above the first position may be
+read, as the frame of a caller is there on a processor.
 
+- **It has 8 MiB, and 1 MiB on Windows.** Linux and macOS take memory only for what is used of it. Windows counts all of it
+  as used, among what all programs together may have: 100 threads with 8 MiB each would be 800 MiB there. Only what was
+  machine code is on it, and the most that was met in a library is some tens of KB: all checks of FFmpeg pass with 64 KiB.
+  The setting `Rilica.MachineStackSize` of the process says otherwise, in bytes: a `RuntimeHostConfigurationOption` of the
+  program, or `AppContext.SetData` before the first call. A function that needs more than there is ends the process: the
+  64 MiB below are addresses that nobody may touch, since it takes all of it in one step and may store at the far end first.
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.
@@ -1576,6 +1580,32 @@ See [Zstandard level 9](native-aot-comparison.md#zstandard-level-9-and-prefetch)
 **Blocks.** A block that is filled or copied (`llvm.memset`, `llvm.memcpy`, `llvm.memmove`) is `initblk` or `cpblk`
 where its length is a constant and its ranges cannot overlap, and a call of the runtime's (`Ops.MemoryFill`,
 `Ops.MemoryCopy`) where not.
+
+**A few bytes as one number.** `p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]` is how C reads a number that is
+big-endian or at any address. LLVM leaves it in the IR as it is written, and its back ends make one load of it with
+the instruction that turns the bytes round. The JIT compiles what it is given, so `BytesAsNumbers` does that here,
+before a function is lowered: loads of one block with nothing between them that writes, whose places follow each
+other as the bits do that they become, or the other way round, are one load, and `bswap` where they are the other
+way round. What is only a part of such a number (two bytes of flags, one of another place) is put to the rest by `|`
+as before. A number that is stored byte by byte is one store in the same way, also where LLVM has made a vector of
+the shifts (`trunc <4 x i32> (lshr (splat x), <24, 16, 8, 0>)`). Loads and stores that are volatile or atomic stay
+as they are. SQLite reads the numbers of its pages in this way at some 200 places.
+
+A number of 16 or 32 bits that goes into a wider one is turned round as a number of all bits, and one shift takes it
+to its place (`rev; lsr`): of `bswap.i16` the JIT makes a `rev16` and cuts its result twice.
+
+**A comparison of a few bytes.** A call of `memcmp` or `bcmp` with a constant length is a comparison of numbers
+where it is (`ShortComparisons`), which LLVM's back ends do too, after the last pass that shows in the IR. Where the
+program only asks whether the bytes are equal, up to 32 are compared, by eight at a time, of which the last may
+overlap those before it (7 bytes are two numbers of four): `(a ^ b) | (c ^ d)` is zero or not, without a jump but
+the program's own. Which one is less is asked of up to 8 bytes, as one number with the first byte highest. What more
+bytes there are is the runtime's ([The library](#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The bytes of
+a string literal are constants of the code. The function is known by what it does, `rilica.memory.compare` or a
+function that only hands its three arguments on to that, so a `memcmp` that the program has itself stays a call of
+it.
+
+SQLite runs 1.3% fewer instructions for both on Arm64 with the JIT, and SHA-512 of libsodium, which reads its
+message as big-endian numbers of 64 bits, 6%.
 
 **The first byte of a long block is written before the block.** .NET checks the address of a block that it hands
 to the C library by reading the destination's first byte: a clear of more than 1,024 bytes, and a copy of more
