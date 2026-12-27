@@ -689,7 +689,7 @@ public sealed class HostAddressHostTests() : HostTests(AddressModel.Host)
                 }
             }
 
-            var second = Task.Run(Create, TestContext.Current.CancellationToken);
+            var second = OwnThread.Run(Create);
             Create();
             await second.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
             Assert.Empty(failures);

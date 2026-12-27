@@ -1,0 +1,190 @@
+using System.Buffers.Binary;
+
+namespace Rilica.LinuxSyscalls;
+
+/// <summary>What a program is told of a signal that has come (<c>siginfo_t</c>).</summary>
+/// <param name="Number">Which signal it is.</param>
+/// <param name="Code">What has sent it.</param>
+/// <param name="Process">The process that sent it.</param>
+/// <param name="User">The user of that process.</param>
+/// <param name="Value">What the sender gave with it, or the address that a fault is about.</param>
+/// <param name="Error">The number of an error, which only a program gives (<c>si_errno</c>).</param>
+internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0, int Error = 0)
+{
+    /// <summary>That it was sent by <c>kill</c>, by the system itself, or to one thread.</summary>
+    public const int ByUser = 0, ByKernel = 0x80, ToThread = -6;
+
+    /// <summary>How many bytes it has in the program's memory.</summary>
+    public const int Size = 128;
+
+    // (the members of siginfo_t that AArch64 and x64 have at one place: a union begins at 16)
+    private const int ErrorAt = 4, CodeAt = 8, ProcessAt = 16, UserAt = 20, ValueAt = 24, AddressAt = 16;
+
+    /// <summary>What a program sends itself with the bytes of its own (<c>rt_sigqueueinfo</c>).</summary>
+    public static SignalInfo Read(int number, ReadOnlySpan<byte> from) => new(
+        number,
+        BinaryPrimitives.ReadInt32LittleEndian(from[CodeAt..]),
+        BinaryPrimitives.ReadInt32LittleEndian(from[ProcessAt..]),
+        BinaryPrimitives.ReadUInt32LittleEndian(from[UserAt..]),
+        BinaryPrimitives.ReadInt64LittleEndian(from[ValueAt..]),
+        BinaryPrimitives.ReadInt32LittleEndian(from[ErrorAt..]));
+
+    public void Write(Span<byte> to)
+    {
+        to.Clear();
+        BinaryPrimitives.WriteInt32LittleEndian(to, Number);
+        BinaryPrimitives.WriteInt32LittleEndian(to[ErrorAt..], Error);
+        BinaryPrimitives.WriteInt32LittleEndian(to[CodeAt..], Code);
+        if (IsFault)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(to[AddressAt..], Value);
+            return;
+        }
+
+        BinaryPrimitives.WriteInt32LittleEndian(to[ProcessAt..], Process);
+        BinaryPrimitives.WriteUInt32LittleEndian(to[UserAt..], User);
+        BinaryPrimitives.WriteInt64LittleEndian(to[ValueAt..], Value);
+    }
+
+    /// <summary>Whether an instruction of the program's is what it is about.</summary>
+    private bool IsFault => Code is > 0 and < ByKernel && Number is 4 or 5 or 7 or 8 or 11; // SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV
+}
+
+/// <summary>What a program does about a signal (<c>struct sigaction</c> as the kernel has it).</summary>
+/// <param name="IsCallable">Whether the program's C library calls the handler when it is told to.</param>
+internal readonly record struct SignalAction(long Handler, long Flags, long Restorer, ulong Mask, bool IsCallable)
+{
+    public const int Size = 32;
+
+    private const long Default = 0, Ignore = 1;
+    private const long RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
+
+    public static SignalAction Read(ReadOnlySpan<byte> from, bool isCallable) => new(
+        BinaryPrimitives.ReadInt64LittleEndian(from),
+        BinaryPrimitives.ReadInt64LittleEndian(from[8..]),
+        BinaryPrimitives.ReadInt64LittleEndian(from[16..]),
+        BinaryPrimitives.ReadUInt64LittleEndian(from[24..]) & ~SignalSet.Unblockable,
+        isCallable);
+
+    public void Write(Span<byte> to)
+    {
+        BinaryPrimitives.WriteInt64LittleEndian(to, Handler);
+        BinaryPrimitives.WriteInt64LittleEndian(to[8..], Flags);
+        BinaryPrimitives.WriteInt64LittleEndian(to[16..], Restorer);
+        BinaryPrimitives.WriteUInt64LittleEndian(to[24..], Mask);
+    }
+
+    public bool HasHandler => Handler is not (Default or Ignore);
+
+    /// <summary>Whether the program says that nothing is done with it (<c>SIG_IGN</c>), which is so for those that it starts too.</summary>
+    public bool IsIgnored => Handler == Ignore;
+
+    /// <summary>Whether a call that it ends is made once more (<c>SA_RESTART</c>).</summary>
+    public bool Restarts => (Flags & RestartsCalls) != 0;
+
+    /// <summary>What a thread does not take while the handler of a signal runs, beside what it does not take already.</summary>
+    public ulong MaskOf(int signal) => Mask | ((Flags & TakesItself) != 0 ? 0 : SignalSet.Of(signal));
+
+    /// <summary>What is left of it once it is done: nothing, where it was for one signal.</summary>
+    public SignalAction After => (Flags & IsForOnce) != 0 ? this with { Handler = Default } : this;
+
+    /// <summary>What becomes of the program by a signal.</summary>
+    public SignalEffect EffectOf(int signal) => Handler switch
+    {
+        Ignore => SignalEffect.None,
+        not Default => SignalEffect.Handler,
+        _ => signal switch
+        {
+            17 or 18 or 23 or 28 => SignalEffect.None, // SIGCHLD, SIGCONT, SIGURG, SIGWINCH
+            19 or 20 or 21 or 22 => SignalEffect.Stop, // SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU
+            _ => SignalEffect.End,
+        },
+    };
+}
+
+internal enum SignalEffect
+{
+    None,
+    Handler,
+    End,
+    Stop,
+}
+
+/// <summary>What a program does about each signal: all threads of a program have it in common.</summary>
+internal sealed class SignalActions
+{
+    private readonly SignalAction[] _actions = new SignalAction[SignalSet.Count + 1];
+
+    public ref SignalAction this[int signal] => ref _actions[signal];
+}
+
+/// <summary>Sets of signals: a bit for each, from 1 on.</summary>
+internal static class SignalSet
+{
+    public const int Count = 64, Kill = 9, Pipe = 13, Alarm = 14, Stop = 19;
+
+    /// <summary>The first of the signals of which as many wait as were sent. Of one before it no more than one does.</summary>
+    public const int FirstQueued = 32;
+
+    /// <summary>What no program keeps from itself.</summary>
+    public const ulong Unblockable = 1ul << (Kill - 1) | 1ul << (Stop - 1);
+
+    public static ulong Of(int signal) => 1ul << (signal - 1);
+}
+
+/// <summary>The signals that have come and were not taken yet, in the order in which they came.</summary>
+internal sealed class PendingSignals
+{
+    private readonly List<SignalInfo> _signals = [];
+
+    public ulong Set { get; private set; }
+
+    /// <summary>Adds one: false where one of the kind waits already that is told of once.</summary>
+    public bool Add(in SignalInfo signal)
+    {
+        ulong bit = SignalSet.Of(signal.Number);
+        if (signal.Number < SignalSet.FirstQueued && (Set & bit) != 0)
+        {
+            return false;
+        }
+
+        _signals.Add(signal);
+        Set |= bit;
+        return true;
+    }
+
+    /// <summary>Takes the first one of a kind, which is there.</summary>
+    public SignalInfo Take(int number)
+    {
+        int place = _signals.FindIndex(signal => signal.Number == number);
+        var taken = _signals[place];
+        _signals.RemoveAt(place);
+        if (!_signals.Exists(signal => signal.Number == number))
+        {
+            Set &= ~SignalSet.Of(number);
+        }
+
+        return taken;
+    }
+
+    /// <summary>Forgets those of a kind, and says how many there were.</summary>
+    public int Forget(int number)
+    {
+        if ((Set & SignalSet.Of(number)) == 0)
+        {
+            return 0;
+        }
+
+        Set &= ~SignalSet.Of(number);
+        return _signals.RemoveAll(signal => signal.Number == number);
+    }
+
+    /// <summary>Forgets all, and says how many there were.</summary>
+    public int Clear()
+    {
+        int count = _signals.Count;
+        _signals.Clear();
+        Set = 0;
+        return count;
+    }
+}

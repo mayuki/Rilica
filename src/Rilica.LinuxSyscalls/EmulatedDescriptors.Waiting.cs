@@ -229,6 +229,9 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         public bool IsWoken { get; set; }
 
+        /// <summary>Wakes the thread from outside of the descriptors.</summary>
+        public Action? WakeUp { get; set; }
+
         /// <summary>Whether the thread is in the system's call, or is about to be.</summary>
         public bool IsInSystem { get; set; }
 
@@ -322,6 +325,15 @@ internal sealed unsafe partial class EmulatedDescriptors
             epoll.Waiters.Add(waiter);
         }
 
+        // (a signal for the thread ends the wait as something else does that another thread has done)
+        waiter.WakeUp ??= () =>
+        {
+            lock (_lock)
+            {
+                Wake(waiter);
+            }
+        };
+        SystemWait.WokenBy(waiter.WakeUp);
         try
         {
             while (true)
@@ -349,6 +361,9 @@ internal sealed unsafe partial class EmulatedDescriptors
                     waiter.IsInSystem = left != TimeSpan.Zero && waiter.Quiet.Count + waiter.Noisy.Count > 0;
                 }
 
+                // (asked after the waiter is as one that nobody has woken, so that no signal is missed)
+                bool isInterrupted = !isLast && !SystemWait.GoesOn;
+                left = isInterrupted ? TimeSpan.Zero : left;
                 if (waiter.Quiet.Count + waiter.Noisy.Count > 0)
                 {
                     AskSystem(waiter, left);
@@ -366,11 +381,17 @@ internal sealed unsafe partial class EmulatedDescriptors
                     {
                         return found.Count;
                     }
+
+                    if (isInterrupted)
+                    {
+                        return -(long)LinuxErrno.Interrupted;
+                    }
                 }
             }
         }
         finally
         {
+            SystemWait.WokenBy(null);
             lock (_lock)
             {
                 epoll.Waiters.Remove(waiter);
@@ -655,7 +676,9 @@ internal sealed unsafe partial class EmulatedDescriptors
         var found = new List<(Watch Watch, short Found)>();
         try
         {
-            return Wait(epoll, found, 1, time) == 0 ? LinuxErrno.Again
+            long result = Wait(epoll, found, 1, time);
+            return result < 0 ? (LinuxErrno)(-result)
+                : result == 0 ? LinuxErrno.Again
                 : (found[0].Found & HostKernel.PollInvalid) != 0 ? LinuxErrno.BadDescriptor : LinuxErrno.None;
         }
         finally

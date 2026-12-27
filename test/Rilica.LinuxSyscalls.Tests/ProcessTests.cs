@@ -102,6 +102,18 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfWaits.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public void AreNotWaitedForWhereASignalComes(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        using var program = Build(ProcessPrograms.Signals, model);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal(ProcessPrograms.OutputOfSignals.ReplaceLineEndings("\n") + "\n", program.Output);
+    }
+
     /// <summary>No C library has the last argument, which would be left as it was.</summary>
     [Fact]
     public void AreNotWaitedForWithAnArgumentThatNothingIsDoneWith()

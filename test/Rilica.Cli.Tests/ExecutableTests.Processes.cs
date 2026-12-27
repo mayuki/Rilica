@@ -36,6 +36,11 @@ public sealed partial class ExecutableTests
     public void WaitsForThoseThatItHasStarted(string model) =>
         CheckProcesses(model, ProcessPrograms.Waits, "", ProcessPrograms.OutputOfWaits);
 
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void IsBroughtBackFromAWaitByASignal(string model) => CheckProcesses(model, ProcessPrograms.Signals, "", ProcessPrograms.OutputOfSignals);
+
     /// <summary>
     /// A process loses all its locks on a file with any descriptor of the file that it closes, so none may be made and closed
     /// for another program.

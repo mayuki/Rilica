@@ -312,15 +312,14 @@ public sealed partial class LinuxSyscallHost
 
     private void SetSignals(HostKernel.NewProcess process, in AskedProgram asked)
     {
-        const int Pipe = 13;
         int flags = (int)asked.Flags;
-        ulong mask = (ulong)((flags & HostKernel.NewProcess.HasMask) != 0 ? _memory.ReadInt64(asked.Mask) : SignalMask);
+        ulong mask = (flags & HostKernel.NewProcess.HasMask) != 0 ? (ulong)_memory.ReadInt64(asked.Mask) : CurrentSignals.Mask;
         ulong defaults = (flags & HostKernel.NewProcess.HasDefaults) != 0 ? (ulong)_memory.ReadInt64(asked.Defaults) : 0;
 
         // (.NET ignores this one for itself, and the other program would go on doing so)
-        if (HandlerOf(Pipe) != IgnoreSignal)
+        if (!_signalActions[SignalSet.Pipe].IsIgnored)
         {
-            defaults |= 1UL << (Pipe - 1);
+            defaults |= SignalSet.Of(SignalSet.Pipe);
         }
 
         flags &= HostKernel.NewProcess.ResetsUser | HostKernel.NewProcess.HasGroup | HostKernel.NewProcess.HasSession;
@@ -616,9 +615,12 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NoChild);
         }
 
+        var thread = CurrentSignals;
         if (IsTheProcess || process > 0)
         {
-            return IsTheProcess || IsChild(process) ? ask(process, !returnsAtOnce) : Error(LinuxErrno.NoChild);
+            return !IsTheProcess && !IsChild(process)
+                ? Error(LinuxErrno.NoChild)
+                : WaitInSystem(thread, returnsAtOnce ? TimeSpan.Zero : null, (Ask: ask, Process: process), static (state, time) => state.Ask(state.Process, time is null));
         }
 
         const int Longest = 16;
@@ -655,12 +657,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             EndWithProgram();
-            var time = TimeSpan.FromMilliseconds(pause);
-            if (CurrentThread is not { } thread)
-            {
-                Thread.Sleep(time);
-            }
-            else if (!thread.Waits.Sleep(time))
+            if ((HasSignals && TakeHandler(thread, endsWait: true)) || (!thread.Waits.Sleep(TimeSpan.FromMilliseconds(pause)) && thread.EndsWait()))
             {
                 return Error(LinuxErrno.Interrupted);
             }

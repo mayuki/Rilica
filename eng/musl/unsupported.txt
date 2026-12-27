@@ -5,8 +5,8 @@
 # lines after it each name a header and functions that it declares. An error is what the library does not define (or
 # defines by what it does not); a warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that
 # the function fails, mostly with ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap
-# gives memory), nor what does no harm (a signal's handler is recorded, and never called). When the host learns a system
-# call, its functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
+# gives memory, setitimer has the one timer that most programs use). When the host learns a system call, its functions
+# go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
 #
 # `[one thread]` before the reason is for the compiler (ModuleCompiler.CheckCalls), which leaves the warning out for a
 # program that can have several threads.
@@ -40,14 +40,8 @@ warning: it always fails, since the host does not have the system call
 warning: it calls its function as one of another type, which is a trap here; nftw works
     ftw.h ftw
 
-warning: it cannot work, since a program gets no signals
-    unistd.h alarm ualarm
-    sys/time.h setitimer getitimer
+warning: it always fails, since a program has no timers but the one of setitimer
     time.h timer_create
-    signal.h sigsuspend sigwait sigwaitinfo sigtimedwait sigpending sigqueue sigaltstack
-
-warning: [one thread] it does not wait, since a program gets no signals and nothing else would end the wait
-    unistd.h pause
 
 warning: it always fails, since the host does not tell or change what a process may use
     sys/resource.h getrusage getpriority setpriority
