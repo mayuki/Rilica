@@ -508,7 +508,7 @@ public sealed class MachineCodeStackTests
             string Results() => string.Join(' ', Enumerable.Range(1, 3).Select(way => $"{program.Call<long>("number", (long)way):x} {program.Call<double>("point", (long)way):r}"));
         }
 
-        Assert.Equal(Run(20_000), Run(500));
+        Assert.Equal(Run(20_000), Run(400));
         Assert.Equal([0, 3], parts);
     }
 }

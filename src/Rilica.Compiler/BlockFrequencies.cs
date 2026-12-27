@@ -1,0 +1,118 @@
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+/// <summary>
+/// How often each block of a function runs for each time that the function is called, as far as that can be told without running it:
+/// from its loops, its branches and the weights that the program gives them (<c>__builtin_expect</c>).
+/// </summary>
+/// <remarks>
+/// A branch goes each way half of the time, but for one that leaves a loop, which it does an eighth as often as it stays, and one to a place from where
+/// the program only ends. A <c>switch</c> goes to each of its cases as often as to another. LLVM's own estimate
+/// (<c>BranchProbabilityInfo.cpp</c>) is made of the same rules, with some more.
+/// </remarks>
+internal static class BlockFrequencies
+{
+    /// <summary>How often a way out of a loop is taken, for once that a way that stays in it is.</summary>
+    private const double Leaving = 1.0 / 8;
+
+    /// <summary>How many times the ways around the loops are followed: no loop runs longer than that.</summary>
+    private const int Rounds = 16;
+
+    public static double[] Of(Function function, Dominators dominators)
+    {
+        var blocks = function.Blocks;
+        int count = blocks.Count;
+
+        // The innermost loop of each block (a loop is found before those in it)
+        var loops = new List<IReadOnlySet<int>>();
+        var loopOf = new int[count];
+        Array.Fill(loopOf, -1);
+        foreach (var (_, _, inside) in dominators.Loops())
+        {
+            foreach (int block in inside)
+            {
+                loopOf[block] = loopOf[block] < 0 || inside.Count < loops[loopOf[block]].Count ? loops.Count : loopOf[block];
+            }
+
+            loops.Add(inside);
+        }
+
+        // The blocks from where the program only ends
+        var ends = new bool[count];
+        for (int i = dominators.Order.Count - 1; i >= 0; i--)
+        {
+            int block = dominators.Order[i];
+            ends[block] = blocks[block].Terminator.Op == Opcode.Unreachable ||
+                (dominators.Successors[block] is { Length: > 0 } successors && Array.TrueForAll(successors, successor => ends[successor]));
+        }
+
+        var ways = new double[count][];
+        foreach (int block in dominators.Order)
+        {
+            ways[block] = WaysOf(block);
+        }
+
+        // (what goes back to a block before this one is counted there in the round after)
+        double[] frequencies = [], back = new double[count];
+        for (int round = 0; round < Rounds; round++)
+        {
+            frequencies = back;
+            frequencies[0]++;
+            back = new double[count];
+            foreach (int block in dominators.Order)
+            {
+                var successors = dominators.Successors[block];
+                for (int i = 0; i < successors.Length; i++)
+                {
+                    (dominators.IsBefore(block, successors[i]) ? frequencies : back)[successors[i]] += frequencies[block] * ways[block][i];
+                }
+            }
+        }
+
+        return frequencies;
+
+        double[] WaysOf(int block)
+        {
+            var successors = dominators.Successors[block];
+            var each = new double[successors.Length];
+            switch (blocks[block].Terminator)
+            {
+                case BranchInst { FalseTarget: { } other, TrueWeight: var weight, FalseWeight: var otherWeight } branch when weight + (ulong)otherWeight > 0:
+                    each[Array.IndexOf(successors, branch.TrueTarget.Index)] += weight;
+                    each[Array.IndexOf(successors, other.Index)] += otherWeight;
+                    break;
+
+                case SwitchInst { DefaultTarget: var other, Cases: var targets }:
+                    var cases = targets.CountBy(static each => each.Target.Index).ToDictionary();
+                    for (int i = 0; i < each.Length; i++)
+                    {
+                        each[i] = cases.GetValueOrDefault(successors[i]) + (successors[i] == other.Index ? 1 : 0);
+                    }
+
+                    Reduce();
+                    break;
+
+                default:
+                    Array.Fill(each, 1);
+                    Reduce();
+                    break;
+            }
+
+            double all = each.Sum();
+            return all > 0 ? Array.ConvertAll(each, way => way / all) : each;
+
+            void Reduce()
+            {
+                bool isLeaving(int successor) => loopOf[block] >= 0 && !loops[loopOf[block]].Contains(successor);
+                if (successors.Length > 1)
+                {
+                    for (int i = 0; i < each.Length; i++)
+                    {
+                        each[i] *= ends[successors[i]] ? 0 : isLeaving(successors[i]) ? Leaving : 1;
+                    }
+                }
+            }
+        }
+    }
+}

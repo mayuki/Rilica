@@ -9,7 +9,7 @@ internal sealed partial class FunctionCompiler
     private int _addressLocal = -1;
 
     /// <summary>A local for the host address of an operation that uses it more than once.</summary>
-    private int AddressLocal => _addressLocal >= 0 ? _addressLocal : _addressLocal = NewLocal(CilType.Ptr);
+    private int AddressLocal => _addressLocal >= 0 ? _addressLocal : _addressLocal = NewScratch(CilType.Ptr);
 
     /// <summary>
     /// A barrier. Sequentially consistent, nothing moves across it. Of a weaker ordering it keeps loads before it
@@ -207,7 +207,7 @@ internal sealed partial class FunctionCompiler
     private void EmitPlainReadModifyWrite(AtomicRMWInst rmw, CilType type)
     {
         Value pointer = rmw.Operands[0], value = rmw.Operands[1];
-        int old = IsUsed(rmw) ? SlotsOf(rmw)[0] : NewLocal(type);
+        int old = IsUsed(rmw) ? SlotsOf(rmw)[0] : NewScratch(type);
         int address = AddressLocal;
         EmitAddress(pointer);
         _il.StoreLocal(address);

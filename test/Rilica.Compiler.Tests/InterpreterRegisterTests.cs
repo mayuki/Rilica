@@ -49,6 +49,8 @@ public class InterpreterRegisterTests
             // A call among the operands of what uses the value
             ("%w# = call i64 @work(i64 %o#)\n%x# = sub i64 %x, %w#", "op#", "%x#", "%y", static (x, y, o, k, w) => (x - w.Work(o), y)),
             ("%w# = call i64 @work(i64 %o#)\n%x# = sub i64 %w#, %x", "op#", "%x#", "%y", static (x, y, o, k, w) => (w.Work(o) - x, y)),
+            // What was read for this instruction, needed after a call
+            ("%w# = call i64 @work(i64 %x)\n%s# = and i32 %this, -256\n%z# = zext i32 %s# to i64\n%x# = xor i64 %w#, %z#", "op#", "%x#", "%y", static (x, y, o, k, w) => (w.Work(x) ^ (o << 8), y)),
             // A call on one way of two, and one on each
             ("%d# = trunc i64 %x to i1\nbr i1 %d#, label %odd#, label %join#\nodd#:\n%w# = call i64 @work(i64 %y)\nbr label %join#\njoin#:\n%x# = phi i64 [ %x, %op# ], [ %w#, %odd# ]", "join#", "%x#", "%y",
                 static (x, y, o, k, w) => ((x & 1) != 0 ? w.Work(y) : x, y)),
@@ -270,11 +272,11 @@ public class InterpreterRegisterTests
 
     /// <summary>
     /// The JIT is told that a local is a place in memory by its address. Those are the constants, and one more for each value that
-    /// changes. Where all have registers, and where so many change that setting them aside is more than it saves, there are none.
+    /// changes, with the instruction itself. Where all have registers, and where so many change that setting them aside is more than it saves, there are none.
     /// </summary>
     [Theory]
-    [InlineData(Constants, 0, Constants + 3)]
-    [InlineData(Constants, 1, Constants + 4)]
+    [InlineData(Constants, 0, Constants + 4)]
+    [InlineData(Constants, 1, Constants + 5)]
     [InlineData(Constants, 2, 0)]
     [InlineData(4, 0, 0)]
     public void ValuesAreInMemoryOnlyWhereRegistersAreShort(int constants, int more, int places)
