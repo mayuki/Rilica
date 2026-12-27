@@ -223,6 +223,61 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(33, Run().ExitCode);
     }
 
+    /// <summary>The same in a thread that asks for as much, which a program does that recurses in one.</summary>
+    [Fact]
+    public void RecursesAsDeepInAThread()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            static void *recurse(void *result)
+            {
+                *(int *)result = sum(150000, (int[]) { 1, 2, 3, 4 }) % 100;
+                return 0;
+            }
+            int main(void)
+            {
+                pthread_attr_t attributes;
+                pthread_t thread;
+                int result = 0;
+                pthread_attr_init(&attributes);
+                if (pthread_attr_setstacksize(&attributes, 8 << 20)) return 1;
+                if (pthread_create(&thread, &attributes, recurse, &result)) return 2;
+                pthread_join(thread, 0);
+                return result;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
+    /// <summary>
+    /// A program that asks how much stack it may use (PostgreSQL's <c>max_stack_depth</c>) is told how much there is where
+    /// its variables are: the thread's own with addresses of the host, and what Linux gives a process in its own memory.
+    /// </summary>
+    [Theory]
+    [InlineData(32)]
+    [InlineData(1, "--address-model", "isolated")]
+    public void SaysHowDeepTheStackIs(int eights, params string[] options)
+    {
+        const string Source =
+            """
+            #include <sys/resource.h>
+            int main(void)
+            {
+                struct rlimit limit;
+                return getrlimit(RLIMIT_STACK, &limit) ? 1 : limit.rlim_max != RLIM_INFINITY ? 2 : (limit.rlim_cur + (4 << 20)) / (8 << 20);
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, ["--executable", .. options]));
+        Assert.Equal(eights, Run().ExitCode);
+    }
+
     [Fact]
     public void EndsAsAProgramThatAborts()
     {
