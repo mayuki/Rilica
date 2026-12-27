@@ -19,6 +19,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     /// <summary>What a path may be behind in an argument (<c>if=C:\x</c>), and what may be behind it there.</summary>
     private static readonly SearchValues<char> s_before = SearchValues.Create("=@:,;|\"'"), s_behind = SearchValues.Create(",;|\"'");
 
+    private static readonly SearchValues<char> s_inExtensions = SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
     /// <summary>
     /// The paths that the program was given as they are, and whether each is all of an argument, or of the value of an
     /// option, so that the program may make other names of it.
@@ -132,12 +134,16 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
         return directories.Any(directory => LookAt(text, directory, out _) is not null || (isToBeMade && LookAt(text[..end], directory, out _) == true))
             ? text.Replace('\\', '/') : null;
 
-        // What is in a directory that is there may be no path as well (@"src\.c", "tmp\nx"). But these are to be told from an
-        // expression: what leaves the directory, which it is best not to know, and many files (@"frames\%03d.png"), which
-        // the program opens by other names
-        static bool MayBeMade(string directory, string name) =>
-            name.ContainsAny('%', '#') ? Path.HasExtension(name)
-            : name.Length > 1 && char.IsLetterOrDigit(name[0]) && !name.AsSpan().ContainsAny("+()[]{}^$") && (directory[0] == '.' || NamesOf(directory).Contains(".."));
+        // A new name in a directory that is there may be no path as well (@"src\.c", "tmp\nx"). What is not taken for one is
+        // known where the program opens just that. But it would not find other names of its own by that: many files
+        // (@"frames\%03d.png"), or what is to be beside one (@"hls\a.m3u8"); and what leaves the directory is better not known
+        static bool MayBeMade(string directory, string name)
+        {
+            bool hasExtension = Path.GetExtension(name) is ['.', _, ..] extension && extension.AsSpan(1).IndexOfAnyExcept(s_inExtensions) < 0;
+            return name.ContainsAny('%', '#') ? hasExtension
+                : name.Length > 0 && char.IsLetterOrDigit(name[0]) && !name.AsSpan().ContainsAny("+()[]{}^$")
+                    && (hasExtension || (name.Length > 1 && (directory[0] == '.' || NamesOf(directory).Contains(".."))));
+        }
     }
 
     /// <summary>Keeps what is a path in an argument, for where the program opens a file by it.</summary>

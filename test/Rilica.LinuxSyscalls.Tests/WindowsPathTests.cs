@@ -231,7 +231,10 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@".\new.db", "./new.db")]
     [InlineData(@"sub\..\..\new.db", "sub/../../new.db")]
     [InlineData(@"..\none\new.db", null)]
-    [InlineData(@"sub\new.db", null)]
+    [InlineData(@"sub\new.db", "sub/new.db")]
+    [InlineData(@"sub\a.m3u8", "sub/a.m3u8")]
+    [InlineData(@"sub\new", null)]
+    [InlineData(@"none\new.db", null)]
     [InlineData(@"sub\%03d.png", "sub/%03d.png")]
     [InlineData(@"..\%03d.png", "../%03d.png")]
     [InlineData(@"none\%03d.png", null)]
@@ -242,6 +245,8 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"..\d{2}", null)]
     [InlineData(@"sub\.c", null)]
     [InlineData(@"sub\nx", null)]
+    [InlineData(@"sub\w+.c", null)]
+    [InlineData(@"sub\nDone. Next", null)]
     [InlineData(@"sub\n%d", null)]
 
     // (the program may have it for data)
@@ -259,7 +264,8 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"C:\data", @"conf\my.conf", "/C:/data", "conf/my.conf")]
     [InlineData(@"..\data", @"conf\%03d.png", "../data", "conf/%03d.png")]
     [InlineData(@"--prefix=C:\data", @"--file=conf\my.conf", "--prefix=/C:/data", "--file=conf/my.conf")]
-    [InlineData("C:/data", @"conf\none.conf", "/C:/data", @"conf\none.conf")]
+    [InlineData("C:/data", @"conf\new.conf", "/C:/data", "conf/new.conf")]
+    [InlineData("C:/data", @"none\new.conf", "/C:/data", @"none\new.conf")]
     public void AnArgumentMayBeInTheDirectoryOfAnother(string directory, string argument, string givenDirectory, string given) =>
         Assert.Equal([givenDirectory, given], UserInWww().TakeArguments([directory, argument]));
 

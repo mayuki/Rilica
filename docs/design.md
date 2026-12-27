@@ -2989,12 +2989,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       variable is given so too.
     - A path from a directory (`..\x`) looks like an expression (`.\d`), so there has to be something: a file or a
       directory of that name (`../x`), also in a directory that another argument names (`-p C:\www -c conf\my.conf`);
-      or the directory for a new one, where the path leaves the current one (`..\new.db`) or stands for many files
-      (`frames\%03d.png`), and the name looks like one.
+      or the directory for a new one, and the name looks like that of a file (`hls\a.m3u8`, `frames\%03d.png`), by
+      its extension, or where the path begins with a `.`.
     - Any other argument stays as it is, for nobody can tell what the program does with it: it may take a path out of it
       (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
       Windows. If it is all of the argument, or of the value of an option, a program may also make other names of it:
-      `sub\x.db-journal`, or `sub\new/x` once there is such a directory.
+      `sub\x-journal`, or `sub\new/x` once there is such a directory.
     - That is so only as long as the program is in the directory that it was started in, and has not gone to any
       (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
       directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
