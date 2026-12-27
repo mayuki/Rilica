@@ -322,6 +322,12 @@ public sealed partial class LinuxSyscallHost
         {
             lock (_writes)
             {
+                if (host.CurrentSignals.Group.HasEnded)
+                {
+                    // (while the thread waited for another one's write)
+                    return Error(LinuxErrno.Interrupted);
+                }
+
                 long total = 0;
                 foreach (var buffer in buffers)
                 {

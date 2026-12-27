@@ -860,6 +860,10 @@ int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellat
   what the host knows a run by: the functions that the C library imports are those of `HostedImports`, which take it
   as one more parameter at the end. So a system call or a `malloc` looks for no host by its thread. That a program's
   data is in an object and not in static fields costs no time that could be measured (zlib, LZ4, SQLite, Lua).
+- **Each thread of a run has an object too**, a copy of the first one's (`ProgramInstance.CreateThread`): the data and
+  the function table that the copies refer to are the same, and the thread pointer and the address of [the thread-local
+  variables](#thread-local-variables) are fields that each thread sets anew as it begins (`RunThread`, which is
+  generated). They need no look at a `[ThreadStatic]` field, as those of other programs do.
 - **The assembly refers to `Rilica.LinuxSyscalls`**, and so does the application: its types are what several programs
   and their application have in common, such as the options that a method of the application's makes for either of two
   programs. What the program uses of `Rilica.Runtime` is in the assembly itself ([One assembly with all that it
@@ -986,7 +990,7 @@ rilica: error: 1 function has what is not supported (1 kind):
 - A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
   that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
   its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`). [A program that an application
-  runs](#a-program-that-an-application-runs) is one of the latter.
+  runs](#a-program-that-an-application-runs) has threads although its state is an object.
 - A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
   told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
@@ -1556,7 +1560,8 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
   and frees it by a destructor of `pthread_key_create` (mimalloc its heap) keeps the block, unless the thread calls what
   the library has for that (`mi_thread_done`).
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
-  the data like any other: one thread runs an instance at a time.
+  the data like any other: one thread runs an instance at a time. [A program that an application
+  runs](#a-program-that-an-application-runs) is none of these: its state is an object for each thread.
 
 **In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
 .NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
@@ -1608,7 +1613,8 @@ A thread that C code starts is one of .NET's (`System.Threading.Thread`), and ru
 of the caller's does. There is nothing between: a mutex of musl's is a word in memory and a futex of the host's,
 whichever threads contend for it. This is for programs whose pointers are addresses of the host. One with a memory of
 its own has its stack pointer and its thread-local variables in one place, so its `pthread_create` answers `EAGAIN`,
-and the compiler [warns of the call](#calls-that-cannot-work).
+and the compiler [warns of the call](#calls-that-cannot-work). [A program inside of an
+application](#a-program-inside-of-an-application) has threads as well, which end in a way of their own.
 
 **How one starts.** `pthread_create` is musl's, but for what it asks of a kernel
 (`eng/musl/src/thread/pthread_create.c`): it allocates what the library has for a thread, puts the thread on its list,
@@ -3607,12 +3613,19 @@ and is like one that is run by `LinuxSyscallHost.Run` but for the following.
 - **How it ends.** `Completion` has the exit code: what `main` returned or `exit` was given, or 128 and the number of
   the signal that ended the program, as a shell says it. A program that writes to a pipe that nobody reads ends so
   (`SIGPIPE`, 141). Where it cannot go on (an access near null, a division by zero, a function that is not there), it
-  ends with a `ProgramFailedException`.
+  ends with a `ProgramFailedException`, whichever of its threads did it.
+- **Its threads leave it together.** As natively, a thread may work on what another one has on its stack until `exit`
+  ends both. Here it goes on until its next system call, and would write into the stack of a thread that has left its
+  functions, or read an address there and use it: the application would end by that. So a thread that is to leave waits
+  until all the others are to as well (`LinuxSyscallHost.LeavesTogether`). It does so in a filter of the exception by
+  which it leaves, which .NET asks before it leaves any function, and holds nothing of the host's then, for every
+  system call catches the exception first and throws it again. A program one of whose threads computes for ever
+  therefore does not end by `exit` either. `pthread_exit` leaves at once, as natively.
 - **How it is stopped.** `StopAsync`, `DisposeAsync` and the cancellation of `RunAsync` send it `StopSignal`
   (`SIGTERM`, by which a server closes what it has open), and end it after `StopTimeout` at its next system call,
-  whatever it does about signals. A wait of its own is no obstacle to either. A program that computes and makes no
-  system call goes on, for .NET cannot stop a thread: `StopAsync` throws a `TimeoutException` after 5 seconds more,
-  and the program's memory stays, since its code still uses it.
+  whatever it does about signals. A wait of its own is no obstacle to either. A program with a thread that computes and
+  makes no system call goes on, for .NET cannot stop a thread: `StopAsync` throws a `TimeoutException` after 5 seconds
+  more, and the program's memory stays, since its code still uses it.
 - **What it leaves behind** is given back before `Completion` ends: its data, the pages that it mapped, its files and
   sockets, and every block of `malloc`. A program leaves those to its process, and ffmpeg run a thousand times would
   take the application's memory. So its `malloc` keeps lists of them (`ProgramBlocks`, 13 ns more for a `malloc` and
@@ -3627,7 +3640,10 @@ What is not as with a process:
 - **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
   process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
   is given what strangers send it belongs into a process of its own.
-- **There are no threads**: `pthread_create` answers `EAGAIN`.
+- **A write to an application's stream is not given up.** How much a `Stream` has taken of what it was given is not
+  known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
+  thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
+  end of the program does end the wait.
 - **Locks on a file** (`fcntl`) are the process's on Linux and macOS: two runs that lock the same file do not keep
   each other out, and one that closes the file ends the other's locks. Those of `flock` are each run's own.
 
@@ -3696,8 +3712,8 @@ What is not as on Linux there:
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
 
-- **For a program that an application runs**: threads (`pthread_create` fails with `EAGAIN`), and locks on files
-  (`fcntl`) that two runs of one process have against each other.
+- **For a program that an application runs**: locks on files (`fcntl`) that two runs of one process have against each
+  other.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.
@@ -3713,7 +3729,8 @@ What is not as on Linux there:
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have.
+  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
+  object too, do have their own.)
 - **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).

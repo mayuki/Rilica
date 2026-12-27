@@ -13,7 +13,7 @@ namespace Rilica.Compiler;
 // knows a run by the object that the program passes to all of its functions.
 internal sealed partial class ModuleCompiler
 {
-    private const string CreateName = "Create", ReleaseName = "Release";
+    private const string CreateName = "Create", RunThreadName = "RunThread", ReleaseName = "Release";
 
     private bool IsHosted => Options.Hosted is not null;
 
@@ -63,12 +63,13 @@ internal sealed partial class ModuleCompiler
     }
 
     private (TypeDef Class, MethodDef Initializer, MethodDef Create, MethodDef GetProgram, FieldDef Program, List<(MethodDef Method, MethodDef HostMethod)> Calls) _hosted;
-    private MethodDef _runInstance = null!, _releaseInstance = null!;
+    private MethodDef _runInstance = null!, _runThread = null!, _releaseInstance = null!;
 
     /// <summary>Declares what the host asks of a run, which the class of the state overrides.</summary>
     private void DefineInstance()
     {
         _runInstance = Override(RunName, SigType.Int64);
+        _runThread = Override(RunThreadName, SigType.Int64, SigType.Int64);
         _releaseInstance = Override(ReleaseName);
 
         MethodDef Override(string name, params SigType[] parameters)
@@ -189,14 +190,26 @@ internal sealed partial class ModuleCompiler
             method.Body = il.Assemble();
         }
 
-        // What the host asks of a run
+        // What the host asks of a run, and of each of its threads, for which it copies the state of the first one
         il = new ILBuilder();
+        EmitBeginThread(il);
         il.LoadArgument(1);
         il.Emit(ILOpCode.Conv_u);
         il.LoadArgument(0);
         il.EmitToken(ILOpCode.Call, _exportMethods.First(e => IsStartOfProgram(e.Export)).Method.Token, 2, 0);
         il.Emit(ILOpCode.Ret);
         _runInstance.Body = il.Assemble();
+
+        // (the method is one of the program's, of one argument and the state: EmitMethodAddress)
+        il = new ILBuilder();
+        EmitBeginThread(il);
+        il.LoadArgument(2);
+        il.LoadArgument(0);
+        il.LoadArgument(1);
+        il.Emit(ILOpCode.Conv_i);
+        il.EmitToken(ILOpCode.Calli, CalliToken(new FunctionSignature(CilType.Void, [CilType.I8])), 3, 0);
+        il.Emit(ILOpCode.Ret);
+        _runThread.Body = il.Assemble();
 
         il = new ILBuilder();
         il.LoadArgument(0);
@@ -208,5 +221,25 @@ internal sealed partial class ModuleCompiler
         il.EmitToken(ILOpCode.Call, Ops("ReleaseImage", SigType.Void, SigType.NativeInt, SigType.Int64), 2, 0);
         il.Emit(ILOpCode.Ret);
         _releaseInstance.Body = il.Assemble();
+    }
+
+    /// <summary>Has the state, which is the first argument, have what is the calling thread's own.</summary>
+    private void EmitBeginThread(ILBuilder il)
+    {
+        if (ThreadPointerField is { } pointer)
+        {
+            il.LoadArgument(0);
+            il.LoadConstant(0L);
+            il.EmitToken(ILOpCode.Stfld, pointer.Token, 2, 0);
+        }
+
+        if (ThreadLocals is { } template)
+        {
+            il.LoadArgument(0);
+            il.LoadArgument(0);
+            il.EmitToken(ILOpCode.Ldfld, MemoryField.Token, 1, 1);
+            EmitMakeThreadLocals(il, template);
+            il.EmitToken(ILOpCode.Stfld, ThreadLocalsField.Token, 2, 0);
+        }
     }
 }

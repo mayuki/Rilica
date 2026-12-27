@@ -66,8 +66,7 @@ internal sealed partial class ModuleCompiler
                         continue;
                     }
 
-                    // (the mark's own words say what other programs are to be compiled with, which this one is already)
-                    message = IsHosted ? "it cannot work, since a program that an application runs (--hosted) has one thread" : message[OneThreadOnly.Length..];
+                    message = message[OneThreadOnly.Length..];
                 }
 
                 if (error is not null || Options.UnsupportedCalls == UnsupportedCalls.Error)

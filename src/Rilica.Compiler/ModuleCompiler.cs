@@ -197,7 +197,7 @@ internal sealed partial class ModuleCompiler
     public bool HasAtomics => Options.Atomics || (UsesHostAddresses && !HoldsLock);
 
     /// <summary>Whether any thread may run the program at any time, as threads that it starts itself do.</summary>
-    public bool RunsOnSeveralThreads => InitializesItself && !HoldsLock;
+    public bool RunsOnSeveralThreads => HasThreads && !HoldsLock;
 
     /// <summary>
     /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before

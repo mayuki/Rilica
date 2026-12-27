@@ -132,7 +132,7 @@ public sealed class RunningProgram : IAsyncDisposable
     /// <returns>What the program has ended with (<see cref="Completion"/>).</returns>
     /// <exception cref="ProgramFailedException">The program did what ends a process.</exception>
     /// <exception cref="TimeoutException">
-    /// The program computes and makes no system call, and .NET cannot stop a thread. It goes on, and keeps its memory.
+    /// A thread of the program computes and makes no system call, and .NET cannot stop it. It goes on, and keeps the program's memory.
     /// </exception>
     public Task<int> StopAsync()
     {

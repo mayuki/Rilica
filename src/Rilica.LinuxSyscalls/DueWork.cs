@@ -49,38 +49,45 @@ internal sealed class DueWork
     {
         while (true)
         {
-            Item item;
-            lock (_items)
-            {
-                while (true)
-                {
-                    // (whole milliseconds, and no less than are left: nothing is done before its time)
-                    var next = _items.MinBy(static item => item.Due);
-                    double left = next is null ? int.MaxValue : Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next.Due).TotalMilliseconds;
-                    if (next is not null && left <= 0)
-                    {
-                        item = next;
-                        break;
-                    }
+            DoNext();
+        }
+    }
 
-                    Monitor.Wait(_items, (int)Math.Min(Math.Ceiling(left), int.MaxValue));
+    // (methods of their own, so that nothing of what was done last is held while the thread waits)
+    private void DoNext()
+    {
+        var item = WaitForNext();
+        if (item.Do() is not { } again)
+        {
+            return;
+        }
+
+        lock (_items)
+        {
+            // (unless something else was set for the key meanwhile)
+            if (!_items.Exists(other => other.Key == item.Key))
+            {
+                _items.Add(item with { Due = DueAfter(again) });
+            }
+        }
+    }
+
+    private Item WaitForNext()
+    {
+        lock (_items)
+        {
+            while (true)
+            {
+                // (whole milliseconds, and no less than are left: nothing is done before its time)
+                var next = _items.MinBy(static item => item.Due);
+                double left = next is null ? int.MaxValue : Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next.Due).TotalMilliseconds;
+                if (next is not null && left <= 0)
+                {
+                    _items.Remove(next);
+                    return next;
                 }
 
-                _items.Remove(item);
-            }
-
-            if (item.Do() is not { } again)
-            {
-                continue;
-            }
-
-            lock (_items)
-            {
-                // (unless something else was set for the key meanwhile)
-                if (!_items.Exists(other => other.Key == item.Key))
-                {
-                    _items.Add(item with { Due = DueAfter(again) });
-                }
+                Monitor.Wait(_items, (int)Math.Min(Math.Ceiling(left), int.MaxValue));
             }
         }
     }
