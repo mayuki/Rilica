@@ -2645,14 +2645,15 @@ Nothing can interrupt a method of .NET's in its middle and have it call another.
 **And where it reads what a handler may have written.** A loop that computes until a handler says stop (`while (!stop)
 step();`, a database's check for a time limit) makes no system call. C has a handler write to variables that are
 `volatile sig_atomic_t` or atomic, and to no others that the program reads elsewhere. So the compiler puts a call
-before each read of a volatile or atomic variable that is not the function's own (`SignalLooks`), of
-`__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the library's, whose address the host got
-with the first handler and which it makes 1 when a signal has come that another thread than the one that sent it may
-take. Only then it makes a system call, one that does nothing. The library has one such variable for all threads. The
-one that sees it first may not be the one that the signal is for: the host makes it 1 again for as long as there is
-such a one. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the
-JIT to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
-There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+before each read of a volatile or atomic variable, whatever its type (`SignalLooks`; not of the function's own, unless
+its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
+library's, whose address the host got with the first handler and which it makes 1 when a signal has come that another
+thread than the one that sent it may take. Only then it makes a system call, one that does nothing. The library has
+one such variable for all threads. The one that sees it first may not be the one that the signal is for: the host
+makes it 1 again for as long as there is such a one. Without `sigaction` in the program nothing is put anywhere. With
+it, the method is small enough for the JIT to put it in line, a load and a jump that is not taken: PostgreSQL's
+queries take the time that they took without. There is no look in every loop: it would cost the short ones, and only a
+program that is wrong by C's rules needs it.
 
 **The library calls it.** The host cannot: the address of a handler is a number of the program's, and the types of the
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is

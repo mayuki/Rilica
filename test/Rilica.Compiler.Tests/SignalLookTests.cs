@@ -17,6 +17,8 @@ public class SignalLookTests
 
         @stop = global i32 0
         @looked = global i32 0
+        @wide = global [2 x i64] zeroinitializer, align 16
+        @place = global ptr null
 
         """;
 
@@ -66,6 +68,83 @@ public class SignalLookTests
             Assert.Equal(looks, LooksOf(program, "run"));
             Assert.Equal(0, LooksOf(program, "__rilica_look_for_signals"));
             Assert.Equal(looks + (read.Contains("@stop") ? 0 : 5), program.Call<int>("run", 5));
+        }
+    }
+
+    /// <summary>C has any type be volatile, and programs have times, counts and pairs of words so.</summary>
+    [Theory]
+    [InlineData("load volatile i8, ptr @wide, align 16", "i8")]
+    [InlineData("load volatile ptr, ptr @wide, align 16", "ptr")]
+    [InlineData("load volatile float, ptr @wide, align 16", "float")]
+    [InlineData("load volatile double, ptr @wide, align 16", "double")]
+    [InlineData("load atomic double, ptr @wide monotonic, align 16", "double")]
+    [InlineData("load volatile i128, ptr @wide, align 16", "i128")]
+    [InlineData("load atomic i128, ptr @wide acquire, align 16", "i128")]
+    [InlineData("load volatile <2 x i64>, ptr @wide, align 16", "<2 x i64>")]
+    [InlineData("load i64, ptr @wide\n  call void @llvm.memcpy.p0.p0.i64(ptr @place, ptr @wide, i64 8, i1 true)", "i64")]
+    public void WhateverTypeItHas(string read, string type)
+    {
+        foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
+        {
+            using var program = Build(model, Look + $$"""
+
+                declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+
+                define i32 @run() {
+                  %r = {{read}}
+                  %copy = alloca [16 x i8], align 16
+                  store {{type}} %r, ptr %copy, align 16
+                  %n = load i32, ptr @looked, align 4
+                  ret i32 %n
+                }
+                """);
+            Assert.Equal(1, LooksOf(program, "run"));
+            Assert.Equal(1, program.Call<int>("run"));
+        }
+    }
+
+    /// <summary>A handler writes to a variable of a function's own where it can have its address from elsewhere.</summary>
+    [Theory]
+    [InlineData("store ptr %own, ptr @place, align 8", 1)]
+    [InlineData("store ptr %inside, ptr @place, align 8", 1)]
+    [InlineData("call void @give(ptr %own)", 1)]
+    [InlineData("%number = ptrtoint ptr %own to i64\n  store i64 %number, ptr @place, align 8", 1)]
+    [InlineData("%one = select i1 %is, ptr %own, ptr @stop\n  store ptr %one, ptr @place, align 8", 1)]
+    [InlineData("store ptr %other, ptr @place, align 8", 0)]
+    [InlineData("%old = atomicrmw add ptr %own, i32 0 seq_cst, align 4", 0)]
+    [InlineData("%same = icmp eq ptr %own, %other\n  store i1 %same, ptr @place, align 1", 0)]
+    [InlineData("call void @llvm.lifetime.start.p0(i64 8, ptr %own)\n  store i32 5, ptr %own, align 4", 0)]
+    [InlineData("call void @llvm.memcpy.p0.p0.i64(ptr %own, ptr %other, i64 4, i1 false)", 0)]
+    public void OfItsOwnThatOthersCanReach(string use, int looks)
+    {
+        foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
+        {
+            using var program = Build(model, Look + $$"""
+
+                declare void @llvm.lifetime.start.p0(i64, ptr)
+                declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+
+                define void @give(ptr %address) noinline {
+                  store ptr %address, ptr @place, align 8
+                  ret void
+                }
+
+                define i32 @run(i32 %x) {
+                  %own = alloca [2 x i32], align 8
+                  %other = alloca i32, align 4
+                  %inside = getelementptr i8, ptr %own, i64 4
+                  %is = icmp ne i32 %x, 0
+                  store i32 %x, ptr %own, align 4
+                  store i32 %x, ptr %other, align 4
+                  {{use}}
+                  %r = load volatile i32, ptr %own, align 4
+                  %n = load i32, ptr @looked, align 4
+                  %s = add i32 %r, %n
+                  ret i32 %s
+                }
+                """);
+            Assert.Equal(looks, LooksOf(program, "run"));
+            Assert.Equal(looks + 5, program.Call<int>("run", 5));
         }
     }
 

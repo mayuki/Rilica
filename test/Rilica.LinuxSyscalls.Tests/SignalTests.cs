@@ -1094,6 +1094,9 @@ public sealed class SignalTests : IDisposable
         static volatile sig_atomic_t stop, calls;
         static volatile char stop_as_char;
         static atomic_int stop_as_atomic;
+        static volatile double stop_as_double;
+        static volatile struct several { long unused[8], stop; } stop_as_one_of;
+        static volatile int *given;
         static struct work { int unused; volatile int stop; } *work;
         static sigjmp_buf back;
         static int jumps;
@@ -1113,14 +1116,28 @@ public sealed class SignalTests : IDisposable
             stop_as_char = 1;
             atomic_store(&stop_as_atomic, 1);
             work->stop = 1;
+            stop_as_double = 1;
+            stop_as_one_of.stop = 1;
+            if (given) *given = 1;
         }
 
         static void reset(void)
         {
             calls = 0; stop = 0; stop_as_char = 0; atomic_store(&stop_as_atomic, 0); work->stop = 0;
+            stop_as_double = 0; stop_as_one_of.stop = 0;
         }
 
         __attribute__((noinline)) static int is_stopped(void) { return stop; }
+
+        __attribute__((noinline)) static unsigned until_own(unsigned x)
+        {
+            volatile int own = 0;
+            given = &own;
+            timer(20, 0);
+            while (!own) x = x * 5 + 1;
+            given = 0;
+            return x;
+        }
 
         static unsigned step(unsigned x) { return x * 1664525 + 1013904223; }
 
@@ -1146,6 +1163,14 @@ public sealed class SignalTests : IDisposable
             reset(); timer(20, 0);
             while (!is_stopped()) x = step(x);
             printf("in a function %d\n", calls);
+            reset(); timer(20, 0);
+            while (stop_as_double == 0) x = step(x);
+            printf("of a double %d\n", calls);
+            reset(); timer(20, 0);
+            for (struct several copy = { 0 }; !copy.stop; copy = stop_as_one_of) x = step(x);
+            printf("of a whole structure %d\n", calls);
+            reset(); x = until_own(x);
+            printf("of the function's own %d\n", calls);
             reset(); timer(2, 2);
             while (calls < 20) x = step(x);
             timer(0, 0);
@@ -1193,6 +1218,9 @@ public sealed class SignalTests : IDisposable
         atomic 1
         by its address 1
         in a function 1
+        of a double 1
+        of a whole structure 1
+        of the function's own 1
         many 1
         error 1
         jumped 1 1 0
