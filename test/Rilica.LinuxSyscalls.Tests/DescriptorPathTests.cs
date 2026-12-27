@@ -134,6 +134,105 @@ public sealed class DescriptorPathTests : IDisposable
     [Theory]
     [InlineData(AddressModel.Isolated)]
     [InlineData(AddressModel.Host)]
+    public void AreNoNamesOfADirectoryToTakeFromIt(AddressModel model)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux has links there, and tells what is wrong with each of these.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            static void show(int result) { printf("%d ", result < 0 ? errno : result); }
+
+            int main(void)
+            {
+                char name[64], inner[64];
+                struct stat status;
+                mkdir("empty", 0700);
+                int folder = open("empty", O_RDONLY | O_DIRECTORY);
+                sprintf(name, "/proc/self/fd/%d", folder);
+                sprintf(inner, "%s/inner", name);
+                show(rmdir(name)), show(rename(name, "moved")), show(mkdir(name, 0700)), show(symlink("x", name)), show(link(name, "linked"));
+                show(open(name, O_RDONLY | O_NOFOLLOW)), show(open(name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY));
+                show(lstat(name, &status)), show(S_ISLNK(status.st_mode)), show(stat(name, &status)), show(S_ISDIR(status.st_mode));
+                show(mkdir(inner, 0700)), show(rename(inner, "moved")), show(rmdir("moved")), show(rmdir("empty"));
+                return 0;
+            }
+            """,
+            model);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+
+        int code = program.Run();
+        Assert.Equal(("20 18 17 17 18 40 20 0 1 0 1 0 0 0 0 ", "", 0), (program.Output, program.Error, code));
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    public void AreOfWhatIsOpenWhileAnotherThreadClosesIt(AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What Windows' files have of this is tried with their paths.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <pthread.h>
+            #include <stdatomic.h>
+            #include <stdio.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+
+            static int pipes[2];
+            static atomic_int ends;
+
+            static void *replace(void *unused)
+            {
+                /* (each time another file and another pipe of the system's, which may have each other's number) */
+                while (!ends) {
+                    int file = open("file", O_RDONLY);
+                    dup2(file, 40), close(file), dup2(pipes[0], 41);
+                    close(40), close(41);
+                }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t thread;
+                struct stat own, found;
+                close(open("file", O_RDWR | O_CREAT, 0600));
+                pipe(pipes);
+                stat("file", &own);
+                pthread_create(&thread, 0, replace, 0);
+                int opened = 0, wrong = 0;
+                for (int i = 0; i < 20000; i++) {
+                    int fd = open("/dev/fd/40", O_RDONLY), end = open("/dev/fd/41", O_RDONLY | O_NONBLOCK);
+                    opened += fd >= 0;
+                    wrong += fd >= 0 ? fstat(fd, &found) || found.st_ino != own.st_ino : errno != ENOENT;
+                    wrong += end >= 0 ? fstat(end, &found) || !S_ISFIFO(found.st_mode) : errno != ENOENT;
+                    if (fd >= 0) close(fd);
+                    if (end >= 0) close(end);
+                }
+                ends = 1;
+                pthread_join(thread, 0);
+                printf("%d %d\n", opened > 0, wrong);
+                return 0;
+            }
+            """,
+            model);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+
+        int code = program.Run();
+        Assert.Equal(("1 0\n", "", 0), (program.Output, program.Error, code));
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
     public void AreOfNothingUnderADirectory(AddressModel model)
     {
         using var program = LinuxProgram.BuildWithLibc(

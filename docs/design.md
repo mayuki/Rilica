@@ -3046,7 +3046,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
     - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
       `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
       itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
-    - `lstat` of a directory's number tells the directory, not a link.
+    - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
+      not what an action before has put there (`adddup2`).
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names

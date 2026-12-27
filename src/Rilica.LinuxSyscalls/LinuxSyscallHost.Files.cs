@@ -322,10 +322,18 @@ public sealed partial class LinuxSyscallHost
     /// The same as <see cref="HostPathOf(string[])"/>, where the names are to be used again: a directory of a number is
     /// known by its own names from here on, since the number may be another's by then.
     /// </summary>
-    private string HostPathOf(ref string[] parts)
+    /// <param name="follows">Whether a link at the end is what it leads to, as each of the system's names of a number is one.</param>
+    private string HostPathOf(ref string[] parts, bool follows)
     {
         if (FindDescriptor(parts, out int number, out string[] rest) && DirectoryOf(number) is { } open)
         {
+            if (rest.Length == 0 && !follows)
+            {
+                // Another link to a directory, since the process has no descriptor of this one: the system says of both that
+                // nobody can take them away or rename them. (macOS has no links in /dev/fd, where nothing can be made)
+                return OperatingSystem.IsLinux() ? "/proc/self/cwd" : "/dev/fd/none";
+            }
+
             parts = [.. open, .. rest];
         }
 
@@ -333,11 +341,14 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>The number that a descriptor of the program's has in the process, or null for one that the host alone has.</summary>
-    private static int? NumberOfTheSystem(Descriptor open) => open switch
+    private static int? NumberOfTheSystem(Descriptor open) =>
+        open is StreamDescriptor { IsOfTheSystem: true } standard ? standard.Number : (int?)HandleOfTheSystem(open)?.DangerousGetHandle();
+
+    /// <summary>The same as what is closed with it, or null where that is never closed too.</summary>
+    private static SafeHandle? HandleOfTheSystem(Descriptor open) => open switch
     {
-        FileDescriptor file => (int)file.Handle.DangerousGetHandle(),
-        StreamDescriptor { IsOfTheSystem: true } standard => standard.Number,
-        SystemDescriptor { Signals: null, Underlying.SystemHandle: { } handle } => (int)handle.DangerousGetHandle(),
+        FileDescriptor file => file.Handle,
+        SystemDescriptor { Signals: null } system => system.Underlying.SystemHandle,
         _ => null,
     };
 
@@ -517,9 +528,11 @@ public sealed partial class LinuxSyscallHost
     /// The host's path of what a path is of that the program gives with a directory's descriptor, or <c>AT_FDCWD</c>. One
     /// that ends as a directory's (<c>file/</c>) is an error where there is something else.
     /// </summary>
-    private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath)
+    /// <param name="follows">Whether a link at the end is what it leads to. The host's path is the link's either way, but for a directory's that is open.</param>
+    private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath, bool follows = true)
     {
-        var errno = LookedFor(ResolveName(directory, path, out parts, out hostPath, out var end));
+        follows = follows || !OperatingSystem.IsLinux() || EndsAsDirectory(path);
+        var errno = LookedFor(ResolveName(directory, path, out parts, out hostPath, out var end, follows));
         return errno == LinuxErrno.None && end == PathEnd.Slash ? DirectoryAt(hostPath) : errno;
     }
 
@@ -570,7 +583,8 @@ public sealed partial class LinuxSyscallHost
     /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
     /// name means is the call's to know: a directory can be made by <c>new/</c>, and a file cannot.
     /// </summary>
-    private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end)
+    /// <param name="follows">Whether the call takes a link for what it leads to, as one that makes a file does (<see cref="Resolve"/>).</param>
+    private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end, bool follows = false)
     {
         string text = _memory.ReadCString(path, 4097);
         hostPath = "";
@@ -578,7 +592,7 @@ public sealed partial class LinuxSyscallHost
         var errno = Follow(directory, text, out parts);
         if (errno == LinuxErrno.None)
         {
-            hostPath = HostPathOf(ref parts);
+            hostPath = HostPathOf(ref parts, follows);
             if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath)
                 && WindowsPaths.OfOtherPrograms(hostPath) is null && !Path.Exists(hostPath))
             {
@@ -605,6 +619,7 @@ public sealed partial class LinuxSyscallHost
     {
         Descriptor? opened;
         FileToOpen file;
+        Held? source;
         lock (_lock)
         {
             EndWithProgram();
@@ -613,9 +628,17 @@ public sealed partial class LinuxSyscallHost
             {
                 return found;
             }
+
+            if (opened is not null)
+            {
+                // (at once: it may be what another number is of, which another thread closes)
+                return Allocate(opened, (flags & OpenCloseOnExecute) != 0);
+            }
+
+            source = file.Source is null ? null : new Held(file.Source);
         }
 
-        if (opened is null)
+        using (source)
         {
             using var wait = CurrentSignals.Enter();
 
@@ -646,8 +669,9 @@ public sealed partial class LinuxSyscallHost
     /// <param name="FollowsLink">Whether it may be a link by then, and is what that leads to.</param>
     /// <param name="Permissions">Those that the file has if it is made.</param>
     /// <param name="IsCompleted">Whether the file is given all of these once it is made, some of which the process's own mask may take.</param>
+    /// <param name="Source">The system's descriptor that the path is of, whose number is not to be another's before the file is opened, or null.</param>
     private readonly record struct FileToOpen(
-        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted);
+        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted, SafeHandle? Source = null);
 
     /// <summary>
     /// Finds what the program is to have opened: 0 with a directory, which is open with that, or with null and the file
@@ -660,8 +684,8 @@ public sealed partial class LinuxSyscallHost
         string hostPath;
         var end = PathEnd.Name;
         var errno = (flags & OpenCreate) != 0
-            ? ResolveName(directory, path, out parts, out hostPath, out end)
-            : Resolve(directory, path, out parts, out hostPath);
+            ? ResolveName(directory, path, out parts, out hostPath, out end, follows: true)
+            : Resolve(directory, path, out parts, out hostPath, follows: (flags & OpenNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -688,7 +712,7 @@ public sealed partial class LinuxSyscallHost
         if (followsLink && !(create && exclusive) && IsLinkToDescriptor(parts, out string[] names))
         {
             parts = names;
-            hostPath = HostPathOf(ref parts);
+            hostPath = HostPathOf(ref parts, follows: true);
         }
 
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
@@ -751,7 +775,8 @@ public sealed partial class LinuxSyscallHost
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
-            ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null);
+            ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null,
+            Source: FindDescriptor(parts, out int source, out _) && Get(source) is { } open ? HandleOfTheSystem(open) : null);
         return 0;
     }
 
@@ -759,7 +784,7 @@ public sealed partial class LinuxSyscallHost
     private static long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
-        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes) = asked;
+        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, _) = asked;
         SafeFileHandle handle;
         if (HostKernel.OpensFiles)
         {
@@ -1664,7 +1689,7 @@ public sealed partial class LinuxSyscallHost
             return StatDescriptor((int)directory, buffer);
         }
 
-        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
