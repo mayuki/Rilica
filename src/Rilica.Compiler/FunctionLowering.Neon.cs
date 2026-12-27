@@ -96,7 +96,7 @@ internal sealed partial class FunctionLowering
             return [whole];
         }
 
-        return [operation switch
+        var steps = operation switch
         {
             "smax" or "smin" or "umax" or "umin" => on.Call(operation, a, b),
             "abs" => on.Call("abs", a, new ConstantInt { Type = _int1, Value = 0 }),
@@ -137,8 +137,8 @@ internal sealed partial class FunctionLowering
                 Shuffle(code, call, b, null, [.. Enumerable.Repeat(ConstantOf(name, operands[2]), CountOf(a))])),
             "sqrdmlah" or "sqrdmlsh" => HighHalfAndSum(),
             "smmla" or "ummla" or "usmmla" => ProductOfMatrices(),
-            "pmul" => ProductOfBits(a, b),
-            "pmull" => ProductOfBits(Widen(a, isSigned: false), Widen(b, isSigned: false)),
+            "pmul" => on.OnArm("u.PolynomialMultiply", ProductOfBits(a, b), a, b),
+            "pmull" => ProductOfHalves("u.PolynomialMultiplyWidening{0}", ProductOfBits(Widen(a, isSigned: false), Widen(b, isSigned: false))),
 
             "sqxtn" or "uqxtn" or "sqxtun" => Narrow(on, a, call.Type, isSigned, operation.EndsWith("un", StringComparison.Ordinal)),
             "scalar.sqxtn" or "scalar.uqxtn" or "scalar.sqxtun" => Narrow(on, a, call.Type, operation[7] == 's', operation.EndsWith("un", StringComparison.Ordinal)),
@@ -167,13 +167,24 @@ internal sealed partial class FunctionLowering
             "addp" or "faddp" => OfPairs(on, operation, a, b),
             "smaxp" or "sminp" or "umaxp" or "uminp" or "fmaxp" or "fminp" or "fmaxnmp" or "fminnmp" => OfPairs(on, operation, a, b),
             "saddlp" or "uaddlp" => SumOfHalves(),
-            "saddv" or "uaddv" => AsWideAsResult(on.Reduce("add", a)),
-            "smaxv" or "sminv" or "umaxv" or "uminv" => AsWideAsResult(on.Reduce(operation[..^1], a)),
-            "saddlv" or "uaddlv" => AsWideAsResult(on.Reduce("add", Widen(a, isSigned))),
+            "saddv" or "uaddv" => AsWideAsResult(on.OnArm(AcrossOf("Add"), on.Reduce("add", a), AcrossOperands())),
+            "smaxv" or "sminv" or "umaxv" or "uminv" => AsWideAsResult(
+                on.OnArm(AcrossOf(operation[2] == 'a' ? "Max" : "Min"), on.Reduce(operation[..^1], a), AcrossOperands())),
+            "saddlv" or "uaddlv" => AsWideAsResult(on.OnArm(
+                Kind() + (CountOf(a) == 2 ? ".AddPairwiseWideningScalar" : ".AddAcrossWidening"), on.Reduce("add", Widen(a, isSigned)), a)),
             "faddv" or "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" => OfAll(on, operation, a),
 
             _ => throw new CompileException($"the intrinsic '{name}' is not supported"),
-        }];
+        };
+        return [OnArm(steps)];
+
+        // (a method for vectors of 64 bits where the upper half of a register would change the result)
+        string Kind() => (a.Type is FloatType or VectorType { Element: FloatType } ? "f" : isSigned ? "s" : "u") + (a.Type is VectorType { Size: 8 } ? "d" : "");
+
+        // Of two elements there is no instruction for all, but one for pairs
+        string AcrossOf(string name) => Kind() + "." + name + (CountOf(a) == 2 ? bits == 64 ? "PairwiseScalar" : "Pairwise" : "Across");
+
+        Value[] AcrossOperands() => CountOf(a) == 2 && bits == 32 ? [a, a] : [a];
 
         // What the runtime has a method for that is the one instruction on Arm64, and these steps elsewhere
         Value? OfOneInstruction() => a.Type is VectorType { Size: <= 16 } && operation switch
@@ -186,6 +197,88 @@ internal sealed partial class FunctionLowering
         }
             ? Append(code, call, IntrinsicOf(FusedOperations.Neon + operation, call.Type, operands))
             : null;
+
+        // What .NET has a method for that is the one instruction, and the steps for other processors
+        Value OnArm(Value steps)
+        {
+            if (Array.Exists([.. operands, steps], static value => value.Type is VectorType { Size: > 16 }))
+            {
+                return steps;
+            }
+
+            if (WithDoubled() is (var doubled, var factors))
+            {
+                return on.OnArm("s." + doubled, steps, [a, .. factors]);
+            }
+
+            // The count of a shift, or the place of an element, that is known: a number in the instruction
+            bool isShift = operation is "vsli" or "vsri" || operation.Contains("shl", StringComparison.Ordinal) || operation.Contains("shr", StringComparison.Ordinal);
+            bool hasPlace = operation.Contains(".lane", StringComparison.Ordinal);
+            int? by = !(isShift || hasPlace) || operands.Length < 2 ? null : operands[^1] is ConstantInt count ? (sbyte)count.ZExtValue : FunctionCompiler.SplatConstant(operands[^1]) is { } all ? (sbyte)all : null;
+            string kind = operation is "faddv" or "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" ? Kind() : operation is "cls" or "scalar.sqxtn" or "scalar.sqxtun" ? "s" : operation == "scalar.uqxtn" ? "u" : Kind()[..1];
+            string? method = operation switch
+            {
+                "sqabs" => "AbsSaturate",
+                "sqneg" => "NegateSaturate",
+                "cls" => "LeadingSignCount",
+
+                // (these take numbers with a sign and without one, and are AdvSimd's by the same name where both are alike)
+                "suqadd" or "usqadd" => "Arm64.AddSaturate",
+
+                "vsli" when by < bits => "ShiftLeftAndInsert",
+                "vsri" when by < bits => "ShiftRightAndInsert",
+                "sqshlu" when by >= 0 => "ShiftLeftLogicalSaturateUnsigned",
+                "sqshl" or "uqshl" or "sqrshl" or "uqrshl" when by > 0 && by < bits => "ShiftLeftLogicalSaturate",
+                "sshl" or "ushl" or "srshl" or "urshl" or "sqshl" or "uqshl" or "sqrshl" or "uqrshl" when by is null =>
+                    "Shift" + (isSigned ? "Arithmetic" : "Logical") + (operation.Contains("rshl", StringComparison.Ordinal) ? "Rounded" : "") + (operation[1] == 'q' ? "Saturate" : ""),
+
+                "sqdmulh" or "sqrdmulh" when bits == 32 => Doubling("SaturateHigh"),
+                "sqdmulh.lane" or "sqdmulh.laneq" or "sqrdmulh.lane" or "sqrdmulh.laneq" => Doubling("BySelectedScalarSaturateHigh"),
+
+                // (those of fewer bits are what x64 has instructions for as well, and are found later: FusedOperations)
+                "sqxtn" or "uqxtn" when bits == 64 => "ExtractNarrowingSaturateLower",
+                "sqxtun" when bits == 64 => "ExtractNarrowingSaturateUnsignedLower",
+                "scalar.sqxtn" or "scalar.uqxtn" => "ExtractNarrowingSaturateScalar",
+                "scalar.sqxtun" => "ExtractNarrowingSaturateUnsignedScalar",
+                "sqshrn" or "uqshrn" or "sqshrun" or "sqrshrn" or "uqrshrn" or "sqrshrun" when bits == 64 =>
+                    $"ShiftRight{(isSigned ? "Arithmetic" : "Logical")}{(operation[2] == 'r' ? "Rounded" : "")}NarrowingSaturate{(operation[^2] == 'u' ? "Unsigned" : "")}{(a.Type is VectorType ? "Lower" : "Scalar")}",
+
+                "facge" => "AbsoluteCompareGreaterThanOrEqual",
+                "facgt" => "AbsoluteCompareGreaterThan",
+                "fmulx" => "MultiplyExtended",
+                "frecps" => "ReciprocalStep",
+                "frsqrts" => "ReciprocalSquareRootStep",
+                "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" when CountOf(a) == 4 => NameOfAll() + "Across",
+                "faddv" or "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" when CountOf(a) == 2 => NameOfAll() + "PairwiseScalar",
+                "frecpe" or "urecpe" => "ReciprocalEstimate",
+                "frsqrte" or "ursqrte" => "ReciprocalSquareRootEstimate",
+                "frecpx" => "ReciprocalExponentScalar",
+                "fcvtxn" => "ConvertToSingleRoundToOddLower",
+                "fmaxnm" => "MaxNumber",
+                "fminnm" => "MinNumber",
+                "fcvtns" or "fcvtnu" or "fcvtas" or "fcvtau" or "fcvtms" or "fcvtmu" or "fcvtps" or "fcvtpu" when bits == BitsOf(call.Type) =>
+                    $"ConvertTo{(operation[^1] == 'u' ? "UInt" : "Int")}{bits}Round" + operation[4] switch
+                    {
+                        'n' => "ToEven",
+                        'a' => "AwayFromZero",
+                        'm' => "ToNegativeInfinity",
+                        _ => "ToPositiveInfinity",
+                    },
+                _ => null,
+            };
+            if (method is null)
+            {
+                return steps;
+            }
+
+            return by is { } known
+                ? on.OnArm($"{kind}.{method}", steps, [.. operands[..^1], new ConstantInt { Type = IntegerOf(8), Value = (byte)known }])
+                : on.OnArm($"{kind}.{method}", steps, operands);
+
+            string NameOfAll() => operation switch { "faddv" => "Add", "fmaxv" => "Max", "fminv" => "Min", "fmaxnmv" => "MaxNumber", _ => "MinNumber" };
+
+            string Doubling(string what) => (operation[2] == 'r' ? "MultiplyRoundedDoubling" : "MultiplyDoubling") + what;
+        }
 
         Value Half(Value of) => on.Do(isSigned ? Opcode.AShr : Opcode.LShr, of, on.Number(of.Type, 1));
 
@@ -227,8 +320,23 @@ internal sealed partial class FunctionLowering
         Value DoubleProduct()
         {
             var product = on.Do(Opcode.Mul, Widen(a, isSigned: true), Widen(b, isSigned: true));
-            return on.Call("sadd.sat", product, product);
+            var twice = on.Call("sadd.sat", product, product);
+            return a.Type is VectorType ? ProductOfHalves("s.MultiplyDoublingWideningSaturate{0}", twice) : on.OnArm("s.MultiplyDoublingWideningSaturateScalar", twice, a, b);
         }
+
+        // An instruction that multiplies the lower halves of two vectors, or the upper ones: what a program does with those is by
+        // vectors of 64 bits that it takes of them
+        Value ProductOfHalves(string method, Value steps) => UpperOf(a) is { } first && UpperOf(b) is { } second
+            ? on.OnArm(string.Format(null, method, "Upper"), steps, first, second)
+            : on.OnArm(string.Format(null, method, "Lower"), steps, a, b);
+
+        // Products that are doubled for a sum in which they stay in their range as well
+        (string Method, Value[] Factors)? WithDoubled() =>
+            operation is "sqadd" or "sqsub" && b is CallInst { IntrinsicName: { } name, Operands: [.. var factors, _] } && ArmInstructions.MethodIn(name) is { } product &&
+            product.StartsWith("MultiplyDoublingWideningSaturate", StringComparison.Ordinal)
+                ? ("MultiplyDoublingWidening" + product["MultiplyDoublingWideningSaturate".Length..].Replace("Scalar", "", StringComparison.Ordinal) + (operation == "sqadd" ? "AndAddSaturate" : "AndSubtractSaturate") +
+                    (product.EndsWith("Scalar", StringComparison.Ordinal) ? "Scalar" : ""), factors)
+                : null;
 
         Value HighHalfOfProduct(Value by)
         {
@@ -341,9 +449,15 @@ internal sealed partial class FunctionLowering
                 return value;
             }
 
-            if (count < 0 && -count <= bits)
+            if (count < 0 && (-count <= bits || (isSigned && !rounds)))
             {
-                return ShiftRight(on, value, -count, isSigned, rounds);
+                return ShiftRight(on, value, Math.Min(-count, bits), isSigned, rounds);
+            }
+
+            if (count < 0 || (count >= bits && !saturates))
+            {
+                // (nothing is left: a constant count of more than all the bits is no count to the shifts below)
+                return on.Number(value.Type, 0);
             }
 
             if (count > 0 && count < bits)
@@ -438,8 +552,28 @@ internal sealed partial class FunctionLowering
 
     // ---- Pairs ----
 
+    /// <summary>The vector whose upper half a value is, or null.</summary>
+    private static Value? UpperOf(Value half) =>
+        half is ShuffleVectorInst { Operands: [{ Type: VectorType { Size: 16 } whole } from, _], Mask: var mask } && mask.Length == whole.Count / 2 && mask[0] == mask.Length &&
+        Array.TrueForAll([.. mask.Index()], each => each.Item == each.Index + mask.Length)
+            ? from
+            : null;
+
     /// <summary>What an operation makes of each two elements that follow each other, of the first vector and then of the second.</summary>
     private Value OfPairs(Computation on, string operation, Value first, Value second)
+    {
+        var steps = OfPairsByShuffles(on, operation, first, second);
+        string? method = operation switch
+        {
+            "addp" or "faddp" => "AddPairwise",
+            "fmaxnmp" => "MaxNumberPairwise",
+            "fminnmp" => "MinNumberPairwise",
+            _ => operation[^4..^1] == "max" ? "MaxPairwise" : "MinPairwise",
+        };
+        return first.Type.Size > 16 ? steps : on.OnArm($"{(operation is "addp" ? 'u' : operation[0])}{(first.Type.Size == 8 ? "d" : "")}.{method}", steps, first, second);
+    }
+
+    private Value OfPairsByShuffles(Computation on, string operation, Value first, Value second)
     {
         int count = CountOf(first);
         Value Every(int odd) => Shuffle(on.Code, on.At, first, second, [.. Enumerable.Range(0, count).Select(i => (2 * i) + odd)]);
@@ -502,7 +636,9 @@ internal sealed partial class FunctionLowering
         }
 
         var result = count == all ? found! : Shuffle(on.Code, on.At, found!, null, [.. Enumerable.Range(0, count)]);
-        return keeps ? on.If(IntPredicate.Ult, places, on.Number(places.Type, (uint)(tables.Length * all)), result, operands[0]) : result;
+        return keeps
+            ? on.OnArm("u.VectorTableLookupExtension", on.If(IntPredicate.Ult, places, on.Number(places.Type, (uint)(tables.Length * all)), result, operands[0]), operands)
+            : tables.Length > 2 ? on.OnArm("u.VectorTableLookup", result, operands) : result;
     }
 
     // ---- Structures in memory ----
@@ -646,6 +782,10 @@ internal sealed partial class FunctionLowering
 
         /// <summary>An intrinsic that gives what is of the type of its first operand.</summary>
         public Value Call(string name, params Value[] operands) => Append(code, at, lowering.IntrinsicOf(name, operands[0].Type, operands));
+
+        /// <summary>What Arm64 has an instruction for (<see cref="ArmInstructions"/>), and other processors compute by steps.</summary>
+        public Value OnArm(string method, Value steps, params Value[] operands) =>
+            Append(code, at, lowering.IntrinsicOf(ArmInstructions.Prefix + method, steps.Type, [.. operands, steps]));
 
         public Value Cast(Opcode op, Value value, IRType to) => Append(code, at, new Instruction { Type = to, Op = op, Operands = [value] });
 

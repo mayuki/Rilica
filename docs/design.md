@@ -1181,9 +1181,16 @@ the others gain.
 
 **A subtraction that stops at zero** (`llvm.usub.sat`, what a compiler makes of `a > b ? a - b : 0`) of fewer than
 64 bits is the difference of the two as numbers of 64 bits, cleared by its own sign (`d & ~(d >> 63)`), and of 64
-bits a helper that has no jump either. Here the jump was one that data decides: zlib moves every entry of its
+bits it is cleared by a comparison (`d & ((a < b) - 1)`). Here a jump was one that data decided: zlib moves every entry of its
 table of positions by such a subtraction when its window moves, and `deflate` at level 1 takes 0.80 of its time
-without it.
+without it. A sum without a sign that stops at the greatest number (`llvm.uadd.sat`) is made in the same way, with all bits set.
+
+**With a sign** (`llvm.sadd.sat`, `llvm.ssub.sat`, which a compiler makes of a limit to 32 bits in C, and of `vqaddq_s32`'s
+relatives for one number) there is a jump, over the furthest number: `s == (long)(int)s ? s : (s >> 63) ^ int.MaxValue`, where `s`
+is the sum in 64 bits. A number that does not fit is the exception, so a processor predicts the jump. A sum of 64 bits does not fit
+where its sign is that of neither number. These were calls of a helper that computed with .NET's `Int128`, some 30 instructions:
+of what Opus ran to encode speech, a seventh was that. `llvm.fptosi.sat` and `llvm.fptoui.sat` to 32 or 64 bits are .NET's own
+conversions (`conv.i4` and so on), which give the furthest number and 0 for NaN since .NET 9.
 
 **Such subtractions of neighbors in memory are one of a vector.** A loop over a table of unsigned shorts
 (`*p = *p > by ? *p - by : 0`, as zlib has it) has several of them in a turn where clang unrolled it. The target it was
@@ -1400,8 +1407,29 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
   its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
   one count for each size, which is taken where the counts are seen to be the same.
-  (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
+  (.NET 11.0.0 and 11.0.1 compile `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
+- **What only NEON has** (`FusedOperations.OnArm.cs`, `ArmInstructions`, `FunctionCompiler.OnArm.cs`). A product by one element of a
+  vector (`mla v0.8h, v1.8h, v2.h[3]`), a rounded shift that is added (`ursra`), a choice of bits (`bsl`), elements that are cut into
+  the upper half of a register (`xtn2`, `addhn2`, `sqrshrun2`), `rev64`, `uzp1` and `ins`, or the shifts that saturate are
+  two to twenty steps elsewhere, and too many different ones for a helper of each. For them the code asks where it stands which of
+  the two it is:
+
+  ```
+  call AdvSimd.get_IsSupported; brtrue arm
+  ...the steps, as for any other processor...; stloc result; br end
+  arm: ...the operands...; call AdvSimd.ShiftRightLogicalRoundedAdd; stloc result
+  end:
+  ```
+
+  The JIT and Native AOT know the answer and compile one of the two. In the IR it is an intrinsic of the compiler's own,
+  `llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`, with the operands of the method of .NET and, last, the value of the steps.
+  The method is found by its name and the types of the operands in `System.Runtime.Intrinsics.Arm`, so there is no list of
+  them. What only computes the steps stands behind the question too (`PlanSteps`): the JIT would drop most of it on Arm64 by
+  itself, but no call that it does not inline. Each such place has three blocks, and the JIT optimizes no method with more than
+  2,000, so a block of the program of which no parts can be made has a sixth as many of them at most, and computes the rest by the steps.
+  Of the 3,512 functions of `arm_neon.h` that take and give vectors, each by itself, Arm64 runs 7,423 instructions for 14,204
+  before, and 3,921 in machine code.
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
   another's (`cmtst`), and the least and the greatest of them (`umaxv`), are one instruction on Arm64 as well.
 - **Points of three or four elements** (`VectorGroups`, before the lowering, while the vectors are whole). A loop over an
@@ -1447,18 +1475,25 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   memory (`Ops.VectorElement`) of a larger one. The index is kept within the vector: LLVM lets it be anything where the
   result is not used, and an exception would be seen.
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
-  and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
+  the counts of bits (`ctpop`, `ctlz`, `cttz`), their opposite order (`bitreverse`), and the nearest integer where a half goes away
+  from zero (`round`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
   the same by operations on the whole vector where it has not. An x64 processor without AVX2, which is what Native AOT
   compiles for unless it is told, shifts all elements by one count: 32 and 64 bits are shifted by the count of each
   element in turn, and the elements put together. A shift by the width or more gives 0, or the sign (LLVM's result is then
   poison, and an operator of .NET's takes the count modulo).
-- **By elements, in the runtime** (`Ops.Vector*`, which take the addresses of locals): division and remainder by what is
-  not such a constant, `bitreverse`, `round`, and the sums of floating point in order. The C library's functions on vectors
-  (`llvm.pow.v2f64`), which clang makes of a loop that calls them, are a call for each element. None of them is in a
-  loop of the programs that are measured.
+- **By elements** (`FunctionLowering`): what no processor does with all of a vector at once is computed of one element after
+  the other, each taken out of its vector, and the results are put into one. These are division and remainder by what is not such a
+  constant, `frem`, integers of 64 bits that become floats (a way through a double would round twice), and the functions of the C
+  library (`llvm.pow.v2f64`), which clang makes of a loop that calls them. A sum or a product of floating point
+  (`llvm.vector.reduce.fadd`) is rounded after each element, in their order, so it is a chain of them as well; clang makes
+  such of each loop that adds up. The runtime had loops for all of these before, which took the vectors by their addresses. An assembly that was
+  compiled then still calls them (`Ops.Vectors.cs`), but no program is compiled so any more: a sum of four products was
+  a call and a loop with a switch in it, some 40 instructions for 4.
 - **A reduction of integers** (`llvm.vector.reduce.*`) of as many elements as are a power of two folds the vector's
-  upper half onto its lower until one element is left; a sum is `Vector128.Sum`.
+  upper half onto its lower until one element is left; a sum is `Vector128.Sum`. The least and the greatest of floating
+  point are found in the same way, by the runtime's operations on vectors, and of any other number of elements the last ones
+  are taken one by one.
 - **Where a vector is held** is as for other values: a local of its type, or the stack of CIL between the
   instruction that makes it and the one that uses it. A function may take and return vectors; one that is
   called by the host of Rulidot may not (its description of a signature has no such type).
