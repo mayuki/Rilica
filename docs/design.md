@@ -176,6 +176,14 @@ below.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
+  A weak reference (`extern_weak`) takes no member: a program that asks `if (hook)` finds out whether it is linked with
+  `hook`, and the question must not be what links it, as it is not for lld. The name is null unless something else needs
+  the member that defines it. The same goes for the functions that the linker makes in place of a library's (`setjmp` and
+  the others that go with it). wasi-libc names a `main` with arguments weakly, so an archive that has the program's `main`
+  is to be given whole (`--whole-archive`), as with wasm-ld.
+  An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
+  What a member needs of those before it in the archives is taken before anything after it. The order decides where several
+  members define a name weakly: the first that is taken has it, and it is the same one as with lld.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object
@@ -679,13 +687,26 @@ make each turn wait for the turn before (`optIfConversion`, "Skipping if-convers
 other way to a conditional move. So the code is what the JIT made of the helper that a `select` was
 (`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that is at the JIT's limit of
 locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
-functions of a program. All three operands are computed first, in the order they were, since one that is computed
-in place may be a call; the local is one that the instructions of a method share (`RentScratch`), and a method that
-is a part of a function hands none of them on. `llvm.umin`, `umax`, `smin` and `smax` of 32 and 64 bits are compiled
-the same way, and a shift of two words joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an
-`or`. Those of 8 and 16 bits have no jump: the difference as a number of 32 bits is cleared by its sign
-(`d = a - b; min = b + (d & (d >> 31))`). They are the points of an image and the samples of a sound, of which the
-greater cannot be foretold: a filter that sorts nine points takes 0.35 of its time.
+functions of a program. All three operands are computed before the jump, since one that is computed in place may be a
+call. `llvm.umin`, `umax`, `smin` and `smax` of 32 and 64 bits are compiled the same way, and a shift of two words
+joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an `or`. Those of 8 and 16 bits have no
+jump: the difference as a number of 32 bits is cleared by its sign (`d = a - b; min = b + (d & (d >> 31))`). They are
+the points of an image and the samples of a sound, of which the greater cannot be foretold: a filter that sorts nine
+points takes 0.35 of its time.
+
+The local is that of the value itself (`FunctionCompiler.TryEmitChoice`), and a value that is chosen so is never computed
+where it is used (Where values are held). What is on the stack at a jump the JIT stores in variables before it and loads
+again behind it (`impImportBlock`, "If the stack is non-empty, we might have to spill its contents"), and a local that all
+selects of a method share is one variable with many places where it is assigned. Where the value's local has one of the two
+already, as that of a variable has which is assigned under a condition, only the other is assigned. An operand that is
+computed in place goes through a local that the instructions of a method share (`RentScratch`), and so does the value where
+an operand is read from its local. A method that is a part of a function hands none of the shared ones on.
+
+A `select` between two conditions that is not branched on (`select a, true, b`, what `a || b` is where `b` might be poison)
+is an `or` or an `and` of the two: all is computed by then, and a jump would be one that data decides. The JIT compares
+under a condition for it (`ccmp` on Arm64). libwebp asks so whether any of 16 coefficients is too large for a short way to
+quantize them.
+
 A select without a jump at all (`f ^ ((t ^ f) & -c)`) was measured and gained nothing over the programs of
 [programs-benchmark.md](programs-benchmark.md): the selects that a processor predicts well cost more that way than
 the others gain.
@@ -836,10 +857,12 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles behind each other for the bytes
   that they take, of two vectors at most, and leaves them where the one is no fewer instructions. The bits of a vector as a
   number that is made the first element of another are a shuffle too: newer versions of clang have vectors of one element
-  (`int64x1_t`) so, and each had gone through a general register and back. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
-  with `Vector256.IsHardwareAccelerated` between them (`EmitByWidth`): the JIT knows the answer and compiles one of them.
-  Where the processor has no such vectors, as Arm64 has none, the runtime's `Vector256.Shuffle` is a loop over the
-  elements.
+  (`int64x1_t`) so, and each had gone through a general register and back. The upper half of a vector counts for nothing
+  where all that takes it widens its elements, since the instructions that do so take it from there (`uxtl2`, `uaddw2`):
+  without that a stretch from a vector's middle over two vectors was made for it. A shuffle of vectors wider than 128
+  bits is written in both ways, for all of it and for each 128 bits, with `Vector256.IsHardwareAccelerated` between them
+  (`EmitByWidth`): the JIT knows the answer and compiles one of them. Where the processor has no such vectors, as Arm64
+  has none, the runtime's `Vector256.Shuffle` is a loop over the elements.
 - **Vectors of 64 bits that are stored side by side** are one store of 128 (`JoinedStores`, with addresses of the host). A
   load gets what a store wrote before it is in the cache, but from one store only on many processors of x64: a row of
   coefficients that was written in two halves and is read whole waits for both there (an Apple M4 does not wait, and runs an
@@ -1888,6 +1911,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   that leaves no code: `conv.ovf.u8.un; pop`, a conversion from 32 to 64 bits, which cannot overflow. It is done with
   addresses of the host, where the local that is read and the one that is written are the same. Elsewhere it saved an
   instruction that nothing waited for, and took another on x64.
+- **A product of a loop's counter.** What an innermost loop computes at each turn as a multiple of its counter (`&p[i * 3]`, a
+  field of `a[i]` where an element has 24 bytes) is a variable of the loop that goes up by that much instead
+  (`SteppedProducts`), as LLVM's back ends have it (loop strength reduction). An index times 1, 2, 4 or 8 is part of the
+  instruction that loads, and times another power of two a shift, but any other factor is a product, for which a processor
+  has two or three places and takes three cycles. The JIT does the same where all that is computed of a counter goes by one
+  step (`StrengthReductionContext`), and not where a loop reads the points of a row and writes those of a column. A variable
+  takes a register for the whole loop. Doing it for every address, as `opt`'s `loop-reduce` does before Rilica sees the
+  bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
+  where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
+  computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
