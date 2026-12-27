@@ -96,15 +96,15 @@ internal sealed class MethodPlan
         }
 
         // In the order of the blocks, so that the methods are in the order of the source
-        entries.Sort();
-        int[] partOf = Array.ConvertAll(EntriesOf(entries), entries.IndexOf);
+        int[] inOrder = [.. entries.Order()];
+        int[] partOf = Array.ConvertAll(EntriesOf(entries), entry => Array.BinarySearch(inOrder, entry));
 
         // A block that nothing reaches is in the function's method, and may name a block in the middle of a part
         for (int b = 0; b < count; b++)
         {
             foreach (int successor in dominators.Successors[b])
             {
-                if (partOf[successor] != partOf[b] && partOf[successor] != 0 && entries[partOf[successor]] != successor)
+                if (partOf[successor] != partOf[b] && partOf[successor] != 0 && inOrder[partOf[successor]] != successor)
                 {
                     return null;
                 }
@@ -114,7 +114,7 @@ internal sealed class MethodPlan
         return new MethodPlan
         {
             PartOf = partOf,
-            Entries = [.. entries],
+            Entries = inOrder,
             Costs = costs,
             BytesPerInstruction = bytesPerInstruction,
             Share = share,
@@ -122,17 +122,17 @@ internal sealed class MethodPlan
             OwnsAllocas = ownsAllocas,
         };
 
-        // What a block and all it dominates come to, without the parts that there are. (A block that ends with a call that must
-        // be a tail call is in no part: a part returns to the function's method)
-        ILMeasure[] Totals(List<int> entries)
+        // What a block and all it dominates come to, with a call for each of the parts that there are. (A block that ends with a
+        // call that must be a tail call is in no part: a part returns to the function's method)
+        ILMeasure[] Totals(HashSet<int> entries)
         {
             ILMeasure[] total = [.. costs];
             for (int i = order.Count - 1; i >= 1; i--)
             {
                 int block = order[i];
-                if (!EndsWithTailCall(blocks[block]) && !entries.Contains(block))
+                if (!EndsWithTailCall(blocks[block]))
                 {
-                    total[dominators[block]] += total[block];
+                    total[dominators[block]] += entries.Contains(block) ? s_callCost : total[block];
                 }
             }
 
@@ -140,7 +140,7 @@ internal sealed class MethodPlan
         }
 
         // The largest parts that fit a method, apart from what is too small to be worth a call, the largest first
-        List<int> Candidates(List<int> entries, ILMeasure[] total)
+        List<int> Candidates(HashSet<int> entries, ILMeasure[] total)
         {
             var candidates = new List<int>();
             var isTaken = new bool[count];
@@ -166,9 +166,9 @@ internal sealed class MethodPlan
             return candidates;
         }
 
-        List<int>? ChooseAtOnce()
+        HashSet<int>? ChooseAtOnce()
         {
-            var entries = new List<int> { 0 };
+            var entries = new HashSet<int> { 0 };
             var total = Totals(entries);
             var rest = costs.Aggregate(static (sum, cost) => sum + cost);
             foreach (int candidate in Candidates(entries, total))
@@ -185,9 +185,9 @@ internal sealed class MethodPlan
             return Fits(rest) && entries.Count > 1 ? entries : null;
         }
 
-        List<int>? ChooseOneByOne()
+        HashSet<int>? ChooseOneByOne()
         {
-            var entries = new List<int> { 0 };
+            var entries = new HashSet<int> { 0 };
             while (true)
             {
                 int[] entryOf = EntriesOf(entries);
@@ -219,7 +219,7 @@ internal sealed class MethodPlan
 
         // A block in a part that contained another: what leads to it may have gone into that one. Such a block is an entry of a
         // part as well
-        void AddWhatPartsLeadTo(List<int> entries)
+        void AddWhatPartsLeadTo(HashSet<int> entries)
         {
             for (bool changes = true; changes;)
             {
@@ -240,7 +240,7 @@ internal sealed class MethodPlan
         }
 
         // By the block: the entry of the part that it is in
-        int[] EntriesOf(List<int> entries)
+        int[] EntriesOf(HashSet<int> entries)
         {
             var entryOf = new int[count];
             foreach (int block in order)
