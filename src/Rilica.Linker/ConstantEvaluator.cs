@@ -373,7 +373,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                     words.Add(Bits(constant.Type) == 64 ? offset : throw NoRelocation(constant));
                 }
 
-                for (int i = 0; i < size; i++)
+                // (a shift by 128 bits is one by none: what is above them stays zero)
+                for (int i = 0; i < Math.Min(size, 16); i++)
                 {
                     destination[i] = (byte)(value.Number >> (8 * i));
                 }
@@ -414,7 +415,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         int at = 0;
         foreach (var constant in vector.Elements)
         {
-            // (an address is of 64 bits, so there is none here)
+            // (what is relocated is of 64 bits, so none of these is)
             element.AsSpan().Clear();
             Write(constant, element, 0, [], null);
             for (int i = 0; i < bits; i++, at++)

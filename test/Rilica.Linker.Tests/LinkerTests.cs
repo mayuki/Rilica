@@ -308,6 +308,7 @@ public class LinkerTests
             @wide = global <2 x i65> <i65 -1, i65 18446744073709551617>
             @wider = global <3 x i129> <i129 -1, i129 5, i129 -2>
             @computed = global <2 x i4> <i4 trunc (i64 sub (i64 ptrtoint (ptr getelementptr (i8, ptr @wide, i64 5) to i64), i64 ptrtoint (ptr @wide to i64)) to i4), i4 3>
+            @address = global <2 x i129> <i129 ptrtoint (ptr getelementptr (i8, ptr null, i64 5) to i129), i129 1>
             """u8,
             "packed.ll"));
         var program = linker.Link();
@@ -320,6 +321,7 @@ public class LinkerTests
             "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0B000000000000000000000000000000F8FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF07" + new string('0', 30),
             BytesOf("wider", 64));
         Assert.Equal("35", BytesOf("computed", 1));
+        Assert.Equal("05" + new string('0', 30) + "02" + new string('0', 62), BytesOf("address", 48));
 
         string BytesOf(string name, int size) => Convert.ToHexString(Memory(program, Address(program, name), size));
     }
