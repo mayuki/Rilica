@@ -897,6 +897,24 @@ Zstandard 0.983. On the M4, measured as above:
 `webp.scale` as Native AOT is where it was before the products of a counter, 1.18 times native code's time: its loops lie
 elsewhere again.
 
+**`memcmp`.** musl's compares byte by byte, and is the runtime's comparison now
+([design.md](design.md#musl-for-linux-on-aarch64-engmusl)). On the M4 a call for two runs that are the same takes (ns, the
+median of three runs, with a `memcmp` that `native` calls in the system's library):
+
+| bytes | musl's C | now | `native` |
+|---|---:|---:|---:|
+| 4 | 1.36 | 1.68 | 1.57 |
+| 8 | 2.26 | 1.64 | 1.57 |
+| 16 | 4.65 | 1.88 | 1.12 |
+| 32 | 8.35 | 2.28 | 1.12 |
+| 64 | 15.6 | 4.3 | 2.0 |
+| 256 | 68.3 | 7.6 | 4.8 |
+| 4,096 | 984 | 76 | 74 |
+
+No program of the benchmark compares runs like the longer of these often. SQLite's sorts compare names that differ in their
+first three bytes, where a loop over bytes is the least: `sqlite.index` and `sqlite.group` take 1.017 and 1.009 of the time,
+`sqlite.lookup` 0.991, and the other four 0.994 to 1.002.
+
 What is left there, by how much more it runs:
 
 - **Addresses.** The address of an array on the stack is computed at each access.
@@ -974,9 +992,7 @@ What is left:
   method of its own, and values that a loop does not use kept in memory while it runs. The best took 0.97 of the time, so
   neither is there.
 - **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
-  text, against glibc's. musl's `memcmp` compared byte by byte, for which the runtime's comparison stands now: 4 bytes that are the
-  same take 0.71 of the time on the x64 machine, 64 take 0.24 and 4,096 take 0.06 (129 ns, and glibc's 59). SQLite's paths
-  compare short texts and numbers, and run 0.998 of the instructions.
+  text, against glibc's.
 - **bzip2 under the JIT** takes as long as before to compress, with a ninth fewer instructions: how the JIT arranges the
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
