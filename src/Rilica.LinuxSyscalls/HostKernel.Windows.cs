@@ -161,7 +161,7 @@ internal static unsafe partial class HostKernel
             39 or 112 => LinuxErrno.NoSpace,
             50 => LinuxErrno.NotSupported,
             80 or 183 => LinuxErrno.Exists,
-            87 or 1006 or 1132 => LinuxErrno.Invalid,
+            87 or 131 or 1006 or 1132 => LinuxErrno.Invalid,
             109 or 232 or 233 => LinuxErrno.BrokenPipe,
             145 => LinuxErrno.NotEmpty,
             206 => LinuxErrno.NameTooLong,

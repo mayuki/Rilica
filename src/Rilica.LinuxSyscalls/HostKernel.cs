@@ -124,8 +124,10 @@ internal static unsafe partial class HostKernel
     public static bool OpensFiles => s_isLinux || s_isMacOS;
 
     /// <summary>Opens a file: 0, or an error.</summary>
+    /// <param name="append">Whether it is written behind its end, wherever that is by then.</param>
+    /// <param name="nonBlocking">Whether neither this nor what is done with the file waits for the other end, where it is a pipe.</param>
     /// <param name="permissions">Those of a file that is made.</param>
-    public static long Open(string path, FileMode mode, FileAccess access, int permissions, out SafeFileHandle file)
+    public static long Open(string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, int permissions, out SafeFileHandle file)
     {
         var (create, exclusive, truncate, closeOnExecute) = s_isMacOS ? (0x200, 0x800, 0x400, 0x1000000) : (0x40, 0x80, 0x200, 0x80000);
         int flags = closeOnExecute
@@ -142,7 +144,8 @@ internal static unsafe partial class HostKernel
                 FileMode.OpenOrCreate => create,
                 FileMode.Truncate => truncate,
                 _ => 0,
-            };
+            }
+            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0);
 
         int result;
         do
@@ -173,13 +176,13 @@ internal static unsafe partial class HostKernel
             return Windows.Lock(file, command, ref range);
         }
 
-        // (a signal is not the program's, which has none: it is .NET's, or its user's)
+        // (a signal need not be one for the program: it may be .NET's, or its user's)
         int result;
         do
         {
             result = fcntl(file, command, ref range);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return result == -1 ? -Marshal.GetLastPInvokeError() : result;
     }
@@ -199,7 +202,7 @@ internal static unsafe partial class HostKernel
         {
             result = flock(file, operation);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return Answer(result);
     }

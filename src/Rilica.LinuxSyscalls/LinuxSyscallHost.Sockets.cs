@@ -570,7 +570,7 @@ public sealed partial class LinuxSyscallHost
 
         Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
         buffers = buffers[..(int)count];
-        ReadBuffers(vectors, buffers, areWritten: !send);
+        ReadBuffers(vectors, buffers, areWritten: !send, mayBeCut: !send);
         byte* beside = controlLength == 0 ? null : (byte*)_memory.PointerTo(control, (int)controlLength, writes: !send);
         fixed (HostKernel.Buffer* first = buffers)
         {

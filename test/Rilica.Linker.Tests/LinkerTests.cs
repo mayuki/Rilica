@@ -175,6 +175,32 @@ public class LinkerTests
         Assert.Equal(3, import.TableIndex);
     }
 
+    [Theory]
+    [InlineData(Clang.Triple, 1)]
+    [InlineData(Clang.Triple32, 1)]
+    [InlineData(Clang.TripleAArch64, 3)]
+    public void NoFunctionOfALinuxProgramHasANumberThatStandsForWhatASignalDoes(string triple, int first)
+    {
+        // (SIG_IGN is 1 and SIG_HOLD 2 where a handler's address could be. WebAssembly's numbers are its linker's.)
+        var linker = new Rilica.Linker.Linker(new LinkOptions { ExportAllFunctions = true });
+        linker.Add(Clang.CompileToModule(
+            """
+            void one(void) {}
+            __attribute__((section("kept"))) void two(void) {}
+            extern void (*__start_kept)(void);
+            void (*handlers[2])(void) = { two, one };
+            void *begin(void) { return &__start_kept; }
+            """,
+            triple,
+            []));
+        var program = linker.Link();
+
+        Assert.Equal(first + 2, program.Table.Count);
+        Assert.All(program.Table.Take(first), Assert.Null);
+        Assert.Equal(["one", "two"], program.Table.Skip(first).Select(static entry => entry!.Name));
+        Assert.Equal(Enumerable.Range(first, 2), program.Table.Skip(first).Select(static entry => entry!.TableIndex));
+    }
+
     [Fact]
     public void AnImportWithoutAPrototypeHasTheTypeThatItIsCalledWith()
     {
