@@ -2280,6 +2280,8 @@ the place of musl's files of the same name:
   the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
   tells them of the thread that asks. A thread that the program has started asks when it begins, and what it learns is
   kept for the others; of any other thread than the one that asks the answer is `ENOTSUP`.
+- **The names of machines** (`network/lookup_name.c`, `network/getnameinfo.c`) are musl's files with one question more: the
+  host is asked before a server is ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -2664,8 +2666,8 @@ What is not simply passed on:
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
   a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
-  without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
-  (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
+  without one and by `SO_PASSCRED`), what tells of the network's interfaces (`SIOCGIFHWADDR` and so on), and the names
+  of machines (below) are refused (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
   sockets under a path of its files. A path is one of those also where another program listens at it: a program that has
   all files (`/`) can talk to the system's services that have one, as a container's engine has, without the network. A
   library that starts itself (`LibraryStart`) and a program that does (`--executable`) have the network, as they have the
@@ -2696,8 +2698,29 @@ What is not simply passed on:
   `TCP_ZEROCOPY_RECEIVE`, those of iptables), which the system would follow out of the program's memory. The host has a
   list of those that have not, and refuses any other (`ENOPROTOOPT`).
 
-`getaddrinfo` is musl's: it reads `/etc/hosts` and `/etc/resolv.conf` under the program's root and asks the servers by UDP.
-A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
+**The names of machines** (`getaddrinfo`, `gethostbyname`, `getnameinfo`) are the matter of a C library on Linux: musl
+reads `/etc/hosts` and `/etc/resolv.conf` and asks the servers by UDP. Windows has neither file, and no program there
+found any name. So musl asks the host before it asks a server (`eng/musl/src/network`), with two more numbers that are no
+system calls (`RILICA_FIND_ADDRESSES`, `RILICA_FIND_NAME`), and the host asks its system by .NET's `Dns`
+(`SystemNames`). Which of them looks a name up depends on the files that the program has:
+
+| The program's root (`RootDirectory`) | Who looks a name up |
+|---|---|
+| A directory with an `/etc/resolv.conf` in it, or `/` of Linux where there is one | musl, as natively |
+| A directory without one, or no root | The system |
+| All files of Windows or of macOS (`FileSystemRoot`) | The system |
+
+- `/etc/hosts` under the program's root goes before either. Windows' own list is the system's, which looks at it.
+- On Linux a program finds what a native one with musl does. macOS has an `/etc/resolv.conf` too, whose first lines say that
+  most programs do not go by it (`scutil --dns` shows what they do): names of the local network (`.local`), and those of a
+  VPN that has servers for some names only, are not found by it.
+- A program without the network (`HasNetwork`) is refused them: `EAI_SYSTEM` with `EACCES`, which it also gets where
+  musl asks for the socket itself. What its `/etc/hosts` has it still finds.
+- The addresses keep the order of the system, which has rules of its own for it. musl sorts what it was told by a server.
+- A thread that waits for an answer does not have the others wait.
+- What asks a server for records of any kind (`res_query`, `res_search`) is musl's alone, and asks 127.0.0.1 where no
+  file names a server. The names of services (`http` for 80) are those of `/etc/services`, which Windows does not have
+  there, so a program has to give the number.
 
 nginx (HTTP, HTTP/2, a proxy, `sendfile`), Valkey, curl, busybox's `sh`, `wget` and `nc`, and the tests of libuv were run
 on it. What fails of libuv's tests that passes on Linux starts a process, waits for a signal, watches a directory

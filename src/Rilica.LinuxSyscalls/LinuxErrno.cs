@@ -36,6 +36,7 @@ public enum LinuxErrno
     NotImplemented = 38,
     NotEmpty = 39,
     TooManyLinks = 40,
+    NoData = 61,
     Overflow = 75,
     IllegalSequence = 84,
     NotSocket = 88,

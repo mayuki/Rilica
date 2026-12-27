@@ -23,8 +23,9 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Whether the program has the network of the process: sockets of the internet, and all others that are not between
-    /// two ends of the program's own (<c>socketpair</c>) or under a path, which is one of its files. Without it the
-    /// program is refused them (<c>EACCES</c>), which is told to <see cref="Log"/>.
+    /// two ends of the program's own (<c>socketpair</c>) or under a path, which is one of its files; and the names of
+    /// machines that the system finds. Without it the program is refused them (<c>EACCES</c>), which is told to
+    /// <see cref="Log"/>.
     /// </summary>
     public bool HasNetwork { get; set; }
 
@@ -37,7 +38,7 @@ public sealed partial class LinuxSyscallHost
             if (!_toldOfNetwork)
             {
                 _toldOfNetwork = true;
-                Log($"Rilica.LinuxSyscalls: the program asks for a socket of the network, which it does not have (EACCES): {nameof(LinuxSyscallHost)}.{nameof(HasNetwork)} gives it one");
+                Log($"Rilica.LinuxSyscalls: the program asks for the network, which it does not have (EACCES): {nameof(LinuxSyscallHost)}.{nameof(HasNetwork)} gives it one");
             }
         }
 
