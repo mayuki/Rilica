@@ -15,7 +15,8 @@ namespace Rilica.Compiler;
 /// </para>
 /// <para>
 /// An index outside the table is undefined in C, and so is one whose element is not the address of a block that the jump
-/// names. Both trap here, as every jump does to what is no address of a block.
+/// names. Both trap here, as every jump does to what is no address of a block, but that the <c>switch</c> looks at the lower
+/// 32 bits of either alone.
 /// </para>
 /// </remarks>
 internal sealed class BlockTables
