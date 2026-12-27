@@ -1169,12 +1169,12 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
   the data like any other: one thread runs an instance at a time.
 
 **In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
-.NET 11.0.0 and 10.0.15 or older. It is then as new to the library: `errno` is 0, and its thread-local variables have
-their initial values. The fault is the runtime's, of any `[ThreadStatic]`, and 11.0.1 and 10.0.16 do not have it. It
-takes a thread that used an assembly of such a context, which was then unloaded: when that thread ends, the next
-garbage collection may take the value that another thread has in an assembly loaded since. A program with `main` ends
-by the exception for a call on another thread, which is how Rilica's own tests met it. An assembly that is loaded as
-usual does not.
+.NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
+their initial values. The fault is the runtime's, of any `[ThreadStatic]`: use 11.0.1 or 10.0.16, or later, which do not
+have it. It takes a thread that used an assembly of such a context, which was then unloaded: when that thread ends, the
+next garbage collection may take the value that another thread has in an assembly loaded since. A program with `main`
+ends by the exception for a call on another thread, which is how Rilica's own tests met it. An assembly that is loaded
+as usual does not.
 
 **A program with `main`** begins with one thread, the one that runs it (`Run`): musl takes no locks in it, as natively,
 until it starts a second one. Another thread of the caller's that calls a function of it that needs musl gets an
