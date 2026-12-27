@@ -687,13 +687,26 @@ make each turn wait for the turn before (`optIfConversion`, "Skipping if-convers
 other way to a conditional move. So the code is what the JIT made of the helper that a `select` was
 (`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that is at the JIT's limit of
 locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
-functions of a program. All three operands are computed first, in the order they were, since one that is computed
-in place may be a call; the local is one that the instructions of a method share (`RentScratch`), and a method that
-is a part of a function hands none of them on. `llvm.umin`, `umax`, `smin` and `smax` of 32 and 64 bits are compiled
-the same way, and a shift of two words joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an
-`or`. Those of 8 and 16 bits have no jump: the difference as a number of 32 bits is cleared by its sign
-(`d = a - b; min = b + (d & (d >> 31))`). They are the points of an image and the samples of a sound, of which the
-greater cannot be foretold: a filter that sorts nine points takes 0.35 of its time.
+functions of a program. All three operands are computed before the jump, since one that is computed in place may be a
+call. `llvm.umin`, `umax`, `smin` and `smax` of 32 and 64 bits are compiled the same way, and a shift of two words
+joined by a constant (`llvm.fshl`, `fshr` with two values) is two shifts and an `or`. Those of 8 and 16 bits have no
+jump: the difference as a number of 32 bits is cleared by its sign (`d = a - b; min = b + (d & (d >> 31))`). They are
+the points of an image and the samples of a sound, of which the greater cannot be foretold: a filter that sorts nine
+points takes 0.35 of its time.
+
+The local is that of the value itself (`FunctionCompiler.TryEmitChoice`), and a value that is chosen so is never computed
+where it is used (Where values are held). What is on the stack at a jump the JIT stores in variables before it and loads
+again behind it (`impImportBlock`, "If the stack is non-empty, we might have to spill its contents"), and a local that all
+selects of a method share is one variable with many places where it is assigned. Where the value's local has one of the two
+already, as that of a variable has which is assigned under a condition, only the other is assigned. An operand that is
+computed in place goes through a local that the instructions of a method share (`RentScratch`), and so does the value where
+an operand is read from its local. A method that is a part of a function hands none of the shared ones on.
+
+A `select` between two conditions that is not branched on (`select a, true, b`, what `a || b` is where `b` might be poison)
+is an `or` or an `and` of the two: all is computed by then, and a jump would be one that data decides. The JIT compares
+under a condition for it (`ccmp` on Arm64). libwebp asks so whether any of 16 coefficients is too large for a short way to
+quantize them.
+
 A select without a jump at all (`f ^ ((t ^ f) & -c)`) was measured and gained nothing over the programs of
 [programs-benchmark.md](programs-benchmark.md): the selects that a processor predicts well cost more that way than
 the others gain.
@@ -844,10 +857,12 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles behind each other for the bytes
   that they take, of two vectors at most, and leaves them where the one is no fewer instructions. The bits of a vector as a
   number that is made the first element of another are a shuffle too: newer versions of clang have vectors of one element
-  (`int64x1_t`) so, and each had gone through a general register and back. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
-  with `Vector256.IsHardwareAccelerated` between them (`EmitByWidth`): the JIT knows the answer and compiles one of them.
-  Where the processor has no such vectors, as Arm64 has none, the runtime's `Vector256.Shuffle` is a loop over the
-  elements.
+  (`int64x1_t`) so, and each had gone through a general register and back. The upper half of a vector counts for nothing
+  where all that takes it widens its elements, since the instructions that do so take it from there (`uxtl2`, `uaddw2`):
+  without that a stretch from a vector's middle over two vectors was made for it. A shuffle of vectors wider than 128
+  bits is written in both ways, for all of it and for each 128 bits, with `Vector256.IsHardwareAccelerated` between them
+  (`EmitByWidth`): the JIT knows the answer and compiles one of them. Where the processor has no such vectors, as Arm64
+  has none, the runtime's `Vector256.Shuffle` is a loop over the elements.
 - **Vectors of 64 bits that are stored side by side** are one store of 128 (`JoinedStores`, with addresses of the host). A
   load gets what a store wrote before it is in the cache, but from one store only on many processors of x64: a row of
   coefficients that was written in two halves and is read whole waits for both there (an Apple M4 does not wait, and runs an
