@@ -525,6 +525,9 @@ internal sealed partial class FunctionLifter
             case A64Group.asimdimm:
                 VectorImmediate(instruction);
                 break;
+            case A64Group.floatdp1:
+                ComputeNumberOfOne(instruction);
+                break;
             case A64Group.float2int:
                 MoveBetweenKinds(instruction);
                 break;
