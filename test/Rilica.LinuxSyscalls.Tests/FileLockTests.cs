@@ -23,9 +23,11 @@ public abstract class FileLockTests : IDisposable
 
         long open_file(long flags) { return file = open_at("data", flags); }
         long open_second(void) { return second = open_at("data", 2); }
+        long open_beside(void) { return second = open_at("beside", 0102); }
         long close_file(void) { return close_it(file); }
         long close_second(void) { return close_it(second); }
         long take(long type, long start, long length) { return ask(file, 6, type, start, length); }
+        long take_beside(long type, long start, long length) { return ask(second, 6, type, start, length); }
         long wait_for(long type, long start, long length) { return ask(file, 7, type, start, length); }
         long look(long type, long start, long length) { return ask(file, 5, type, start, length); }
         long take_own(long is_second, long type, long start, long length) { return ask(is_second ? second : file, 37, type, start, length); }
@@ -67,7 +69,7 @@ public abstract class FileLockTests : IDisposable
     /// </summary>
     private static bool TellsRanges => !OperatingSystem.IsWindows();
 
-    private string FilePath => Path.Combine(_directory, "data");
+    protected string FilePath => Path.Combine(_directory, "data");
 
     protected long Call(string name, params object[] arguments) => _program.Call<long>(name, [.. arguments.Select(static a => (object)Convert.ToInt64(a))]);
 
@@ -367,5 +369,98 @@ public sealed class HostAddressFileLockTests() : FileLockTests(AddressModel.Host
         Assert.Equal(0, Call("take_own", 0, Unlock, 0, 10));
         Assert.Equal(0, await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         Assert.Equal(Again, Call("take_own", 0, Write, 5, 1));
+    }
+
+    /// <summary>Calls a function that does not wait. (One that does nevertheless would keep the whole test waiting.)</summary>
+    private Task<long> CallInTime(string name, params object[] arguments) =>
+        Task.Run(() => Call(name, arguments)).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+    /// <summary>
+    /// Has the program lock ten bytes and give back the first five, while another process waits for the others.
+    /// </summary>
+    /// <remarks>
+    /// Windows takes a lock back as a whole only, so that the other process may get what the program is to keep. The program
+    /// then has it again when that one has given it back, and waits for it until then.
+    /// </remarks>
+    /// <param name="giving">What gives them back, which has ended where nobody else has what is kept.</param>
+    /// <returns>What the other process answers once it has the lock, which it may have already.</returns>
+    private Task<string> GiveBackAPartThatAnotherWaitsFor(OtherProcess other, out Task<long> giving)
+    {
+        Assert.Equal(0, Call("take", Write, 0, 10));
+        other.Tell("wait w 5 5");
+        Thread.Sleep(200);
+        giving = Task.Run(() => Call("take", Unlock, 0, 5));
+        var getting = Task.Run(other.Read);
+        Task.WaitAny(giving, getting);
+        Assert.True(OperatingSystem.IsWindows() || !getting.IsCompleted);
+        return getting;
+    }
+
+    [Fact]
+    public async Task GivenBackInPartKeepNobodyFromTheOthers()
+    {
+        // (the other process may wait for one of them, and not give back before)
+        Assert.InRange(Call("open_beside"), 3, 100);
+        using var other = new OtherProcess(FilePath);
+        var getting = GiveBackAPartThatAnotherWaitsFor(other, out var giving);
+        Assert.Equal(0, await CallInTime("take_beside", Write, 0, 10));
+        Assert.Equal(0, await CallInTime("take", Write, 10, 1));
+
+        // What the program keeps is its own, also where the other was first
+        if (!giving.IsCompleted)
+        {
+            Assert.Equal("0", await getting);
+            Assert.Equal(Again, await CallInTime("take", Write, 5, 5));
+            Assert.Equal(0, await CallInTime("take", Unlock, 8, 3));
+            Assert.Equal("0", other.Ask("lock u 5 5"));
+            Assert.Equal(0, await giving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+            Assert.Equal($"{Again}", other.Ask("lock r 7 1"));
+            Assert.Equal("0", other.Ask("lock r 8 1"));
+            return;
+        }
+
+        Assert.Equal(0, await giving);
+        Assert.False(getting.IsCompleted);
+        Assert.Equal(0, Call("take", Unlock, 5, 5));
+        Assert.Equal("0", await getting.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("take")]
+    [InlineData("close_file")]
+    public async Task GivenBackInPartAreNotWaitedForOnceTheRestIsToo(string how)
+    {
+        using var other = new OtherProcess(FilePath);
+        var getting = GiveBackAPartThatAnotherWaitsFor(other, out var giving);
+        Assert.Equal(0, await (how == "take" ? CallInTime(how, Unlock, 5, 5) : CallInTime(how)));
+        Assert.Equal(0, await giving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Equal("0", await getting.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+
+        // Nothing of it is left
+        Assert.InRange(Call("open_file", 2), 3, 100);
+        Assert.Equal(Again, Call("take", Read, 5, 1));
+        Assert.Equal("0", other.Ask("lock u 5 5"));
+        Assert.Equal(0, Call("take", Write, 0, 10));
+    }
+
+    [Fact]
+    public async Task AreHadAgainWhereAWaitEndedWithTheDescriptor()
+    {
+        using var other = new OtherProcess(FilePath);
+        Assert.Equal("0", other.Ask("lock w 0 10"));
+        var waiting = Task.Run(() => Call("wait_for", Write, 0, 10), TestContext.Current.CancellationToken);
+        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(200, TestContext.Current.CancellationToken)));
+        Assert.Equal(0, Call("close_file"));
+
+        // (the wait of Linux and of macOS goes on, with a file that nobody else has any more)
+        await Task.Delay(100, TestContext.Current.CancellationToken);
+        Assert.Equal("0", other.Ask("lock u 0 10"));
+        Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken) is 0 or -(long)LinuxErrno.BadDescriptor);
+
+        Assert.InRange(Call("open_file", 2), 3, 100);
+        Assert.Equal(0, Call("take", Write, 0, 10));
+        Assert.Equal($"{Again}", other.Ask("lock r 0 1"));
+        Assert.Equal(0, Call("take", Unlock, 0, 0));
+        Assert.Equal("0", other.Ask("lock w 0 10"));
     }
 }
