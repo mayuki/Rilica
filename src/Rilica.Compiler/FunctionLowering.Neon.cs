@@ -522,6 +522,18 @@ internal sealed partial class FunctionLowering
     private Value[] LoadStructures(Computation on, string operation, IRType type, Value[] operands)
     {
         var address = operands[^1];
+        if (operation.Length == 3 && ((StructType)type).Elements is [VectorType part, ..] parts && ArePoints(parts.Length, part))
+        {
+            // (as bytes, whatever they are)
+            var bytes = WithBytes(part);
+            var points = Append(on.Code, on.At, IntrinsicOf(
+                VectorIdioms.LoadPoints,
+                new StructType { Elements = [.. parts.Select(_ => (IRType)bytes)], Offsets = [.. parts.Select((_, i) => (long)i * bytes.Count)] },
+                [address, Int64(BitsOf(part) / 8)]));
+            return [.. parts.Select((_, i) => on.Copied(
+                Append(on.Code, on.At, new ExtractValueInst { Type = bytes, Op = Opcode.ExtractValue, Indices = [i], Operands = [points] }), part))];
+        }
+
         if (operation.StartsWith("ld1x", StringComparison.Ordinal) || operation.Length == 3)
         {
             var vectors = LoadLeaves(on.Code, on.At, type, address, 0, 1, isVolatile: false);
@@ -545,6 +557,12 @@ internal sealed partial class FunctionLowering
         var address = operands[^1];
         if (operation.EndsWith("lane", StringComparison.Ordinal))
         {
+            if (operands is [{ Type: VectorType type }, _, _, ConstantInt place, _] && ArePoints(3, type) && place.ZExtValue < (ulong)type.Count)
+            {
+                Points(VectorIdioms.StorePoint, operands[..3], place);
+                return;
+            }
+
             for (int i = 0; i < operands.Length - 2; i++)
             {
                 Store(on.Code, on.At, on.ElementOf(operands[i], operands[^2]), address, i * BitsOf(operands[i].Type) / 8, 1);
@@ -556,6 +574,12 @@ internal sealed partial class FunctionLowering
         var vectors = operands[..^1];
         if (operation.Length == 3)
         {
+            if (ArePoints(vectors.Length, (VectorType)vectors[0].Type))
+            {
+                Points(VectorIdioms.StorePoints, vectors);
+                return;
+            }
+
             vectors = Interleave(on.Code, on.At, vectors);
         }
 
@@ -563,7 +587,19 @@ internal sealed partial class FunctionLowering
         {
             Store(on.Code, on.At, vectors[i], address, i * vectors[i].Type.Size, 1);
         }
+
+        void Points(string name, Value[] parts, params Value[] place)
+        {
+            var part = (VectorType)parts[0].Type;
+            Append(on.Code, on.At, IntrinsicOf(
+                name, _void, [.. parts.Select(each => on.Copied(each, WithBytes(part))), address, Int64(BitsOf(part) / 8), .. place]));
+        }
     }
+
+    /// <summary>Whether there is one step for so many vectors of the elements of points in memory (<see cref="VectorIdioms.LoadPoints"/>).</summary>
+    private static bool ArePoints(int ways, VectorType type) => ways is 3 or 4 && type.Size is 8 or 16 && BitsOf(type) is 8 or 16 or 32;
+
+    private static VectorType WithBytes(VectorType type) => Aggregates.VectorOf(IntegerOf(8), (int)type.Size);
 
     /// <summary>
     /// Of vectors that follow each other, the first element and each that is their number after it, the second and those
