@@ -756,6 +756,28 @@ public static unsafe partial class Ops
 
     // ---- What the processor has an instruction for ----
 
+    /// <summary>The upper half of the product of two numbers without a sign.</summary>
+    /// <remarks>
+    /// Not by <see cref="Math.BigMul(ulong, ulong, out ulong)"/> where there is another way: that stores the lower half in
+    /// memory on x64, which nobody asks for here.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long MultiplyUpper(long left, long right)
+    {
+        if (Bmi2.X64.IsSupported)
+        {
+            return (long)Bmi2.X64.MultiplyNoFlags((ulong)left, (ulong)right);
+        }
+
+        return ArmBase.Arm64.IsSupported ? (long)ArmBase.Arm64.MultiplyHigh((ulong)left, (ulong)right) : (long)Math.BigMul((ulong)left, (ulong)right, out _);
+    }
+
+    /// <summary>The upper half of the product of two numbers with a sign.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long MultiplyUpperSigned(long left, long right) => ArmBase.Arm64.IsSupported
+        ? ArmBase.Arm64.MultiplyHigh(left, right)
+        : MultiplyUpper(left, right) - ((left >> 63) & right) - ((right >> 63) & left);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ReverseEndianness16(int value) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ushort)value);
 

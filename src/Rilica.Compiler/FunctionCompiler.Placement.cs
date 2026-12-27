@@ -226,7 +226,7 @@ internal sealed partial class FunctionCompiler
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            or FunctionLowering.OneTable
+                            or FunctionLowering.OneTable or WideProducts.Upper or WideProducts.UpperSigned
                             || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
                             || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
 
@@ -359,7 +359,7 @@ internal sealed partial class FunctionCompiler
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
             ChecksumLoops.Words => Effects.Reads,
-            FunctionLowering.OneTable => Effects.None,
+            FunctionLowering.OneTable or WideProducts.Upper or WideProducts.UpperSigned => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,

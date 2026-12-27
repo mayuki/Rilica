@@ -2568,6 +2568,19 @@ internal sealed partial class FunctionCompiler
         Lane lane = CilTypes.LaneOf(type), source = CilTypes.LaneOf(from);
         if (FusedOperations.MethodOf(name) is { } oneStep)
         {
+            if (oneStep.IsGeneric)
+            {
+                SigType element = Elem(lane, oneStep.IsSigned), parameter = VSig(width, s_t0);
+                foreach (var argument in arguments)
+                {
+                    Push(argument, oneStep.IsSigned);
+                }
+
+                _il.EmitToken(ILOpCode.Call, _module.VectorOps(oneStep.Name, parameter, [.. arguments.Select(_ => parameter)], element), arguments.Length, 1);
+                EmitAs(width, lane, oneStep.IsResultSigned, lane, false);
+                return;
+            }
+
             Fused(oneStep.Name, oneStep.IsSigned, oneStep.IsResultSigned);
             return;
         }

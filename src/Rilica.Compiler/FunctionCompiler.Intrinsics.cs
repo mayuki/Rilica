@@ -464,6 +464,12 @@ internal sealed partial class FunctionCompiler
                 EmitChecksum(name[ChecksumPrefix.Length..], arguments[0], arguments[1]);
                 break;
 
+            case WideProducts.Upper or WideProducts.UpperSigned:
+                EmitValue(arguments[0]);
+                EmitValue(arguments[1]);
+                Ops(BaseName(name) == WideProducts.Upper ? "MultiplyUpper" : "MultiplyUpperSigned", CilType.I8, CilType.I8, CilType.I8);
+                break;
+
             case ChecksumLoops.Turns:
                 EmitValue(arguments[0]);
                 Ops("Crc32Turns", CilType.I8, CilType.I8);

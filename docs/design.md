@@ -1040,6 +1040,13 @@ header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its
 another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
 its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
 
+**The halves of a product.** `(unsigned __int128)a * b >> 64` is a product of 128 bits in the IR, of which only the upper
+half is used, and AArch64's `umulh` is translated to the same. Where all that is taken of a product of two numbers of 64
+bits are parts of 64 bits or fewer, these are computed by themselves (`WideProducts`): the lower half as a product of 64
+bits, and the upper one by the instruction that there is for it (`Ops.MultiplyUpper`). As a `UInt128` each took four
+calls in a function with so many of them that the JIT inlines no more. A sum of 128 bits of such products is still one of
+`UInt128`.
+
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
@@ -1267,6 +1274,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   vectors). Each is a call of a helper that has the instruction for Arm64 and the same steps as before for any other
   processor, so nothing changes for x64: there the products of bytes and of 16 bits with their sums stay as `VectorIdioms`
   has found them. A constant that such a step widens is given in both widths, since the JIT does not compute it.
+  Shifts by a count in a register, to the left or to the right as its sign says (`sshl`, `urshl`, `sqshl`), are among them
+  too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
+  its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
+  one count for each size, which is taken where the counts are seen to be the same.
   (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
