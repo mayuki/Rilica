@@ -48,6 +48,8 @@ public sealed partial class ExecutableTests
             mrs x1, id_aa64pfr0_el1
             mrs x2, midr_el1
             stp x1, x2, [x0, #16]
+            mrs x1, mpidr_el1
+            str x1, [x0, #32]
             ret
         """;
 
@@ -78,6 +80,9 @@ public sealed partial class ExecutableTests
                 printf(" %ld", ask(SYS_write, 1L, (long)text, sizeof text - 1));
                 printf(" %d%d", ask(SYS_getpid, 0L, 0L, 0L) == getpid(), ask_in_c(SYS_getpid, 0) == getpid());
                 printf(" %d%d", ask(SYS_close, 999L, 0L, 0L) == -EBADF, ask_in_c(SYS_close, 999) == -EBADF);
+
+                // (Linux looks at the lower half of the register)
+                printf(" %d", ask((-1L << 32) + SYS_getpid, 0L, 0L, 0L) == getpid());
                 printf(" thread %d", thread() == __builtin_thread_pointer());
                 memset(lines, 1, sizeof lines);
                 zeros(lines + 100);
@@ -88,7 +93,7 @@ public sealed partial class ExecutableTests
             }
             """;
         Assert.Equal(0, CompileWithAssembly(["--executable", "--address-model", model], source, AssemblyOfSystem));
-        Assert.Equal((0, "written; 8 11 11 thread 1 zeros 64 128 0 rounded 1", ""), Run());
+        Assert.Equal((0, "written; 8 11 11 1 thread 1 zeros 64 128 0 rounded 1", ""), Run());
     }
 
     [Theory]
@@ -105,7 +110,7 @@ public sealed partial class ExecutableTests
             void identity(unsigned long *);
             int main(void)
             {
-                enum { INSTRUCTIONS, MORE, PROCESSOR, MODEL };
+                enum { INSTRUCTIONS, MORE, PROCESSOR, MODEL, PLACE, COUNT };
                 static const struct { char name[8]; int of, at, least; unsigned long bit, bit2; } features[] = {
                     { "aes", INSTRUCTIONS, 4, 1, HWCAP_AES }, { "pmull", INSTRUCTIONS, 4, 2, HWCAP_PMULL }, { "sha1", INSTRUCTIONS, 8, 1, HWCAP_SHA1 },
                     { "sha2", INSTRUCTIONS, 12, 1, HWCAP_SHA2 }, { "sha512", INSTRUCTIONS, 12, 2, HWCAP_SHA512 }, { "crc32", INSTRUCTIONS, 16, 1, HWCAP_CRC32 },
@@ -116,7 +121,7 @@ public sealed partial class ExecutableTests
                     { "lrcpc", MORE, 20, 1, HWCAP_LRCPC }, { "frint", MORE, 32, 1, 0, HWCAP2_FRINT }, { "sb", MORE, 36, 1, HWCAP_SB },
                     { "bf16", MORE, 44, 1, 0, HWCAP2_BF16 }, { "i8mm", MORE, 52, 1, 0, HWCAP2_I8MM }, { "sve", PROCESSOR, 32, 1, HWCAP_SVE },
                     { "dit", PROCESSOR, 48, 1, HWCAP_DIT } };
-                unsigned long registers[4], bits = getauxval(AT_HWCAP), bits2 = getauxval(AT_HWCAP2);
+                unsigned long registers[COUNT], bits = getauxval(AT_HWCAP), bits2 = getauxval(AT_HWCAP2);
                 identity(registers);
                 for (int i = 0; i < sizeof features / sizeof *features; i++)
                 {
@@ -128,10 +133,13 @@ public sealed partial class ExecutableTests
                 unsigned long processor = registers[PROCESSOR];
                 printf("%d%d", (processor >> 16 & 15) == !!(bits & HWCAP_FPHP) && bits & HWCAP_FP, (processor >> 20 & 15) == !!(bits & HWCAP_ASIMDHP) && bits & HWCAP_ASIMD);
                 printf(" maker %lx", registers[MODEL] >> 24);
+
+                // (which of several processors it is: nothing but the bit that is always 1)
+                printf(" place %lx", registers[PLACE]);
             }
             """;
         Assert.Equal(0, CompileWithAssembly(["--executable", $"--machine-cpu={setting}"], source, AssemblyOfSystem));
-        Assert.Equal((0, "11 maker 0", ""), Run());
+        Assert.Equal((0, "11 maker 0 place 80000000", ""), Run());
     }
 
     [Fact]
@@ -148,7 +156,7 @@ public sealed partial class ExecutableTests
     private const string AssemblyOfThreads =
         """
             .arch armv8.1-a
-            .globl exclusive, ordered, pair, added, lock, unlock, wait_loaded, wait_yielding, wait_through, value, value_through
+            .globl exclusive, ordered, pair, added, lock, unlock, wait_loaded, wait_yielding, wait_through, value, value_through, tell_and_look, thread
         exclusive:
         1:  ldxr w2, [x0]
             add w2, w2, #1
@@ -214,7 +222,61 @@ public sealed partial class ExecutableTests
             ldr x0, [x0]
             ldr w0, [x0, #4]
             ret
+        tell_and_look:
+            mov w2, #1
+            stlr w2, [x0]
+            ldar w0, [x1]
+            ret
+        thread:
+            mrs x0, tpidr_el0
+            ret
         """;
+
+    [Fact]
+    public void AStoreIsSeenByOthersBeforeTheThreadLoadsWhatComesAfterIt()
+    {
+        // (each of two threads tells that it has come, and looks whether the other one has: one of them has to see it. A processor
+        // of either kind may load before the store is seen, unless it is told not to)
+        const string source =
+            """
+            #include <pthread.h>
+            #include <stdio.h>
+            int tell_and_look(int *, int *); void *thread(void);
+            enum { ROUNDS = 200000 };
+            static struct { _Alignas(128) int here; } told[2];
+            static _Atomic int round[2]; static int seen[2][ROUNDS]; static void *threads[2]; static int isOwn[2];
+            static void *meet(void *which)
+            {
+                int own = (int)(long)which, other = !own;
+                threads[own] = thread();
+                isOwn[own] = thread() == __builtin_thread_pointer();
+                for (int i = 0; i < ROUNDS; i++)
+                {
+                    // Each clears its own before both begin
+                    told[own].here = 0;
+                    round[own]++;
+                    while (round[other] < 2 * i + 1) { }
+                    seen[own][i] = tell_and_look(&told[own].here, &told[other].here);
+                    round[own]++;
+                    while (round[other] < 2 * i + 2) { }
+                }
+
+                return 0;
+            }
+            int main(void)
+            {
+                pthread_t other;
+                if (pthread_create(&other, 0, meet, (void *)1)) return 1;
+                meet(0);
+                pthread_join(other, 0);
+                int missed = 0;
+                for (int i = 0; i < ROUNDS; i++) missed += !seen[0][i] && !seen[1][i];
+                printf("%d %d%d%d", missed, isOwn[0], isOwn[1], threads[0] != threads[1]);
+            }
+            """;
+        Assert.Equal(0, CompileWithAssembly(["--executable"], source, AssemblyOfThreads));
+        Assert.Equal((0, "0 111", ""), Run());
+    }
 
     [Fact]
     public void ThreadsCountTogetherInAssembly()

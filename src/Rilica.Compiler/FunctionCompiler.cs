@@ -238,7 +238,9 @@ internal sealed partial class FunctionCompiler
         }
 
         EndMachineStack();
+        int end = _il.Count;
         EmitPrologue();
+        int moved = _il.Count - end;
         byte[]? locals = null, partLocals = null;
         if (_locals.Count > 0)
         {
@@ -272,7 +274,7 @@ internal sealed partial class FunctionCompiler
             definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
         }
 
-        PlanNext(method, blockStarts, blocksEnd);
+        PlanNext(method, blockStarts, blocksEnd, moved);
     }
 
     // ---- What is not compiled ----
