@@ -16,9 +16,16 @@ internal static unsafe partial class HostKernel
     /// <summary>Whether whatever program this process starts would have one of its descriptors, unless it is told not to.</summary>
     public static bool IsInherited(int descriptor)
     {
-        const int GetDescriptorFlags = 1, CloseOnExecute = 1;
+        const int CloseOnExecute = 1;
+        return GetDescriptorFlags(descriptor) is >= 0 and var flags && (flags & CloseOnExecute) == 0;
+    }
+
+    /// <summary>The flags of a descriptor of this process, or -1 for a number that is none.</summary>
+    private static int GetDescriptorFlags(int descriptor)
+    {
+        const int GetFlags = 1;
         using var handle = new SafeFileHandle(descriptor, ownsHandle: false);
-        return fcntl(handle, GetDescriptorFlags, 0) is >= 0 and var flags && (flags & CloseOnExecute) == 0;
+        return fcntl(handle, GetFlags, 0);
     }
 
     /// <summary>Has no program that is started have a descriptor.</summary>
@@ -204,7 +211,6 @@ internal static unsafe partial class HostKernel
         private List<(int Number, int? Source)> GetMoves()
         {
             int behind = 1 + _given.Select(static one => one.Number).Concat(_closed).DefaultIfEmpty(0).Max();
-            var sources = _given.Select(static one => one.Descriptor).ToHashSet();
             var (first, then, last) = (new List<(int, int?)>(), new List<(int, int?)>(), new List<(int, int?)>());
             int free = behind;
             foreach (var (descriptor, number) in _given)
@@ -212,12 +218,12 @@ internal static unsafe partial class HostKernel
                 int source = descriptor;
                 if (source < behind)
                 {
-                    while (sources.Contains(free))
+                    // (one that is nothing here: the system's libraries may guard what they have open against being written over)
+                    while (GetDescriptorFlags(free) >= 0)
                     {
                         free++;
                     }
 
-                    // (whatever has this number here is .NET's or somebody else's, and nothing to the program)
                     source = free++;
                     first.Add((source, descriptor));
                     last.Add((source, null));
@@ -251,9 +257,14 @@ internal static unsafe partial class HostKernel
 
                 foreach (var (number, source) in GetMoves())
                 {
-                    Check(source is { } descriptor
+                    int refusal = source is { } descriptor
                         ? posix_spawn_file_actions_adddup2(actions, descriptor, number)
-                        : posix_spawn_file_actions_addclose(actions, number));
+                        : posix_spawn_file_actions_addclose(actions, number);
+                    if (refusal != 0)
+                    {
+                        // (there is no number so high)
+                        return -(long)LinuxErrno.TooManyOpenFiles;
+                    }
                 }
 
                 Check(posix_spawnattr_setflags(attributes, (short)(s_isMacOS && (_flags & HasSession) != 0 ? (_flags & ~HasSession) | SessionOnMacOS : _flags)));
