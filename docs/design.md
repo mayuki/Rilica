@@ -2701,6 +2701,27 @@ Loops with fewer values stay as they are (Lua's has seven, which the JIT keeps i
 change with each instruction: SQLite's has eight, nearly all of its instructions call something, and the copies were 8%
 more instructions in its function.
 
+### The registers around a call that a loop seldom makes
+
+Other loops call something now and then: a decoder asks for more of its input, a search tells of what it found. More values may be
+needed after such a call than there are registers that calls keep. The JIT stores the others once, where they were
+read or written last before the call by the order of the code (`LinearScan::spillInterval`), and for a call off the loop's
+own way that is in the loop itself. Its counter is stored in each round then and, where registers are short, loaded again by the next. LLVM
+puts the store into the block that calls.
+
+The compiler sets such values aside around the calls, as those of an interpreter's `switch`
+(`FunctionCompiler.SeldomCalls.cs`). That costs a store and a load at each call for each, so it is done for a value only where the
+estimated frequencies say that the loops read and write it at least twice as often, and that a block which does runs at least twice as often as
+any of these calls. Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
+interpreter's loop: what runs there is not to be told from the code. Two kinds of functions are left as they are:
+
+- Those in which no call has more values across it than calls keep registers (ten on Arm64).
+- Those in which one has more than 24: some of the values are in memory whatever is done, and the JIT chooses better which when all of them are
+  its own.
+
+`decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
+this on Arm64.
+
 ### A branch on two conditions
 
 `if (a == 0 && b < c)` reaches the compiler as one branch where the second comparison costs little and does

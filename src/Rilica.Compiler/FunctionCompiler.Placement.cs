@@ -591,6 +591,11 @@ internal sealed partial class FunctionCompiler
         // One pass over them by where their stretches begin; a local is free again after its value's last use
         // (The values of an interpreter's loop have locals of their own, and the first ones: those that lie near in the frame)
         var (changing, atRest) = FindValuesOfInterpreters(tracked, united, live);
+        if (changing.Count == 0 && atRest.Count == 0)
+        {
+            changing = FindValuesAcrossSeldomCalls(tracked, number, united, written, lastRead, live);
+        }
+
         var order = Enumerable.Range(0, values).Where(v => united[v] == v)
             .OrderByDescending(v => changing.Contains(v) || atRest.Contains(v)).ThenBy(v => start[v]).ThenBy(v => v).ToArray();
         var slotsOf = new int[values][];
