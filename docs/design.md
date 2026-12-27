@@ -990,7 +990,7 @@ its first eight bytes and its last eight, which have some in common (`Ops.LoadBy
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
 make each turn wait for the turn before (`optIfConversion`, "Skipping if-conversion inside loop"), and it has no
-other way to a conditional move. So the code is what the JIT made of the helper that a `select` was
+other way to a conditional move (some choices in loops are arithmetic instead: Where values are held, A choice in a loop). So the code is what the JIT made of the helper that a `select` was
 (`Ops.Select32`) where it inlined the helper, and it is that everywhere: a method that is at the JIT's limit of
 locals has no helper inlined any more (Inlining, The JIT's limits), and a `select` was a call there, in the largest
 functions of a program. All three operands are computed before the jump, since one that is computed in place may be a
@@ -2293,6 +2293,18 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **A choice in a loop.** Processors have an instruction that takes one of two values (`csel`, `cmov`). The JIT makes it of a
+  jump over an assignment, but not where a way leads back to that (`optIfConversion` leaves out the blocks that reach
+  themselves), so each `select` of a loop was a jump, which is often predicted wrongly where data decides. A jump that
+  is costs as much as fifty instructions. With addresses of the host some choices are computed instead (`ChoicesWithoutJumps`):
+  the other value, and what the one is more, kept or cleared by a mask, `b + ((a - b) & mask)`. For two numbers of up to 32
+  bits the mask is the sign of what they are apart in 64 bits. It is two or three instructions more than a jump that is
+  predicted well, as most are, so it is for the kinds that are cheap this way and that programs decide by data: the amount of
+  a number (`llvm.abs`), a value or 0, one of two constants, and of two pointers of which a loop around does not change one,
+  as a compressor has them that looks for a match in one of the two halves of its window. What the
+  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. The least and the greatest
+  of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
+  which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
