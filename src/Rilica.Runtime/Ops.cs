@@ -198,6 +198,42 @@ public static unsafe partial class Ops
         return count == 0 ? low : (long)(((ulong)low >> count) | ((ulong)high << (64 - count)));
     }
 
+    /// <summary><c>llvm.fshl</c> of 33 to 63 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FunnelShiftLeftPart64(long high, long low, long amount, int bits)
+    {
+        ulong mask = (1UL << bits) - 1, h = (ulong)high & mask, l = (ulong)low & mask;
+        int count = (int)((ulong)amount % (ulong)bits);
+        return count == 0 ? (long)h : (long)(((h << count) | (l >> (bits - count))) & mask);
+    }
+
+    /// <summary><c>llvm.fshr</c> of 33 to 63 bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FunnelShiftRightPart64(long high, long low, long amount, int bits)
+    {
+        ulong mask = (1UL << bits) - 1, h = (ulong)high & mask, l = (ulong)low & mask;
+        int count = (int)((ulong)amount % (ulong)bits);
+        return count == 0 ? (long)l : (long)(((l >> count) | (h << (bits - count))) & mask);
+    }
+
+    /// <summary><c>llvm.fshl</c> of 65 to 128 bits. The amount has nothing above its width, the halves may.</summary>
+    public static UInt128 FunnelShiftLeft128(UInt128 high, UInt128 low, UInt128 amount, int bits)
+    {
+        int count = (int)(amount % (UInt128)bits);
+        return count == 0 ? high : (high << count) | ((low & (UInt128.MaxValue >> (128 - bits))) >> (bits - count));
+    }
+
+    /// <summary><c>llvm.fshr</c> of 65 to 128 bits. The amount has nothing above its width, the halves may.</summary>
+    public static UInt128 FunnelShiftRight128(UInt128 high, UInt128 low, UInt128 amount, int bits)
+    {
+        int count = (int)(amount % (UInt128)bits);
+        return count == 0 ? low : ((low & (UInt128.MaxValue >> (128 - bits))) >> count) | (high << (bits - count));
+    }
+
+    /// <summary>Reverses the low <paramref name="bits"/> bits of a value of 65 to 128.</summary>
+    public static UInt128 BitReverse128(UInt128 value, int bits) =>
+        new UInt128((ulong)BitReverse((long)(ulong)value, 64), (ulong)BitReverse((long)(ulong)(value >> 64), 64)) >> (128 - bits);
+
     /// <summary>Reverses the low <paramref name="bits"/> bits of a value.</summary>
     public static long BitReverse(long value, int bits)
     {
@@ -250,6 +286,25 @@ public static unsafe partial class Ops
         Int128 maximum = (Int128.One << (bits - 1)) - 1, minimum = -(Int128.One << (bits - 1));
         return (long)Int128.Clamp(difference, minimum, maximum);
     }
+
+    /// <summary>
+    /// The sum of two values of a width of 65 to 128 bits, both extended as their sign says, or the end of the width that
+    /// it lies beyond: that of the first one's sign, since both have one.
+    /// </summary>
+    public static UInt128 AddSaturate128(UInt128 left, UInt128 right, int bits, int signed) =>
+        AddOverflows128(left, right, bits, signed) == 0 ? left + right
+        : signed == 0 ? UInt128.MaxValue >> (128 - bits)
+        : EndOfWidth(left, bits);
+
+    /// <summary>The difference of two such values, or the end of the width that it lies beyond.</summary>
+    public static UInt128 SubtractSaturate128(UInt128 left, UInt128 right, int bits, int signed) =>
+        SubtractOverflows128(left, right, bits, signed) == 0 ? left - right
+        : signed == 0 ? UInt128.Zero
+        : EndOfWidth(left, bits);
+
+    /// <summary>The least number of a width where a number is negative, else the greatest.</summary>
+    private static UInt128 EndOfWidth(UInt128 value, int bits) =>
+        (Int128)value < 0 ? UInt128.MaxValue << (bits - 1) : (UInt128.One << (bits - 1)) - 1;
 
     /// <summary>
     /// Four unsigned shorts, each decreased by the same unsigned amount, stopping at zero. (The compiler makes a vector's
@@ -741,6 +796,20 @@ public static unsafe partial class Ops
     public static void Store128(nint address, UInt128 value) => Unsafe.WriteUnaligned((void*)address, value);
 
     // ---- What the processor has an instruction for ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 ReverseEndianness128(UInt128 value) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 PopCount128(UInt128 value) => UInt128.PopCount(value);
+
+    /// <summary>The bits that are clear above the highest set one, of a value of a width with nothing above it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 LeadingZeroCount128(UInt128 value, int bits) => UInt128.LeadingZeroCount(value) - (UInt128)(128 - bits);
+
+    /// <summary>The bits that are clear below the lowest set one, of a value of a width: that width where none is set.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 TrailingZeroCount128(UInt128 value, int bits) => UInt128.Min(UInt128.TrailingZeroCount(value), (UInt128)bits);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int ReverseEndianness16(int value) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ushort)value);
