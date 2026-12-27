@@ -1022,7 +1022,7 @@ public sealed class Linker
     /// </summary>
     private string Provide(params string[] names) => string.Join(' ', names
         .Where(name => _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null &&
-            _modules.Exists(module => module.Globals.Exists(variable => variable.Name == name)))
+            _modules.Exists(module => module.Globals.Exists(variable => variable.Name == name && !variable.IsLocal)))
         .Select(static name => $"{name} = .;"));
 
     /// <summary>

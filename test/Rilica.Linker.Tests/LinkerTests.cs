@@ -892,7 +892,8 @@ public class LinkerTests
         program = Link(null, "extern int end(void); int run(void) { return end(); }");
         Assert.False(program.ScriptSymbols.ContainsKey("end"));
         Assert.Equal(["end"], program.Imports.Select(static import => import.Name));
-        Assert.Contains("end", Assert.Throws<LinkException>(() => Link(new LinkOptions { Exports = { "end" } }, "int end(void); int run(void) { return end(); }")).Message);
+        string[] sources = ["int end(void); int run(void) { return end(); }", "static int end = 1; int *other(void) { return &end; }"];
+        Assert.Contains("end", Assert.Throws<LinkException>(() => Link(new LinkOptions { Exports = { "end" } }, sources)).Message);
     }
 
     [Fact]
