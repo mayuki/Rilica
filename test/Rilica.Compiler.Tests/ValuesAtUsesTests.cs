@@ -142,6 +142,38 @@ public unsafe class ValuesAtUsesTests
           ret i64 %r
         }
 
+        ; The same, and what the casts are made of is needed after them
+        define i64 @casts_there(ptr %p, i64 %n) {
+          %number = ptrtoint ptr %p to i64
+          %place = add i64 %number, 4
+          %pointer = inttoptr i64 %place to ptr
+          %a = load i32, ptr %pointer, align 4
+          %is = icmp ugt i32 %a, 9
+          br i1 %is, label %more, label %end
+        more:
+          %q = getelementptr inbounds i32, ptr %pointer, i64 %n
+          %b = load i32, ptr %q, align 4
+          %over = and i64 %number, 3
+          br label %end
+        end:
+          %x = phi i32 [ %a, %0 ], [ %b, %more ]
+          %y = phi i64 [ %number, %0 ], [ %over, %more ]
+          %c = load i32, ptr %pointer, align 4
+          %w = zext i32 %x to i64
+          %z = zext i32 %c to i64
+          %back = sub i64 %y, %number
+          %r1 = add i64 %w, %z
+          %r2 = select i1 %is, i64 %number, i64 0
+          %r3 = add i64 %back, %r2
+          %r4 = add i64 %r1, %r3
+          %first = load i32, ptr %p, align 4
+          %more4 = mul i64 %place, 3
+          %r5 = sext i32 %first to i64
+          %r6 = add i64 %r5, %more4
+          %r = add i64 %r4, %r6
+          ret i64 %r
+        }
+
         ; One value for two ways into a block, and twice in one instruction
         define i32 @ways(i64 %a, i32 %which) {
           %low = trunc i64 %a to i32
@@ -263,11 +295,13 @@ public unsafe class ValuesAtUsesTests
     [Fact]
     public void APointerIsTheNumberThatItIs()
     {
-        // The number is the argument wherever it is used, and the pointer the number that is made of it
+        // Where what is cast is needed later too, the number is the argument wherever it is used, and the pointer the number that is
+        // made of it. Otherwise it would be held longer for that, and each stays one value
         using var program = Build();
-        var code = MethodCode.Of(program, "casts");
-        Assert.Equal(5, code.CountOf(OpCodes.Ldarg_0));
-        Assert.Equal(2, code.CountOf(OpCodes.Ldloc_0, OpCodes.Conv_U));
+        var there = MethodCode.Of(program, "casts_there");
+        Assert.Equal(6, there.CountOf(OpCodes.Ldarg_0));
+        Assert.Equal(2, there.CountOf(OpCodes.Ldloc_0, OpCodes.Conv_U));
+        Assert.Equal(1, MethodCode.Of(program, "casts").CountOf(OpCodes.Ldarg_0));
         int[] numbers = [100, 20, 7, 3];
         fixed (int* p = numbers)
         {
@@ -276,6 +310,7 @@ public unsafe class ValuesAtUsesTests
                 bool isMore = numbers[i + 1] > 9;
                 long place = (long)(p + i), expected = isMore ? numbers[i + 2] + numbers[i + 1] + (place & 3) : 2 * numbers[i + 1];
                 Assert.Equal(expected, program.Call<long>("casts", (nint)(p + i), 1L));
+                Assert.Equal(expected + numbers[i] + (3 * (place + 4)), program.Call<long>("casts_there", (nint)(p + i), 1L));
             }
         }
     }

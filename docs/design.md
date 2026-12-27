@@ -2461,10 +2461,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
   of the host four kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
   number, a pointer as a number of 64 bits or such a number as a pointer, and a pointer and a constant. None of them costs more there
-  than a copy: a jump compares by itself, half a register is there with the whole, a pointer is the number (kept beside it, it is
-  one value in two registers), and the last is one `lea`. Between its place and its uses each took a register, or went
-  to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate registers
-  (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
+  than a copy: a jump compares by itself, half a register is there with the whole, a pointer is the number, and the last is one
+  `lea`. (A pointer and its number are one value in two registers where both are held. Where the pointer is needed no more its number
+  stays the value: LZ4's best compression ran 3% more instructions with the pointer held for it.) Between its place and its uses
+  each took a register, or went to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate
+  registers (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
   in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
