@@ -77,9 +77,22 @@ public sealed partial class LinuxSyscallHost
         public SafeFileHandle? Handle { get; init; }
 
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
-        public bool IsNonBlocking { get; set; }
+        public bool IsNonBlocking
+        {
+            get => Channel?.IsNonBlocking ?? field;
+            set
+            {
+                field = value;
+                Channel?.IsNonBlocking = value;
+            }
+        }
+
+        /// <summary>Whether the program has closed it. With the lock of the channel, which alone asks for it.</summary>
+        public bool IsClosed { get; set; }
 
         public override bool StaysOpen => true;
+
+        public override void Dispose() => Channel?.Close(this);
     }
 
     /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
@@ -605,6 +618,13 @@ public sealed partial class LinuxSyscallHost
             HostKernel.EndLocks(file.Handle, staysOpen: true, LockingProgram);
         }
 
+        if (open is SystemDescriptor { Kind: SystemKind.Epoll } && _channels.Count > 0
+            && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
+        {
+            // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
+            _channels.ForEach(static channel => channel.EndWatches());
+        }
+
         return 0;
     }
 
@@ -615,10 +635,12 @@ public sealed partial class LinuxSyscallHost
         : Another(open, out var another) is < 0 and var error ? error
         : Allocate(another, closeOnExecute, from);
 
-    /// <summary>What another descriptor of the same thing has: the same, or one of the system's of its own.</summary>
+    /// <summary>What another descriptor of the same thing has: the same, or one of its own by which it is waited for.</summary>
     private static long Another(Descriptor open, out Descriptor another)
     {
-        another = open;
+        another = open is StreamDescriptor { Channel: { } channel } standard
+            ? new StreamDescriptor(standard.Number, standard.Stream, standard.IsTerminal) { Channel = channel }
+            : open;
         if (open is not SystemDescriptor system)
         {
             return 0;
@@ -828,14 +850,14 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
+        if (standard.Channel is { } channel)
+        {
+            return channel.Write(buffers);
+        }
+
         long total = 0;
         lock (standard.Stream)
         {
-            if (standard.Channel is { } channel)
-            {
-                return channel.Write(buffers);
-            }
-
             foreach (var buffer in buffers)
             {
                 standard.Stream.Write(new ReadOnlySpan<byte>(buffer.Start, (int)buffer.Length));

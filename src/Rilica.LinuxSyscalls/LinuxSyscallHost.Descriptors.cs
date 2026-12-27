@@ -449,8 +449,20 @@ public sealed partial class LinuxSyscallHost
             if (CanBeWaitedFor(open))
             {
                 // (without the host's lock: the stream of an application may do anything as it is asked)
-                WatchStream(open, (uint)entry.Asked, always: false);
+                if (IsAskedForInput((uint)entry.Asked))
+                {
+                    (open as StreamDescriptor)?.Channel?.Look();
+                }
+
                 long error = UnderlyingOf(open, out used[count], out int number);
+                if (error == Error(LinuxErrno.BadDescriptor))
+                {
+                    // (closed by another thread by now)
+                    entry.Found = HostKernel.PollInvalid;
+                    ready++;
+                    continue;
+                }
+
                 if (error < 0)
                 {
                     return error;
@@ -542,6 +554,7 @@ public sealed partial class LinuxSyscallHost
 
         // (with the lock, so that no other thread closes the descriptor meanwhile, whose number may be another's then)
         Descriptor? watched;
+        HostDescriptor watching;
         lock (_lock)
         {
             watched = Get(descriptor);
@@ -555,13 +568,20 @@ public sealed partial class LinuxSyscallHost
                 : open is not SystemDescriptor { Kind: SystemKind.Epoll } system ? Error(LinuxErrno.Invalid)
                 : UnderlyingOf(watched, out var underlying, out int number) is < 0 and var error ? error
                 : system.Underlying.ChangeWatched((int)operation, watched, underlying, number, EventsOf(watched, events), data);
-            if (result < 0 || operation == Remove)
+            if (result < 0)
             {
                 return result;
             }
+
+            watching = ((SystemDescriptor)open).Underlying;
         }
 
-        WatchStream(watched, events, always: true);
+        if (watched is StreamDescriptor { Channel: { } channel } standard)
+        {
+            // (without the lock, as the stream may do anything)
+            channel.Watch(watching, standard, operation != Remove && IsAskedForInput(events));
+        }
+
         return 0;
     }
 
@@ -575,18 +595,10 @@ public sealed partial class LinuxSyscallHost
         underlying = (open as SystemDescriptor)?.Underlying;
         var standard = open as StreamDescriptor;
         number = standard is { Channel: null } ? standard.Number : -1;
-        return standard?.Channel?.GetCounter(out underlying) ?? 0;
+        return standard?.Channel?.GetCounter(standard, out underlying) ?? 0;
     }
 
-    /// <summary>Has the stream of an application be read for one that waits for something to read of it.</summary>
-    /// <param name="always">Whether that one goes on waiting for whatever comes later (<c>epoll</c>).</param>
-    private static void WatchStream(Descriptor? open, uint events, bool always)
-    {
-        if ((events & (HostKernel.PollInput | HostKernel.PollNormalInput)) != 0)
-        {
-            (open as StreamDescriptor)?.Channel?.Watch(always);
-        }
-    }
+    private static bool IsAskedForInput(uint events) => (events & (HostKernel.PollInput | HostKernel.PollNormalInput)) != 0;
 
     /// <summary>What can be waited for of what is asked: signals are only read, though the counter behind them takes more.</summary>
     private static uint EventsOf(Descriptor open, uint asked) =>

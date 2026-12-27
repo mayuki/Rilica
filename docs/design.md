@@ -3538,10 +3538,13 @@ and is like one that is run by `LinuxSyscallHost.Run` but for the following.
   `Stream.Read`. Every write is followed by a flush, for the C library has done the buffering, and whoever is at the
   other end is to see what the program says. No more is read from the standard input than the program asks for, so the
   rest is there for the next reader. Where the program waits for its input beside other things (`poll`, `epoll`),
-  nothing can ask a `Stream` whether it has something: up to 64 KiB are read then, and kept for the program. An output
-  is always said to have room, and a write then waits, as one to a pipe does that has room for a part. An exception of
-  a stream's is the end of the program and is told to the application, for C knows no error that would say it. Streams
-  that are not given are the process's own.
+  nothing can ask a `Stream` whether it has something: up to 64 KiB are read then, and kept for the program, and again
+  once it has taken them for as long as an `epoll` watches its input. An output is always said to have room, and a
+  write then waits, as one to a pipe does that has room for a part. An `IOException` of a stream's is an error of the
+  program's read or write (`EIO`). Any other exception is the end of the program and is told to the application, for C
+  knows no error that would say it. Streams that are not given are the process's own. When the program has ended, a
+  stream has a second to leave off what it does for it, of which its `CancellationToken` tells it. One that does not is
+  still used after `Completion`.
 - **How it ends.** `Completion` has the exit code: what `main` returned or `exit` was given, or 128 and the number of
   the signal that ended the program, as a shell says it. A program that writes to a pipe that nobody reads ends so
   (`SIGPIPE`, 141). Where it cannot go on (an access near null, a division by zero, a function that is not there), it
