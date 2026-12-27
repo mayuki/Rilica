@@ -62,7 +62,8 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// Finds the values of interpreters' loops, by what stands for all that is held in one local with them: those that
-    /// change from one instruction to the next, and those that the loop only carries along.
+    /// change from one instruction to the next, with those that are computed for each before the switch (what it is, for one),
+    /// and those that the loop only carries along.
     /// </summary>
     private (HashSet<int> Changing, HashSet<int> AtRest) FindValuesOfInterpreters(List<Instruction> tracked, int[] united, BitArray[] liveOut)
     {
@@ -98,6 +99,7 @@ internal sealed partial class FunctionCompiler
             if (carried.Count > RegistersThatCallsKeep && own.Count is > 0 and <= MostValuesThatChange && IsInLoop(block))
             {
                 changing.UnionWith(own);
+                changing.UnionWith(made);
                 atRest.UnionWith(carried.Except(made));
             }
         }
@@ -394,8 +396,14 @@ internal sealed partial class FunctionCompiler
     /// By the exit of a part: the locals that are needed there and that the part's call does not hand back, so that they are
     /// set aside around it.
     /// </summary>
-    private List<int>[] AsideAroundPart(Part part, List<int>[] handed) =>
-        [.. part.Exits.Select((exit, number) => HeldAt(exit.To, _placeAside.Keys.Except(handed[number])))];
+    private List<int>[] AsideAroundPart(Part part) =>
+        [.. part.Ways.Select(way =>
+        {
+            var read = way.Left.Where(static copy => copy.Source is Instruction).Select(copy => _slots[(Instruction)copy.Source][copy.SourceLeaf]).ToHashSet();
+            var assigned = way.Left.Select(static copy => copy.Target).ToHashSet();
+            var held = HeldAt(way.To, _placeAside.Keys.Except(way.Handed).Except(assigned));
+            return new List<int>(held.Union(_placeAside.Keys.Except(way.Handed).Where(read.Contains)));
+        })];
 
     private void EmitSetAside(IEnumerable<int> locals)
     {
