@@ -2,7 +2,7 @@ using Rilica.IR;
 
 namespace Rilica.AArch64.Lifting;
 
-/// <summary>Loads and stores of general registers. They stay in the order in which the machine code has them.</summary>
+/// <summary>Loads and stores. They stay in the order in which the machine code has them.</summary>
 internal sealed partial class FunctionLifter
 {
     /// <summary>A load or a store of one register.</summary>
@@ -12,9 +12,7 @@ internal sealed partial class FunctionLifter
         uint size = instruction.size, kind = instruction.opc;
         if (instruction.VR != 0)
         {
-            // (its relocation says nothing more)
-            _relocation = null;
-            Missing(instruction);
+            TransferVector(instruction);
             return;
         }
 
@@ -33,39 +31,14 @@ internal sealed partial class FunctionLifter
         }
 
         var type = IRTypes.OfBits(8 << (int)size);
-        if (kind != store && instruction.Rn == ZeroRegister && FixedDistance(instruction) is { } place && ReadArgument(place, type) is { } argument)
+        if (kind != store && instruction.Rn == ZeroRegister && FixedDistance(instruction, (int)size) is { } place && ReadArgument(place, type) is { } argument)
         {
             WriteLoaded(instruction, argument);
             return;
         }
 
         var start = ReadOrStack(instruction.Rn);
-        long after = 0;
-        Value pointer;
-        switch (instruction.Group)
-        {
-            case A64Group.ldst_pos when TakeRelocation(LowPartOf(size)) is { } relocation:
-                pointer = _build.PointerTo(AddLowPart(start, relocation), 0);
-                break;
-            case A64Group.ldst_pos:
-                pointer = _build.PointerTo(start, (long)instruction.imm12 << (int)size);
-                break;
-            case A64Group.ldst_regoff:
-                pointer = _build.PointerTo(_build.Add(start, Extended(instruction.Rm, instruction.option, instruction.S != 0 ? (int)size : 0, IRTypes.I64)), 0);
-                break;
-            case A64Group.ldst_immpost:
-                pointer = _build.PointerTo(start, 0);
-                after = A64Instruction.Signed(instruction.imm9, 9);
-                break;
-            case A64Group.ldst_immpre:
-                after = A64Instruction.Signed(instruction.imm9, 9);
-                pointer = _build.PointerTo(start, after);
-                break;
-            default:
-                pointer = _build.PointerTo(start, A64Instruction.Signed(instruction.imm9, 9));
-                break;
-        }
-
+        var pointer = PlaceOf(instruction, start, (int)size);
         Value? loaded = null;
         if (kind == store)
         {
@@ -77,14 +50,39 @@ internal sealed partial class FunctionLifter
         }
 
         // (Arm leaves open what happens where the register that is loaded is the one with the address: the load wins)
-        if (instruction.Group is A64Group.ldst_immpost or A64Group.ldst_immpre)
-        {
-            WriteOrStack(instruction.Rn, _build.Add(start, InstructionBuilder.Constant(IRTypes.I64, after)));
-        }
-
+        MoveStart(instruction, start);
         if (loaded is not null)
         {
             WriteLoaded(instruction, loaded);
+        }
+    }
+
+    /// <summary>The place that a load or a store of one register is of.</summary>
+    /// <param name="start">What the register with the address has.</param>
+    /// <param name="scale">The logarithm of the size in bytes.</param>
+    private Value PlaceOf(A64Instruction instruction, Value start, int scale)
+    {
+        switch (instruction.Group)
+        {
+            case A64Group.ldst_pos when TakeRelocation(LowPartOf(scale)) is { } relocation:
+                return _build.PointerTo(AddLowPart(start, relocation), 0);
+            case A64Group.ldst_pos:
+                return _build.PointerTo(start, (long)instruction.imm12 << scale);
+            case A64Group.ldst_regoff:
+                return _build.PointerTo(_build.Add(start, Extended(instruction.Rm, instruction.option, instruction.S != 0 ? scale : 0, IRTypes.I64)), 0);
+            case A64Group.ldst_immpost:
+                return _build.PointerTo(start, 0);
+            default:
+                return _build.PointerTo(start, A64Instruction.Signed(instruction.imm9, 9));
+        }
+    }
+
+    /// <summary>Moves the register with the address, where the load or the store does.</summary>
+    private void MoveStart(A64Instruction instruction, Value start)
+    {
+        if (instruction.Group is A64Group.ldst_immpost or A64Group.ldst_immpre)
+        {
+            WriteOrStack(instruction.Rn, _build.Add(start, InstructionBuilder.Constant(IRTypes.I64, A64Instruction.Signed(instruction.imm9, 9))));
         }
     }
 
@@ -100,36 +98,32 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>How far from its register a load is where that is a number and the register stays; null for the others.</summary>
-    private long? FixedDistance(A64Instruction instruction) => instruction.Group switch
+    private long? FixedDistance(A64Instruction instruction, int scale) => instruction.Group switch
     {
         _ when _relocation is not null => null,
-        A64Group.ldst_pos => (long)instruction.imm12 << (int)instruction.size,
+        A64Group.ldst_pos => (long)instruction.imm12 << scale,
         A64Group.ldst_unscaled => A64Instruction.Signed(instruction.imm9, 9),
         _ => null,
     };
 
     /// <summary>The relocation of a load or a store of a size that has the lower bits of an address.</summary>
-    private static ElfRelocationType LowPartOf(uint size) => size switch
+    private static ElfRelocationType LowPartOf(int scale) => scale switch
     {
         0 => ElfRelocationType.LDST8_ABS_LO12_NC,
         1 => ElfRelocationType.LDST16_ABS_LO12_NC,
         2 => ElfRelocationType.LDST32_ABS_LO12_NC,
-        _ => ElfRelocationType.LDST64_ABS_LO12_NC,
+        3 => ElfRelocationType.LDST64_ABS_LO12_NC,
+        _ => ElfRelocationType.LDST128_ABS_LO12_NC,
     };
 
     /// <summary>A load or a store of two registers that lie side by side in memory.</summary>
     private void TransferPair(A64Instruction instruction)
     {
         const uint doublewords = 2;
-        if (instruction.VR != 0)
-        {
-            Missing(instruction);
-            return;
-        }
-
+        bool isVector = instruction.VR != 0;
         var type = instruction.opc == doublewords ? IRTypes.I64 : IRTypes.I32;
-        long distance = A64Instruction.Signed(instruction.imm7, 7) * type.Size;
-        if (instruction.L != 0 && instruction.Rn == ZeroRegister && instruction.Group is A64Group.ldstpair_off or A64Group.ldstnapair_offs &&
+        long size = isVector ? 4 << (int)instruction.opc : type.Size, distance = A64Instruction.Signed(instruction.imm7, 7) * size;
+        if (!isVector && instruction.L != 0 && instruction.Rn == ZeroRegister && instruction.Group is A64Group.ldstpair_off or A64Group.ldstnapair_offs &&
             ReadArgument(distance, type) is { } firstArgument && ReadArgument(distance + type.Size, type) is { } secondArgument)
         {
             WriteLoadedPair(instruction, firstArgument, secondArgument);
@@ -138,16 +132,17 @@ internal sealed partial class FunctionLifter
 
         var start = ReadOrStack(instruction.Rn);
         long before = instruction.Group == A64Group.ldstpair_post ? 0 : distance;
-        Value first = _build.PointerTo(start, before), second = _build.PointerTo(start, before + type.Size);
+        Value first = _build.PointerTo(start, before), second = _build.PointerTo(start, before + size);
         Value? one = null, other = null;
         if (instruction.L == 0)
         {
-            _build.Store(_build.Truncate(Read64(instruction.Rt), type), first);
-            _build.Store(_build.Truncate(Read64(instruction.Rt2), type), second);
+            _build.Store(isVector ? ReadBytes(instruction.Rt, size) : _build.Truncate(Read64(instruction.Rt), type), first);
+            _build.Store(isVector ? ReadBytes(instruction.Rt2, size) : _build.Truncate(Read64(instruction.Rt2), type), second);
         }
         else
         {
-            (one, other) = (_build.Load(type, first), _build.Load(type, second));
+            var loaded = isVector ? TypeOfBytes(size) : type;
+            (one, other) = (_build.Load(loaded, first), _build.Load(loaded, second));
         }
 
         if (instruction.Group is A64Group.ldstpair_post or A64Group.ldstpair_pre)
@@ -164,6 +159,13 @@ internal sealed partial class FunctionLifter
     private void WriteLoadedPair(A64Instruction instruction, Value one, Value other)
     {
         const uint signedTo64 = 1;
+        if (instruction.VR != 0)
+        {
+            WriteVector(instruction.Rt, one);
+            WriteVector(instruction.Rt2, other);
+            return;
+        }
+
         Write(instruction.Rt, instruction.opc == signedTo64 ? _build.SignExtend(one, IRTypes.I64) : one);
         Write(instruction.Rt2, instruction.opc == signedTo64 ? _build.SignExtend(other, IRTypes.I64) : other);
     }

@@ -303,6 +303,58 @@ public sealed class MachineCodeCallTests
 
     // ---- Calls through pointers ----
 
+    /// <summary>
+    /// A function that puts a register back after a call has the caller find it, though what it called wrote there. (The
+    /// caller does not know which function it is, and takes all registers from it.)
+    /// </summary>
+    [Fact]
+    public void WhatAFunctionPutsBackIsThereForWhoeverCallsItByAPointer() => Check(
+        """
+            .globl through, keeps, keeps_vector
+        through:
+            stp x29, x30, [sp, #-16]!
+            mov x9, x0
+            mov x0, x1
+            fmov d0, x2
+            blr x9
+            fmov x1, d0
+            add x0, x0, x1
+            ldp x29, x30, [sp], #16
+            ret
+        keeps:
+            stp x19, x30, [sp, #-16]!
+            mov x19, x0
+            bl two_numbers
+            mov x0, x19
+            ldp x19, x30, [sp], #16
+            fmov d0, xzr
+            ret
+        keeps_vector:
+            stp d8, d9, [sp, #-32]!
+            str x30, [sp, #16]
+            mov v8.16b, v0.16b
+            bl two_reals
+            mov v0.16b, v8.16b
+            ldr x30, [sp, #16]
+            ldp d8, d9, [sp], #32
+            mov x0, #0
+            ret
+        """,
+        """
+        struct { long a, b; } typedef numbers;
+        struct { double a, b; } typedef reals;
+        numbers two_numbers(void) { return (numbers){ 77, 78 }; }
+        reals two_reals(void) { return (reals){ 7, 8 }; }
+        long through(void *, long, long);
+        extern char keeps[], keeps_vector[];
+        int check(void)
+        {
+            CHECK(through(keeps, 5, 6) == 5);
+            CHECK(through(keeps_vector, 5, 6) == 6);
+            return 0;
+        }
+        """);
+
     [Theory]
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void APointerMayBeOfAFunctionOfEither(AddressModel model) => Check(
@@ -630,7 +682,7 @@ public sealed class MachineCodeCallTests
     {
         var error = Problems(
             """
-                .globl variadic, real, twice, data, inside, nowhere, table, coroutine, own, around, either, kept, others
+                .globl variadic, twice, data, inside, nowhere, table, coroutine, own, around, either, kept, others
                 .macro framed target
                 stp x29, x30, [sp, #-16]!
                 bl \target
@@ -638,7 +690,6 @@ public sealed class MachineCodeCallTests
                 ret
                 .endm
             variadic: framed printf
-            real: framed sine
             twice: framed setjmp
             data: framed number
             inside: framed sine+4
@@ -684,18 +735,17 @@ public sealed class MachineCodeCallTests
             int setjmp(u64 *);
             int number;
             void nothing(void) { }
-            void variadic(void), real(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), inside(void), around(void), either(void *), kept(void), others(void);
-            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); real(); twice(); data(); nowhere(); coroutine(b); own(b); inside(); around(); either(b); kept(); others(); }
+            void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), inside(void), around(void), either(void *), kept(void), others(void);
+            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); inside(); around(); either(b); kept(); others(); }
             """);
         Assert.Contains("a call from machine code of a function that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
-        Assert.Contains("a call from machine code with numbers of floating point or vectors, which is not translated yet\n      in real (test.o, real+0x4: of sine)", error.Message);
         Assert.Contains("a call from machine code of a function that returns twice\n      in twice (test.o, twice+0x4: of setjmp)", error.Message);
         Assert.Contains("a call from machine code of what is no function\n      in data (test.o, data+0x4: of number), nowhere (test.o, nowhere+0x4: at after_the_end), inside (test.o, inside+0x4: of sine)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in coroutine (test.o, coroutine+0x4)", error.Message);
         Assert.Contains("a jump of machine code through a register that no table explains\n      in own (test.o, own+0x8: x9 is loaded from memory)", error.Message);
         Assert.Contains("a return of machine code to a place that is one of the function's own, or its caller's\n      in around (test.o, by_itself+0x4), either (test.o, either+0xc)", error.Message);
         Assert.Contains("a return of machine code by a register of which it is not known that it has the way back\n      in either (test.o, either+0x10), kept (test.o, kept+0xc), others (test.o, others)", error.Message);
-        Assert.Equal(13, error.Problems.Count);
+        Assert.Equal(12, error.Problems.Count);
     }
 
     // ---- Signals ----

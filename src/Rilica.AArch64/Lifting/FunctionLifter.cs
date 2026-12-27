@@ -244,7 +244,7 @@ internal sealed partial class FunctionLifter
             Missing("a function in machine code that takes any number of arguments");
         }
 
-        if (_result is null || _result.Exists(static scalar => scalar.IsInVector))
+        if (_result is null)
         {
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
@@ -272,7 +272,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        if (_result is null or [] || _result.Exists(static scalar => scalar.IsInVector))
+        if (_result is null or [])
         {
             _build.Return(_function.FunctionType.Return.IsVoid ? null : InstructionBuilder.Undefined(_function.FunctionType.Return));
             return;
@@ -482,6 +482,36 @@ internal sealed partial class FunctionLifter
                 break;
             case A64Group.ldstpair_off or A64Group.ldstpair_pre or A64Group.ldstpair_post or A64Group.ldstnapair_offs:
                 TransferPair(instruction);
+                break;
+            case A64Group.asisdlse or A64Group.asisdlsep:
+                TransferStructures(instruction);
+                break;
+            case A64Group.asisdlso or A64Group.asisdlsop:
+                TransferElements(instruction);
+                break;
+            case A64Group.asimdsame or A64Group.asisdsame:
+                ComputeVector(instruction);
+                break;
+            case A64Group.asimdmisc or A64Group.asisdmisc:
+                ComputeVectorOfOne(instruction);
+                break;
+            case A64Group.asimdext:
+                Extract(instruction);
+                break;
+            case A64Group.asimdperm:
+                Permute(instruction);
+                break;
+            case A64Group.asimdins or A64Group.asisdone:
+                MoveElement(instruction);
+                break;
+            case A64Group.asimdimm:
+                VectorImmediate(instruction);
+                break;
+            case A64Group.floatdp1:
+                ComputeNumberOfOne(instruction);
+                break;
+            case A64Group.float2int:
+                MoveBetweenKinds(instruction);
                 break;
             case A64Group.branch_imm or A64Group.branch_reg or A64Group.condbranch or A64Group.compbranch or A64Group.testbranch:
                 Branch(instruction, block);

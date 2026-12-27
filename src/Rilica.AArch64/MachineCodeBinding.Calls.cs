@@ -271,7 +271,7 @@ internal sealed partial class MachineCodeBinding
     /// </summary>
     private Function? MakeCallOfC(FunctionType type, ParameterAttributes[] attributes)
     {
-        if (type.IsVarArg || CallingConvention.Result(type.Return) is not { } result || result.Exists(static scalar => scalar.IsInVector))
+        if (type.IsVarArg || CallingConvention.Result(type.Return) is not { } result)
         {
             return null;
         }
