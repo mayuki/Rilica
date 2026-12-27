@@ -1025,6 +1025,20 @@ What else lay between two instructions of the interpreter was taken out after th
 | `lua.nbody` | 1.63 | 1.31 |
 | `lua.objects` | 1.12 | 1.05 |
 
+On the M4 (nine runs, medians), new divided by the jump by a table alone, and of `native`'s time:
+
+| | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|
+| `lua.calls` | 0.827 | 1.41 | 0.846 | 1.34 |
+| `lua.loops` | 0.873 | 1.04 | 1.015 | 1.04 |
+| `lua.sort` | 0.978 | 1.05 | 0.997 | 1.03 |
+| `lua.strings` | 0.978 | 1.19 | 0.982 | 1.15 |
+| `lua.nbody` | 0.672 | 1.20 | 0.736 | 1.16 |
+| `lua.objects` | 0.973 | 1.29 | 0.971 | 1.14 |
+| Geometric mean | 0.876 | 1.19 | 0.919 | 1.14 |
+
+LZ4, Zstandard and libwebp take as long as before (0.994 to 1.000 in the mean of each).
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which

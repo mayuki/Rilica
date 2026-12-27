@@ -2053,7 +2053,8 @@ block's address is a number: 1 for the first block of the function whose address
 (`BasicBlock.Number`), and the jump is a `switch` over them. The numbers are given as the addresses are met when the module is
 read, since the program's data holds them; blocks whose address nothing takes get none, so the table has no gaps. No address
 is null, and the difference of two, which some programs keep in their tables instead, is that of the numbers. Another value
-than the address of one of the blocks that the jump names is undefined in C, and a trap here.
+than the address of one of the blocks that the jump names is undefined in C. Here it is a trap, unless its lower 32 bits are such
+an address: those are what the `switch` looks at.
 
 ### From one instruction of an interpreter to the next
 
