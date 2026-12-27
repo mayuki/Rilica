@@ -78,6 +78,10 @@ internal static unsafe partial class HostKernel
         return Answer(s_isMacOS ? MacOS.SetFlags(file, SetStatusFlags, flags) : fcntl(file, SetStatusFlags, flags));
     }
 
+    /// <summary>The path of what a descriptor of the process's is of, as the system has it now, or null for what has none.</summary>
+    public static string? PathOf(int descriptor) =>
+        OperatingSystem.IsLinux() ? new FileInfo($"/proc/self/fd/{descriptor}").LinkTarget : s_isMacOS ? MacOS.PathOf(descriptor) : null;
+
     /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
     public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Read(file, buffers) : Read(file, buffers);

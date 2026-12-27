@@ -20,6 +20,7 @@ internal abstract class SystemWait
     // what wakes it would come later, in a call that has nothing to do with this
     private int _state;
     private bool _wasWoken;
+    private bool _endsWithNextWait;
 
     /// <summary>The thread as the system knows it, and .NET's number of the one that this is of.</summary>
     private nint _thread;
@@ -60,10 +61,33 @@ internal abstract class SystemWait
     }
 
     /// <summary>
-    /// Has the call that this thread makes next end if it waits, where <see cref="GoesOn"/> has said that it is not to: for
-    /// one that may be done without a wait, which is known only when it is made.
+    /// Looks for what the call that this thread makes next is to end for (<see cref="GoesOn"/>). What has come by now ends it
+    /// only if it waits, as on Linux: what can be done at once is done, and no program expects that a pipe with room for its
+    /// bytes takes none. Whether there is a wait is known when the call is made, so the thread is woken from it a little later.
     /// </summary>
-    public static void EndIfItWaits() => t_current?.Waits.Request();
+    public static void LookBeforeCall()
+    {
+        if (GoesOn || t_current is not { } current)
+        {
+            return;
+        }
+
+        current.Waits.Note();
+        if (current._thread != 0)
+        {
+            current.WakeAfter(TimeSpan.FromMilliseconds(1));
+        }
+    }
+
+    /// <summary>
+    /// Whether the call that this thread is in is to end where it has to wait once more: a wait of it was to end
+    /// (<see cref="GoesOn"/>) and had come to something just then, which was not enough, or which another thread took.
+    /// </summary>
+    public static bool EndsWithNextWait
+    {
+        get => t_current is { _endsWithNextWait: true };
+        set => t_current?._endsWithNextWait = value;
+    }
 
     /// <summary>
     /// Says how this thread is woken from now on where it does not wait in the system, or that it is as any other
@@ -95,6 +119,7 @@ internal abstract class SystemWait
         }
 
         t_current = this;
+        _endsWithNextWait = false;
         Interlocked.Exchange(ref _state, Inside);
         return new(this);
     }
@@ -153,14 +178,16 @@ internal abstract class SystemWait
 
         if (IsAsleep)
         {
-            var pause = TimeSpan.FromMilliseconds(1);
-            DueWork.Shared.Set(this, pause, () =>
-            {
-                pause = TimeSpan.FromMilliseconds(Math.Min(pause.TotalMilliseconds * 2, 10));
-                return WakeFromSystem() ? pause : null;
-            });
+            WakeAfter(TimeSpan.FromMilliseconds(1));
         }
     }
+
+    /// <summary>Wakes the thread after a time, and then again and again, if it is asleep by then.</summary>
+    private void WakeAfter(TimeSpan pause) => DueWork.Shared.Set(this, pause, () =>
+    {
+        pause = TimeSpan.FromMilliseconds(Math.Min(pause.TotalMilliseconds * 2, 10));
+        return WakeFromSystem() ? pause : null;
+    });
 
     /// <summary>Whether the thread is in a call, and has not seen that it is to end.</summary>
     private bool IsAsleep => Volatile.Read(ref _state) != Outside && Waits.IsRequested;

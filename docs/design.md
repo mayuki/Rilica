@@ -983,8 +983,17 @@ that carries a byte it has loaded, as zlib's search for a match has two, extende
 
 **An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
 header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be
-another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
-its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
+another's, or on a page that is not there. One of 5 to 7 bytes is its first four and its last four, which have some in
+common (`Ops.LoadBytes`), one of 9 to 15 its first eight and its last eight (`Ops.LoadBytes128`), and one of 3 is two and
+one: two moves and a shift. A copy to a local that is read there as a whole is as few instructions, but the processor
+has the whole only once both parts are in its cache, which a loop that looks colours up waits for each time.
+
+**The intrinsics of integers** (counts of bits, `bswap`, shifts of two words joined, saturating sums, sums that say
+whether they overflowed) are there for every width up to 128 bits. clang makes them of plain C, by what a program computes
+and not by what a processor has: a number of six bytes that a header has in the network's order is a `llvm.bswap.i48`,
+and a loop that counts the bits of an `__int128` a `llvm.ctpop.i128`. One of a width that is no CIL type is that of the
+type with what is above its width taken away before or after: the bytes of an `i48` are those of 64 bits turned, and
+shifted down by 16. A product of 33 to 63 bits can have more than 64, so whether it fits is asked of 128.
 
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
@@ -1137,7 +1146,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More bits than the widest vector (`--widest-vector`, 256) | Several, of so many bits but for the last |
-| `fp128`, and integers of more than 64 bits that are whole bytes | Each element a value of its own |
+| `fp128`, and integers of any other width | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -1152,6 +1161,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
   `i16`) it is `ExtractMostSignificantBits`.
+- **Elements of any other width** come from C as well: clang reads a structure of three `uint16_t` as one `i48`, and a
+  loop over such, a lookup of colours, has vectors of them, as one over `_BitInt(12)` has `<8 x i12>`. An operation of
+  these is one for each element. The loop is no slower than without vectors where only some of its values are such, and
+  half as slow again where all are (`_BitInt(7)`). Those of no whole bytes are not loaded or stored, which no C does.
 - **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the conversions
   between widths and between integers and floating point, the least and greatest, the saturating sums, `abs`, `sqrt`,
   the roundings, `fma`, the sums and the other reductions, the elements taken and put, and a `shufflevector` that is a
@@ -1589,9 +1602,9 @@ starts many threads at once can throw and catch an exception itself first.
 
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
-leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
-between them that is C# has its `finally` blocks run. Where a thread of the caller's calls `pthread_exit` in a
-library, that exception is what the caller gets, and its thread goes on.
+leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does in a program
+that is not all of the process, so what is between them that is C# has its `finally` blocks run. Where a thread of the
+caller's calls `pthread_exit` in a library, that exception is what the caller gets, and its thread goes on.
 
 **How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
 `main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
@@ -1599,9 +1612,19 @@ thread of .NET's cannot be stopped from outside: one that waits for another thre
 and ends at once, and any other at its next system call, or where a program with handlers looks for
 [signals](#signals). One that waits in a read or for a connection ends when that is over, and a loop that does neither
 never does; what the program had is there for them until the last is gone (`LinuxSyscallHost._users`), also when the
-host is disposed. In a program that is the process (`--executable`) none of
-that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
-`Run`, and there ends the process, with the stack trace of that thread.
+host is disposed. What goes wrong in a thread (a trap, an access to null) is an exception of `Run`.
+
+**How a program ends that is the process** (`--executable`, `--main`). Linux stops all threads at once, and until then
+each may use what another has on its stack: a thread that works on what `main` has there does not have to end before
+`main` calls `exit`. Here one that computes goes on until .NET has ended the process, which takes some milliseconds. So
+no thread leaves its functions, and none ends: the one that ends the program, and each that makes a system call after
+that, stays where it is (`HostProcess.Stay`), and the process's first thread, which waits for this alone, goes on with
+the exit code (`HostProcess.End`). It returns it from `ProgramStart.Run`, whichever thread or signal has ended the
+program, so that a host of one's own can do something after it; what goes wrong as a stream of that host's is flushed
+for the end is an exception there. (The threads, with the addresses of their stacks, are there for as long as the
+process is, also where such a host goes on for long.) C# between the functions, a callback that called one
+which calls `exit`, has no `finally` blocks run, as with `Environment.Exit`. What goes wrong in a thread ends the
+process there, with the stack trace of that thread.
 
 **In a library** the threads that it starts belong to no call. They go on after the export that started them has
 returned, as natively, until they end themselves or the host is disposed. They are background threads, which keep no
@@ -3019,14 +3042,95 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is nothing else
-  (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that is taken as it
-  is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands. For a C library
-  takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is `C:\data`.
-  (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to there:
-  `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused
-  (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a drive's own directory (`C:file.txt`) among them.
-  Upper and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev` has what programs
+  are told to write to; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
+  matter. Under a directory that is given as a root nothing of this holds.
+- **`/dev` on Windows** has `null`, which takes what is written to it, and `stdin`, `stdout` and `stderr`, also as
+  `fd/0` to `fd/2`. To open one of the three is to have one more descriptor of the same (`dup`), as on macOS: what
+  `access_log /dev/stdout` writes comes behind what the program has written there, and how the file is opened
+  (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) changes nothing for the descriptor that there is. Linux opens a file anew by
+  such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
+  renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
+  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
+- **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
+  system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
+  on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
+  put a stream in its place (`FindDescriptor`). They are opened as the system opens its own: a file on Linux anew,
+  with a place of its own in it, and on macOS as a `dup`. What only the host has is a `dup` everywhere. A directory of
+  a number (`/proc/self/fd/5/name`) is known by its own names from there on, since another one may have the number
+  later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
+  which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
+  directory than the system's, there is nothing of this but what is in it.
+    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
+      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
+      such a link tells of the process's.
+    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
+      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
+      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
+      not what an action before has put there (`adddup2`).
+- **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
+  may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
+  `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
+  like any other. So a path is read as Windows reads it only where it is known who wrote it, and otherwise these are
+  names here too, which no file has: nothing is found by them (`ENOENT`), and nothing can be made (`EINVAL`).
+  - **A program** (`LinuxSyscallHost.Run`, `--executable`) knows what its user wrote by its arguments (`WindowsUser`).
+    But who starts a server with `--key ..\tls\key.pem` does not mean that anybody may have `/..\tls\key.pem`. So as
+    much as can be is given to the program as Linux has it, and the host need not know it any more.
+    - This is done with an argument that is a path, with the value of an option (`--file=C:\x`, `-oC:\x`) and with what
+      is behind an `@`. A whole path is one wherever it leads: `/C:/data` for `C:\data`, `/UNC/server/share` for
+      `\\server\share`; the program knows it by that for a whole one. `echo C:\x` writes `/C:/x`. An environment
+      variable is given so too.
+    - A path from a directory (`..\x`) looks like an expression (`.\d`), so there has to be something: a file or a
+      directory of that name (`../x`), or the directory for a new one that has an extension (`hls\a.m3u8`,
+      `frames\%03d.png`), be it from a directory that another argument names (`-p C:\www -c conf\my.conf`; the first
+      few such arguments are tried).
+    - Any other argument stays as it is, for nobody can tell what the program does with it: it may take a path out of it
+      (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
+      Windows. If it is all of the argument, or of the value of an option, and does not leave the directory by a `..`,
+      a program may also make other names of it: `sub\x-journal`, or `sub\new/x` once there is such a directory.
+    - One that leaves the directory by a `..` and was not there at the start is known by just its text, or a client could
+      have names beside it that nobody meant for them. So a program can make `..\out`, but finds no `..\out/x` in it
+      (`EINVAL`), and SQLite makes `..\newdb`, but not the `..\newdb-journal` that it needs to write. With a `/`
+      (`../out`) all of that is as on Linux.
+    - That is so only as long as the program is in the directory that it was started in, and has not gone to any
+      (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
+      directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
+    - No path is what names nothing (`\`, `C:`, `..\`), nor what begins with one `\`, which is mostly what is quoted.
+    - What is left: **a server that never goes to a directory, and serves the one that it is started in**, gives what
+      its user named with a `\` in the middle of an argument (`key=..\x`), or before it was there, if it is asked for
+      just that. A server's arguments are best written with `/`: the host then has nothing to know of
+      them.
+    - What the program reads somewhere else, in a file with settings or as something typed, is not known for its
+      user's. `/C:/data` is understood everywhere.
+    - It asks no other servers for a share than those in its arguments and variables, and that of the directory that it
+      was started in: Windows tells a server who the user is, and proves it.
+    - What a web server starts for a client (CGI, known by `GATEWAY_INTERFACE`) has that one's words in its arguments
+      and variables. So only whole paths are written as on Linux there, nothing is looked for, and no server is taken
+      from them. (The same will hold for a program that a program of this host starts, which may have looked through the
+      arguments as on Linux. Windows has no such calls here yet.)
+  - **A library** has C# code for a caller, which joins paths by `\` (`Path.Combine("data/db", "x.db")`). So `\` parts
+    names everywhere in its paths, but for a `..\` behind a `/`, and a path of its caller's may be behind the current
+    directory. Whoever gives such a library names that others have written looks through them first, as with any C#
+    code, or gives it a `RootDirectory`.
+  - **A link** (`symlink`) leads to what is written with a `/`: Windows would follow the `..\..` of an archive.
+
+  (`readlink` of a path that is written as on Windows tells the path as the program has it, as if it were a link to
+  there: `realpath` goes from `/` to `/`, and would take all of it for one name.)
+- **Names that Windows has no files by** are refused in the same way, whoever wrote them: a stream of a file
+  (`file.txt:stream`), a path from a drive's own directory (`C:file.txt`), a drive that is not in the root, what has
+  one of `<>"|?*` or a control character in it, and what consists of dots and spaces.
+- **Other names of a file.** Windows finds `x` by `x.` and `x `, and `long directory` by `LONGDI~1`, and takes `con` for
+  a device (before Windows 11 in every directory). A server that refuses `/deny` to everybody does not know `/deny.` for
+  the same. So the host's paths are such that Windows takes them as they are (`\\?\C:\data`), and a file has one name,
+  but for upper and lower case, which are the file system's matter. What the user of a program has in its arguments, or
+  C# code calls a library with, may have short names: they are given to the program as the long ones, or taken for
+  them (`REPORT~1.TXT` may be a file's own name, too, and is that where the first directory has it). So are those in
+  what a link leads to. In anything else a short name finds nothing (`ENOENT`). Nothing is made by a name that Windows
+  would take for another one (`EINVAL` for `x.`, and for `con` where that is a device), since other programs could not
+  even delete that. Windows says itself which names these are (`Path.GetFullPath`), as it differs by its version:
+  Windows 11 has files `con` and `con.txt` like any others, but not `nul`. `nul` is `/dev/null` where a user or C#
+  code writes just that.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
@@ -3169,15 +3273,17 @@ wherever the thread is, which no method is, and that one does nothing but to loo
 the call ends with `EINTR`. Two things make that right:
 
 - A signal that comes just before the thread is in the call would end nothing. So the thread says when it goes in, looks
-  after that whether it is to wait at all, and is sent the signal again, after 100 µs and then every few milliseconds,
-  until it has seen why.
+  after that for what has come, and is sent the signal again, after 100 µs or 1 ms and then every few milliseconds, until
+  it has seen why. What has come by then does not keep it from making the call: Linux ends a wait, and does what needs
+  none whatever has come, so a `write` to a pipe with room never gives `EINTR`. `poll` and the like look once first.
 - One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
   sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
 
 A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
 back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
 look by themselves whether the wait is to end; a read of a console or a pipe looks every 10 ms, once the program has a
-handler.
+handler. A call that waits for one of the host's own descriptors may have to wait once more, because what came was not
+enough or another thread took it. If a signal came with it, the call looks for what it needs that once, and ends then.
 
 **The timer** is .NET's clock on a thread of the host's (`DueWork`), and not the pool's, which a program that computes on
 all of its threads would keep waiting. It begins with the first timer that is set.
@@ -3329,12 +3435,18 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   that since 2.29, and with an older one a program in another directory than the process's starts none, `ENOSYS`).
 - **The search in `PATH`** (`posix_spawnp`) is the host's, by the program's own `PATH`, which it may have changed: it
   tries one directory after the other, and what the list says is done once.
-- **Signals.** The other program has those blocked that the thread has blocked, or that the attributes say. .NET has its
-  process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is set
-  back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the process
-  ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits for it in
-  `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host need
-  themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time).
+- **Signals.** The other program has those blocked that the thread has blocked, or that the attributes say. .NET has
+  its process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is
+  set back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the
+  process ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits
+  for it in `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host
+  need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time, and on macOS
+  `SIGUSR1`, by which .NET stops threads there). So a program that ignores `SIGUSR1` is right about itself on macOS,
+  but one that it starts does not ignore it. To have the process ignore it for just that moment would not do: .NET
+  does not send a thread the signal again while it takes one for being on its way, so a thread that computes would
+  hold up every garbage collection from then on. What the process was started to ignore already (`nohup`, or a shell's
+  `&`) such a program is told, and can end. What it was started to block its first thread blocks, and with it the
+  programs that it starts.
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
   kept to what the host gives this one: it has all files and the network. It is true for a program that starts by itself
   and for a library that does. Where it is false, and where the program has other files than the process
@@ -3357,6 +3469,11 @@ What is not as natively:
   counters, epolls and sockets of this one: their numbers are closed.
 - **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
   since both are the whole process's.
+- **A signal that the process was started to block** and that another process sends stays with the system, also when the
+  program does not block it any more: signals from other processes do not come to a program.
+- **`SIGTERM`, `SIGPIPE`** and those that are left alone, where the process was started to ignore them: .NET has set
+  another action for the first two by then, so the program is told that they are as by default, and ends when it writes
+  to a pipe that nobody reads.
 - **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
 - **On macOS a wait may miss that a program was stopped or goes on** (`WUNTRACED`, `WCONTINUED`), and then goes on for
   ever. That is rare, and happens where the signal comes just after the program has begun or was stopped, as with a

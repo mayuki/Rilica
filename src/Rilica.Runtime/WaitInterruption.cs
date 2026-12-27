@@ -36,6 +36,9 @@ internal sealed unsafe class WaitInterruption(Action? wake = null)
         wake?.Invoke();
     }
 
+    /// <summary>Has the thread's next wait end, by the thread itself, which is in none.</summary>
+    internal void Note() => Volatile.Write(ref _isRequested, true);
+
     /// <summary>Whether a request was made that the thread has not seen yet.</summary>
     internal bool IsRequested => Volatile.Read(ref _isRequested);
 

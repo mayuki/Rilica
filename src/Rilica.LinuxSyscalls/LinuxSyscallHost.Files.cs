@@ -17,7 +17,7 @@ public sealed partial class LinuxSyscallHost
 
     private const int ModeFifo = 0x1000, ModeCharacterDevice = 0x2000, ModeDirectory = 0x4000, ModeRegularFile = 0x8000,
         ModeSymbolicLink = 0xa000, ModeKind = 0xf000;
-    private const byte EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
+    private const byte EntryOfAnyKind = 0, EntryDirectory = 4, EntryRegularFile = 8, EntrySymbolicLink = 10;
     private const int StatSize = 128;
     private const long AtSymbolicLinkNoFollow = 0x100, AtRemoveDirectory = 0x200, AtEmptyPath = 0x1000, RenameNoReplace = 1;
     private const long GetLock = 5, SetLock = 6, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLock = 37, SetOpenFileLockAndWait = 38;
@@ -46,6 +46,9 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The names from the root down to the program's current directory.</summary>
     private string[] _currentDirectory = [];
     private string? _root;
+
+    /// <summary>The same as it begins the host's paths.</summary>
+    private string _hostRoot = "";
 
     /// <summary>A number that no lower one than is free.</summary>
     private int _lowestFree;
@@ -145,7 +148,8 @@ public sealed partial class LinuxSyscallHost
     /// The <see cref="RootDirectory"/> of a program that has all files that its process has, by the process's own paths.
     /// On Windows, whose drives are in no directory, the program finds them in its <c>/</c>: <c>C:\data</c> is
     /// <c>/C:/data</c>, a share of another machine <c>/UNC/server/share</c>, and <c>/tmp</c> the directory for temporary
-    /// files. A path may be given to the program as Windows writes it.
+    /// files. A library also takes paths as Windows writes them, and a program (<see cref="Run"/>) those that are in its
+    /// <see cref="Arguments"/> or <see cref="EnvironmentVariables"/>, of which it finds a whole path written as Linux has it.
     /// </summary>
     public static string FileSystemRoot => OperatingSystem.IsWindows() ? WindowsPaths.Root : "/";
 
@@ -164,6 +168,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             _root = value is null || value == FileSystemRoot ? value : Path.GetFullPath(value);
+            _hostRoot = _root is not null && OperatingSystem.IsWindows() ? WindowsPaths.AsItIs(_root) : _root ?? "";
             _currentDirectory = [];
         }
     }
@@ -172,7 +177,7 @@ public sealed partial class LinuxSyscallHost
     public string CurrentDirectory
     {
         get => "/" + string.Join('/', _currentDirectory);
-        set => _currentDirectory = Follow([], value, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts))
+        set => _currentDirectory = Follow([], value, null, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts))
             ? parts
             : throw new DirectoryNotFoundException($"The program's directory '{value}' does not exist under its root.");
     }
@@ -229,7 +234,138 @@ public sealed partial class LinuxSyscallHost
 
     private string HostPathOf(string[] parts) =>
         HasDrives ? WindowsPaths.HostPathOf(parts, Path.GetTempPath()) :
-        parts.Length == 0 ? _root! : Path.Join(_root, string.Join(Path.DirectorySeparatorChar, parts));
+        parts.Length == 0 ? _hostRoot :
+        FindDescriptor(parts, out int number, out string[] rest) ? HostPathOf(number, rest) :
+        Path.Join(_hostRoot, string.Join(Path.DirectorySeparatorChar, parts));
+
+    /// <summary>
+    /// Whether names are those by which the system has the descriptors of the process that asks (<c>/dev/stdout</c>,
+    /// <c>/proc/self/fd/1</c>), and of which one. The system would take the number for one of the process's, which the
+    /// program's is not: it may be a file of .NET's own.
+    /// </summary>
+    /// <param name="rest">The names behind it, which only a directory has.</param>
+    private bool FindDescriptor(string[] parts, out int number, out string[] rest)
+    {
+        (number, rest) = (-1, []);
+        if (HasDrives || _root != FileSystemRoot)
+        {
+            return false;
+        }
+
+        if (parts is ["dev", "stdin" or "stdout" or "stderr", ..])
+        {
+            (number, rest) = (parts[1] switch { "stdin" => 0, "stdout" => 1, _ => 2 }, parts[2..]);
+            return true;
+        }
+
+        int count = parts is ["dev", "fd", ..] ? 2 : parts is ["proc", _, "fd", ..] ? 3 : parts is ["proc", _, "task", _, "fd", ..] ? 5 : 0;
+        if (count == 0 || parts.Length == count || !AreDescriptors(parts.AsSpan(0, count)))
+        {
+            return false;
+        }
+
+        // (there is none by any other name: "01", "x")
+        (number, rest) = (int.TryParse(parts[count], out int parsed) && parsed.ToString() == parts[count] ? parsed : -1, parts[(count + 1)..]);
+        return true;
+    }
+
+    /// <summary>Whether names are those of a directory that has the descriptors of the process that asks.</summary>
+    private bool AreDescriptors(ReadOnlySpan<string> parts)
+    {
+        return !HasDrives && _root == FileSystemRoot && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux()
+            && (parts is ["proc", var process, "fd"] ? process is "self" or "thread-self" || IsThread(process)
+                : parts is ["proc", var one, "task", var thread, "fd"] && (one is "self" or "thread-self" || IsThread(one)) && IsThread(thread))));
+
+        // (one of this process, whose own number is that of its first)
+        static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
+    }
+
+    /// <summary>
+    /// Finds the names by which a link has a descriptor of the program's (<c>access.log</c> that leads to
+    /// <c>/dev/stdout</c>, as images of containers have it), which the system would follow to one of the process's.
+    /// </summary>
+    private bool IsLinkToDescriptor(string[] parts, out string[] names)
+    {
+        const int MostLinks = 40;
+        names = parts;
+        for (int links = 0; !HasDrives && _root == FileSystemRoot && names.Length > 0 && links <= MostLinks; links++)
+        {
+            if (FindDescriptor(names, out _, out _))
+            {
+                return links > 0;
+            }
+
+            if (new FileInfo(HostPathOf(names)).LinkTarget is not { } target || Follow(names[..^1], target, out names) != LinuxErrno.None)
+            {
+                break;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
+    private static string DescriptorsOfTheSystem => OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
+
+    /// <summary>Where the system has what a descriptor of the program's is of, or a path of nothing.</summary>
+    private string HostPathOf(int number, string[] rest) => Get(number) switch
+    {
+        null => DescriptorsOfTheSystem + "none",
+        DirectoryDescriptor directory => string.Join('/', [HostPathOf(directory.Parts), .. rest]),
+
+        // (which is behind no directory, as Linux says of a file's too. macOS says of its own that there is nothing)
+        _ when rest.Length > 0 => "/dev/null/none",
+        { } open => NumberOfTheSystem(open) is { } own ? DescriptorsOfTheSystem + own : OwnDevice + number,
+    };
+
+    /// <summary>
+    /// The same as <see cref="HostPathOf(string[])"/>, where the names are to be used again: a directory of a number is
+    /// known by its own names from here on, since the number may be another's by then.
+    /// </summary>
+    /// <param name="follows">Whether a link at the end is what it leads to, as each of the system's names of a number is one.</param>
+    private string HostPathOf(ref string[] parts, bool follows)
+    {
+        if (FindDescriptor(parts, out int number, out string[] rest) && DirectoryOf(number) is { } open)
+        {
+            if (rest.Length == 0 && !follows)
+            {
+                // Another link to a directory, since the process has no descriptor of this one: the system says of both that
+                // nobody can take them away or rename them. (macOS has no links in /dev/fd, where nothing can be made)
+                return OperatingSystem.IsLinux() ? "/proc/self/cwd" : "/dev/fd/none";
+            }
+
+            parts = [.. open, .. rest];
+        }
+
+        return HostPathOf(parts);
+    }
+
+    /// <summary>The number that a descriptor of the program's has in the process, or null for one that the host alone has.</summary>
+    private static int? NumberOfTheSystem(Descriptor open) =>
+        open is StreamDescriptor { IsOfTheSystem: true } standard ? standard.Number : (int?)HandleOfTheSystem(open)?.DangerousGetHandle();
+
+    /// <summary>The same as what is closed with it, or null where that is never closed too.</summary>
+    private static SafeHandle? HandleOfTheSystem(Descriptor open) => open switch
+    {
+        FileDescriptor file => file.Handle,
+        SystemDescriptor { Signals: null } system => system.Underlying.SystemHandle,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The names from the root down of the directory that a descriptor of the program's is of, or null for what is none. A
+    /// standard stream may be one too (<c>program &lt; directory</c>).
+    /// </summary>
+    private string[]? DirectoryOf(int number) => Get(number) switch
+    {
+        DirectoryDescriptor directory => directory.Parts,
+        { } open when NumberOfTheSystem(open) is { } own && Directory.Exists(DescriptorsOfTheSystem + own) =>
+            (HostKernel.PathOf(own) ?? "/dev/null/none").Split('/', StringSplitOptions.RemoveEmptyEntries),
+        _ => null,
+    };
+
+    /// <summary>What a path begins with that no system has: that of a descriptor whose number follows, which the host alone knows.</summary>
+    private const string OwnDevice = "\0fd/";
 
     /// <summary>Whether a path is a directory's, one of Windows' or one that only the program has.</summary>
     private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
@@ -240,11 +376,22 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private bool IsOfTheProgramAlone(string hostPath) => HasDrives && WindowsPaths.IsOfTheProgramAlone(hostPath);
 
+    /// <summary>Whether a host's path is that of <c>/dev/null</c> or of a descriptor of the program's (<c>/dev/stdout</c>), which Linux has as files.</summary>
+    private bool IsDevice(string hostPath) => HasDrives ? WindowsPaths.IsDevice(hostPath) : hostPath.StartsWith(OwnDevice, StringComparison.Ordinal);
+
+    /// <summary>The descriptor that such a device is, or null for <c>/dev/null</c>.</summary>
+    private int? DescriptorAt(string hostPath) =>
+        HasDrives ? WindowsPaths.DescriptorAt(hostPath) : int.Parse(hostPath.AsSpan(OwnDevice.Length));
+
     /// <summary>
     /// Follows a path name by name from a directory of the program's. One that would leave the root is refused, also
-    /// where Linux would stay at the root (<c>/..</c>).
+    /// where Linux would stay at the root (<c>/..</c>), and one with a name that no file of the host's can have is
+    /// <see cref="LinuxErrno.Invalid"/>.
     /// </summary>
-    private LinuxErrno Follow(string[] from, string path, out string[] parts)
+    private LinuxErrno Follow(string[] from, string path, out string[] parts) => Follow(from, path, _windowsUser, out parts);
+
+    /// <param name="user">Whose paths may be written as on Windows, or null where the path is one of C# code's.</param>
+    private LinuxErrno Follow(string[] from, string path, WindowsUser? user, out string[] parts)
     {
         parts = [];
         if (path.Length == 0 || _root is null)
@@ -254,7 +401,23 @@ public sealed partial class LinuxSyscallHost
 
         if (HasDrives)
         {
-            return WindowsPaths.Follow(from, path, out parts);
+            if (path.Equals("nul", StringComparison.OrdinalIgnoreCase) && user?.NamesNull != false)
+            {
+                parts = WindowsPaths.NullDevice;
+                return LinuxErrno.None;
+            }
+
+            var written = user is null ? WindowsPaths.FindOfCSharp(path, CurrentDirectory) : user.FindIn(path, from);
+            var errno = WindowsPaths.Follow(from, path, written, out parts);
+            if (errno != LinuxErrno.None || user?.MayAsk(parts) == false)
+            {
+                return errno == LinuxErrno.None ? LinuxErrno.NoEntry : errno;
+            }
+
+            int known = user is null ? parts.Length
+                : written.End > 0 && WindowsPaths.Follow(from, path[..written.End], written, out string[] named) == LinuxErrno.None ? parts.AsSpan().CommonPrefixLength(named)
+                : 0;
+            return TakeLongNames(parts, known);
         }
 
         List<string> names = path[0] == '/' ? [] : [.. from];
@@ -276,7 +439,7 @@ public sealed partial class LinuxSyscallHost
 
                 default:
                     // (a name is one name on the host too: no separator of the host's that the program's path has not)
-                    if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar) || (OperatingSystem.IsWindows() && name.Contains(':')))
+                    if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar) || (OperatingSystem.IsWindows() && WindowsPaths.IsNoName(name)))
                     {
                         return LinuxErrno.Invalid;
                     }
@@ -287,7 +450,57 @@ public sealed partial class LinuxSyscallHost
         }
 
         parts = [.. names];
+        return OperatingSystem.IsWindows() ? TakeLongNames(parts, known: 0) : LinuxErrno.None;
+    }
+
+    /// <summary>
+    /// Puts the names in a path that Windows' file systems make for others (<c>LONGNA~1</c>) back into those that they are
+    /// made for. A user and C# code have paths with such names in them; anywhere else nothing is found by one, since the
+    /// program has not learnt of it: it may be one that a server refuses to everybody.
+    /// </summary>
+    /// <param name="known">How many of the names it is known of who wrote them.</param>
+    private LinuxErrno TakeLongNames(string[] parts, int known)
+    {
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!parts[i].Contains('~') || HostPathOf(parts[..(i + 1)]) is var hostPath && IsOfTheProgramAlone(hostPath))
+            {
+                continue;
+            }
+
+            if (WindowsFiles.LongNameOf(hostPath) is { } name && !name.Equals(parts[i], StringComparison.OrdinalIgnoreCase))
+            {
+                if (i >= known)
+                {
+                    return LinuxErrno.Invalid;
+                }
+
+                parts[i] = name;
+            }
+        }
+
         return LinuxErrno.None;
+    }
+
+    /// <summary>A path of the user's or of a link, which is written as on Linux, with the long names in it.</summary>
+    private string WithLongNames(string[] from, string path)
+    {
+        if (!path.Contains('~'))
+        {
+            return path;
+        }
+
+        string[] names = path.Split('/');
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (names[i].Contains('~') && WindowsPaths.Follow(from, string.Join('/', names[..(i + 1)]), default, out string[] parts) == LinuxErrno.None
+                && _windowsUser?.MayAsk(parts) != false && TakeLongNames(parts, parts.Length) == LinuxErrno.None)
+            {
+                names[i] = parts[^1];
+            }
+        }
+
+        return string.Join('/', names);
     }
 
     /// <summary>How the text of a path ends: with a name, with a slash after one, or with a "." (or it is the root).</summary>
@@ -315,11 +528,19 @@ public sealed partial class LinuxSyscallHost
     /// The host's path of what a path is of that the program gives with a directory's descriptor, or <c>AT_FDCWD</c>. One
     /// that ends as a directory's (<c>file/</c>) is an error where there is something else.
     /// </summary>
-    private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath)
+    /// <param name="follows">Whether a link at the end is what it leads to. The host's path is the link's either way, but for a directory's that is open.</param>
+    private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath, bool follows = true)
     {
-        var errno = ResolveName(directory, path, out parts, out hostPath, out var end);
+        follows = follows || !OperatingSystem.IsLinux() || EndsAsDirectory(path);
+        var errno = LookedFor(ResolveName(directory, path, out parts, out hostPath, out var end, follows));
         return errno == LinuxErrno.None && end == PathEnd.Slash ? DirectoryAt(hostPath) : errno;
     }
+
+    /// <summary>
+    /// The error where something is looked for that is to be there: nothing is by a name that no file can have. (To make a
+    /// file of such a name is what is invalid.)
+    /// </summary>
+    private static LinuxErrno LookedFor(LinuxErrno errno) => errno == LinuxErrno.Invalid ? LinuxErrno.NoEntry : errno;
 
     /// <summary>No error where a path is that of a directory, or of a link to one, and otherwise what is wrong.</summary>
     private LinuxErrno DirectoryAt(string hostPath)
@@ -329,47 +550,55 @@ public sealed partial class LinuxSyscallHost
             return LinuxErrno.None;
         }
 
-        return IsThere(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
+        return IsDevice(hostPath) || IsThere(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
     }
 
     /// <summary>Whether there is a file, also at the end of a link. (.NET says so of a link that leads nowhere.)</summary>
     private static bool IsThere(string hostPath) =>
         HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
 
-    /// <summary>
-    /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
-    /// name means is the call's to know: a directory can be made by <c>new/</c>, and a file cannot.
-    /// </summary>
-    private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end)
+    /// <summary>The names from the root down that a path is of which the program gives with a directory's descriptor, or <c>AT_FDCWD</c>.</summary>
+    private LinuxErrno Follow(long directory, string path, out string[] parts)
     {
-        string text = _memory.ReadCString(path, 4097);
-        string[] from = _currentDirectory;
         parts = [];
-        hostPath = "";
-        end = EndOf(text);
-        if (text.Length > 4095)
+        if (path.Length > 4095)
         {
             return LinuxErrno.NameTooLong;
         }
 
-        if ((int)directory != CurrentDirectoryDescriptor && !text.StartsWith('/'))
+        if ((int)directory == CurrentDirectoryDescriptor || path.StartsWith('/'))
         {
-            switch (Get((int)directory))
-            {
-                case null:
-                    return LinuxErrno.BadDescriptor;
-                case DirectoryDescriptor found:
-                    from = found.Parts;
-                    break;
-                default:
-                    return LinuxErrno.NotDirectory;
-            }
+            return Follow(_currentDirectory, path, out parts);
         }
 
-        var errno = Follow(from, text, out parts);
+        return Get((int)directory) switch
+        {
+            null => LinuxErrno.BadDescriptor,
+            DirectoryDescriptor found => Follow(found.Parts, path, out parts),
+            _ => LinuxErrno.NotDirectory,
+        };
+    }
+
+    /// <summary>
+    /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
+    /// name means is the call's to know: a directory can be made by <c>new/</c>, and a file cannot.
+    /// </summary>
+    /// <param name="follows">Whether the call takes a link for what it leads to, as one that makes a file does (<see cref="Resolve"/>).</param>
+    private LinuxErrno ResolveName(long directory, long path, out string[] parts, out string hostPath, out PathEnd end, bool follows = false)
+    {
+        string text = _memory.ReadCString(path, 4097);
+        hostPath = "";
+        end = EndOf(text);
+        var errno = Follow(directory, text, out parts);
         if (errno == LinuxErrno.None)
         {
-            hostPath = HostPathOf(parts);
+            hostPath = HostPathOf(ref parts, follows);
+            if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath)
+                && WindowsPaths.OfOtherPrograms(hostPath) is null && !Path.Exists(hostPath))
+            {
+                // (nothing is made that other programs could not take away)
+                return LinuxErrno.Invalid;
+            }
 
             // (what is before a "." is no name any more, but a directory that is looked into)
             if (end == PathEnd.Dot)
@@ -390,6 +619,7 @@ public sealed partial class LinuxSyscallHost
     {
         Descriptor? opened;
         FileToOpen file;
+        Held? source;
         lock (_lock)
         {
             EndWithProgram();
@@ -398,19 +628,21 @@ public sealed partial class LinuxSyscallHost
             {
                 return found;
             }
+
+            if (opened is not null)
+            {
+                // (at once: it may be what another number is of, which another thread closes)
+                return Allocate(opened, (flags & OpenCloseOnExecute) != 0);
+            }
+
+            source = file.Source is null ? null : new Held(file.Source);
         }
 
-        if (opened is null)
+        using (source)
         {
             using var wait = CurrentSignals.Enter();
 
-            // A file that is there is opened whatever has come by now, and so is a pipe whose other end is open: a program
-            // does not expect anything else
-            if (!SystemWait.GoesOn)
-            {
-                SystemWait.EndIfItWaits();
-            }
-
+            SystemWait.LookBeforeCall();
             long result = Open(in file, out opened);
             if (result < 0)
             {
@@ -437,8 +669,9 @@ public sealed partial class LinuxSyscallHost
     /// <param name="FollowsLink">Whether it may be a link by then, and is what that leads to.</param>
     /// <param name="Permissions">Those that the file has if it is made.</param>
     /// <param name="IsCompleted">Whether the file is given all of these once it is made, some of which the process's own mask may take.</param>
+    /// <param name="Source">The system's descriptor that the path is of, whose number is not to be another's before the file is opened, or null.</param>
     private readonly record struct FileToOpen(
-        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted);
+        string Path, FileMode Mode, FileAccess Access, bool Appends, bool IsNonBlocking, bool FollowsLink, int Permissions, bool IsCompleted, SafeHandle? Source = null);
 
     /// <summary>
     /// Finds what the program is to have opened: 0 with a directory, which is open with that, or with null and the file
@@ -451,8 +684,8 @@ public sealed partial class LinuxSyscallHost
         string hostPath;
         var end = PathEnd.Name;
         var errno = (flags & OpenCreate) != 0
-            ? ResolveName(directory, path, out parts, out hostPath, out end)
-            : Resolve(directory, path, out parts, out hostPath);
+            ? ResolveName(directory, path, out parts, out hostPath, out end, follows: true)
+            : Resolve(directory, path, out parts, out hostPath, follows: (flags & OpenNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -476,7 +709,32 @@ public sealed partial class LinuxSyscallHost
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
         }
 
+        if (followsLink && !(create && exclusive) && IsLinkToDescriptor(parts, out string[] names))
+        {
+            parts = names;
+            hostPath = HostPathOf(ref parts, follows: true);
+        }
+
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
+        if (IsDevice(hostPath))
+        {
+            if ((flags & OpenDirectory) != 0 || (create && exclusive))
+            {
+                return Error((flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.Exists);
+            }
+
+            if (DescriptorAt(hostPath) is { } number)
+            {
+                return OpenAnother(number, read, write, out opened);
+            }
+
+            // (it is neither made nor emptied)
+            file = new(
+                hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
+                Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
+            return 0;
+        }
+
         if (IsDirectory(hostPath))
         {
             if (write || create || truncate)
@@ -517,7 +775,8 @@ public sealed partial class LinuxSyscallHost
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
-            ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null);
+            ModeOfNew(permissions), IsCompleted: create && !exists && _creationMask is not null,
+            Source: FindDescriptor(parts, out int source, out _) && Get(source) is { } open ? HandleOfTheSystem(open) : null);
         return 0;
     }
 
@@ -525,7 +784,7 @@ public sealed partial class LinuxSyscallHost
     private static long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
-        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes) = asked;
+        var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, _) = asked;
         SafeFileHandle handle;
         if (HostKernel.OpensFiles)
         {
@@ -604,6 +863,31 @@ public sealed partial class LinuxSyscallHost
         : (ulong)from >= Math.Min(MaximumDescriptors, _descriptorLimit) ? Error(LinuxErrno.Invalid)
         : Another(open, out var another) is < 0 and var error ? error
         : Allocate(another, closeOnExecute, from);
+
+    /// <summary>
+    /// Opens what the program has open already, by a path (<c>/dev/stdout</c>). It is one more descriptor of the same, as
+    /// on macOS: Linux opens a file anew, from its beginning, so that what is written goes over what is there.
+    /// </summary>
+    private long OpenAnother(int number, bool read, bool write, out Descriptor? opened)
+    {
+        opened = null;
+        if (Get(number) is not { } open)
+        {
+            return Error(LinuxErrno.NoEntry);
+        }
+
+        var (canRead, canWrite) = open switch
+        {
+            StreamDescriptor standard => (standard.Stream.CanRead, standard.Stream.CanWrite),
+            FileDescriptor file => (file.CanRead, file.CanWrite),
+            DirectoryDescriptor => (true, false),
+            _ => (true, true),
+        };
+
+        // (many a program opens what it only writes for reading as well, which is no error for a terminal or a pipe)
+        return write ? canWrite ? Another(open, out opened) : Error(LinuxErrno.Access)
+            : read && canRead ? Another(open, out opened) : Error(LinuxErrno.Access);
+    }
 
     /// <summary>What another descriptor of the same thing has: the same, or one of the system's of its own.</summary>
     private static long Another(Descriptor open, out Descriptor another)
@@ -742,9 +1026,9 @@ public sealed partial class LinuxSyscallHost
         }
 
         using var wait = file.MayWait ? CurrentSignals.Enter() : default;
-        if (file.MayWait && !SystemWait.GoesOn)
+        if (file.MayWait)
         {
-            return Error(LinuxErrno.Interrupted);
+            SystemWait.LookBeforeCall();
         }
 
         long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);
@@ -1303,6 +1587,13 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
+        if (IsDevice(hostPath))
+        {
+            return DescriptorAt(hostPath) is not { } number ? StatNull(buffer)
+                : Get(number) is null ? Error(LinuxErrno.NoEntry)
+                : StatDescriptor(number, buffer);
+        }
+
         if (HostKernel.HasStatus)
         {
             long result = HostKernel.GetStatus(hostPath, (int)(flags & AtSymbolicLinkNoFollow), out var status);
@@ -1336,6 +1627,15 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
+    /// <summary>What <c>/dev/null</c> is on Linux: a device that anybody may read and write.</summary>
+    private long StatNull(long buffer)
+    {
+        var status = StatusOf(FileNumber("/dev/null"), ModeCharacterDevice | 0x1b6, 0, DateTime.UnixEpoch, DateTime.UnixEpoch);
+        (status.SpecialMajor, status.SpecialMinor) = (1, 3);
+        WriteStat(buffer, in status);
+        return 0;
+    }
+
     private long StatDescriptor(long descriptor, long buffer)
     {
         switch (Get(descriptor))
@@ -1353,6 +1653,9 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor standard:
                 WriteStat(buffer, StatusOf(standard.Number, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
+
+            case FileDescriptor { HostPath: var path } when HasDrives && WindowsPaths.IsNull(path):
+                return StatNull(buffer);
 
             // By the file and not by its name, which the program may have taken from it since
             case FileDescriptor { Handle: var handle } when HostKernel.HasStatus:
@@ -1386,7 +1689,7 @@ public sealed partial class LinuxSyscallHost
             return StatDescriptor((int)directory, buffer);
         }
 
-        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1411,7 +1714,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && !IsDevice(hostPath))
         {
             return HostKernel.Access(hostPath, (int)mode);
         }
@@ -1420,6 +1723,11 @@ public sealed partial class LinuxSyscallHost
         if (IsDirectory(hostPath))
         {
             return 0;
+        }
+
+        if (IsDevice(hostPath))
+        {
+            return DescriptorAt(hostPath) is { } number && Get(number) is null ? Error(LinuxErrno.NoEntry) : 0;
         }
 
         return !HostKernel.HasStatus ? (File.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath)))
@@ -1488,8 +1796,10 @@ public sealed partial class LinuxSyscallHost
         {
             // In an order that is the same wherever the program runs
             var entries = new List<(string, byte)> { (".", EntryDirectory), ("..", EntryDirectory) };
-            entries.AddRange(IsOfTheProgramAlone(hostPath)
-                ? WindowsPaths.EntriesOf(hostPath).Select(static name => (name, EntryDirectory))
+            entries.AddRange(AreDescriptors(directory.Parts)
+                ? Enumerable.Range(0, _descriptors.Count).Where(number => _descriptors[number] is not null).Select(static number => (number.ToString(), EntrySymbolicLink))
+                : IsOfTheProgramAlone(hostPath)
+                ? WindowsPaths.EntriesOf(hostPath).Select(name => (name, IsDevice(HostPathOf([.. directory.Parts, name])) ? EntryOfAnyKind : EntryDirectory))
                 : new DirectoryInfo(hostPath).EnumerateFileSystemInfos().OrderBy(static i => i.Name, StringComparer.Ordinal).Select(
                     static i => (i.Name, i.LinkTarget is not null ? EntrySymbolicLink : i is DirectoryInfo ? EntryDirectory : EntryRegularFile)));
 
@@ -1530,7 +1840,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath))
+        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return Error(LinuxErrno.Exists);
         }
@@ -1558,10 +1868,15 @@ public sealed partial class LinuxSyscallHost
 
     private long Unlink(long directory, long path, long flags)
     {
-        var errno = ResolveName(directory, path, out string[] parts, out string hostPath, out var end);
+        var errno = LookedFor(ResolveName(directory, path, out string[] parts, out string hostPath, out var end));
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
+        }
+
+        if (IsDevice(hostPath))
+        {
+            return Error((flags & AtRemoveDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.Access);
         }
 
         // (a link is one whatever it leads to)
@@ -1619,7 +1934,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = ResolveName(directory, path, out string[] fromParts, out string from, out var fromEnd);
+        var errno = LookedFor(ResolveName(directory, path, out string[] fromParts, out string from, out var fromEnd));
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1634,6 +1949,11 @@ public sealed partial class LinuxSyscallHost
         if (fromParts.Length == 0 || toParts.Length == 0 || fromEnd == PathEnd.Dot || toEnd == PathEnd.Dot || IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to))
         {
             return Error(LinuxErrno.Busy);
+        }
+
+        if (IsDevice(from) || IsDevice(to))
+        {
+            return Error(LinuxErrno.Access);
         }
 
         if ((flags & RenameNoReplace) != 0 && Path.Exists(to))
@@ -1716,10 +2036,21 @@ public sealed partial class LinuxSyscallHost
             return info.LinkTarget;
         }
 
-        return HasDrives && Path.IsPathFullyQualified(target) && Follow([], target, out string[] names) == LinuxErrno.None
-            ? "/" + string.Join('/', names)
-            : target.Replace('\\', '/');
+        if (!HasDrives || !Path.IsPathFullyQualified(target) || WindowsPaths.Follow([], target, (0, target.Length), out string[] names) != LinuxErrno.None)
+        {
+            target = target.Replace('\\', '/');
+            return parts is [.. var directory, _] ? WithLongNames(directory, target) : target;
+        }
+
+        // (who made the link has named the server that it leads to, and may have written short names, by which the program
+        // would find nothing)
+        _windowsUser?.TakeServerOf(names);
+        return WithLongNames([], "/" + string.Join('/', names));
     }
+
+    /// <summary>What a descriptor of the program's is of, which Linux has a link to it lead to, or null for what has no path.</summary>
+    private string? PathOf(int number) => DirectoryOf(number) is { } directory ? "/" + string.Join('/', directory)
+        : Get(number) is { } open && NumberOfTheSystem(open) is { } own ? HostKernel.PathOf(own) : null;
 
     private long ReadLink(long directory, long path, long buffer, long length)
     {
@@ -1729,9 +2060,13 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
-        if (EndsAsDirectory(path) || LinkTargetOf(_memory.ReadCString(path, 4097), parts, hostPath) is not { } target)
+        string text = _memory.ReadCString(path, 4097);
+        string? target = !HasDrives && Follow(directory, text, out string[] names) == LinuxErrno.None && FindDescriptor(names, out int number, out string[] rest) && rest.Length == 0
+            ? PathOf(number)
+            : LinkTargetOf(text, parts, hostPath);
+        if (EndsAsDirectory(path) || target is null)
         {
-            return Error(IsDirectory(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
+            return Error(IsDirectory(hostPath) || IsDevice(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
         }
 
         if (length <= 0)

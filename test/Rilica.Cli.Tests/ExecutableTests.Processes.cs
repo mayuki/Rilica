@@ -183,10 +183,12 @@ public sealed partial class ExecutableTests
         Assert.Equal(0, Compile(
             Library.Musl,
             """
+            #include <signal.h>
             #include <stdio.h>
             #include <stdlib.h>
             int main(void)
             {
+                signal(SIGINT, SIG_DFL); // (a shell has what it starts by "&" ignore it, which may be the tests)
                 system("kill -INT $PPID");
                 puts("lives");
                 fflush(stdout);
@@ -198,5 +200,79 @@ public sealed partial class ExecutableTests
             "--executable"));
         var (code, output, _) = Run();
         Assert.Equal((130, "lives\n"), (code, output));
+    }
+
+    /// <summary>What the process was started with ignored, by <c>nohup</c> or a shell, the program knows and can change.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void KnowsWhichSignalsItWasStartedToIgnore(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <signal.h>
+            #include <stdio.h>
+            static int ignores(int signal)
+            {
+                struct sigaction action;
+                return sigaction(signal, 0, &action) == 0 && action.sa_handler == SIG_IGN;
+            }
+            int main(void)
+            {
+                printf("%d %d %d\n", ignores(SIGHUP), ignores(SIGINT), ignores(SIGUSR1));
+                pclose(popen("kill -INT $PPID", "r"));
+                printf("%d\n", signal(SIGINT, SIG_DFL) == SIG_IGN);
+                printf("%d\n", ignores(SIGINT));
+                fflush(stdout);
+                pclose(popen("kill -INT $PPID; sleep 5", "r"));
+                puts("lives");
+                return 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+        var (code, output, _) = RunCommand("sh", "", "-c", "trap '' HUP INT; exec \"$@\"", "sh", Dotnet, At("program.dll"));
+        Assert.Equal((130, "1 1 0\n1\n0\n"), (code, output));
+    }
+
+    /// <summary>What the process was started with blocked, by a program that blocks it, waits until the program lets it in.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void KnowsWhichSignalsItWasStartedToBlock(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <signal.h>
+            #include <stdio.h>
+            #include <unistd.h>
+            int main(int count, char **arguments)
+            {
+                sigset_t set;
+                sigemptyset(&set);
+                if (count > 1) {
+                    sigaddset(&set, SIGUSR1);
+                    sigprocmask(SIG_SETMASK, &set, 0);
+                    char *command[] = {arguments[1], arguments[2], 0};
+                    return execvp(command[0], command);
+                }
+                sigprocmask(SIG_BLOCK, 0, &set);
+                printf("%d %d\n", sigismember(&set, SIGUSR1), sigismember(&set, SIGUSR2));
+                raise(SIGUSR1);
+                sigpending(&set);
+                printf("%d\n", sigismember(&set, SIGUSR1));
+                fflush(stdout);
+                sigemptyset(&set);
+                sigprocmask(SIG_SETMASK, &set, 0);
+                puts("lives");
+                return 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+        var (code, output, _) = Run("", Dotnet, At("program.dll"));
+        Assert.Equal((138, "1 0\n1\n"), (code, output));
     }
 }

@@ -120,7 +120,12 @@ public sealed partial class LinuxSyscallHost
                 return errno;
             }
 
-            hostPath = HostPathOf(parts);
+            string path = HostPathOf(parts);
+            hostPath = OperatingSystem.IsWindows() ? WindowsPaths.OfOtherPrograms(path) : path;
+            if (hostPath is null)
+            {
+                return LinuxErrno.Invalid;
+            }
         }
 
         string shortPath = hostPath;
