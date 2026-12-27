@@ -946,6 +946,10 @@ internal sealed partial class FunctionCompiler
                 }
 
                 break;
+            case > 8 and < 16:
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("LoadBytes128", _module.Sig(CilType.I128), SigType.NativeInt, SigType.Int32), 2, 1);
+                break;
             case 16:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Load128", _module.Sig(CilType.I128), SigType.NativeInt), 1, 1);
                 break;
@@ -1044,6 +1048,10 @@ internal sealed partial class FunctionCompiler
 
                 _il.LoadConstant((int)size);
                 _il.EmitToken(ILOpCode.Call, _module.Ops("StoreBytes", SigType.Void, SigType.NativeInt, SigType.Int64, SigType.Int32), 3, 0);
+                break;
+            case > 8 and < 16:
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("StoreBytes128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128), SigType.Int32), 3, 0);
                 break;
             case 16:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Store128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128)), 2, 0);
