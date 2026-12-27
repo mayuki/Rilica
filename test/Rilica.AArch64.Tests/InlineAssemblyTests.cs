@@ -102,6 +102,74 @@ public sealed class InlineAssemblyTests
 
     [Theory]
     [MemberData(nameof(Models))]
+    public void OperandsOfFloatingPointAreInTheRegistersForVectors(AddressModel model) => Check(
+        """
+        typedef float f32x4 __attribute__((vector_size(16)));
+
+        static double root(double v) { double r; __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(v)); return r; }
+        static float sum(float a, float b, float c) { float r; __asm__("fmadd %s0, %s1, %s2, %s3" : "=w"(r) : "w"(a), "w"(b), "w"(c)); return r; }
+        static long nearest(double v) { long r; __asm__("fcvtns %0, %d1" : "=r"(r) : "w"(v)); return r; }
+        static double of(int v) { double r; __asm__("scvtf %d0, %w1" : "=w"(r) : "r"(v)); return r; }
+        static float half(float v) { float r; __asm__("fcvt %h0, %s1\n\tfcvt %s0, %h0" : "=w"(r) : "w"(v)); return r; }
+
+        // Vectors, of which one element is a factor for all, and a register that is destroyed
+        static f32x4 scaled(f32x4 a, f32x4 b, f32x4 by) {
+            __asm__("mov v16.16b, %1.16b\n\tfmla %0.4s, v16.4s, %2.s[1]" : "+w"(a) : "w"(b), "w"(by) : "v16");
+            return a;
+        }
+
+        static int is_less(double a, double b) { int less; __asm__("fcmp %d1, %d2" : "=@ccmi"(less) : "w"(a), "w"(b)); return less; }
+        static double greatest(const double *p, long n) {
+            double r;
+            __asm__("ldr %d0, [%1], #8\n1:\tsubs %2, %2, #1\n\tb.eq 2f\n\tldr d5, [%1], #8\n\tfcmp d5, %d0\n\tfcsel %d0, d5, %d0, gt\n\tb 1b\n2:"
+                : "=&w"(r), "+r"(p), "+r"(n) : : "d5", "cc", "memory");
+            return r;
+        }
+
+        // More results than there are registers for them, and others in between
+        static u64 many(const unsigned char *p, double *more) {
+            u64 a, b, c, d, e, f, g, h;
+            u32 i;
+            double x, y;
+            __asm__("ldrb %w0, [%8], #1\n\tldrb %w1, [%8], #1\n\tldrb %w2, [%8], #1\n\tldrb %w3, [%8], #1\n\tldrb %w4, [%8], #1\n\t"
+                    "ldrb %w5, [%8], #1\n\tldrb %w6, [%8], #1\n\tldrb %w7, [%8], #1\n\tldrb %w9, [%8], #1\n\tfmov %d10, #0.5\n\tscvtf %d11, %w9"
+                : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d), "=&r"(e), "=&r"(f), "=&r"(g), "=&r"(h), "+&r"(p), "=&r"(i), "=&w"(x), "=w"(y) : : "x8", "memory");
+            *more = x + y;
+            return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 100000 * *p;
+        }
+
+        static double many_of_floating_point(double v, long *whole) {
+            double a, b, c, d, e, f, g, h, i, j;
+            float k;
+            __asm__("fmov %d0, #1.0\n\tfadd %d1, %d0, %d12\n\tfadd %d2, %d1, %d12\n\tfadd %d3, %d2, %d12\n\tfadd %d4, %d3, %d12\n\tfadd %d5, %d4, %d12\n\t"
+                    "fadd %d6, %d5, %d12\n\tfadd %d7, %d6, %d12\n\tfadd %d8, %d7, %d12\n\tfadd %d9, %d8, %d12\n\tfcvt %s10, %d9\n\tfcvtzs %11, %d9"
+                : "=&w"(a), "=&w"(b), "=&w"(c), "=&w"(d), "=&w"(e), "=&w"(f), "=&w"(g), "=&w"(h), "=&w"(i), "=&w"(j), "=&w"(k), "=r"(*whole) : "w"(v));
+            return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 1000 * k;
+        }
+
+        int check(void)
+        {
+            long whole;
+            CHECK(many_of_floating_point(0.5, &whole) == 5720 && whole == 5);
+            double more;
+            CHECK(many((const unsigned char[]){ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, &more) == 1000285 && more == 9.5);
+            CHECK(root(2.25) == 1.5);
+            CHECK(sum(3, 4, 0.5f) == 12.5f);
+            CHECK(nearest(2.5) == 2 && nearest(-3.5) == -4 && nearest(1e300) == 0x7fffffffffffffff);
+            CHECK(of(-7) == -7.0);
+            CHECK(half(1.0f / 3) == 0.333251953125f);
+            f32x4 r = scaled((f32x4){ 1, 2, 3, 4 }, (f32x4){ 1, 10, 100, 1000 }, (f32x4){ 9, 2, 9, 9 });
+            CHECK(r[0] == 3 && r[1] == 22 && r[2] == 203 && r[3] == 2004);
+            CHECK(is_less(-1, 1) && !is_less(1, 1) && !is_less(__builtin_nan(""), 1));
+            double numbers[] = { -5, 3.5, 9.25, -100 };
+            CHECK(greatest(numbers, 4) == 9.25 && greatest(numbers, 1) == -5);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models))]
     public void AssemblyMaySaveRegistersAndCall(AddressModel model) => Check(
         """
         // (what it destroys and C keeps is saved around it)
@@ -509,15 +577,15 @@ public sealed class InlineAssemblyTests
     {
         var error = Assert.Throws<CompileException>(() => Build([ReadC(
             """
-            double root(double v) { __asm__("fsqrt %d0, %d0" : "+w"(v)); return v; }
+            u64 taken(u64 *p) { u64 v; __asm__("ldxp %0, xzr, [%1]" : "=r"(v) : "r"(p)); return v; }
             u64 switched(u64 v) { __asm__("mov x9, sp\n\tmov sp, %0\n\tmov sp, x9" : "+r"(v) : : "x9"); return v; }
-            u64 which(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, midr_el1" : "=r"(v)); return v; }
+            u64 which(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, currentel" : "=r"(v)); return v; }
             """)]));
-        Assert.Contains(error.Problems, static p => p.Function.StartsWith("root.asm0.") && p.Message.Contains("fsqrt"));
+        Assert.Contains(error.Problems, static p => p.Function.StartsWith("taken.asm0.") && p.Message.Contains("16 bytes") && p.Note == "ldxp");
         Assert.Contains(error.Problems, static p => p.Function.StartsWith("switched.asm1.") && p.Message == "a switch of machine code to another stack");
         Assert.Contains(
-            "machine code that is not translated yet: mrs of the register midr_el1\n      in which.asm2.", error.Message);
-        Assert.Contains("(test.c, the assembly \"isb mrs $0, midr_el1\")", error.Message);
+            "machine code that is not translated yet: mrs of the register S3_0_C4_C2_2\n      in which.asm2.", error.Message);
+        Assert.Contains("(test.c, the assembly \"isb mrs $0, currentel\")", error.Message);
     }
 
     [Fact]
