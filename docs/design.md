@@ -1130,7 +1130,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More bits than the widest vector (`--widest-vector`, 256) | Several, of so many bits but for the last |
-| `fp128`, and integers of more than 64 bits that are whole bytes | Each element a value of its own |
+| `fp128`, and integers of any other width | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -1145,6 +1145,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
   `i16`) it is `ExtractMostSignificantBits`.
+- **Elements of any other width** come from C as well: clang reads a structure of three `uint16_t` as one `i48`, and a
+  loop over such, a lookup of colours, has vectors of them, as one over `_BitInt(12)` has `<8 x i12>`. An operation of
+  these is one for each element. The loop is no slower than without vectors where only some of its values are such, and
+  half as slow again where all are (`_BitInt(7)`). Those of no whole bytes are not loaded or stored, which no C does.
 - **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the conversions
   between widths and between integers and floating point, the least and greatest, the saturating sums, `abs`, `sqrt`,
   the roundings, `fma`, the sums and the other reductions, the elements taken and put, and a `shufflevector` that is a
@@ -3413,7 +3417,10 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   process ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits
   for it in `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host
   need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time, and on macOS
-  `SIGUSR1`, by which .NET stops threads there). What the process was started to ignore already (`nohup`, or a shell's
+  `SIGUSR1`, by which .NET stops threads there). So a program that ignores `SIGUSR1` is right about itself on macOS,
+  but one that it starts does not ignore it. To have the process ignore it for just that moment would not do: .NET
+  does not send a thread the signal again while it takes one for being on its way, so a thread that computes would
+  hold up every garbage collection from then on. What the process was started to ignore already (`nohup`, or a shell's
   `&`) such a program is told, and can end. What it was started to block its first thread blocks, and with it the
   programs that it starts.
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
