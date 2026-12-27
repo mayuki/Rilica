@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Rilica.LinuxSyscalls;
@@ -57,6 +58,12 @@ public sealed unsafe partial class LinuxSyscallHost
         private int _exitCode;
         private ExceptionDispatchInfo? _error;
         private IntervalTimer? _timer;
+
+        /// <summary>
+        /// Where the program looks whether a signal has come (<c>__rilica_look_for_signals</c>): one place for each library
+        /// that has set a handler. With the lock of the signals.
+        /// </summary>
+        private readonly List<long> _lookedAt = [];
 
         public LinuxSyscallHost Host { get; } = host;
 
@@ -179,6 +186,38 @@ public sealed unsafe partial class LinuxSyscallHost
             }
         }
 
+        /// <summary>Whether a signal has come that one of the threads takes at its next system call.</summary>
+        public bool IsAnyDeliverable
+        {
+            get
+            {
+                lock (_threads)
+                {
+                    return AllSignals().Any(static signals => signals.Deliverable != 0);
+                }
+            }
+        }
+
+        public void AddLookedAt(long address)
+        {
+            if (!_lookedAt.Contains(address))
+            {
+                _lookedAt.Add(address);
+            }
+        }
+
+        /// <summary>
+        /// Has the program make a system call where it next reads a variable that a handler may have written, for a thread
+        /// that may only compute. With the lock of the signals, which the program's memory is not given back without.
+        /// </summary>
+        public void HaveProgramLook()
+        {
+            foreach (long address in Host._hasMemory ? _lookedAt : [])
+            {
+                MemoryMarshal.Write(Host._memory.GetWritableSpan(address, sizeof(int)), 1);
+            }
+        }
+
         /// <summary>Forgets a signal that has come to the program or to one of its threads, and says how often it had.</summary>
         public int Forget(int signal)
         {
@@ -198,7 +237,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         /// <summary>
         /// Ends the program, if it has not ended. Nothing of the host's can stop a thread: one that waits is woken, and
-        /// each ends at its next system call.
+        /// each ends at its next system call, or where it looks for signals.
         /// </summary>
         /// <param name="error">What went wrong in a thread that is not the first one.</param>
         public void End(int exitCode, Exception? error = null)
@@ -220,6 +259,11 @@ public sealed unsafe partial class LinuxSyscallHost
 
             // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
             _timer?.Set(default, default);
+            lock (Host._signalLock)
+            {
+                HaveProgramLook();
+            }
+
             foreach (var thread in threads)
             {
                 thread.Signals.Waits.Request();
@@ -343,9 +387,17 @@ public sealed unsafe partial class LinuxSyscallHost
         if (Interlocked.Decrement(ref _users) == 0)
         {
             _signalsOfCallers.Dispose();
+            lock (_signalLock)
+            {
+                _hasMemory = false;
+            }
+
             _memory.Dispose();
         }
     }
+
+    /// <summary>Whether the program's memory is there. It is given back by whoever uses it last, and a signal may come even then.</summary>
+    private bool _hasMemory = true;
 
     // ---- What a program asks of its threads ----
 
