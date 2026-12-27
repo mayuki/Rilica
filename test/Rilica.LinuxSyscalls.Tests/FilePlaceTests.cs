@@ -146,6 +146,33 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public async Task IsOneForOutputAndErrorsThatGoToOneFile()
+    {
+        // (`program > out 2>&1`: two descriptors of the process, and one open file)
+        const int Count = 2000;
+        const long GetFlags = 3, SetFlags = 4, Append = 0x400;
+        using var program = Build(
+            """
+            long put_at_start(long count) { while (count-- > 0) if (CALL(68, 1, "#", 1, 0, 0) != 1) return 1; return 0; }
+            long put_errors(long count) { while (count-- > 0) if (put(2) != 2) return 1; return 0; }
+            """);
+        File.WriteAllText(At("out"), "");
+        using var output = Open("out");
+        using var errors = Duplicate(output);
+        program.Host.SetProcessFile(1, output, Stream.Null);
+        program.Host.SetProcessFile(2, errors, Stream.Null);
+
+        Assert.Equal((2, 2, 4), (program.Call<long>("put", 1L), program.Call<long>("put", 2L), program.Call<long>("seek", 1L, 0L, 1L)));
+        var first = OnItsOwnThread(() => program.Call<long>("put_at_start", (long)Count));
+        var second = OnItsOwnThread(() => program.Call<long>("put_errors", (long)Count));
+        Assert.Equal((0, 0), (await first, await second));
+        Assert.Equal("#bab" + string.Concat(Enumerable.Repeat("ab", Count)), Text("out"));
+
+        Assert.Equal(0, program.Call<long>("control", 1L, SetFlags, Append));
+        Assert.Equal(Append, program.Call<long>("control", 2L, GetFlags, 0L) & Append);
+    }
+
+    [Fact]
     public void IsOfAFileThatMayBeUsedAsItWasOpened()
     {
         File.WriteAllText(At("file"), "0123");
@@ -239,10 +266,28 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
         !OperatingSystem.IsWindows() ? lseek(file, offset, from)
         : SetFilePointerEx(file, offset, out long place, from) ? place : throw new InvalidOperationException(Marshal.GetLastPInvokeErrorMessage());
 
-#pragma warning disable IDE1006 // The name is the C library's
+    /// <summary>Another descriptor of the same open file, as a shell makes one.</summary>
+    private static SafeFileHandle Duplicate(SafeFileHandle file)
+    {
+        const uint SameAccess = 2;
+        return !OperatingSystem.IsWindows() ? new SafeFileHandle(dup(file), ownsHandle: true)
+            : DuplicateHandle(-1, file, -1, out nint handle, 0, inherit: false, SameAccess) ? new SafeFileHandle(handle, ownsHandle: true)
+            : throw new InvalidOperationException(Marshal.GetLastPInvokeErrorMessage());
+    }
+
+#pragma warning disable IDE1006 // The names are the C library's
     [LibraryImport("libc", SetLastError = true)]
     private static partial long lseek(SafeFileHandle file, long offset, int from);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int dup(SafeFileHandle file);
 #pragma warning restore IDE1006
+
+    // (-1 is this process)
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DuplicateHandle(
+        nint from, SafeFileHandle file, nint to, out nint made, uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint options);
 
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

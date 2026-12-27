@@ -387,6 +387,8 @@ internal sealed partial class FunctionCompiler
         {
             var part = _parts[number];
             _il.MarkLabel(part.Call);
+            var aside = AsideAroundPart(part, handedAt[number]);
+            EmitSetAside(aside.SelectMany(static locals => locals).Distinct());
             for (int argument = 0; argument < arguments; argument++)
             {
                 _il.LoadArgument(argument);
@@ -432,6 +434,7 @@ internal sealed partial class FunctionCompiler
                     _il.StoreLocal(local);
                 }
 
+                EmitBringBack(aside[exit]);
                 _il.Branch(ILOpCode.Br, LabelOf(part.Exits[exit].To));
             }
         }

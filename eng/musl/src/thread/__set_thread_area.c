@@ -49,10 +49,21 @@ static long no_handlers(long n, long a, long b, long c, long d, long e, long f, 
 	return -ENOSYS;
 }
 weak_alias(no_handlers, __rilica_call_handlers);
+static const struct __rilica_handlers nothing_said = { 0 };
+weak_alias(nothing_said, __rilica_handlers);
+
+/* (a function of its own, so that the others have nothing of it) */
+static __attribute__((__noinline__, __cold__)) long set_action(long a, long b, long c, long d)
+{
+	long e = __rilica_handlers.says, f = (long)__rilica_handlers.come;
+	long r = __rilica_syscall(SYS_rt_sigaction, a, b, c, d, e, f);
+	return r != RILICA_SIGNAL ? r : __rilica_call_handlers(SYS_rt_sigaction, a, b, c, d, e, f, 0);
+}
 
 hidden long __rilica_call_host(long n, long a, long b, long c, long d, long e, long f)
 {
 	if (!__rilica_thread_pointer) __rilica_join_thread();
+	if (__builtin_expect(n == SYS_rt_sigaction, 0)) return set_action(a, b, c, d);
 	long r = __rilica_syscall(n, a, b, c, d, e, f);
 	return __builtin_expect(r != RILICA_SIGNAL, 1) ? r : __rilica_call_handlers(n, a, b, c, d, e, f, 0);
 }
