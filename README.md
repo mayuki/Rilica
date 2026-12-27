@@ -62,7 +62,7 @@ from.
   (Native AOT), which need no .NET and take 6 ms for an `echo`. This is new, and may change.
 - **An application of .NET runs such a program in its own process.** `rilica compile --hosted` makes a class of it:
   `await Ffmpeg.RunAsync(arguments)` in place of starting a process. Its standard streams are any `Stream` of the
-  application's, it can be stopped, and several run at once. It has no threads yet. This is new, and may change.
+  application's, it can be stopped, and several run at once, each with threads of its own. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -218,9 +218,8 @@ exitCode = await hello.Completion;
 The application refers to that assembly and to `Rilica.LinuxSyscalls.dll`, which has the types for it and needs
 `Rilica.Runtime.dll` beside it. It may run a program as often as it likes, and several times at once: each run has
 data of its own, and all that it leaves behind is given back at its end. `StopAsync` stops one, and so does a
-`CancellationToken`. Nothing protects the application from the program, whose wrong pointer can end it, and a program
-that is run so has no threads yet ([A program inside of an
-application](docs/design.md#a-program-inside-of-an-application)). This is new, and may change.
+`CancellationToken`. Nothing protects the application from the program, whose wrong pointer can end it ([A program
+inside of an application](docs/design.md#a-program-inside-of-an-application)). This is new, and may change.
 
 A .NET program can also be the host itself, and give the program a memory of its own, or files that are only those of
 one directory:
