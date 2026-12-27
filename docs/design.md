@@ -2398,16 +2398,17 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   nobody else has them. What the program does not need for now (`MADV_DONTNEED`) stays in them, as on Linux, since
   another process may read it yet. The host knows which addresses are shared (`ProgramMemory.IsShared`); a futex at one of
   them is still for the threads of this process alone.
-- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that has
-  what is around its process (one that starts by itself, a library that does): any process that knows the key and may do so
-  has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end. PostgreSQL
-  relies on just that to find out whether another server still uses its directory. For any other program, which is to know
-  nothing of other processes, and on Windows and macOS (which has 4 MB of them in all as it is delivered) the host keeps
-  them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
-  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. What
-  `mprotect` said of its pages is over when it is asked for the next time. Its mode is asked as Linux does, but one that the
-  program asks for only to read it (`SHM_RDONLY`) can be written to. In neither can the program say where it is to be
-  (`EINVAL`), and `SHM_EXEC` changes nothing.
+- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that
+  has what is around its process (one that starts by itself, a library that does): any process that knows the key and
+  may do so has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end.
+  PostgreSQL relies on just that to find out whether another server still uses its directory. Where a program unmaps the
+  middle of one, Linux counts what is left as attached twice (`shm_nattch`), and here the part stays until all of it is
+  given back. For any other program, which is to know nothing of other processes, and on Windows and macOS (which has 4
+  MB of them in all as it is delivered) the host keeps them itself (`OwnSegments`), and they end with it. A segment that
+  such a program asks for twice is at one address, where Linux has it at two, and is given back as often as it was asked
+  for, by `shmdt` or by `munmap` of all of it. What `mprotect` said of its pages is over when it is asked for the next
+  time. Its mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written
+  to. In neither can the program say where it is to be (`EINVAL`), and `SHM_EXEC` changes nothing.
 - **A file in memory** (`mmap` of a descriptor) is there on Linux, on macOS with Apple silicon and, for programs with
   addresses of the host, on Windows: the operating system's own mapping, shared (`MAP_SHARED`) or private. A program with a
   memory of its own has it in that, in place of the memory's own pages, as it has shared pages. What the program
