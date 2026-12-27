@@ -2662,8 +2662,10 @@ an address that is not there stays an exception of .NET's.
 - What is written to the standard output is not interrupted, and neither is `open` of a pipe that has a name.
 - A signal goes to a thread that waits before one that computes, where Linux prefers the first thread: that one would take
   it later.
-- A descriptor of signals is ready for every thread once one has come for a thread, where on Linux it is so for that
-  thread alone. A `read` by another waits on, or says that there is nothing (`EAGAIN`).
+- A descriptor of signals is ready for every thread once one has come for a thread (`pthread_kill`), where on Linux it is
+  so for that thread alone. A `read` by another waits on, or says that there is nothing (`EAGAIN`). So another thread that
+  goes back to waiting for the descriptor (`epoll_wait`, `poll`) is told at once each time, and keeps a processor busy
+  until the first has read its signal.
 
 ### Sockets, and what waits for them
 
@@ -2704,8 +2706,9 @@ What is not simply passed on:
   does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
   read would wait.
 - **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
-  signal comes. Where nothing is there that could send one (the only thread of a program that is not the process, with no
-  timer set) it is answered `ENOSYS`, and does not wait for ever.
+  signal comes, and so is a `read` of the signals themselves (`signalfd`). Where nothing is there that could send one
+  (the only thread of a program that is not the process, with no timer set) it is answered `ENOSYS`, and does not wait
+  for ever.
 - **The signal for a connection that is closed** is the host's. The system's `SIGPIPE` would end the process and not the
   program: what is written to a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. A program
   that has a handler has it called; one that does nothing about it gets `EPIPE` alone, unless it [starts by
