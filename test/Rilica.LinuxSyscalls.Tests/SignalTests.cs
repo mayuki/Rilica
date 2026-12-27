@@ -1609,6 +1609,86 @@ public sealed class SignalTests : IDisposable
         return error is null ? code : throw error;
     }
 
+    /// <summary>The number by which a program asks for the signals that have come to it as it computes (<c>RILICA_LOOK</c>).</summary>
+    private const long Look = long.MinValue + 8;
+
+    /// <summary>
+    /// A signal stays where the thread that it is for makes no system call and reads nothing that a handler may have
+    /// written. The other threads have looked once then, and do not ask the host again whenever they read such a variable.
+    /// </summary>
+    [Fact]
+    public void ASignalOfAnotherThreadIsLookedForOnce()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+
+            static volatile sig_atomic_t calls, is_there;
+            static volatile double is_over; // (no thread looks for signals where it reads one of these)
+
+            static void handler(int signal) { calls++; }
+
+            static void *compute(void *unused)
+            {
+                is_there = 1;
+                while (is_over == 0) { }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t worker;
+                signal(SIGUSR1, handler);
+                pthread_create(&worker, 0, compute, 0);
+                while (!is_there) { }
+                pthread_kill(worker, SIGUSR1);
+                for (int i = 0; i < 1000000; i++) {
+                    if (calls) return 1;
+                }
+
+                is_over = 1;
+                pthread_join(worker, 0);
+                printf("%d\n", calls);
+            }
+            """;
+        using var program = LinuxProgram.BuildCounted(Source, AddressModel.Host);
+        Check(program, "1\n");
+        Assert.InRange(CountedSyscallImports.CallsOf(program.Host, Look), 1, 10);
+    }
+
+    /// <summary>Every thread that computes when its program ends does so where it looks for signals, and not the first one alone.</summary>
+    [Fact]
+    public void AllThreadsThatComputeEndWithTheProgram()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+
+            static volatile sig_atomic_t never;
+            static _Atomic int there;
+
+            static void handler(int signal) { }
+            static void *compute(void *unused) { for (there++; !never;) { } return 0; }
+
+            // (more threads than processors, so that some do not run when the program ends)
+            int main(void)
+            {
+                pthread_t worker;
+                signal(SIGUSR1, handler);
+                for (int i = 0; i < 12; i++) pthread_create(&worker, 0, compute, 0);
+                while (there < 12) { }
+            }
+            """;
+        using var program = LinuxProgram.BuildCounted(Source, AddressModel.Host);
+        Check(program, "");
+        Assert.True(
+            SpinWait.SpinUntil(() => CountedSyscallImports.CallsOf(program.Host, Look) >= 12, TimeSpan.FromSeconds(10)),
+            $"{CountedSyscallImports.CallsOf(program.Host, Look)} of 12 threads have looked.");
+    }
+
     /// <summary>What the program does nothing about ends it, wherever it is by then, and what it blocks does so once it does no longer.</summary>
     [Theory]
     [InlineData("alarm_in(20); for (;;) pause();", 128 + 14)]
