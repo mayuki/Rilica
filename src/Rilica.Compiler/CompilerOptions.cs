@@ -5,6 +5,26 @@ namespace Rilica.Compiler;
 /// <param name="TypeName">The type's full name (<c>Namespace.Type</c>).</param>
 public sealed record ImportBinding(string AssemblyName, string TypeName);
 
+/// <summary>
+/// The class by which an application runs a program inside of its own process (<see cref="CompilerOptions.Hosted"/>).
+/// </summary>
+/// <param name="FullName">The class's full name (<c>Namespace.Class</c>, or <c>Class</c> alone).</param>
+/// <param name="HostAssembly">
+/// The assembly that runs it, with the types <c>HostedProgram</c>, <c>ProgramInstance</c>, <c>ProgramOptions</c> and
+/// <c>RunningProgram</c> in the namespace of its name.
+/// </param>
+public sealed record HostedClass(string FullName, string HostAssembly = "Rilica.LinuxSyscalls")
+{
+    public string Namespace => FullName.LastIndexOf('.') is >= 0 and var dot ? FullName[..dot] : "";
+    public string Name => FullName[(FullName.LastIndexOf('.') + 1)..];
+
+    /// <summary>
+    /// The type for <see cref="CompilerOptions.ImportBindings"/> whose functions take one more argument than the import has,
+    /// after all others: the run of the program that calls it.
+    /// </summary>
+    public ImportBinding Imports => new(HostAssembly, $"{HostAssembly}.HostedImports");
+}
+
 /// <summary>Where a compiled program keeps its state: the memory's address, the table, the register globals.</summary>
 public enum StateMode
 {
@@ -136,7 +156,10 @@ public sealed class CompilerOptions
 
     public Version AssemblyVersion { get; set; } = new(1, 0, 0, 0);
 
-    /// <summary>The namespace of the generated types; the assembly's name when null.</summary>
+    /// <summary>
+    /// The namespace of the generated types; the assembly's name when null, and with <see cref="Hosted"/>, where nobody sees
+    /// them, <c>Rilica.Hosted</c> with the assembly's name.
+    /// </summary>
     public string? Namespace { get; set; }
 
     public StateMode StateMode { get; set; }
@@ -178,6 +201,16 @@ public sealed class CompilerOptions
     /// program of WebAssembly takes nothing (<c>delegate*&lt;void&gt;</c>).
     /// </summary>
     public ImportBinding? Main { get; set; }
+
+    /// <summary>
+    /// The class by which an application runs the program inside of its own process, several times and also at once, or null.
+    /// It has the static methods <c>RunAsync</c> and <c>Start</c>, and is all that the assembly shows. The program is one that
+    /// has <c>main</c>, whose pointers are addresses of the host (<see cref="Linker.AddressModel.Host"/>), and which exports its
+    /// start (<see cref="ProgramTargets.StartOf"/>); its state is an object, one for each run (<see cref="StateMode.Instance"/>). What it
+    /// uses of <see cref="RuntimeAssemblyName"/>, which has to be one of the <see cref="References"/>, is put into the assembly.
+    /// What runs it stays an assembly of its own, since its types are the application's too, and those of all programs that it runs.
+    /// </summary>
+    public HostedClass? Hosted { get; set; }
 
     /// <summary>
     /// How many methods of its caller's the program can call through a pointer at a time (<c>Callbacks.Create</c>), for
