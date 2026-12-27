@@ -1,0 +1,216 @@
+using Rilica.IR;
+
+namespace Rilica.Compiler;
+
+/// <summary>
+/// Computes one of two values in a loop without a jump, before a function is compiled: what the one has more than the other is
+/// kept or cleared by the bits of the condition.
+/// </summary>
+/// <remarks>
+/// <para>Processors have an instruction for a choice (<c>csel</c>, <c>cmov</c>), and machine code has it where data decides:
+/// a jump that is predicted wrongly takes as long as fifty instructions. The JIT makes it of a jump over an assignment, but not
+/// where a way leads back to that (<c>optIfConversion</c> leaves out the blocks that reach themselves). So every choice of a loop
+/// was a jump.</para>
+/// <para>Arithmetic takes two or three instructions more than a jump that is predicted well, which most are: the least of two
+/// numbers, for one, is nearly always the same of them. It is for the kinds that are few instructions and that programs decide
+/// by data: the amount of a number, a value or 0, one of two constants, and of two pointers of which the loop does not change
+/// one (the two halves of a compressor's window, by whether a match is in the first). What the pointers are apart is computed
+/// before the loop. Of two pointers that both change it is not known there; LZ4's best compression, which predicts those, ran
+/// longer with them.</para>
+/// </remarks>
+internal sealed class ChoicesWithoutJumps : FunctionRewriting
+{
+    private static readonly IntType s_long = FunctionLowering.IntegerOf(64);
+
+    private readonly Dominators _dominators;
+
+    // By the block, the loops that it is in, from the outermost, each with the last block before it on every way
+    private readonly Dictionary<BasicBlock, List<(IReadOnlySet<int> Blocks, BasicBlock Before)>> _loops = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(Opcode, Value, Value?, BasicBlock), Value> _before = [];
+
+    private ChoicesWithoutJumps(Function function) : base(function)
+    {
+        _dominators = new Dominators(function);
+        var all = _dominators.Loops().ToArray();
+        foreach (var loop in all)
+        {
+            // (not one of another loop that this one follows)
+            int before = _dominators[loop.Header];
+            while (before != _dominators[before] && Array.Exists(all, other => other.Blocks.Contains(before) && !other.Blocks.Contains(loop.Header)))
+            {
+                before = _dominators[before];
+            }
+
+            if (before != loop.Header)
+            {
+                foreach (int b in loop.Blocks)
+                {
+                    (_loops.TryGetValue(function.Blocks[b], out var loops) ? loops : _loops[function.Blocks[b]] = []).Add((loop.Blocks, function.Blocks[before]));
+                }
+            }
+        }
+
+        foreach (var loops in _loops.Values)
+        {
+            loops.Sort(static (a, b) => b.Blocks.Count.CompareTo(a.Blocks.Count));
+        }
+    }
+
+    public static void Run(ModuleCompiler module, Function function)
+    {
+        if (module.UsesHostAddresses && function.Blocks.Any(static block => block.Instructions.Any(IsOfAKind)))
+        {
+            var choices = new ChoicesWithoutJumps(function);
+            if (choices._loops.Count > 0)
+            {
+                choices.ReplaceEach(choices.Replace);
+            }
+        }
+    }
+
+    /// <summary>Whether an instruction chooses in a way that arithmetic can be good for, as far as it says itself.</summary>
+    private static bool IsOfAKind(Instruction instruction) => instruction switch
+    {
+        CallInst { IntrinsicName: { } name, Type: IntType { Bits: 32 or 64 } } => FunctionCompiler.BaseName(name) == "abs",
+        { Op: Opcode.Select, Operands: [not ConstantInt, var then, var otherwise] } => instruction.Type switch
+        {
+            PointerType => IsOfNumbers(instruction.Operands[0]) && then is not IR.Function && otherwise is not IR.Function,
+            IntType { Bits: 32 or 64 } => IsZero(then) || IsZero(otherwise) || (then is ConstantInt && otherwise is ConstantInt),
+            _ => false,
+        },
+        _ => false,
+    };
+
+    private Value? Replace(Instruction instruction, List<Instruction> code)
+    {
+        if (!IsOfAKind(instruction) || !_loops.ContainsKey(instruction.Parent))
+        {
+            return null;
+        }
+
+        if (instruction is CallInst { Operands: [var number, ..], Type: IntType amount })
+        {
+            // (all bits are set for a number below 0, which that turns over and makes one more)
+            var sign = Make(code, Opcode.AShr, amount, number, Of(amount.Bits - 1, amount));
+            return Make(code, Opcode.Sub, amount, Make(code, Opcode.Xor, amount, number, sign), sign);
+        }
+
+        var (then, otherwise) = (instruction.Operands[1], instruction.Operands[2]);
+        if (instruction.Type is PointerType && !IsFixed(instruction.Parent, then) && !IsFixed(instruction.Parent, otherwise))
+        {
+            return null;
+        }
+
+        var type = instruction.Type is IntType integer ? integer : s_long;
+        var (mask, isInverted) = MaskOf(code, instruction.Parent, instruction.Operands[0], type);
+        if (isInverted && then is ConstantInt { IsZero: false } && otherwise is ConstantInt { IsZero: false })
+        {
+            (then, otherwise, isInverted) = (otherwise, then, false);
+        }
+
+        Value one = AsInteger(code, instruction.Parent, then), other = AsInteger(code, instruction.Parent, otherwise);
+        if (IsZero(one))
+        {
+            (one, other, isInverted) = (other, one, !isInverted);
+        }
+
+        mask = ((IntType)mask.Type).Bits.CompareTo(type.Bits) switch
+        {
+            0 => mask,
+            > 0 => Make(code, Opcode.Trunc, type, mask),
+            _ => Make(code, Opcode.SExt, type, mask),
+        };
+        if (isInverted)
+        {
+            mask = Make(code, Opcode.Xor, type, mask, Of(-1, type));
+        }
+
+        // The other, and where the condition holds what the one is more
+        Value result = IsZero(other) ? Make(code, Opcode.And, type, one, mask) : Make(code, Opcode.Add, type, other, Make(code, Opcode.And, type, Apart(), mask));
+        return instruction.Type is PointerType ? Make(code, Opcode.IntToPtr, instruction.Type, result) : result;
+
+        Value Apart() => one is ConstantInt first && other is ConstantInt second
+            ? Of(unchecked(first.SExtValue - second.SExtValue), type)
+            : Early(code, instruction.Parent, Opcode.Sub, type, one, other);
+    }
+
+    private static bool IsZero(Value value) => value is ConstantInt { IsZero: true } or ConstantNull;
+
+    /// <summary>Whether a condition is that a number is below 0, or that it is not.</summary>
+    private static bool IsOfASign(Value condition) => condition is ICmpInst { Operands: [{ Type: IntType { Bits: 32 or 64 } }, ConstantInt right], Predicate: var predicate } &&
+        ((predicate == IntPredicate.Slt && right.IsZero) || (predicate == IntPredicate.Sgt && right.SExtValue == -1));
+
+    /// <summary>Whether a condition is the sign of a number, or of what two numbers are apart in 64 bits.</summary>
+    private static bool IsOfNumbers(Value condition) =>
+        IsOfASign(condition) || condition is ICmpInst { Operands: [{ Type: IntType { Bits: <= 32 } }, _], Predicate: not (IntPredicate.Eq or IntPredicate.Ne) };
+
+    /// <summary>A number whose bits are all set where a condition holds and all clear where it does not, or the other way round.</summary>
+    private (Value Mask, bool IsInverted) MaskOf(List<Instruction> code, BasicBlock block, Value condition, IntType type)
+    {
+        if (!IsOfNumbers(condition))
+        {
+            return (Make(code, Opcode.SExt, type, condition), false);
+        }
+
+        var comparison = (ICmpInst)condition;
+        var (left, right, predicate) = (comparison.Operands[0], comparison.Operands[1], comparison.Predicate);
+        if (IsOfASign(condition))
+        {
+            var number = (IntType)left.Type;
+            return (Make(code, Opcode.AShr, number, left, Of(number.Bits - 1, number)), predicate == IntPredicate.Sgt);
+        }
+
+        // (a > b is b < a, a >= b is not a < b, and a <= b not b < a)
+        var widening = predicate is IntPredicate.Slt or IntPredicate.Sle or IntPredicate.Sgt or IntPredicate.Sge ? Opcode.SExt : Opcode.ZExt;
+        if (predicate is IntPredicate.Ugt or IntPredicate.Sgt or IntPredicate.Ule or IntPredicate.Sle)
+        {
+            (left, right) = (right, left);
+        }
+
+        var less = Make(code, Opcode.Sub, s_long, Wide(left), Wide(right));
+        return (Make(code, Opcode.AShr, s_long, less, Of(63, s_long)), predicate is IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Uge or IntPredicate.Sge);
+
+        Value Wide(Value value) => value is ConstantInt number
+            ? Of(widening == Opcode.ZExt ? (long)number.ZExtValue : number.SExtValue, s_long)
+            : Early(code, block, widening, s_long, value);
+    }
+
+    private Value AsInteger(List<Instruction> code, BasicBlock block, Value value) => value switch
+    {
+        ConstantNull => Of(0, s_long),
+        { Type: PointerType } => Early(code, block, Opcode.PtrToInt, s_long, value),
+        _ => value,
+    };
+
+    /// <summary>Computes something of one or two values before the outermost loop that changes neither, or where it is needed if each loop does.</summary>
+    private Value Early(List<Instruction> code, BasicBlock block, Opcode operation, IRType type, Value first, Value? second = null)
+    {
+        Value[] operands = second is null ? [first] : [first, second];
+        if (_loops[block].Find(loop => Array.TrueForAll(operands, value => IsApart(value, loop))) is not { Before: { } before })
+        {
+            return Make(code, operation, type, operands);
+        }
+
+        if (!_before.TryGetValue((operation, first, second, before), out var made))
+        {
+            var end = before.Instructions[^1];
+            made = new Instruction { Type = type, Op = operation, Operands = operands, Parent = before, Location = end.Location };
+            before.Instructions.Insert(before.Instructions.Count - 1, (Instruction)made);
+            _before[(operation, first, second, before)] = made;
+        }
+
+        return made;
+    }
+
+    /// <summary>Whether some loop that a block is in does not change a value.</summary>
+    private bool IsFixed(BasicBlock block, Value value) => _loops[block].Exists(loop => IsApart(value, loop));
+
+    /// <summary>Whether a value is there before a loop. (One that was just made for a choice is not.)</summary>
+    private bool IsApart(Value value, (IReadOnlySet<int> Blocks, BasicBlock Before) loop) => value is not Instruction { Parent: var parent } ||
+        (parent is not null && !loop.Blocks.Contains(parent.Index) && _dominators.IsDominatedBy(loop.Before.Index, parent.Index));
+
+    private static ConstantInt Of(long number, IntType type) => new() { Type = type, Value = type.Bits == 64 ? unchecked((ulong)number) : unchecked((ulong)number) & ((1UL << type.Bits) - 1) };
+
+    private static Instruction Make(List<Instruction> code, Opcode operation, IRType type, params Value[] operands) =>
+        Append(code, new Instruction { Type = type, Op = operation, Operands = operands });
+}

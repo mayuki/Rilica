@@ -705,6 +705,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
                     SteppedProducts.Run(this, target.Function);
+                    ChoicesWithoutJumps.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
