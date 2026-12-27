@@ -43,6 +43,15 @@ internal sealed partial class FunctionCompiler
                 EmitCallByRegisters(call);
                 break;
 
+            case Function { IsMemoryComparison: true }:
+                EmitAddress(call.Operands[0]);
+                EmitAddress(call.Operands[1]);
+                EmitValue(call.Operands[2], Extension.Zero);
+                EmitConvert(CilTypes.Of(call.Operands[2].Type), CilType.I8, signed: false);
+                _il.EmitToken(ILOpCode.Call, _module.MemoryCompareToken, 3, 1);
+                StoreResult(call);
+                break;
+
             case Function function:
             {
                 var target = _program.ResolveFunction(function);

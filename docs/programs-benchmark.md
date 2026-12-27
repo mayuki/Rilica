@@ -929,7 +929,9 @@ What is left:
   method of its own, and values that a loop does not use kept in memory while it runs. The best took 0.97 of the time, so
   neither is there.
 - **The C library.** About half of what `sqlite.insert` runs more than `native` is musl's `printf`, which formats the rows'
-  text, against glibc's.
+  text, against glibc's. musl's `memcmp` compared byte by byte, for which the runtime's comparison stands now: 4 bytes that are the
+  same take 0.71 of the time on the x64 machine, 64 take 0.24 and 4,096 take 0.06 (129 ns, and glibc's 59). SQLite's paths
+  compare short texts and numbers, and run 0.998 of the instructions.
 - **bzip2 under the JIT** takes as long as before to compress, with a ninth fewer instructions: how the JIT arranges the
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.

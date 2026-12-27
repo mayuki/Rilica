@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -298,7 +299,7 @@ public static unsafe partial class Ops
     private const ulong LongestRun = 1UL << 32;
 
     private static Exception RunTooLong(long count) =>
-        new TrapException($"a copy or a fill of {(ulong)count} bytes: more than any memory has behind an address");
+        new TrapException($"a copy, a fill or a comparison of {(ulong)count} bytes: more than any memory has behind an address");
 
     /// <summary>
     /// The length above which a block's first byte is written before the block is cleared or copied to. The runtime
@@ -384,6 +385,112 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FillBlock(nint destination, int value, long count) =>
         NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
+
+    /// <summary>
+    /// Compares two runs of bytes as C's <c>memcmp</c> does: by the first that differs, as numbers without a sign. All of both
+    /// may be read, whichever differs.
+    /// </summary>
+    public static int MemoryCompare(nint left, nint right, long count)
+    {
+        if ((ulong)count > LongestRun)
+        {
+            throw RunTooLong(count);
+        }
+
+        return CompareBlocks(left, right, count);
+    }
+
+    /// <summary>Compares bytes at addresses of the host (<see cref="CopyBlock"/>).</summary>
+    /// <remarks>
+    /// The first byte is compared in the caller: most runs that differ do so in that (a sort's keys, a name that is looked up),
+    /// and the others are most often the same or short.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareBlocks(nint left, nint right, long count)
+    {
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        int first = *(byte*)left - *(byte*)right;
+        return first != 0 ? first : CompareAll(left, right, count);
+    }
+
+    /// <summary>Compares runs of bytes of which the first is the same.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CompareAll(nint left, nint right, long count)
+    {
+        // Four or eight bytes at once, and then the last as many, which may be some of the first
+        if ((ulong)count >= sizeof(ulong))
+        {
+            ulong a = Unsafe.ReadUnaligned<ulong>((void*)left), b = Unsafe.ReadUnaligned<ulong>((void*)right);
+            return a != b ? Order(a, b) : count == sizeof(ulong) ? 0 : CompareRest(left, right, count);
+        }
+
+        if (count >= sizeof(uint))
+        {
+            uint a = Unsafe.ReadUnaligned<uint>((void*)left), b = Unsafe.ReadUnaligned<uint>((void*)right);
+            if (a == b)
+            {
+                a = Unsafe.ReadUnaligned<uint>((void*)(left + (nint)count - sizeof(uint)));
+                b = Unsafe.ReadUnaligned<uint>((void*)(right + (nint)count - sizeof(uint)));
+                if (a == b)
+                {
+                    return 0;
+                }
+            }
+
+            return Order((ulong)a << 32, (ulong)b << 32);
+        }
+
+        int middle = ((byte*)left)[count >> 1] - ((byte*)right)[count >> 1];
+        return middle != 0 ? middle : ((byte*)left)[count - 1] - ((byte*)right)[count - 1];
+    }
+
+    /// <summary>Compares more than eight bytes, of which the first eight are the same.</summary>
+    private static int CompareRest(nint left, nint right, long count)
+    {
+        // (above this .NET's own is faster, which compares vectors)
+        const int Few = 40;
+        long at = sizeof(ulong);
+        if (count > Few)
+        {
+            for (; count - at > int.MaxValue; at += int.MaxValue)
+            {
+                if (Compare(at, int.MaxValue) is not 0 and var first)
+                {
+                    return first;
+                }
+            }
+
+            return Compare(at, (int)(count - at));
+        }
+
+        while (true)
+        {
+            at = Math.Min(at, count - sizeof(ulong));
+            ulong a = Unsafe.ReadUnaligned<ulong>((void*)(left + (nint)at)), b = Unsafe.ReadUnaligned<ulong>((void*)(right + (nint)at));
+            if (a != b)
+            {
+                return Order(a, b);
+            }
+
+            at += sizeof(ulong);
+            if (at == count)
+            {
+                return 0;
+            }
+        }
+
+        int Compare(long from, int length) =>
+            new ReadOnlySpan<byte>((byte*)left + from, length).SequenceCompareTo(new ReadOnlySpan<byte>((byte*)right + from, length));
+    }
+
+    /// <summary>What the first of eight bytes that differ says of two runs: as numbers with that in the highest place they compare so.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Order(ulong left, ulong right) =>
+        BinaryPrimitives.ReverseEndianness(left) < BinaryPrimitives.ReverseEndianness(right) ? -1 : 1;
 
     // ---- The initial memory of a memory that several instances of a program run on ----
 

@@ -363,8 +363,14 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsCallByRegisters => Name == "rilica.call.by.registers";
 
+    /// <summary>
+    /// True for the function <c>rilica.memory.compare</c>, which compares two runs of bytes as C's <c>memcmp</c> does. A C
+    /// library defines that by it (<c>eng/musl/src/string/memcmp.c</c>).
+    /// </summary>
+    public bool IsMemoryComparison => Name == "rilica.memory.compare";
+
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryComparison;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 

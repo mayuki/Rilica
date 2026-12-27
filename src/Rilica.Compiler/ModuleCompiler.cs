@@ -347,6 +347,10 @@ internal sealed partial class ModuleCompiler
     public int MemoryFillToken =>
         Ops(UsesHostAddresses ? "FillBlock" : "MemoryFill", SigType.Void, SigType.NativeInt, SigType.Int32, SigType.Int64);
 
+    /// <summary>The method that compares two blocks at addresses of the host.</summary>
+    public int MemoryCompareToken =>
+        Ops(UsesHostAddresses ? "CompareBlocks" : "MemoryCompare", SigType.Int32, SigType.NativeInt, SigType.NativeInt, SigType.Int64);
+
     /// <summary>The token of the method a defined function is compiled to, for a call of it.</summary>
     public int MethodToken(DefinedFunction target)
     {
