@@ -400,6 +400,61 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal((3, "1"), RunAndStopReading());
     }
 
+    /// <summary>Starts <c>program.dll</c> with an input that nothing comes from, and that is not closed.</summary>
+    private (int ExitCode, string Output) RunWithoutAWord()
+    {
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync();
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program does not end by itself.");
+            return (process.ExitCode, output.Result);
+        }
+        finally
+        {
+            process.Kill();
+        }
+    }
+
+    /// <summary>A signal ends a wait for the standard input, and one that the program does nothing about ends it also while it computes.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void IsInterruptedAsItReadsAndComputes(string model)
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <poll.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/time.h>
+            #include <unistd.h>
+            static volatile int handled;
+            static void handler(int signal) { handled++; }
+            static void after(int milliseconds) { setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, milliseconds * 1000 } }, 0); }
+            int main(void)
+            {
+                char byte;
+                struct sigaction action = { .sa_handler = handler };
+                struct pollfd entry = { 0, POLLIN, 0 };
+                sigaction(SIGALRM, &action, 0);
+                after(50);
+                long result = read(0, &byte, 1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                after(50);
+                result = poll(&entry, 1, -1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                fflush(stdout);
+                signal(SIGALRM, SIG_DFL);
+                after(50);
+                for (volatile unsigned long i = 0;; i++) { }
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable", "--address-model", model));
+        Assert.Equal((128 + 14, "-1 1 1\n-1 1 2\n"), RunWithoutAWord());
+    }
+
     [Fact]
     public void EndsWithASocketOfItsOwnUnlessItAsksForNoSignal()
     {

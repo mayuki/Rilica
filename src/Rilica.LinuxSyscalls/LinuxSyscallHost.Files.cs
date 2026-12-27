@@ -70,6 +70,9 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
+        public SafeFileHandle? Handle { get; init; }
+
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
         public bool IsNonBlocking { get; set; }
 
@@ -528,7 +531,12 @@ public sealed partial class LinuxSyscallHost
         }
 
         long result = system.Underlying.Duplicate(out var made);
-        another = new SystemDescriptor(made, system.Name);
+        if (result >= 0)
+        {
+            system.Signals?.Add();
+        }
+
+        another = new SystemDescriptor(made, system.Name, system.Signals);
         return result;
     }
 
@@ -569,6 +577,11 @@ public sealed partial class LinuxSyscallHost
             return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Invalid);
         }
 
+        if (open is SystemDescriptor { Signals: { } signals } system && at is null)
+        {
+            return write ? Error(LinuxErrno.Invalid) : ReadSignals(system, signals, [(address, length)]);
+        }
+
         int size = (int)Math.Min(length, MaximumTransfer);
         size = MayBeCut(open, write) ? _memory.CountAccessible(address, size, writes: !write, mayBeNone: false) : size;
         return Transfer(open, [new HostKernel.Buffer(_memory.PointerTo(address, size, writes: !write), (nuint)size)], at, write);
@@ -580,6 +593,17 @@ public sealed partial class LinuxSyscallHost
         if (open is null || count is < 0 or > MaximumBuffers)
         {
             return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Invalid);
+        }
+
+        if (open is SystemDescriptor { Signals: { } signals } system && at is null)
+        {
+            var places = new (long Address, long Length)[count];
+            for (int i = 0; i < places.Length; i++)
+            {
+                places[i] = (_memory.ReadInt64(vectors + i * 16L), _memory.ReadInt64(vectors + i * 16L + 8));
+            }
+
+            return write ? Error(LinuxErrno.Invalid) : ReadSignals(system, signals, places);
         }
 
         Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
@@ -734,7 +758,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        if (source is not FileDescriptor file || (target is FileDescriptor written && (written.GetFlags() & OpenAppend) != 0))
+        if (source is not FileDescriptor file || target is SystemDescriptor { Signals: not null } ||
+            (target is FileDescriptor written && (written.GetFlags() & OpenAppend) != 0))
         {
             return Error(LinuxErrno.Invalid);
         }
