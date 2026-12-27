@@ -579,41 +579,30 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Invalid);
             }
 
-            var given = _memory.GetSpan(address, (int)Math.Min(length, MaximumTransfer - total));
-            var buffer = given;
-            if (handle is not null && _memory.MustBeCopied(address, given.Length))
+            int done = _memory.CountAccessible(address, (int)Math.Min(length, MaximumTransfer - total), writes: !write, mayBeNone: total > 0);
+            bool isCopied = handle is not null && _memory.MustBeCopied(address, done);
+            if (write)
             {
-                buffer = new byte[given.Length];
-                if (write)
-                {
-                    given.CopyTo(buffer);
-                }
-            }
-
-            int done = buffer.Length;
-            if (at is { } place)
-            {
-                if (write)
+                var given = _memory.GetSpan(address, done);
+                var buffer = isCopied ? given.ToArray() : given;
+                if (at is { } place)
                 {
                     RandomAccess.Write(handle!, buffer, place + total);
                 }
                 else
                 {
-                    done = RandomAccess.Read(handle!, buffer, place + total);
+                    stream.Write(buffer);
                 }
             }
-            else if (write)
+            else if (done > 0)
             {
-                stream.Write(buffer);
-            }
-            else if (buffer.Length > 0)
-            {
-                done = stream.Read(buffer);
-            }
-
-            if (!write && buffer != given)
-            {
-                buffer[..done].CopyTo(given);
+                var given = _memory.GetWritableSpan(address, done);
+                var buffer = isCopied ? new byte[done] : given;
+                done = at is { } place ? RandomAccess.Read(handle!, buffer, place + total) : stream.Read(buffer);
+                if (isCopied)
+                {
+                    buffer[..done].CopyTo(given);
+                }
             }
 
             total += done;
@@ -819,12 +808,92 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        SetLength(file, length);
+        return 0;
+    }
+
+    private static void SetLength(FileDescriptor file, long length)
+    {
         // (a place of the descriptor's after the new end stays where it is, which SetLength would move)
         long position = file.Stream.Position;
         file.Stream.SetLength(length);
         file.Stream.Position = position;
         HostKernel.FollowGrowth(file.Handle);
-        return 0;
+    }
+
+    /// <summary>
+    /// Has a range of a file have its place where the file is kept (<c>fallocate</c>). Where the system does not do that for
+    /// a range, the file is made as long, which is all of it that a program sees until there is no room; what else can
+    /// be asked for is refused there.
+    /// </summary>
+    private long Allocate(long descriptor, int mode, long offset, long length)
+    {
+        var open = Get(descriptor);
+        if (open is null)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (offset < 0 || length <= 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (open)
+        {
+            case FileDescriptor { Handle: var handle } when HostKernel.HasRangesOfFiles:
+                return HostKernel.Allocate(handle, mode, offset, length);
+            case not null when mode != 0:
+                return Error(LinuxErrno.NotSupported);
+            case DirectoryDescriptor or FileDescriptor { Stream.CanWrite: false } or StreamDescriptor { Stream.CanWrite: false }:
+            case SystemDescriptor { Underlying: var system } when (system.GetFlags() & OpenAccessMode) == 0:
+                return Error(LinuxErrno.BadDescriptor);
+            case StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe }:
+                return Error(LinuxErrno.NotSeekable);
+            case FileDescriptor when offset > long.MaxValue - length:
+                return Error(LinuxErrno.FileTooLarge);
+            case FileDescriptor file:
+                if (file.Stream.Length < offset + length)
+                {
+                    SetLength(file, offset + length);
+                }
+
+                return 0;
+            default:
+                return Error(LinuxErrno.NoDevice);
+        }
+    }
+
+    /// <summary>
+    /// Has what was written to a range of a file go to where the file is kept (<c>sync_file_range</c>), which a program asks
+    /// for so that a later <c>fsync</c> finds little to do. Where the system does not do that for a range, only one who
+    /// waits for the end of it is given something: all of the file is written then.
+    /// </summary>
+    private long WriteBack(long descriptor, long offset, long length, uint flags)
+    {
+        const uint WaitBefore = 1, Write = 2, WaitAfter = 4;
+        var open = Get(descriptor);
+        if (open is null)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (offset < 0 || length < 0 || offset > long.MaxValue - length || (flags & ~(WaitBefore | Write | WaitAfter)) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (open)
+        {
+            case FileDescriptor { Handle: var handle } when HostKernel.HasRangesOfFiles:
+                return HostKernel.WriteBack(handle, offset, length, flags);
+            case FileDescriptor when (flags & WaitAfter) != 0:
+                return Synchronize(descriptor);
+            case FileDescriptor or DirectoryDescriptor:
+                return 0;
+            default:
+                return Error(LinuxErrno.NotSeekable);
+        }
     }
 
     private long Synchronize(long descriptor)
@@ -866,7 +935,7 @@ public sealed partial class LinuxSyscallHost
                 return 0;
             case StreamDescriptor { IsTerminal: true } terminal when (uint)request == GetWindowSize:
                 var (rows, columns) = HostKernel.GetWindowSize(terminal.Number);
-                var size = _memory.GetSpan(argument, 8);
+                var size = _memory.GetWritableSpan(argument, 8);
                 size.Clear();
                 BinaryPrimitives.WriteUInt16LittleEndian(size, rows);
                 BinaryPrimitives.WriteUInt16LittleEndian(size[2..], columns);
@@ -962,21 +1031,23 @@ public sealed partial class LinuxSyscallHost
         }
 
         bool asks = command is GetLock or GetOpenFileLock;
-        var memory = _memory.GetSpan(argument, Unsafe.SizeOf<HostKernel.FileLock>());
+        int size = Unsafe.SizeOf<HostKernel.FileLock>();
+        var given = _memory.GetSpan(argument, size);
+        var answer = asks ? _memory.GetWritableSpan(argument, size) : default;
         if (!HostKernel.HasLocks)
         {
             // Where the locks are not the system's, the program gets every one it asks for and finds none held: a file
             // that another process writes at the same time is not safe
             if (asks)
             {
-                BinaryPrimitives.WriteInt16LittleEndian(memory, Unlocked);
+                BinaryPrimitives.WriteInt16LittleEndian(answer, Unlocked);
             }
 
             return 0;
         }
 
         // (the place of the descriptor in the file is the stream's to know, and not the system's)
-        var range = MemoryMarshal.Read<HostKernel.FileLock>(memory);
+        var range = MemoryMarshal.Read<HostKernel.FileLock>(given);
         if (range.Whence == FromPosition)
         {
             if (range.Start > long.MaxValue - position)
@@ -993,11 +1064,11 @@ public sealed partial class LinuxSyscallHost
         {
             if (range.Type == Unlocked)
             {
-                BinaryPrimitives.WriteInt16LittleEndian(memory, Unlocked);
+                BinaryPrimitives.WriteInt16LittleEndian(answer, Unlocked);
             }
             else
             {
-                MemoryMarshal.Write(memory, in range);
+                MemoryMarshal.Write(answer, in range);
             }
         }
 
@@ -1030,7 +1101,7 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private void WriteStat(long buffer, in HostKernel.FileStatus status)
     {
-        var stat = _memory.GetSpan(buffer, StatSize);
+        var stat = _memory.GetWritableSpan(buffer, StatSize);
         stat.Clear();
         BinaryPrimitives.WriteUInt64LittleEndian(stat, DeviceNumber(status.DeviceMajor, status.DeviceMinor));
         BinaryPrimitives.WriteInt64LittleEndian(stat[8..], status.Number);
@@ -1278,7 +1349,7 @@ public sealed partial class LinuxSyscallHost
             directory.Entries = entries;
         }
 
-        var output = _memory.GetSpan(buffer, (int)Math.Clamp(length, 0, int.MaxValue));
+        var output = _memory.GetWritableSpan(buffer, (int)Math.Clamp(length, 0, int.MaxValue));
         int written = 0;
         for (; directory.Position < directory.Entries.Count; directory.Position++)
         {
