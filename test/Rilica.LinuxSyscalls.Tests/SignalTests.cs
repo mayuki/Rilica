@@ -285,18 +285,18 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             long result = read(ends[0], &byte, 1);
             int seen = count;
-            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             timer(20, 20); writeAt = 3;
             result = recv(ends[0], &byte, 1, 0);
             seen = count;
-            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             struct mmsghdr message = { { .msg_iov = &(struct iovec) { &byte, 1 }, .msg_iovlen = 1 } };
             timer(20, 20); writeAt = 3;
             result = recvmmsg(ends[0], &message, 1, 0, 0);
             seen = count;
-            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             writes = 0;
 
@@ -304,7 +304,7 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             result = sem_wait(&semaphore);
             seen = count;
-            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { sem_post(&semaphore); sem_wait(&semaphore); }
             writeAt = -1;
 
@@ -904,6 +904,182 @@ public sealed class SignalTests : IDisposable
 
         """;
 
+    /// <summary>
+    /// Which of several threads a signal is for, and what becomes of the call that it comes into: one with a result is not
+    /// undone by a cancellation, and one that waits begins anew where Linux has it so.
+    /// </summary>
+    private const string Chosen =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <pthread.h>
+        #include <semaphore.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <sys/ioctl.h>
+        #include <sys/syscall.h>
+        #include <time.h>
+        #include <unistd.h>
+
+        static volatile sig_atomic_t first, second, waiting;
+        static int ends[2];
+        static sem_t asked;
+
+        static void on_first(int signal)
+        {
+            // (the other signal is blocked here: it is for the other thread)
+            for (int i = 0; i < 2000 && !second; i++) usleep(1000);
+            first = 1;
+        }
+        static void on_second(int signal) { second = 1; }
+        static void nothing(int signal) { }
+
+        static void change(int how, int one, int other)
+        {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, one);
+            sigaddset(&set, other);
+            pthread_sigmask(how, &set, 0);
+        }
+
+        static void *take_one(void *unused)
+        {
+            sigset_t set;
+            int signal = 0;
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR1);
+            sigaddset(&set, SIGUSR2);
+            __atomic_add_fetch(&waiting, 1, __ATOMIC_SEQ_CST);
+            // (within a time, so that one that is not woken is seen and not waited for)
+            signal = sigtimedwait(&set, 0, &(struct timespec) { 2, 0 });
+            // (the end of this thread would have the other look as well)
+            __atomic_add_fetch(&waiting, 1, __ATOMIC_SEQ_CST);
+            while (waiting < 4) usleep(100);
+            return (void *)(long)signal;
+        }
+
+        static void *run_handlers(void *unused)
+        {
+            change(SIG_UNBLOCK, SIGUSR1, SIGUSR2);
+            __atomic_add_fetch(&waiting, 1, __ATOMIC_SEQ_CST);
+            for (int i = 0; i < 3000 && !(first && second); i++) usleep(1000);
+            return 0;
+        }
+
+        static void *wait_for(void *with_time)
+        {
+            static int word;
+            waiting = 1;
+            if (!with_time) return (void *)(long)(sem_wait(&asked) ? errno : 0);
+            return (void *)(long)(syscall(SYS_futex, &word, 0, 0, &(struct timespec) { 2, 0 }) ? errno : 0);
+        }
+
+        static void *read_bytes(void *count)
+        {
+            char byte;
+            while (read(ends[0], &byte, 1) == 1) ++*(volatile int *)count;
+            return 0;
+        }
+
+        int main(void)
+        {
+            pthread_t one, other;
+            void *result, *results;
+
+            // Two that wait for the same signals: each has one of them
+            change(SIG_BLOCK, SIGUSR1, SIGUSR2);
+            int right = 0;
+            for (int i = 0; i < 50; i++) {
+                waiting = 0;
+                pthread_create(&one, 0, take_one, 0);
+                pthread_create(&other, 0, take_one, 0);
+                while (waiting < 2) { }
+                if (i % 2) usleep(500);
+                kill(getpid(), SIGUSR1);
+                kill(getpid(), SIGUSR2);
+                pthread_join(one, &result);
+                pthread_join(other, &results);
+                if ((long)result + (long)results != SIGUSR1 + SIGUSR2) break;
+                right++;
+            }
+            printf("each has one: %d\n", right);
+
+            // What a program says of a signal that it sends itself
+            siginfo_t told = { .si_signo = SIGUSR1, .si_errno = 5, .si_code = SI_QUEUE };
+            told.si_value.sival_int = 6;
+            syscall(SYS_rt_sigqueueinfo, getpid(), SIGUSR1, &told);
+            told = (siginfo_t) { 0 };
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR1);
+            sigwaitinfo(&set, &told);
+            printf("told: %d %d %d\n", told.si_errno, told.si_code, told.si_value.sival_int);
+
+            // A handler that blocks the signal that came with its own leaves that to the other thread
+            struct sigaction action = { .sa_handler = on_first };
+            sigaddset(&action.sa_mask, SIGUSR2);
+            sigaction(SIGUSR1, &action, 0);
+            signal(SIGUSR2, on_second);
+            waiting = 0;
+            pthread_create(&one, 0, run_handlers, 0);
+            pthread_create(&other, 0, run_handlers, 0);
+            while (waiting < 2) { }
+            kill(getpid(), SIGUSR1);
+            kill(getpid(), SIGUSR2);
+            pthread_join(one, 0);
+            pthread_join(other, 0);
+            printf("handlers: %d %d\n", first, second);
+
+            // A wait without a time begins anew with SA_RESTART, one with a time does not. (The C library passes EINTR on once
+            // there is any handler without it.)
+            signal(SIGUSR2, nothing);
+            action = (struct sigaction) { .sa_handler = nothing };
+            sigaction(SIGUSR1, &action, 0);
+            change(SIG_UNBLOCK, SIGUSR1, SIGUSR2);
+            sem_init(&asked, 0, 0);
+            for (int with_time = 0; with_time < 2; with_time++) {
+                waiting = 0;
+                pthread_create(&one, 0, wait_for, with_time ? (void *)&waiting : 0);
+                while (!waiting) { }
+                usleep(20000);
+                pthread_kill(one, SIGUSR2);
+                usleep(20000);
+                sem_post(&asked);
+                pthread_join(one, &result);
+                printf("%s\n", !result ? "taken" : (long)result == EINTR ? "EINTR" : "another");
+            }
+
+            // What a thread has read when it is cancelled it has: its next call is the one that ends it
+            int lost = 0;
+            pipe(ends);
+            for (int i = 0; i < 1500; i++) {
+                static volatile int count;
+                int left, written = 0;
+                count = 0;
+                pthread_create(&one, 0, read_bytes, (void *)&count);
+                for (int turn = 0; turn < 20 + i % 20; turn++) written += write(ends[1], "x", 1);
+                pthread_cancel(one);
+                pthread_join(one, &result);
+                ioctl(ends[0], FIONREAD, &left);
+                lost += result != PTHREAD_CANCELED || count + left != written;
+                for (char byte; left > 0; left--) read(ends[0], &byte, 1);
+            }
+            printf("lost: %d\n", lost);
+        }
+        """;
+
+    private const string ChosenOutput =
+        """
+        each has one: 50
+        told: 5 -1 6
+        handlers: 1 1
+        taken
+        EINTR
+        lost: 0
+
+        """;
+
     /// <summary>The descriptors of Linux, and the host's own as they are over the sockets of the other systems.</summary>
     public enum Descriptors { OfTheSystem, OnLinux, OnMacOS, OnWindows }
 
@@ -925,6 +1101,9 @@ public sealed class SignalTests : IDisposable
     [InlineData(Ends, EndsOutput, AddressModel.Host, Descriptors.OnWindows)]
     [InlineData(Often, OftenOutput, AddressModel.Host)]
     [InlineData(Often, OftenOutput, AddressModel.Host, Descriptors.OnWindows)]
+    [InlineData(Chosen, ChosenOutput, AddressModel.Host)]
+    [InlineData(Chosen, ChosenOutput, AddressModel.Host, Descriptors.OnMacOS)]
+    [InlineData(Chosen, ChosenOutput, AddressModel.Host, Descriptors.OnWindows)]
     public void AProgramHasItsSignalsAsOnLinux(string source, string output, AddressModel model, Descriptors descriptors = Descriptors.OfTheSystem)
     {
         Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");

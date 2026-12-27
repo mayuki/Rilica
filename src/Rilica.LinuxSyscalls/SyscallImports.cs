@@ -31,7 +31,7 @@ public static class SyscallImports
             result = host.AnswerClosedPipe(n, c, d);
         }
 
-        return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c) : result;
+        return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----
