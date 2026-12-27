@@ -93,8 +93,11 @@ internal sealed class LinearProgramMemory : ProgramMemory
         return _break = address;
     }
 
-    public override bool MustBeCopied(long address, int length) =>
-        HostKernel.HangsOnMappedBuffers && Within(address, address + length).Any(static range => range.Overlay.Pages is { IsFile: true });
+    public override unsafe bool AreOfFile(void* bytes, int length)
+    {
+        long address = (long)bytes - _memory.Pointer;
+        return Within(address, address + length).Any(static range => range.Overlay.Pages is { IsFile: true });
+    }
 
     public override long? Map(long length) => Take(length, PageSize);
 

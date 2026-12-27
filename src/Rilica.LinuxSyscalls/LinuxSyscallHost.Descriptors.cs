@@ -47,12 +47,12 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    /// <summary>The standard stream that a descriptor is, or null for anything else.</summary>
-    private StreamDescriptor? GetStandardStream(long descriptor)
+    /// <summary>What a descriptor is of, for a call that then keeps no other thread from the host, or null where it is of nothing.</summary>
+    private Descriptor? Find(long descriptor)
     {
         lock (_lock)
         {
-            return Get(descriptor) as StreamDescriptor;
+            return Get(descriptor);
         }
     }
 
@@ -118,55 +118,6 @@ public sealed partial class LinuxSyscallHost
 
     // ---- Reading and writing ----
 
-    /// <summary>Reads or writes one buffer.</summary>
-    private unsafe long Transfer(SystemDescriptor open, long address, long length, bool write)
-    {
-        if (length < 0)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        int size = (int)Math.Min(length, MaximumTransfer);
-        return Transfer(open.Underlying, [new HostKernel.Buffer(_memory.PointerTo(address, size, writes: !write), (nuint)size)], write);
-    }
-
-    private unsafe long TransferVector(SystemDescriptor open, long vectors, long count, bool write)
-    {
-        if (count is < 0 or > MaximumBuffers)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
-        buffers = buffers[..(int)count];
-        ReadBuffers(vectors, buffers, areWritten: !write);
-        return Transfer(open.Underlying, buffers, write);
-    }
-
-    private unsafe long Read(StreamDescriptor standard, long address, long length)
-    {
-        if (length < 0)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        // (it may be the host that writes there, and not the system)
-        int size = _memory.CountAccessible(address, (int)Math.Min(length, MaximumTransfer), writes: true, mayBeNone: false);
-        return Read(standard, [new HostKernel.Buffer(_memory.PointerTo(address, size, writes: true), (nuint)size)]);
-    }
-
-    private long ReadVector(StreamDescriptor standard, long vectors, long count)
-    {
-        if (count is < 0 or > MaximumBuffers)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        var buffers = new HostKernel.Buffer[count];
-        ReadBuffers(vectors, buffers, areWritten: true);
-        return Read(standard, buffers);
-    }
-
     /// <summary>
     /// Reads from a standard stream, which may wait for whoever types it: only other threads that read the same stream do
     /// so meanwhile, and are told to come again (<c>EAGAIN</c>) if the program asked not to wait. What has come is given at
@@ -230,23 +181,16 @@ public sealed partial class LinuxSyscallHost
     private static long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write) =>
         write ? open.Write(buffers) : open.Read(buffers);
 
-    private static unsafe long WriteTo(HostDescriptor open, ReadOnlySpan<byte> bytes)
-    {
-        fixed (byte* first = bytes)
-        {
-            return open.Write([new HostKernel.Buffer(first, (nuint)bytes.Length)]);
-        }
-    }
-
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>
     private const int MaximumBuffers = 1024;
 
     /// <summary>Reads a list of buffers (<c>struct iovec</c>): where they are for the system.</summary>
-    /// <param name="areWritten">
-    /// Whether what a descriptor has is written there: as much as there is before the first place that the program may not
-    /// write to. What such buffers are to give goes out as a whole or not at all, since it may be one message.
+    /// <param name="areWritten">Whether what a descriptor has is written there.</param>
+    /// <param name="mayBeCut">
+    /// Whether they may end before the first place that the program may not access. What goes out of them as one message does
+    /// so as a whole or not at all.
     /// </param>
-    private unsafe void ReadBuffers(long vectors, Span<HostKernel.Buffer> buffers, bool areWritten)
+    private unsafe void ReadBuffers(long vectors, Span<HostKernel.Buffer> buffers, bool areWritten, bool mayBeCut)
     {
         long left = MaximumTransfer;
         for (int i = 0; i < buffers.Length; i++)
@@ -254,7 +198,7 @@ public sealed partial class LinuxSyscallHost
             long address = _memory.ReadInt64(vectors + i * 16L), length = _memory.ReadInt64(vectors + i * 16L + 8);
             ArgumentOutOfRangeException.ThrowIfNegative(length);
             int size = (int)Math.Min(length, left);
-            int accessible = areWritten ? _memory.CountAccessible(address, size, writes: true, mayBeNone: left < MaximumTransfer) : size;
+            int accessible = mayBeCut ? _memory.CountAccessible(address, size, areWritten, mayBeNone: left < MaximumTransfer) : size;
             buffers[i] = new(_memory.PointerTo(address, accessible, areWritten), (nuint)accessible);
             left = accessible < size ? 0 : left - size;
         }
