@@ -3,9 +3,10 @@ using System.Runtime.InteropServices;
 namespace Rilica.Runtime;
 
 /// <summary>
-/// The table a program's function pointers are numbers into. An entry is 16 bytes: the address of the method, and
-/// the number of its type, which a call through a pointer compares with the type it calls. After the program's own
-/// functions there may be entries for callbacks: methods of its caller's, which are given one while the program runs.
+/// The table a program's function pointers are numbers into. An entry is 16 bytes: the address of the method, the
+/// number of its type, which a call through a pointer compares with the type it calls, and another number by which code
+/// that was machine code calls it, which knows no types. After the program's own functions there may be entries for
+/// callbacks: methods of its caller's, which are given one while the program runs.
 /// </summary>
 public sealed unsafe class FunctionTable : IDisposable
 {
@@ -14,6 +15,9 @@ public sealed unsafe class FunctionTable : IDisposable
 
     /// <summary>The offset of an entry's type within the entry.</summary>
     public const int TypeOffset = 8;
+
+    /// <summary>The offset of the number that machine code calls the entry's function by.</summary>
+    public const int ShapeOffset = 12;
 
     /// <summary>The type of an entry that holds no function.</summary>
     public const int NoType = -1;
@@ -53,12 +57,16 @@ public sealed unsafe class FunctionTable : IDisposable
     /// <summary>The address of entry 0.</summary>
     public nint Address => (nint)_entries;
 
-    public void Set(int index, nint function, int type)
+    public void Set(int index, nint function, int type) => Set(index, function, type, shape: 0);
+
+    /// <param name="shape">What machine code that calls the function goes by, or 0 where it cannot call it.</param>
+    public void Set(int index, nint function, int type, int shape)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Size);
         byte* entry = _entries + ((long)index << EntryShift);
         *(nint*)entry = function;
         *(int*)(entry + TypeOffset) = type;
+        *(int*)(entry + ShapeOffset) = shape;
 
         // (whoever reads the number of an entry that is set while the program runs finds the entry behind it, also on
         // another thread that was given it by a plain store, as it would with a pointer to a function of a native library)
@@ -76,6 +84,10 @@ public sealed unsafe class FunctionTable : IDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Size);
         return *(int*)(_entries + ((long)index << EntryShift) + TypeOffset);
     }
+
+    /// <summary>What machine code that calls a pointer goes by: 0 also for a pointer that is no function.</summary>
+    public int GetShape(long index) =>
+        (ulong)index < (ulong)Size ? *(int*)(_entries + (index << EntryShift) + ShapeOffset) : 0;
 
     /// <summary>
     /// Gives a method of the program's caller a number that the program calls it by. Several threads may do so at once.

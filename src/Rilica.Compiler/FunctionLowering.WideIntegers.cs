@@ -383,9 +383,10 @@ internal sealed partial class FunctionLowering
 
         var vector = (VectorType)cast.Type;
         int bits = FunctionCompiler.ElementBits(vector.Element);
-        if (bits == 128)
+        if (bits > 64)
         {
-            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], _int128), vector.Element))];
+            var integer = IntegerOf(bits);
+            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], integer), vector.Element))];
         }
 
         if (to[0] != bits)
@@ -398,16 +399,14 @@ internal sealed partial class FunctionLowering
         return LeavesOfStretches(code, cast, [.. pieces.Select(piece => Cast(code, cast, piece, vector.Element))], 1, vector);
     }
 
-    private readonly IntType _int128 = new() { Bits = 128, Size = 16, StoreSize = 16, Align = 16 };
-
     private static Value Cast(List<Instruction> code, Instruction at, Value value, IRType type) =>
         value.Type.GetType() == type.GetType() && value.Type is not VectorType
             ? value
             : Append(code, at, new Instruction { Type = type, Op = Opcode.BitCast, Operands = [value] });
 
     /// <summary>
-    /// The widths of the integers that the bits of a type are taken as in a bitcast: words where it is of whole ones, and
-    /// otherwise its elements. None for a type that is not taken so.
+    /// The widths of the integers that the bits of a type are taken as in a bitcast: a word and the rest for each element
+    /// of more than a word, words where it is of whole ones, and otherwise its elements. None for a type that is not taken so.
     /// </summary>
     private int[] WidthsOf(IRType type)
     {
@@ -422,6 +421,11 @@ internal sealed partial class FunctionLowering
         }
 
         int bits = FunctionCompiler.ElementBits(vector.Element);
+        if (bits > 64)
+        {
+            return [.. Enumerable.Range(0, vector.Count).SelectMany(_ => (int[])[64, bits - 64])];
+        }
+
         long all = (long)bits * vector.Count;
         return all % 64 == 0 ? [.. Enumerable.Repeat(64, (int)(all / 64))] : [.. Enumerable.Repeat(bits, vector.Count)];
     }
@@ -445,9 +449,14 @@ internal sealed partial class FunctionLowering
                 : stretch)];
         }
 
-        if (bits == 128)
+        if (bits > 64)
         {
-            return [.. ValuesOf(source).SelectMany(each => WordsOf(code, cast, Cast(code, cast, each, _int128), isSigned: false))];
+            var (integer, rest) = (IntegerOf(bits), IntegerOf(bits - 64));
+            return [.. ValuesOf(source).SelectMany(each =>
+            {
+                var words = WordsOf(code, cast, Cast(code, cast, each, integer), isSigned: false);
+                return (Value[])[words[0], Resize(code, cast, words[1], rest, isSigned: false)];
+            })];
         }
 
         if (all % 64 != 0)

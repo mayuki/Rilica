@@ -22,15 +22,16 @@ public abstract class HostTests(AddressModel model) : IDisposable
                 write_to(1, count == 2 ? "two:" : "not two:");
                 for (; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
                 for (p++; *p; p++) { write_to(1, (char *)*p); write_to(1, ";"); }
-                int page = 0, random = 0, threads = 0, others = 0;
+                int page = 0, random = 0, threads = 0, vectors = 0, others = 0;
                 for (p++; *p; p += 2)
                 {
                     if (p[0] == 6) page = p[1] == 4096;
                     else if (p[0] == 25) random = ((char *)p[1])[0] == 7 && ((char *)p[1])[15] == 7;
                     else if (p[0] == 0x10000) threads = p[1] == 1;
-                    else if (p[0] < 11 || p[0] > 14) others++;
+                    else if (p[0] == 16) vectors = p[1] >> 1 & 1;
+                    else if ((p[0] < 11 || p[0] > 14) && p[0] != 26) others++;
                 }
-                write_to(1, page && random && !others ? "ok" : "wrong");
+                write_to(1, page && random && vectors && !others ? "ok" : "wrong");
                 if (threads) write_to(1, ", of several threads");
                 CALL(94, 0x105, 0, 0, 0, 0);
                 write_to(1, "not here");
@@ -66,6 +67,8 @@ public abstract class HostTests(AddressModel model) : IDisposable
                 if (CALL(62, fd, 0, 1, 0, 0) != 4 || CALL(62, fd, -2, 2, 0, 0) != 8) return 5;
                 if (read_from(fd, buffer, 64) != 2 || !same("AB") || read_from(fd, buffer, 64) != 0) return 6;
                 if (CALL(62, fd, -1, 0, 0, 0) != -22 || CALL(62, 1, 0, 1, 0, 0) != -29) return 7;
+                for (int advice = 0; advice < 8; advice++) if (CALL(223, fd, 0, 0, advice, 0) != (advice < 6 ? 0 : -22)) return 70 + advice;
+                if (CALL(223, fd, 0, -1, 0, 0) != -22 || CALL(223, 77, 0, 0, 0, 0) != -9 || CALL(223, 1, 0, 0, 0, 0) != -29) return 78;
                 if (CALL(46, fd, 5, 0, 0, 0) || CALL(62, fd, 0, 2, 0, 0) != 5) return 8;
                 if (close_it(fd) || close_it(fd) != -9) return 9;
 
@@ -363,6 +366,72 @@ public abstract class HostTests(AddressModel model) : IDisposable
         program.Host.TimeProvider = clock;
         clock.Ticks += 1250;
         Assert.Equal((1250 * Millisecond, 1250 * Millisecond, Millisecond), (program.Call<long>("now", 2), program.Call<long>("now", 3), program.Call<long>("step", 2)));
+    }
+
+    [Fact]
+    public void SaysWhatTheProcessHasUsed()
+    {
+        const long Millisecond = 1000, Children = -1, Process = 0, Thread = 1;
+        using var program = LinuxProgram.BuildFreestanding(
+            """
+            static long used[18];
+            static long ticks[4];
+            long use(long of) { for (int i = 0; i < 18; i++) used[i] = -1; return CALL(165, of, used, 0, 0, 0); }
+            long get(int field) { return used[field]; }
+            long time_of(void) { return (used[0] + used[2]) * 1000000 + used[1] + used[3]; }
+            long wrong(long of) { return CALL(165, of, 1L << 62, 0, 0, 0); }
+            long times(void) { return CALL(153, ticks, 0, 0, 0, 0); }
+            long times_without(void) { return CALL(153, 0, 0, 0, 0, 0); }
+            long tick(int field) { return ticks[field]; }
+            long now(int clock) { long t[2]; long error = CALL(113, clock, t, 0, 0, 0); return error ? error : t[0] * 1000000000 + t[1]; }
+            void work(long nanoseconds) { long begin = now(3); while (now(3) - begin < nanoseconds); }
+            """, model);
+
+        // (the system may count the time of other threads late, by a tick of its clock each)
+        long before = Environment.CpuUsage.TotalTime.Ticks / 10;
+        Assert.Equal(0, program.Call<long>("use", Process));
+        long told = program.Call<long>("time_of");
+        Assert.InRange(told, before - 100 * Millisecond, Environment.CpuUsage.TotalTime.Ticks / 10 + 100 * Millisecond);
+        Assert.All((int[])[1, 3], field => Assert.InRange(program.Call<long>("get", field), 0, 999_999));
+
+        // The most memory that it had, in KiB, and how often a page was not there
+        Assert.InRange(program.Call<long>("get", 4), Environment.WorkingSet / 1024 / 2, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 1024);
+        Assert.InRange(program.Call<long>("get", 8), 1, long.MaxValue);
+        Assert.All(Enumerable.Range(0, 18), field => Assert.InRange(program.Call<long>("get", field), 0, long.MaxValue));
+
+        long ofThread = 0;
+        var thread = new Thread(() =>
+        {
+            program.Call<object?>("work", 100 * 1_000_000L);
+            ofThread = program.Call<long>("use", Thread) == 0 ? program.Call<long>("time_of") : -1;
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Equal(0, program.Call<long>("use", Process));
+        Assert.InRange(ofThread, 80 * Millisecond, program.Call<long>("time_of") + 20 * Millisecond);
+
+        Assert.Equal(0, program.Call<long>("use", Children));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("use", 5L));
+        if (model == AddressModel.Isolated)
+        {
+            Assert.Equal(-(long)LinuxErrno.Fault, program.Call<long>("wrong", Process));
+        }
+
+        // The same in hundredths of a second, and what a clock says that goes on by itself
+        long begin = program.Call<long>("times");
+        Assert.InRange(program.Call<long>("tick", 0) + program.Call<long>("tick", 1), told / 10_000 - 2, long.MaxValue);
+        Assert.All((int[])[2, 3], field => Assert.InRange(program.Call<long>("tick", field), 0, long.MaxValue));
+        System.Threading.Thread.Sleep(50);
+        Assert.InRange(program.Call<long>("times_without") - begin, 4, 1000);
+
+        // With a clock of the host's own there is no other time than that clock's, and nothing else that differs from
+        // one run to the next
+        var clock = new Clock { Ticks = 5000 };
+        program.Host.TimeProvider = clock;
+        clock.Ticks += 1250;
+        Assert.Equal((0, 125), (program.Call<long>("use", Process), program.Call<long>("times")));
+        Assert.Equal([1, 250_000, .. new long[16]], Enumerable.Range(0, 18).Select(field => program.Call<long>("get", field)));
+        Assert.Equal((125, 0), (program.Call<long>("tick", 0), program.Call<long>("tick", 1)));
     }
 
     [Theory]
@@ -689,7 +758,7 @@ public sealed class HostAddressHostTests() : HostTests(AddressModel.Host)
                 }
             }
 
-            var second = Task.Run(Create, TestContext.Current.CancellationToken);
+            var second = OwnThread.Run(Create);
             Create();
             await second.WaitAsync(TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
             Assert.Empty(failures);

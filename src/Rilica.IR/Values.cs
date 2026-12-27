@@ -46,9 +46,10 @@ public sealed class BasicBlock : Value
 
     /// <summary>
     /// The address of the block (<see cref="BlockAddress"/>), by which an <c>indirectbr</c> finds it: a number that no
-    /// other block of the function has, from 1 so that no block's address is null. It is not the block's position, which
-    /// changes: the program's data, with the addresses in it, is laid out before the function is compiled, and a rewriting
-    /// of the function can put blocks before others then.
+    /// other block of the function has, from 1 so that no block's address is null, and 0 for one whose address nothing takes.
+    /// The blocks are numbered in the order in which their addresses are met, so that there are no gaps between the numbers.
+    /// It is not the block's position, which changes: the program's data, with the addresses in it, is laid out before the
+    /// function is compiled, and a rewriting of the function can put blocks before others then.
     /// </summary>
     public int Number { get; internal set; }
 
@@ -76,6 +77,9 @@ public sealed class InlineAsm : Value
     public required string Constraints { get; init; }
     public bool HasSideEffects { get; init; }
     public required FunctionType FunctionType { get; init; }
+
+    /// <summary>Why no machine code could be made of it, in the words of LLVM's assembler; null where none was asked for.</summary>
+    public string? Problem { get; init; }
 
     /// <summary>
     /// Takes comments out as LLVM's assembler does for all of its targets: <c>//</c> to the end of the line and what is
@@ -216,11 +220,17 @@ public sealed class ConstantExpr : Constant
     public IntPredicate Predicate { get; init; }
 }
 
-/// <summary>The address of a basic block (for <c>indirectbr</c>).</summary>
+/// <summary>The address of a basic block (for <c>indirectbr</c>). It gives the block its <see cref="BasicBlock.Number"/>.</summary>
 public sealed class BlockAddress : Constant
 {
-    public required Function Function { get; init; }
-    public required BasicBlock Block { get; init; }
+    public BlockAddress(Function function, BasicBlock block)
+    {
+        (Function, Block) = (function, block);
+        function.NumberBlock(block);
+    }
+
+    public Function Function { get; }
+    public BasicBlock Block { get; }
 }
 
 public enum Linkage
@@ -283,8 +293,11 @@ public sealed class GlobalVariable : GlobalValue
     /// <summary>The variable is never written (<c>constant</c>).</summary>
     public bool IsConstant { get; init; }
 
-    /// <summary>The alignment in bytes the object file gives the variable (explicit, or from its type).</summary>
-    public int Align { get; init; } = 1;
+    /// <summary>
+    /// The alignment in bytes the object file gives the variable (explicit, or from its type). The linker raises that of a
+    /// common variable to the largest of its definitions.
+    /// </summary>
+    public int Align { get; set; } = 1;
 
     /// <summary>The section named in the IR, or null.</summary>
     public string? Section { get; init; }
@@ -303,7 +316,7 @@ public sealed class GlobalAlias : GlobalValue
 
 public sealed class Function : GlobalValue
 {
-    private int _numberOfBlocks;
+    private int _numberedBlocks;
 
     public required FunctionType FunctionType { get; init; }
     public Argument[] Arguments { get; set; } = [];
@@ -341,6 +354,20 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsLowered { get; set; }
 
+    /// <summary>
+    /// The function was machine code, and is called as such: its one parameter points to the registers, where it finds what
+    /// it takes and leaves what it gives. The compiler gives it no memory of its own below the machine's stack, whose
+    /// position it finds as its caller left it, and a call through a pointer as C makes it does not take it for a function
+    /// with a pointer for a parameter.
+    /// </summary>
+    public bool TakesRegisters { get; init; }
+
+    /// <summary>
+    /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
+    /// address knows how (<see cref="MachineCodeFunctions.Shape"/>); 0 for none.
+    /// </summary>
+    public int CallShape { get; set; }
+
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 
     /// <summary>
@@ -369,16 +396,27 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsMemoryComparison => Name == "rilica.memory.compare";
 
+    /// <summary>True for a function that code which was machine code asks something of the compiler by (<see cref="MachineCodeFunctions"/>).</summary>
+    public bool IsForMachineCode => Name is not null && Name.StartsWith(MachineCodeFunctions.Prefix, StringComparison.Ordinal);
+
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryComparison;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryComparison || IsForMachineCode;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
+
+    /// <summary>Gives a block of the function its number (<see cref="BasicBlock.Number"/>), if it has none.</summary>
+    internal void NumberBlock(BasicBlock block)
+    {
+        if (block.Number == 0)
+        {
+            block.Number = ++_numberedBlocks;
+        }
+    }
 
     /// <summary>Appends a block to the function.</summary>
     public BasicBlock AddBlock(BasicBlock block)
     {
         block.Parent = this;
-        block.Number = ++_numberOfBlocks;
         block.Index = Blocks.Count;
         Blocks.Add(block);
         return block;
@@ -388,7 +426,6 @@ public sealed class Function : GlobalValue
     public BasicBlock InsertBlock(int index, BasicBlock block)
     {
         block.Parent = this;
-        block.Number = ++_numberOfBlocks;
         Blocks.Insert(index, block);
         for (int i = index; i < Blocks.Count; i++)
         {
@@ -397,7 +434,28 @@ public sealed class Function : GlobalValue
 
         return block;
     }
+
+    /// <summary>Takes a block out of the function that nothing leads to any more: those after it are one place less far.</summary>
+    public void RemoveBlock(BasicBlock block)
+    {
+        Blocks.RemoveAt(block.Index);
+        for (int i = block.Index; i < Blocks.Count; i++)
+        {
+            Blocks[i].Index = i;
+        }
+    }
 }
+
+/// <summary>
+/// The machine code of the assembly in a module of IR: a function for each piece of inline assembly, which the module
+/// declares and calls in its place, and what the assembly between its functions defines.
+/// </summary>
+/// <param name="Object">An ELF object.</param>
+/// <param name="Suffix">What makes a name that only this module and its assembly know one that no other module has.</param>
+/// <param name="Texts">The inline assembly that each function made of one has in it, by the function's name.</param>
+/// <param name="Problems">What there is no machine code of though it is part of the module, and why.</param>
+public sealed record AssembledCode(
+    ReadOnlyMemory<byte> Object, string Suffix, IReadOnlyDictionary<string, string> Texts, IReadOnlyList<string> Problems);
 
 /// <summary>A translation unit as read from one LLVM module.</summary>
 public sealed class Module
@@ -415,6 +473,25 @@ public sealed class Module
 
     /// <summary>The module's pointer type of address space 0.</summary>
     public required PointerType PointerType { get; init; }
+
+    /// <summary>
+    /// The machine code of a module that was read from an object of it, which is translated when the program is linked; null
+    /// for every other. What it is only its reader and its translator know. The module's functions stand for the names of
+    /// the code until then, and have nothing in them.
+    /// </summary>
+    public object? MachineCode { get; init; }
+
+    /// <summary>
+    /// The machine code of the assembly that stands in a module of IR, where its reader had some made; null for a module
+    /// without any. What reads such code makes <see cref="AssemblyPart"/> of it.
+    /// </summary>
+    public AssembledCode? Assembled { get; init; }
+
+    /// <summary>
+    /// The module that the machine code of this one's assembly became. The two are one file: whoever asks for a name of
+    /// either has both in the program.
+    /// </summary>
+    public Module? AssemblyPart { get; set; }
 
     public void Add(GlobalValue value)
     {

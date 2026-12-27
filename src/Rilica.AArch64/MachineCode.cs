@@ -21,6 +21,31 @@ public sealed class MachineCodeSection
     /// <summary>What is code in it and what is data, from its start to its end.</summary>
     public IReadOnlyList<MachineCodeRange> Ranges { get; }
 
+    /// <summary>Whether there is code at an offset: neither data, nor the end of the section.</summary>
+    public bool IsCodeAt(ulong offset)
+    {
+        int low = 0, high = Ranges.Count - 1;
+        while (low <= high)
+        {
+            int middle = (low + high) / 2;
+            var range = Ranges[middle];
+            if (offset < (ulong)range.Start)
+            {
+                high = middle - 1;
+            }
+            else if (offset >= (ulong)range.End)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                return range.IsCode;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The instructions with their offsets. (Fewer bytes than one takes, at the end of a range, are none.)</summary>
     public IEnumerable<(int Offset, A64Instruction Instruction)> Instructions
     {
@@ -78,22 +103,22 @@ public sealed class MachineCode
             }
         }
 
-        var sections = new List<MachineCodeSection>();
+        var sections = new Dictionary<ElfSection, MachineCodeSection>();
         foreach (var section in source.Sections)
         {
             if (section.IsCode && section.Size > 0)
             {
-                sections.Add(new MachineCodeSection(section, RangesOf(section, marks.GetValueOrDefault(section) ?? [])));
+                sections.Add(section, new MachineCodeSection(section, RangesOf(section, marks.GetValueOrDefault(section) ?? [])));
             }
         }
 
+        // (a table between the functions may have a name that says nothing of it)
         var places = new HashSet<(ElfSection, ulong)>();
-        return new MachineCode(source, sections, [.. source.Symbols.Where(symbol => IsFunction(symbol) && places.Add((symbol.Section!, symbol.Value)))]);
+        bool IsFunction(ElfSymbol symbol) =>
+            (symbol.Type == ElfSymbolType.Function || symbol is { Type: ElfSymbolType.None, Binding: not ElfBinding.Local }) &&
+            symbol.Section is not null && sections.TryGetValue(symbol.Section, out var section) && section.IsCodeAt(symbol.Value);
+        return new MachineCode(source, [.. sections.Values], [.. source.Symbols.Where(symbol => IsFunction(symbol) && places.Add((symbol.Section!, symbol.Value)))]);
     }
-
-    private static bool IsFunction(ElfSymbol symbol) =>
-        symbol.Section is { IsCode: true } section && symbol.Value < section.Size &&
-        (symbol.Type == ElfSymbolType.Function || symbol is { Type: ElfSymbolType.None, Binding: not ElfBinding.Local });
 
     /// <summary>
     /// What a mapping symbol says of the bytes from it on: true for <c>$x</c> (instructions), false for <c>$d</c> (data),

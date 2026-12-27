@@ -103,6 +103,17 @@ public sealed class LibraryStartTests : IDisposable
 
     private static CompiledProgram Build() => LinuxProgram.BuildSelfStarting(Source, s_exports);
 
+    /// <summary>It is in the process with all that this has, the right to start others included.</summary>
+    [Fact]
+    public void StartsOtherPrograms()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Other programs are started on Linux and on macOS.");
+        using var library = LinuxProgram.BuildSelfStarting("#include <stdlib.h>\nint run(const char *command) { return system(command); }", "run");
+        nint command = Marshal.StringToCoTaskMemUTF8("exit 5");
+        Assert.Equal(5 << 8, library.Call<int>("run", command));
+        Marshal.FreeCoTaskMem(command);
+    }
+
     /// <summary>Calls a function of a library with the addresses of texts, and of a buffer whose text is returned after its result.</summary>
     private static unsafe (T Result, string Text) WithBuffer<T>(CompiledProgram library, string name, params string[] texts)
     {
@@ -239,7 +250,7 @@ public sealed class LibraryStartTests : IDisposable
 
         // The thread has let go of the library
         Assert.Equal(1, library.Call<int>("constructed"));
-        var other = Task.Run(() => library.Call<int>("constructed"), TestContext.Current.CancellationToken);
+        var other = OwnThread.Run(() => library.Call<int>("constructed"));
         Assert.Equal(1, await other.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
     }
 

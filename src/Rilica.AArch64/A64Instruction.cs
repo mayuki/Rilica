@@ -23,8 +23,27 @@ public readonly partial struct A64Instruction(uint word)
     /// </summary>
     public string Mnemonic => A64Table.MnemonicOf(Encoding);
 
+    /// <summary>The group that the encoding is in: what it does is a matter of fields that all in the group have.</summary>
+    public A64Group Group => A64Table.GroupOf(Encoding);
+
     /// <summary>What a processor has to have for it. (A word that is no instruction is none on any.)</summary>
     public A64Requirement Requirement => A64Table.RequirementOf(Encoding, Word);
+
+    /// <summary>
+    /// The distance in bytes that an instruction with one has: from itself to where it branches to or what it reads. That
+    /// of <c>adrp</c> is between two pages of 4096 bytes.
+    /// </summary>
+    internal long Distance => Group switch
+    {
+        A64Group.branch_imm => Signed(imm26, 26) * Size,
+        A64Group.condbranch or A64Group.compbranch or A64Group.loadlit => Signed(imm19, 19) * Size,
+        A64Group.testbranch => Signed(imm14, 14) * Size,
+        A64Group.pcreladdr => Signed((immhi << 2) | immlo, 21) * (op == 0 ? 1 : 4096),
+        _ => throw new InvalidOperationException($"{Encoding} has no distance"),
+    };
+
+    /// <summary>A field of some bits as a number with a sign.</summary>
+    internal static long Signed(uint field, int bits) => (long)((ulong)field << (64 - bits)) >> (64 - bits);
 
     public override string ToString() => $"{Mnemonic} ({Encoding}, 0x{Word:X8})";
 

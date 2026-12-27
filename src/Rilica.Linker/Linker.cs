@@ -77,6 +77,12 @@ public sealed class LinkOptions
 
     /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>); null: any amount.</summary>
     public long? MaxMemory { get; set; }
+
+    /// <summary>
+    /// What translates the machine code of the program's objects (<see cref="Module.MachineCode"/>). Without it a program
+    /// has none: a module with machine code is an error.
+    /// </summary>
+    public IMachineCodeBinder? MachineCode { get; set; }
 }
 
 /// <summary>
@@ -113,7 +119,13 @@ public sealed class Linker
     private readonly List<Module> _modules = [];
     private readonly List<List<Module>> _archives = [];
     private readonly HashSet<Module> _members = [];
+
+    /// <summary>For the assembly of a module that is a module of its own here, the one that it is a part of.</summary>
+    private readonly Dictionary<Module, Module> _wholes = [];
     private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
+
+    /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
+    private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
 
     /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
     private readonly HashSet<string> _named = new(StringComparer.Ordinal);
@@ -150,6 +162,12 @@ public sealed class Linker
         AddAssemblyAliases(module);
         _modules.Add(module);
         AddSymbols(module);
+        if (module.AssemblyPart is { } part)
+        {
+            _wholes.Add(part, module);
+            _modules.Add(part);
+            AddSymbols(part);
+        }
     }
 
     /// <summary>
@@ -240,6 +258,11 @@ public sealed class Linker
         AddJumps();
         AddConstructors();
         var definitions = Resolve();
+        if (BindMachineCode())
+        {
+            definitions = Resolve();
+        }
+
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
@@ -354,7 +377,7 @@ public sealed class Linker
 
         _logger.LogInformation(
             "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Relocations} addresses to relocate, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
-            _modules.Count, chunks.Count, layout.End, program.Relocations.Count, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
+            _modules.Count, chunks.Count, layout.End, program.Relocations.Count, program.Table.Count(static entry => entry is not null), imports.Count, timer.ElapsedMilliseconds);
         return program;
     }
 
@@ -478,6 +501,11 @@ public sealed class Linker
                 continue;
             }
 
+            if (Jumps.KeepsMask(value.Name!) && value.Linkage != Linkage.ExternalWeak)
+            {
+                AskFor(Jumps.MaskKeeper);
+            }
+
             var symbol = SymbolOf(value.Name!);
             bool isDefinition = !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally;
             if (!isDefinition)
@@ -487,8 +515,18 @@ public sealed class Linker
                 continue;
             }
 
+            if (symbol.Definition is GlobalVariable { Linkage: Linkage.Common } one && value is GlobalVariable { Linkage: Linkage.Common } other)
+            {
+                // Each file may know another size of the variable (int f[]; char f[64];), which has room for all
+                var (most, least) = other.ValueType.Size > one.ValueType.Size ? (other, one) : (one, other);
+                most.Align = Math.Max(most.Align, least.Align);
+                symbol.Definition = most;
+                continue;
+            }
+
+            // (a common variable goes before a weak one, as with linkers of objects)
             bool isWeak = value.IsWeakDefinition;
-            if (symbol.Definition is null || (symbol.IsWeak && !isWeak))
+            if (symbol.Definition is null || (symbol.IsWeak && (!isWeak || (value.Linkage == Linkage.Common))))
             {
                 symbol.Definition = value;
                 symbol.IsWeak = isWeak;
@@ -532,7 +570,7 @@ public sealed class Linker
         var first = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < members.Count; i++)
         {
-            foreach (var value in AllValues(members[i]))
+            foreach (var value in ValuesOf(members[i]))
             {
                 if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
                 {
@@ -572,10 +610,15 @@ public sealed class Linker
         bool IsWanted(Module member, Symbol symbol) =>
             symbol.Definition is null ? symbol.IsNeeded : (symbol.IsReferenced || symbol.IsNeeded) && TakesThePlaceOf(member, symbol);
 
+        // (what the assembly in a member defines is the member's too)
+        static IEnumerable<GlobalValue> ValuesOf(Module member) =>
+            member.AssemblyPart is { } part ? AllValues(member).Concat(AllValues(part)) : AllValues(member);
+
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
         bool TakesThePlaceOf(Module member, Symbol symbol) =>
-            symbol.IsWeak && _members.Contains(symbol.Definition!.Parent) && ModelOf(member) is not null && ModelOf(symbol.Definition.Parent) is null;
+            symbol.IsWeak && _wholes.GetValueOrDefault(symbol.Definition!.Parent, symbol.Definition.Parent) is var other &&
+            _members.Contains(other) && ModelOf(member) is not null && ModelOf(other) is null;
     }
 
     // ---- Constructors ----
@@ -693,6 +736,7 @@ public sealed class Linker
     private void AddJumps()
     {
         Module? made = null;
+        bool keepsMasks = _symbols.TryGetValue(Jumps.MaskKeeper, out var keeper) && keeper.Definition is not null;
         foreach (string name in Jumps.Names)
         {
             if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsNeeded)
@@ -707,12 +751,16 @@ public sealed class Linker
             var function = _modules
                 .SelectMany(static module => module.Functions)
                 .Where(function => function.Name == name && IsSymbol(function))
-                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType))
+                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType, keepsMasks))
                 .FirstOrDefault(static made => made is not null);
             if (function is not null)
             {
                 made ??= new Module { Name = Jumps.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
                 made.Add(function);
+                if (Jumps.KeeperOf(function) is { } called)
+                {
+                    made.Add(called);
+                }
             }
         }
 
@@ -720,6 +768,39 @@ public sealed class Linker
         {
             Add(made);
         }
+    }
+
+    // ---- Machine code ----
+
+    /// <summary>
+    /// Has the machine code of the program translated, now that it is known what every name is: what a function is called
+    /// with decides its type, which machine code does not say. The symbols are to be resolved again afterwards; whether
+    /// that is so is what is returned.
+    /// </summary>
+    private bool BindMachineCode()
+    {
+        var modules = _modules.FindAll(static module => module.MachineCode is not null);
+        if (modules.Count == 0)
+        {
+            return false;
+        }
+
+        if (_options.MachineCode is not { } binder)
+        {
+            throw new LinkException($"{modules[0].Name} is machine code, and nothing was given to translate it");
+        }
+
+        var bound = binder.Bind(new MachineCodeRequest(_modules, _options.Exports, _options.AddressModel, _logger));
+        foreach (var symbol in _symbols.Values)
+        {
+            if (symbol.Definition is Function function && bound.Definitions.TryGetValue(function, out var translated))
+            {
+                symbol.Definition = translated;
+            }
+        }
+
+        _bound = bound.Declarations;
+        return true;
     }
 
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
@@ -744,7 +825,7 @@ public sealed class Linker
                 }
                 else if (IsSymbol(value))
                 {
-                    value.Resolved = _symbols[value.Name!].Definition;
+                    value.Resolved = value is Function function && _bound.TryGetValue(function, out var version) ? version : _symbols[value.Name!].Definition;
                 }
             }
         }
@@ -1095,9 +1176,14 @@ public sealed class Linker
     /// Numbers the functions whose address is taken, in the order the program names them: module by module, the
     /// initializers of a module's variables first and its code after them. The same program gets the same numbers.
     /// </summary>
+    /// <remarks>
+    /// The first is 1, as WebAssembly's linker has it. In a program for Linux it is 3: C compares a signal's handler with
+    /// 1 and 2, addresses that no function has there (<c>SIG_IGN</c>, and <c>SIG_HOLD</c> of <c>sigset</c>).
+    /// </remarks>
     private void AssignTable(LinkedProgram program, SortedSet<string> boundedSections)
     {
-        var table = new List<FunctionTarget?> { null };
+        var table = program.Target == ProgramTarget.AArch64Linux ? new List<FunctionTarget?> { null, null, null } : [null];
+        int firstNumber = table.Count;
         var visited = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
 
         void Take(Function function)
@@ -1142,6 +1228,11 @@ public sealed class Linker
                 case GlobalAlias alias:
                     Visit(alias.Aliasee);
                     break;
+
+                // (what a variable is declared as may be a function: machine code does not say what it takes the address of)
+                case GlobalVariable { IsDeclaration: true, Resolved: { } and not GlobalVariable and var other }:
+                    Visit(other);
+                    break;
                 case ConstantAggregate aggregate:
                     foreach (var element in aggregate.Elements)
                     {
@@ -1185,7 +1276,7 @@ public sealed class Linker
         }
 
         // An exported symbol that is an alias of a function has the function's address as its value
-        program.Table = NumberSectionsTogether(program, table, boundedSections);
+        program.Table = NumberSectionsTogether(program, table, firstNumber, boundedSections);
     }
 
     /// <summary>
@@ -1194,7 +1285,8 @@ public sealed class Linker
     /// the section (libc++, whether <c>operator new</c> is still its own) compares addresses, and a function's is its
     /// number.
     /// </summary>
-    private List<FunctionTarget?> NumberSectionsTogether(LinkedProgram program, List<FunctionTarget?> table, SortedSet<string> boundedSections)
+    private List<FunctionTarget?> NumberSectionsTogether(
+        LinkedProgram program, List<FunctionTarget?> table, int firstNumber, SortedSet<string> boundedSections)
     {
         // (also a section all of whose functions lost to others of their names is there)
         var sections = boundedSections
@@ -1208,8 +1300,8 @@ public sealed class Linker
         // A stable sort, with the functions of no such section first
         string? SectionOf(FunctionTarget? target) =>
             target is DefinedFunction { Function.Section: { } section } && sections.Contains(section) ? section : null;
-        List<FunctionTarget?> ordered = [null, .. table.Skip(1).OrderBy(SectionOf, StringComparer.Ordinal)];
-        for (int number = 1; number < ordered.Count; number++)
+        List<FunctionTarget?> ordered = [.. table.Take(firstNumber), .. table.Skip(firstNumber).OrderBy(SectionOf, StringComparer.Ordinal)];
+        for (int number = firstNumber; number < ordered.Count; number++)
         {
             ordered[number]!.TableIndex = number;
         }
@@ -1270,6 +1362,12 @@ public sealed class Linker
 
             foreach (var (variable, offset) in chunk.Members)
             {
+                // One without a size is at an address that may be outside the image: past its last byte, or before its first
+                if (variable.ValueType.Size == 0)
+                {
+                    continue;
+                }
+
                 long address = chunk.Address + offset;
                 try
                 {

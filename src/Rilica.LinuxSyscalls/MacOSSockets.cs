@@ -53,7 +53,12 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
             return -(long)LinuxErrno.FamilyNotSupported;
         }
 
-        long answer = Take(MacOSSockets.socket(systemFamily, type, protocol), out socket);
+        long answer;
+        lock (HostKernel.Starting)
+        {
+            answer = Take(MacOSSockets.socket(systemFamily, type, protocol), out socket);
+        }
+
         if (answer >= 0 && family == FamilyUnix)
         {
             // As much as Linux has: a message can be no longer than what there is room for, which is 2 KiB here
@@ -103,18 +108,24 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
 
     public override long Accept(SafeHandle socket, Span<byte> address, out int length, out SafeHandle accepted)
     {
-        int result;
+        long answer;
         fixed (byte* start = address)
         {
-            do
+            // (none of these sockets waits)
+            lock (HostKernel.Starting)
             {
-                length = address.Length;
-                result = accept(socket, start, ref length);
+                int result;
+                do
+                {
+                    length = address.Length;
+                    result = accept(socket, start, ref length);
+                }
+                while (IsInterrupted(result));
+
+                answer = Take(result, out accepted);
             }
-            while (IsInterrupted(result));
         }
 
-        long answer = Take(result, out accepted);
         length = answer < 0 ? 0 : ToLinux(address, length);
         return answer;
     }
@@ -310,16 +321,19 @@ internal sealed unsafe partial class MacOSSockets : BsdSockets
     public override long OpenWakeUp(out SafeHandle waits, out SafeHandle wakes)
     {
         int* ends = stackalloc int[] { -1, -1 };
-        long answer = Answer(socketpair(FamilyUnix, Stream, 0, ends));
-        if (answer < 0)
+        lock (HostKernel.Starting)
         {
-            waits = wakes = new SafeFileHandle();
-            return answer;
-        }
+            long answer = Answer(socketpair(FamilyUnix, Stream, 0, ends));
+            if (answer < 0)
+            {
+                waits = wakes = new SafeFileHandle();
+                return answer;
+            }
 
-        Take(ends[0], out waits);
-        Take(ends[1], out wakes);
-        return 0;
+            Take(ends[0], out waits);
+            Take(ends[1], out wakes);
+            return 0;
+        }
     }
 
     [LibraryImport("libc", SetLastError = true)]

@@ -341,6 +341,78 @@ public abstract unsafe class FusedOperationTests(int widest)
         }
     }
 
+    /// <summary>
+    /// Elements that are widened and added to what an instruction of Arm64's gives in half a register. (The JIT of .NET 11.0 took
+    /// the instruction there that widens both.)
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WidenedElementsAreAddedToHalfARegister(bool isAll)
+    {
+        string All(int number) => $"<{string.Join(", ", Enumerable.Repeat($"i16 {number}", 8))}>";
+        string limited = $"""
+            %h = call <8 x i16> @llvm.umin.v8i16(<8 x i16> %a, <8 x i16> {All(255)})
+            %t = trunc <8 x i16> %h to <8 x i8>
+
+            """;
+        static BigInteger Pair(int i, Func<int, BigInteger> a) => BigInteger.Min(a(2 * i), 255) + (BigInteger.Min(a((2 * i) + 1), 255) << 8);
+        if (isAll)
+        {
+            // (what is in the upper half of the register is nothing's value)
+            Run(8, 16, 4, 16, 8, $"""
+                {limited}
+                %w = shufflevector <8 x i8> %t, <8 x i8> poison, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+                %x = bitcast <16 x i8> %w to <8 x i16>
+                %d = shufflevector <4 x i8> %c, <4 x i8> poison, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 poison, i32 poison, i32 poison, i32 poison>
+                %y = zext <8 x i8> %d to <8 x i16>
+                %s = add <8 x i16> %x, %y
+                %r = shufflevector <8 x i16> %s, <8 x i16> poison, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+                """, (i, a, _, c) => Pair(i, a) + c(i), isSigned: false);
+        }
+        else
+        {
+            Run(8, 16, 4, 16, 8, $"""
+                {limited}
+                %x = bitcast <8 x i8> %t to <4 x i16>
+                %y = zext <4 x i8> %c to <4 x i16>
+                %r = add <4 x i16> %x, %y
+                """, (i, a, _, c) => Pair(i, a) + c(i), isSigned: false);
+        }
+    }
+
+    /// <summary>
+    /// The same of two vectors of less than 128 bits, whose elements are not one half each of what the instruction for two
+    /// vectors gives.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 16)]
+    [InlineData(4, 16)]
+    [InlineData(2, 32)]
+    public void ShiftedElementsOfSmallVectorsAreCut(int count, int bits)
+    {
+        int half = bits / 2;
+        string type = $"<{count} x i{bits}>", cut = $"<{2 * count} x i{half}>";
+        string All(BigInteger number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
+        string places = string.Join(", ", Enumerable.Range(0, 2 * count).Select(static i => $"i32 {2 * i}"));
+        foreach (int by in (int[])[1, half - 1, half, half + 1])
+        {
+            foreach (string shift in (string[])["lshr", "ashr"])
+            {
+                Run(
+                    count, bits, 2 * count, half, half,
+                    $"""
+                    %s = {shift} {type} %a, {All(by)}
+                    %t = {shift} {type} %b, {All(by)}
+                    %x = bitcast {type} %s to {cut}
+                    %y = bitcast {type} %t to {cut}
+                    %r = shufflevector {cut} %x, {cut} %y, <{2 * count} x i32> <{places}>
+                    """,
+                    (i, a, b, _) => (i < count ? a(i) : b(i - count)) >> by, shift == "ashr");
+            }
+        }
+    }
+
     [Theory]
     [InlineData(8, false)]
     [InlineData(8, true)]

@@ -1,7 +1,7 @@
 /* How a thread begins and ends: musl's src/thread/pthread_create.c without what a kernel is asked for there. A thread is
  * one of the host's, which gives it its stack, so what the library allocates for one is what it keeps for it itself
- * (struct pthread, the values of its keys). There are no signals to keep from it, and it ends by a return, or by a
- * system call that takes its functions off its stack (SYS_exit). */
+ * (struct pthread, the values of its keys), and it ends by a return, or by a system call that takes its functions off its
+ * stack (SYS_exit). */
 #define _GNU_SOURCE
 #include "pthread_impl.h"
 #include "stdio_impl.h"
@@ -60,6 +60,7 @@ void __tl_sync(pthread_t td)
 static void finish(void *result)
 {
 	pthread_t self = __pthread_self();
+	sigset_t set;
 
 	self->canceldisable = 1;
 	self->cancelasync = 0;
@@ -80,6 +81,9 @@ static void finish(void *result)
 		return;
 	}
 
+	/* No handler may run while the locks are held that follow, since it may ask for them */
+	__block_app_sigs(&set);
+
 	/* This atomic potentially competes with a concurrent pthread_detach
 	 * call; the loser is responsible for freeing thread resources. */
 	int state = a_cas(&self->detach_state, DT_JOINABLE, DT_EXITING);
@@ -96,6 +100,7 @@ static void finish(void *result)
 		__tl_unlock();
 		UNLOCK(self->killlock);
 		self->detach_state = state;
+		__restore_sigs(&set);
 		exit(0);
 	}
 
@@ -128,7 +133,8 @@ static void finish(void *result)
 	self->prev = self->next = self;
 
 	/* From here on the memory is the joiner's, or nobody's: a joiner waits for the lock of the list before it gives it
-	 * back (__tl_sync) */
+	 * back (__tl_sync). The library's own handlers would look into it */
+	__block_all_sigs(0);
 	if (state==DT_DETACHED && self->map_base) {
 		__syscall(SYS_munmap, self->map_base, self->map_size);
 	} else {
@@ -164,6 +170,7 @@ struct start_args {
 	struct pthread *self;
 	void *(*start_func)(void *);
 	void *start_arg;
+	unsigned long sig_mask[_NSIG/8/sizeof(long)];
 };
 
 /* The first function of a thread, which the host calls on it */
@@ -182,6 +189,8 @@ static void start(void *p)
 	a_barrier();
 	self->stack = (void *)bounds[1];
 
+	/* (it began with the mask of the thread that created it, which blocks all of the program's while it does that) */
+	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
 	finish(__rilica_call_by_registers((void (*)(void *))args->start_func, args->start_arg));
 }
 
@@ -209,6 +218,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	long method = __rilica_method_address(start), tid;
 	struct pthread *self, *new, *list;
 	pthread_attr_t attr = { 0 };
+	sigset_t set;
 
 	if (!method || !libc.can_do_threads) return EAGAIN;
 	self = __pthread_self();
@@ -252,6 +262,14 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	args->start_arg = arg;
 
 	__acquire_ptc();
+
+	/* No handler may run while the lock of the list is held. The new thread has the mask of this one, but for the
+	 * signal by which it can be cancelled */
+	__block_app_sigs(&set);
+	memcpy(&args->sig_mask, &set, sizeof args->sig_mask);
+	args->sig_mask[(SIGCANCEL-1)/8/sizeof(long)] &=
+		~(1UL<<((SIGCANCEL-1)%(8*sizeof(long))));
+
 	__tl_lock();
 	if (!libc.threads_minus_1++) libc.need_locks = 1;
 	tid = __syscall(RILICA_START_THREAD, method, args, attr._a_stacksize);
@@ -267,6 +285,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 		if (!--libc.threads_minus_1) libc.need_locks = 0;
 	}
 	__tl_unlock();
+	__restore_sigs(&set);
 	__release_ptc();
 
 	if (tid < 0) {
