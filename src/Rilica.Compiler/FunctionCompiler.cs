@@ -2016,19 +2016,31 @@ internal sealed partial class FunctionCompiler
 
     private void EmitIndirectBranch(IndirectBrInst instruction)
     {
-        // The address of a block is its number in the function (BasicBlock.Number)
+        // The address of a block is its number in the function (BasicBlock.Number): a jump table finds it, as long as there are
+        // no gaps. A block that has none cannot be jumped to
         var block = instruction.Parent;
         var stubs = new List<(ILLabel, BasicBlock)>();
-        int address = NewLocal(_module.PointerType);
+        var destinations = instruction.Destinations.Where(static destination => destination.Number > 0).ToArray();
+        var elsewhere = _il.DefineLabel();
         EmitValue(instruction.Operands[0]);
-        _il.StoreLocal(address);
-        foreach (var destination in instruction.Destinations.Distinct())
+        if (destinations.Length > 0)
         {
-            _il.LoadLocal(address);
-            EmitPointerConstant(destination.Number);
-            _il.Branch(ILOpCode.Beq, EdgeLabel(block, destination, stubs));
+            var targets = new ILLabel[destinations.Max(static destination => destination.Number) + 1];
+            Array.Fill(targets, elsewhere);
+            foreach (var destination in destinations)
+            {
+                targets[destination.Number] = EdgeLabel(block, destination, stubs);
+            }
+
+            EmitConvert(_module.PointerType, CilType.I4, signed: false);
+            _il.Switch(targets);
+        }
+        else
+        {
+            _il.Emit(ILOpCode.Pop);
         }
 
+        _il.MarkLabel(elsewhere);
         EmitUnreachable();
         EmitEdgeStubs(block, stubs);
     }

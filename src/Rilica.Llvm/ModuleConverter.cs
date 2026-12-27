@@ -480,12 +480,7 @@ internal sealed class ModuleConverter
                 return CreateConstantExpr(value, type);
 
             case LLVMValueKind.LLVMBlockAddressValueKind:
-                return new BlockAddress
-                {
-                    Type = type,
-                    Function = (Function)ConvertConstant(value.BlockAddressFunction),
-                    Block = _blocks[value.BlockAddressBasicBlock.Handle],
-                };
+                return new BlockAddress((Function)ConvertConstant(value.BlockAddressFunction), _blocks[value.BlockAddressBasicBlock.Handle]) { Type = type };
 
             default:
                 throw new ModuleLoadException($"{_name}: a constant of an unsupported kind ({value.Kind}): {value.PrintToString()}");

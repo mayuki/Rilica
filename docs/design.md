@@ -2381,6 +2381,16 @@ For a JIT-only run, the timing of call counting and loop replacement can also be
 [The measurements](programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that
 changes both without disabling dynamic PGO. These settings affect the entire process.
 
+### A jump to the address of a block
+
+GNU C has the address of a label (`&&label`, LLVM's `blockaddress`) and a jump to one (`goto *`, `indirectbr`), by which
+interpreters go from the code of one instruction to that of the next. CIL has no address of a place in a method, so a
+block's address is a number: 1 for the first block of the function whose address is taken, 2 for the next, and so on
+(`BasicBlock.Number`), and the jump is a `switch` over them. The numbers are given as the addresses are met when the module is
+read, since the program's data holds them; blocks whose address nothing takes get none, so the table has no gaps. No address
+is null, and the difference of two, which some programs keep in their tables instead, is that of the numbers. Another value
+than the address of one of the blocks that the jump names is undefined in C, and a trap here.
+
 ### A branch on two conditions
 
 `if (a == 0 && b < c)` reaches the compiler as one branch where the second comparison costs little and does

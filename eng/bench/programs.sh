@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp), each with a
+# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua), each with a
 # driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an image
 # (image), compiled in several ways and run in turns (eng/bench/programs/*.c; bench.h says how).
 #
@@ -78,7 +78,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 processors="$(getconf _NPROCESSORS_ONLN)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
-programs=(zlib zstd lz4 bzip2 sqlite webp vector image)
+programs=(zlib zstd lz4 bzip2 sqlite webp lua vector image)
 subjects=()
 # (not realpath -m, which macOS's has not: the file or the directory need not be there yet)
 absolute() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
@@ -208,9 +208,16 @@ program() {
       at="$work/src/webp/libwebp-1.6.0"
       sources=("$at"/src/{dec,dsp,enc,utils}/*.c "$at"/sharpyuv/*.c)
       options=(-I"$at" -I"$at/src") ;;
+    lua)
+      fetch lua https://www.lua.org/ftp/lua-5.4.8.tar.gz \
+        4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+      at="$work/src/lua/lua-5.4.8/src"
+      sources=("$at"/l{api,auxlib,baselib,code,ctype,debug,do,dump,func,gc,lex,mathlib,mem,object,opcodes,parser,state,string,strlib,table,tablib,tm,undump,vm,zio}.c)
+      # (The seed of its hashes and where a sort begins are the time otherwise)
+      options=(-I"$here/programs/lua" -I"$at" -D_WASI_EMULATED_SIGNAL '-Dluai_makeseed(state)=42' '-Dl_randomizePivot()=42') ;;
     # (no library: the loops are the driver's)
     vector|image) sources=() options=() ;;
-    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, vector, image)" >&2; exit 2 ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, lua, vector, image)" >&2; exit 2 ;;
   esac
 }
 
