@@ -103,7 +103,8 @@ internal static unsafe partial class VirtualMemory
     /// <summary>A multiple of every platform's own page. Windows reserves address space at multiples of it.</summary>
     private const nuint Page = 65536;
 
-    private static nuint PagesOf(nuint size) => checked(size + Page - 1) & ~(Page - 1);
+    /// <summary>The size of the pages for so many bytes: one at least, since Windows reserves nothing for none.</summary>
+    private static nuint PagesOf(nuint size) => checked(Math.Max(size, 1) + Page - 1) & ~(Page - 1);
 
     private static bool CanReserve => OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
 

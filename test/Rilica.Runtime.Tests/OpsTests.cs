@@ -159,6 +159,18 @@ public unsafe class OpsTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1 << 20)]
+    public void AProgramWithoutDataHasAnAddressOfItsOwn(long alignment)
+    {
+        nint made = Ops.CreateImage(0, 0, 0, 0, 0, alignment), other = Ops.CreateImage(0, 0, 0, 0, 0, alignment);
+        Assert.All([made, other], address => Assert.True(address != 0 && address % alignment == 0));
+        Assert.NotEqual(made, other);
+        Ops.ReleaseImage(made, 0);
+        Ops.ReleaseImage(other, 0);
+    }
+
     [Fact]
     public void GivesTheDataOfAProgramBack()
     {
