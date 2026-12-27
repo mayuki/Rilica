@@ -315,6 +315,7 @@ public sealed unsafe partial class LinuxSyscallHost
             return Error(LinuxErrno.Again);
         }
 
+        UnwindOnce();
         started.Group.Add(started);
         try
         {
@@ -329,6 +330,40 @@ public sealed unsafe partial class LinuxSyscallHost
         }
 
         return started.Number;
+    }
+
+    private static readonly Lock s_unwinding = new();
+    private static bool s_hasUnwound;
+
+    /// <summary>Has the runtime unwind the stack for the first time before there is a second thread of the program's.</summary>
+    /// <remarks>
+    /// The .NET of a Linux distribution may use the system's libunwind, and that of Ubuntu 26.04 does. From 1.8 on, that library
+    /// opens a pipe when it first checks an address, and has no lock there (<c>_write_validate</c> of
+    /// <c>src/mi/Gaddress_validator.c</c>, 1.8.3): of two threads that come to it at once, one can close the pipe that the other
+    /// is about to use. The other's step fails, which ends the process with "Internal CLR error. (0x80131506)". The runtime
+    /// unwinds for an exception, and to go on in optimized code in the middle of a loop, which is what threads that have just
+    /// started soon do: of a program that starts 16 at once, one run in 80 ended so. What other threads the process has when a
+    /// library starts its first is not known here.
+    /// </remarks>
+    private static void UnwindOnce()
+    {
+        if (s_hasUnwound || !OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        lock (s_unwinding)
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            s_hasUnwound = true;
+        }
     }
 
     private void RunThread(ProgramThread thread, long method, long argument)
