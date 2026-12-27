@@ -76,9 +76,9 @@ internal sealed class LinkRequest
         var linker = new Linker.Linker(options, logger);
         foreach (var input in inputs)
         {
-            foreach (string skipped in input.Skipped)
+            foreach (var member in input.LeftOut)
             {
-                logger.LogWarning("{File} is neither LLVM IR nor an object of assembly, and is left out of the link", skipped);
+                logger.LogWarning("{File} is {What}, and is left out of the link", member.Name, member.What);
             }
 
             if (input.Source.IsArchive && !input.Source.WholeArchive)

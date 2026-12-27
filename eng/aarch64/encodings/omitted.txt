@@ -1,0 +1,120 @@
+# What Arm's machine readable description leaves out of the encodings, since it is in the descriptions of the operations,
+# which the BSD-licensed edition does not have: the values of fields that are reserved, and the features that only some
+# values of a field need. Written by hand, for the instructions that the processor has or may have which Rilica presents
+# to a program (Armv8.0 with the extensions that docs/design.md lists): for one that it lacks it makes no difference
+# whether a word is reserved or not. Rilica.AArch64.Tests compares the outcome with LLVM's disassembler.
+#
+#   reserved GROUP FIELD=BITS[&FIELD=BITS]... [MNEMONIC...]             no instruction, with these values
+#   requires FEATURE GROUP FIELD=BITS[&FIELD=BITS]... [MNEMONIC...]     this feature as well, with these values
+#
+# Without mnemonics a line is for the whole group. An x stands for either bit. A line that says nothing new of an
+# instruction it names is an error, so that a wrong name does not go unnoticed.
+
+# ---- Data processing ----
+
+# Immediates of logical instructions: a run of ones that would fill its element, and elements of one bit
+reserved log_imm N=0&imms=011111
+reserved log_imm N=0&imms=101111
+reserved log_imm N=0&imms=110111
+reserved log_imm N=0&imms=111011
+reserved log_imm N=0&imms=111101
+reserved log_imm N=0&imms=11111x
+reserved log_imm N=1&imms=111111
+
+# Places of bits past the end of a register of 32 bits
+reserved bitfield N=0&immr=1xxxxx
+reserved bitfield N=0&imms=1xxxxx
+reserved log_shift sf=0&imm6=1xxxxx
+reserved addsub_shift sf=0&imm6=1xxxxx
+
+# There is no addition with a rotation, and an extended register is shifted by 4 at most
+reserved addsub_shift shift=11
+reserved addsub_ext imm3=101
+reserved addsub_ext imm3=11x
+
+# ---- Loads and stores ----
+
+# An index is of 32 or 64 bits
+reserved ldst_regoff option=x0x
+
+# A pair of registers begins at an even one
+reserved comswappr Rs=xxxx1
+reserved comswappr Rt=xxxx1
+
+# Structures of one element of 64 bits each: ld1 and st1 have them, the others have not
+reserved asisdlse size=11&Q=0 LD2 LD3 LD4 ST2 ST3 ST4
+reserved asisdlsep size=11&Q=0 LD2 LD3 LD4 ST2 ST3 ST4
+
+# ---- Scalars of the vector registers ----
+
+reserved asisdone imm5=x0000
+reserved asisdsame size=00 SQDMULH SQRDMULH
+reserved asisdsame size=11 SQDMULH SQRDMULH
+reserved asisdsame2 size=00
+reserved asisdsame2 size=11
+reserved asisdmisc size=11 SQXTN SQXTUN UQXTN
+reserved asisddiff size=00
+reserved asisddiff size=11
+reserved asisdshf immh=1xxx SQSHRN SQRSHRN SQSHRUN SQRSHRUN UQSHRN UQRSHRN
+reserved asisdshf immh=0001 SCVTF UCVTF FCVTZS FCVTZU
+requires FP16 asisdshf immh=001x SCVTF UCVTF FCVTZS FCVTZU
+reserved asisdelem size=00 SQDMLAL SQDMLSL SQDMULL SQDMULH SQRDMULH SQRDMLAH SQRDMLSH
+reserved asisdelem size=11 SQDMLAL SQDMLSL SQDMULL SQDMULH SQRDMULH SQRDMLAH SQRDMLSH
+reserved asisdelem sz=1&L=1 FMLA FMLS FMUL FMULX
+
+# ---- Vectors ----
+
+# A vector of one element of 64 bits is a scalar's to have
+reserved asimdperm size=11&Q=0
+reserved asimdins imm5=x1000&Q=0 DUP
+reserved asimdmisc size=11&Q=0 SUQADD USQADD SQABS SQNEG CMGT CMEQ CMLT CMGE CMLE ABS NEG
+reserved asimdmisc sz=1&Q=0 FRINTN FRINTM FRINTP FRINTZ FRINTA FRINTX FRINTI FCVTNS FCVTMS FCVTAS FCVTPS FCVTZS FCVTNU FCVTMU FCVTAU FCVTPU FCVTZU SCVTF UCVTF FCMGT FCMEQ FCMLT FCMGE FCMLE FABS FNEG FSQRT FRECPE FRSQRTE FRINT32Z FRINT64Z FRINT32X FRINT64X
+reserved asimdsame size=11&Q=0 SQADD SQSUB CMGT CMGE SSHL SQSHL SRSHL SQRSHL ADD CMTST ADDP UQADD UQSUB CMHI CMHS USHL UQSHL URSHL UQRSHL SUB CMEQ
+reserved asimdsame sz=1&Q=0 FMAXNM FMLA FADD FMULX FCMEQ FMAX FRECPS FMINNM FMLS FSUB FMIN FRSQRTS FMAXNMP FADDP FMUL FCMGE FACGE FMAXP FDIV FMINNMP FABD FCMGT FACGT FMINP
+reserved asimdshf immh=1xxx&Q=0 SSHR SSRA SRSHR SRSRA SHL SQSHL USHR USRA URSHR URSRA SRI SLI SQSHLU UQSHL SCVTF UCVTF FCVTZS FCVTZU
+reserved asimdelem sz=1&Q=0 FMLA FMLS FMUL FMULX
+
+# Elements of 64 bits, which these have not
+reserved asimdmisc size=11 REV64 SADDLP UADDLP SADALP UADALP CLS CLZ XTN SQXTN SQXTUN UQXTN SHLL
+reserved asimdmisc size=1x REV16 REV32 CNT
+reserved asimdmisc sz=1 URECPE URSQRTE
+reserved asimdall size=11 SADDLV UADDLV SMAXV SMINV UMAXV UMINV ADDV
+reserved asimdall size=10&Q=0 SADDLV UADDLV SMAXV SMINV UMAXV UMINV ADDV
+reserved asimddiff size=11 SADDL SADDW SSUBL SSUBW ADDHN SABAL SUBHN SABDL SMLAL SQDMLAL SMLSL SQDMLSL SMULL SQDMULL UADDL UADDW USUBL USUBW RADDHN UABAL RSUBHN UABDL UMLAL UMLSL UMULL
+reserved asimdsame size=11 SHADD SRHADD SHSUB SMAX SMIN SABD SABA MLA MUL SMAXP SMINP SQDMULH UHADD URHADD UHSUB UMAX UMIN UABD UABA MLS PMUL UMAXP UMINP SQRDMULH
+reserved asimdsame2 size=11 SDOT UDOT SQRDMLAH SQRDMLSH
+reserved asimdshf immh=1xxx SHRN RSHRN SQSHRN SQRSHRN SSHLL SQSHRUN SQRSHRUN UQSHRN UQRSHRN USHLL
+reserved asimdelem size=11 SMLAL SQDMLAL SMLSL SQDMLSL MUL SMULL SQDMULL SQDMULH SQRDMULH MLA UMLAL MLS UMLSL UMULL SDOT UDOT SQRDMLAH SQRDMLSH
+
+# Elements of 8 bits, which these have not, and other widths that they have not
+reserved asimdmisc size=01 REV16 CNT
+reserved asimddiff size=00 SQDMLAL SQDMLSL SQDMULL
+reserved asimdsame size=00 SQDMULH SQRDMULH
+reserved asimdsame size=01 PMUL
+reserved asimdsame size=10 PMUL
+reserved asimdsame2 size=00 SQRDMLAH SQRDMLSH SDOT UDOT
+reserved asimdsame2 size=01 SDOT UDOT
+reserved asimdshf immh=0001 SCVTF UCVTF FCVTZS FCVTZU
+requires FP16 asimdshf immh=001x SCVTF UCVTF FCVTZS FCVTZU
+reserved asimdelem size=00 SMLAL SQDMLAL SMLSL SQDMLSL MUL SMULL SQDMULL SQDMULH SQRDMULH MLA UMLAL MLS UMLSL UMULL SDOT UDOT SQRDMLAH SQRDMLSH
+reserved asimdelem size=01 SDOT UDOT
+reserved asimdelem sz=1&L=1 FMLA FMLS FMUL FMULX
+
+# Products without carries are of 8 or of 64 bits, and the latter are a feature
+reserved asimddiff size=01 PMULL
+reserved asimddiff size=10 PMULL
+requires PMULL asimddiff size=11 PMULL
+
+# Bytes of a vector of 8 that has no more
+reserved asimdext Q=0&imm4=1xxx
+
+# An element's number has its width in front: the lowest bit that is set
+reserved asimdins imm5=x0000 DUP INS SMOV UMOV
+reserved asimdins imm5=x1000 SMOV
+reserved asimdins imm5=xx100&Q=0 SMOV
+reserved asimdins imm5=x1000&Q=0 UMOV
+
+# ---- Floating point ----
+
+# More bits of a fraction than a register of 32 bits has
+reserved float2fix sf=0&scale=0xxxxx
