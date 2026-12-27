@@ -14,11 +14,11 @@ namespace Rilica.AArch64.Lifting;
 internal static class RegisterBlock
 {
     /// <summary>The size in bytes: the general registers, the flags, and from the middle of the first third on those of 128 bits.</summary>
-    public const int Size = 256 + (32 * 16);
+    public const int Size = Vectors + (Registers.VectorRegisters * 16);
 
     public const int Align = 16;
 
-    private const int Flags = 31 * sizeof(ulong);
+    private const int Flags = 31 * sizeof(ulong), Vectors = 256;
 
     public static ArrayType Type { get; } = IRTypes.Bytes(Size);
 
@@ -39,22 +39,25 @@ internal static class RegisterBlock
         return variable;
     }
 
-    private static int OffsetOf(int register) =>
-        register < Registers.Negative ? register * sizeof(ulong) : Flags + (register - Registers.Negative);
-
-    /// <summary>A flag is a byte, 0 or 1.</summary>
-    private static IntType TypeOf(int register) => register < Registers.Negative ? IRTypes.I64 : IRTypes.I8;
+    private static int OffsetOf(int register) => register switch
+    {
+        >= Registers.FirstVector => Vectors + ((register - Registers.FirstVector) * 16),
+        >= Registers.Negative => Flags + (register - Registers.Negative),
+        _ => register * sizeof(ulong),
+    };
 
     public static Value Load(InstructionBuilder build, Value block, int register)
     {
-        var type = TypeOf(register);
-        var value = build.LoadAligned(type, build.Step(block, OffsetOf(register)), type.Align);
-        return type == IRTypes.I64 ? value : build.Truncate(value, IRTypes.I1);
+        var type = Registers.TypeOf(register);
+        var place = build.Step(block, OffsetOf(register));
+
+        // (a flag is a byte, 0 or 1)
+        return type == IRTypes.I1 ? build.Truncate(build.LoadAligned(IRTypes.I8, place, align: 1), IRTypes.I1) : build.LoadAligned(type, place, type.Align);
     }
 
     public static Instruction Store(InstructionBuilder build, Value block, int register, Value value)
     {
-        var type = TypeOf(register);
-        return build.StoreAligned(build.ZeroExtend(value, type), build.Step(block, OffsetOf(register)), type.Align);
+        var type = Registers.TypeOf(register);
+        return build.StoreAligned(type == IRTypes.I1 ? build.ZeroExtend(value, IRTypes.I8) : value, build.Step(block, OffsetOf(register)), type.Align);
     }
 }

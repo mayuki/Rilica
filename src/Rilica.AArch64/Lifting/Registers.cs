@@ -44,7 +44,16 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
     /// </summary>
     public const int StackPosition = 36;
 
-    public const int Count = 37;
+    /// <summary>
+    /// The first of the 32 vector registers, which are of 128 bits. Each has one type here (<see cref="IRTypes.Whole"/>),
+    /// whatever its elements are taken for: the vector that was computed is a step before it, which whoever reads the
+    /// register goes back to (<see cref="InstructionBuilder.Reinterpret"/>).
+    /// </summary>
+    public const int FirstVector = 37;
+
+    public const int VectorRegisters = 32;
+
+    public const int Count = FirstVector + VectorRegisters;
 
     private readonly Dictionary<(BasicBlock Block, int Register), Value> _atEnd = [];
     private readonly List<(int Register, PhiInst Phi)> _phis = [];
@@ -59,14 +68,19 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
     public HashSet<(int Block, int Register)> Mistaken { get; } = [];
 
     /// <summary>The registers that are written anywhere, a bit for each.</summary>
-    public ulong Written { get; private set; }
+    public UInt128 Written { get; private set; }
 
-    public static IntType TypeOf(int register) => register is >= Negative and <= Overflow ? IRTypes.I1 : IRTypes.I64;
+    public static IRType TypeOf(int register) => register switch
+    {
+        >= FirstVector => IRTypes.Whole,
+        >= Negative and <= Overflow => IRTypes.I1,
+        _ => IRTypes.I64,
+    };
 
     public void Write(BasicBlock block, int register, Value value)
     {
         _atEnd[(block, register)] = value;
-        Written |= 1UL << register;
+        Written |= UInt128.One << register;
     }
 
     /// <summary>What a register has where the function begins, which is no writing of it.</summary>
@@ -256,10 +270,13 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
         return value;
     }
 
-    private static bool AreSame(Value one, Value other) =>
+    /// <summary>Whether two values are one, or constants that say the same.</summary>
+    public static bool AreSame(Value one, Value other) =>
         ReferenceEquals(one, other) ||
         (one is ConstantInt left && other is ConstantInt right && left.Value == right.Value && left.Bits == right.Bits) ||
         (one is ConstantUndef && other is ConstantUndef) ||
+        (one is ConstantZero && other is ConstantZero) ||
+        (one is ConstantBytes some && other is ConstantBytes others && some.Data.AsSpan().SequenceEqual(others.Data)) ||
         (one is ConstantExpr first && other is ConstantExpr second && first.Op == second.Op && first.Operands.Length == second.Operands.Length &&
             first.Operands.Zip(second.Operands).All(static pair => AreSame(pair.First, pair.Second)));
 }

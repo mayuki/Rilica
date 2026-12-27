@@ -44,6 +44,11 @@
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
 
+  <!-- What the program is to find of the processor's instructions for ciphers (the option "machine-cpu"): +aes, -sha2 -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Rilica.MachineCpu" Value="$(MachineCpu)" Condition="'$(MachineCpu)' != ''" />
+  </ItemGroup>
+
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
   <Target Name="CheckProgram" BeforeTargets="_CheckForInvalidConfigurationAndPlatform;Restore;CollectPackageReferences">

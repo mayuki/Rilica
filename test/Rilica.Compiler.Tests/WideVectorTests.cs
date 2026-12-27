@@ -685,12 +685,12 @@ public abstract unsafe class WideVectorTests(int widest)
                   %v = load <16 x i64>, ptr %p
                   call void asm sideeffect "", "r"(<16 x i64> %v)
                 """),
-            ("another_of_neon", "llvm.aarch64.neon.sdot",
+            ("another_of_neon", "llvm.aarch64.neon.vcadd.rot90",
                 """
                   %v = load <4 x i32>, ptr %p
-                  %b = bitcast <4 x i32> %v to <16 x i8>
-                  %t = call <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32> %v, <16 x i8> %b, <16 x i8> %b)
-                  store <4 x i32> %t, ptr %p
+                  %f = bitcast <4 x i32> %v to <4 x float>
+                  %t = call <4 x float> @llvm.aarch64.neon.vcadd.rot90.v4f32(<4 x float> %f, <4 x float> %f)
+                  store <4 x float> %t, ptr %p
                 """),
         ];
         var error = Assert.Throws<CompileException>(() => Build(
@@ -699,7 +699,7 @@ public abstract unsafe class WideVectorTests(int widest)
             declare void @llvm.masked.store.v16i64.p0(<16 x i64>, ptr, i32, <16 x i1>)
             declare <16 x i64> @llvm.vector.splice.v16i64(<16 x i64>, <16 x i64>, i32)
             declare { <16 x i64>, <16 x i1> } @llvm.sadd.with.overflow.v16i64(<16 x i64>, <16 x i64>)
-            declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>)
+            declare <4 x float> @llvm.aarch64.neon.vcadd.rot90.v4f32(<4 x float>, <4 x float>)
 
             """ + string.Concat(cases.Select(static each => $"define void @{each.Function}(ptr %p) {{\n{each.Ir}\n  ret void\n}}\n"))));
         Assert.Equal(cases.Select(static each => each.Function).Order(), error.Problems.Select(static p => p.Function).Distinct().Order());

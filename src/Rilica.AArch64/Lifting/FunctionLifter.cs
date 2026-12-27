@@ -32,14 +32,20 @@ internal interface ILiftingContext
     /// <summary>The function that calls whatever a pointer is: with a block of registers, and the pointer as a number.</summary>
     Function PointerCall { get; }
 
+    /// <summary>
+    /// The function that has the program find out whether its processor has instructions for ciphers: it takes the position
+    /// of the machine's stack, or 0 where that is known, and comes back if there are.
+    /// </summary>
+    Function CheckOf(CipherInstructions instructions);
+
     /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
     Function? Fault { get; }
 
-    /// <summary>Notes that a jump goes by an element of a table, which need not be there for it any more.</summary>
-    void NoteTable(ElfSection section, long offset);
+    /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
+    void NoteTable(ElfSection section, long offset, bool isOfCall);
 
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
-    void NoteLacking(string function, A64Requirement requirement);
+    void NoteLacking(string function, string features);
 }
 
 /// <summary>
@@ -65,6 +71,9 @@ internal sealed partial class FunctionLifter
     private readonly Findings _findings;
     private readonly Dictionary<CodeBlock, BasicBlock> _blockOf;
 
+    /// <summary>For each block that ends with a call by a table, the blocks with a call of one function each.</summary>
+    private readonly Dictionary<CodeBlock, (CodePlace Place, BasicBlock Block)[]> _callsOf = [];
+
     /// <summary>What the flags were set from, by each of the values that they have.</summary>
     private readonly Dictionary<Value, FlagSource> _flagSources = new(ReferenceEqualityComparer.Instance);
 
@@ -82,9 +91,9 @@ internal sealed partial class FunctionLifter
     /// <param name="JoinsNothing">The places where all that lead there have the same in a register (<see cref="Registers"/>).</param>
     /// <param name="Stack">What the function does with the machine's stack; null for the first, which is to show it.</param>
     /// <param name="Problems">What is not translated and shows only when all of the function is looked at.</param>
-    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, string> Problems)
+    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, (string Text, string? Note)> Problems)
     {
-        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, string>());
+        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, (string, string?)>());
     }
 
     private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, Findings findings)
@@ -92,6 +101,7 @@ internal sealed partial class FunctionLifter
         (_context, _source, _graph, _function, _findings) = (context, source, graph, function, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
+        _checkedBefore = FindChecks(graph);
 
         // The function's first block is one that nothing leads back to
         _entry = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
@@ -100,6 +110,14 @@ internal sealed partial class FunctionLifter
         foreach (int i in Enumerable.Range(0, _blocks.Length).OrderBy(i => graph.Blocks[i].Start.Section.Index).ThenBy(i => graph.Blocks[i].Start.Offset))
         {
             function.AddBlock(_blocks[i]);
+        }
+
+        foreach (var block in graph.Blocks)
+        {
+            if (block.Callees.Count > 0)
+            {
+                _callsOf.Add(block, [.. block.Callees.Select(place => (place, function.AddBlock(new BasicBlock { Type = IRTypes.Label })))]);
+            }
         }
 
         // (in the order in which they are written, so that the first of them is written before the block)
@@ -112,9 +130,16 @@ internal sealed partial class FunctionLifter
         predecessors[_blocks[0]].Add(_entry);
         for (int i = 0; i < _blocks.Length; i++)
         {
+            BasicBlock[] ends = [_blocks[i]];
+            if (_callsOf.TryGetValue(graph.Blocks[i], out var calls))
+            {
+                ends = [.. calls.Select(static call => call.Block)];
+                Array.ForEach(ends, call => predecessors.Add(call, [_blocks[i]]));
+            }
+
             foreach (var next in graph.Blocks[i].Followers)
             {
-                predecessors[_blockOf[next]].Add(_blocks[i]);
+                predecessors[_blockOf[next]].AddRange(ends);
             }
         }
 
@@ -127,17 +152,27 @@ internal sealed partial class FunctionLifter
     public static CallSummary Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
-        var jumps = new Dictionary<CodePlace, List<CodePlace>>();
-        var graph = CodeGraph.Of(source, entry, jumps);
+        Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
+        var callsOfAny = new HashSet<CodePlace>();
+        var graph = CodeGraph.Of(source, entry, jumps, calls);
         var findings = Findings.None;
         while (true)
         {
             function.Blocks.Clear();
             var lifter = new FunctionLifter(context, source, graph, function, findings);
             var found = lifter.Run();
-            if (lifter.FindJumps(jumps))
+            bool isMistaken = lifter._mistakenCalls.Count > 0;
+            if (isMistaken)
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps), Findings.None);
+                // (what else was found may be so only with these calls)
+                callsOfAny.UnionWith(lifter._mistakenCalls);
+                jumps.Clear();
+                calls.Clear();
+            }
+
+            if (isMistaken || lifter.FindJumps(jumps) | lifter.FindCallees(calls, callsOfAny))
+            {
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls), Findings.None);
                 continue;
             }
 
@@ -180,13 +215,14 @@ internal sealed partial class FunctionLifter
         {
             var block = _graph.Blocks[i];
             _build.Block = _blocks[i];
+            _checked = _checkedBefore[i];
             for (int n = 0; n < block.Instructions.Count; n++)
             {
                 _place = block.PlaceOf(n);
                 _relocation = _source.RelocationAt(_place);
-                if (_findings.Problems.TryGetValue(_place, out string? problem))
+                if (_findings.Problems.TryGetValue(_place, out var problem))
                 {
-                    Missing(problem);
+                    Missing(problem.Text, problem.Note);
                 }
 
                 Translate(block.Instructions[n], block);
@@ -196,7 +232,7 @@ internal sealed partial class FunctionLifter
                 }
             }
 
-            if (block.Targets.Count == 0 && _blocks[i].Instructions is not [.., { IsTerminator: true }])
+            if (block.Targets.Count == 0 && block.Callees.Count == 0 && _blocks[i].Instructions is not [.., { IsTerminator: true }])
             {
                 Leave(block);
             }
@@ -211,7 +247,11 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>What stands for a value, once all of the function is translated.</summary>
-    private Value Known(Value value) => Registers.Replaced(value, _replaced);
+    private Value Known(Value value)
+    {
+        value = Registers.Replaced(value, _replaced);
+        return _isGuessing ? BeforeCalls(value) : value;
+    }
 
     /// <summary>The name of a relocation as a message has it.</summary>
     internal static string NameOf(ElfRelocationType type) => Enum.IsDefined(type) ? $"R_AARCH64_{type}" : $"number {(uint)type}";
@@ -239,12 +279,7 @@ internal sealed partial class FunctionLifter
         }
 
         _registers.Begin(_entry, LinkRegister, s_wayBack);
-        if (_function.FunctionType.IsVarArg)
-        {
-            Missing("a function in machine code that takes any number of arguments");
-        }
-
-        if (_result is null || _result.Exists(static scalar => scalar.IsInVector))
+        if (_result is null)
         {
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
@@ -272,7 +307,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        if (_result is null or [] || _result.Exists(static scalar => scalar.IsInVector))
+        if (_result is null or [])
         {
             _build.Return(_function.FunctionType.Return.IsVoid ? null : InstructionBuilder.Undefined(_function.FunctionType.Return));
             return;
@@ -304,15 +339,27 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private void Illegal()
     {
-        if (_context.Fault is not { } fault)
+        if (_context.Fault is not null)
         {
-            _build.Trap();
-            return;
+            SetStack();
         }
 
-        SetStack();
-        _build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
-        _build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
+        EndIllegally(_build, _context.Fault);
+    }
+
+    /// <summary>
+    /// Ends a block by telling the program of an illegal instruction, and whoever runs it where nothing in it takes that: it has
+    /// not asked for the signal, or has for others only.
+    /// </summary>
+    internal static void EndIllegally(InstructionBuilder build, Function? fault)
+    {
+        if (fault is not null)
+        {
+            build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
+        }
+
+        build.Call(MachineCodeFunctions.Illegal, IRTypes.Void);
+        build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
     }
 
     private void Missing(A64Instruction instruction) =>
@@ -410,7 +457,7 @@ internal sealed partial class FunctionLifter
         {
             if (instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef))
             {
-                _context.NoteLacking(_function.Name!, instruction.Requirement);
+                _context.NoteLacking(_function.Name!, instruction.Requirement.ToString());
             }
 
             // (whatever address was to be put into it)
@@ -419,6 +466,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
+        CheckFor(instruction);
         switch (instruction.Group)
         {
             case A64Group.addsub_imm:
@@ -483,6 +531,57 @@ internal sealed partial class FunctionLifter
             case A64Group.ldstpair_off or A64Group.ldstpair_pre or A64Group.ldstpair_post or A64Group.ldstnapair_offs:
                 TransferPair(instruction);
                 break;
+            case A64Group.asisdlse or A64Group.asisdlsep:
+                TransferStructures(instruction);
+                break;
+            case A64Group.asisdlso or A64Group.asisdlsop:
+                TransferElements(instruction);
+                break;
+            case A64Group.asimdsame or A64Group.asisdsame:
+                ComputeVector(instruction);
+                break;
+            case A64Group.asimdmisc or A64Group.asisdmisc:
+                ComputeVectorOfOne(instruction);
+                break;
+            case A64Group.asimdsame2 or A64Group.asisdsame2:
+                ComputeWithSum(instruction);
+                break;
+            case A64Group.asimddiff or A64Group.asisddiff:
+                ComputeOtherWidth(instruction);
+                break;
+            case A64Group.asimdelem or A64Group.asisdelem:
+                ComputeWithElement(instruction);
+                break;
+            case A64Group.asimdshf or A64Group.asisdshf:
+                ShiftVector(instruction);
+                break;
+            case A64Group.asimdall or A64Group.asisdpair:
+                ReduceVector(instruction);
+                break;
+            case A64Group.asimdtbl:
+                LookUp(instruction);
+                break;
+            case A64Group.asimdext:
+                Extract(instruction);
+                break;
+            case A64Group.asimdperm:
+                Permute(instruction);
+                break;
+            case A64Group.asimdins or A64Group.asisdone:
+                MoveElement(instruction);
+                break;
+            case A64Group.asimdimm:
+                VectorImmediate(instruction);
+                break;
+            case A64Group.cryptoaes or A64Group.cryptosha2 or A64Group.cryptosha3:
+                Encipher(instruction);
+                break;
+            case A64Group.floatdp1:
+                ComputeNumberOfOne(instruction);
+                break;
+            case A64Group.float2int:
+                MoveBetweenKinds(instruction);
+                break;
             case A64Group.branch_imm or A64Group.branch_reg or A64Group.condbranch or A64Group.compbranch or A64Group.testbranch:
                 Branch(instruction, block);
                 break;
@@ -513,7 +612,7 @@ internal sealed partial class FunctionLifter
             switch (instruction.Encoding)
             {
                 case A64Encoding.BLR_64_branch_reg:
-                    CallThrough(Read64(instruction.Rn));
+                    CallThrough(Read64(instruction.Rn), block);
                     break;
                 case A64Encoding.BR_64_branch_reg or A64Encoding.RET_64R_branch_reg:
                     Jump(instruction, block);

@@ -43,6 +43,15 @@ internal sealed partial class FunctionCompiler
                 EmitCallByRegisters(call);
                 break;
 
+            case Function { IsMemoryComparison: true }:
+                EmitAddress(call.Operands[0]);
+                EmitAddress(call.Operands[1]);
+                EmitValue(call.Operands[2], Extension.Zero);
+                EmitConvert(CilTypes.Of(call.Operands[2].Type), CilType.I8, signed: false);
+                _il.EmitToken(ILOpCode.Call, _module.MemoryCompareToken, 3, 1);
+                StoreResult(call);
+                break;
+
             case Function { IsForMachineCode: true } function:
                 EmitForMachineCode(call, function.Name!);
                 break;
@@ -156,8 +165,7 @@ internal sealed partial class FunctionCompiler
             EmitTailCall(ILOpCode.Calli, calli, pops, pushes);
             if (machineCode is { } returning)
             {
-                EmitCallOfMachineCode(call.ForMachineCode!, returning);
-                _il.Emit(ILOpCode.Ret);
+                EmitCallOfMachineCode(call.ForMachineCode!, returning, isTailCall: true);
             }
 
             return;
@@ -179,7 +187,8 @@ internal sealed partial class FunctionCompiler
     /// The way of a call whose pointer is of machine code, which has no type: calls what gives it the arguments in registers.
     /// On the stack are those of the call, and the entry of the table.
     /// </summary>
-    private void EmitCallOfMachineCode(Function function, ILLabel way)
+    /// <param name="isTailCall">Whether the call is the last that the function does (<see cref="EmitTailCall"/>).</param>
+    private void EmitCallOfMachineCode(Function function, ILLabel way, bool isTailCall = false)
     {
         var target = (DefinedFunction)_program.ResolveFunction(function)!;
         var signature = _module.LowerStrictly(target.Type);
@@ -193,7 +202,15 @@ internal sealed partial class FunctionCompiler
 
         _il.LoadLocal(_indexLocal);
         EmitStateArgument();
-        _il.EmitToken(ILOpCode.Call, _module.MethodToken(target), _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+        int token = _module.MethodToken(target), pops = _module.ArgumentCount(signature), pushes = signature.Return == CilType.Void ? 0 : 1;
+        if (isTailCall)
+        {
+            EmitTailCall(ILOpCode.Call, token, pops, pushes);
+        }
+        else
+        {
+            _il.EmitToken(ILOpCode.Call, token, pops, pushes);
+        }
     }
 
     /// <summary>Pushes the address of the function table's entry that a pointer is of. One that has no function of the type is a trap.</summary>

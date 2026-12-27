@@ -2264,7 +2264,7 @@ public sealed class SignalTests : IDisposable
             #include <stdio.h>
             #include <stdlib.h>
             #include <unistd.h>
-            _Noreturn void __rilica_fault(int signal, int code);
+            void __rilica_fault(int signal, int code);
             static sigjmp_buf back;
             static void handler(int signal, siginfo_t *information, void *context)
             {
@@ -2289,10 +2289,13 @@ public sealed class SignalTests : IDisposable
                 signal(SIGILL, comes_back);
                 fflush(stdout);
                 __rilica_fault(SIGILL, ILL_ILLOPC);
+                signal(SIGILL, SIG_DFL);
+                __rilica_fault(SIGILL, ILL_ILLOPC);
+                puts("nobody");
             }
             """;
         using var program = Build(Source, model);
-        Assert.ThrowsAny<Exception>(() => RunInTime(program));
-        Assert.Equal("4 4 1\n0\n4 4 1\n0\nback\n", program.Output);
+        RunInTime(program);
+        Assert.Equal("4 4 1\n0\n4 4 1\n0\nback\nnobody\n", program.Output);
     }
 }

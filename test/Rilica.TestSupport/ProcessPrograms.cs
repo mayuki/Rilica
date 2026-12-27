@@ -190,6 +190,7 @@ public static class ProcessPrograms
 
         int main(void)
         {
+            signal(SIGHUP, SIG_DFL); /* (nohup has what it starts ignore it, which may be the tests) */
             begin();
             mkdir("inner", 0755);
 
@@ -393,7 +394,7 @@ public static class ProcessPrograms
 
         int main(void)
         {
-            int status = 0x55, gate[2];
+            int status = 0x55, gate[2], is_linux = access("/proc/version", F_OK) == 0;
             errno = 0;
             say("none", wait(&status), status);
             say("errno", errno, 0);
@@ -431,20 +432,22 @@ public static class ProcessPrograms
             struct rusage usage = { .ru_maxrss = -1 };
             say("wait4", wait4(-1, &status, 0, &usage) == child, status);
             /* (in KB. macOS counts bytes. Linux counts what the parent has in memory, too, as its child begins in that) */
-            int counts_parent = access("/proc/version", F_OK) == 0;
-            printf("%d %d %d\n", usage.ru_maxrss > 100 && (counts_parent || usage.ru_maxrss < 1000000), usage.ru_utime.tv_sec, usage.ru_utime.tv_usec >= 0 && usage.ru_utime.tv_usec < 1000000);
+            printf("%d %d %d\n", usage.ru_maxrss > 100 && (is_linux || usage.ru_maxrss < 1000000), usage.ru_utime.tv_sec, usage.ru_utime.tv_usec >= 0 && usage.ru_utime.tv_usec < 1000000);
             say("over", waitpid(child, &status, 0), errno);
             say("over", kill(child, 0), errno);
             say("bad", waitpid(-1, &status, 0x40), errno);
             say("bad", waitid(P_ALL, 0, &info, WNOHANG), errno);
             say("bad", kill(child, 65), errno);
 
-            /* Stopped, and going on */
+            /* Stopped, and going on. (On macOS a wait is seldom, but now and then, never told of a child that has only just
+               begun, or been stopped, when the signal comes. That is so for a program of its own as well.) */
             child = start("while :; do sleep 1; done");
+            if (!is_linux) usleep(20000);
             say("stop", kill(child, SIGSTOP), 0);
             say("stopped", waitpid(child, &status, WUNTRACED) == child, status);
             printf("%d %d\n", WIFSTOPPED(status), WSTOPSIG(status) == SIGSTOP);
             say("stopped", waitpid(child, &status, WNOHANG), 0);
+            if (!is_linux) usleep(20000);
             say("continue", kill(child, SIGCONT), 0);
             say("continued", waitpid(child, &status, WCONTINUED) == child, status);
             printf("%d\n", WIFCONTINUED(status));
