@@ -2952,8 +2952,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   names, as on Linux. Windows and macOS would write where it says, so there the host writes as `write` does and puts
   the place back. On macOS another thread that uses that very file's place meanwhile may meet that: a `read` finds it
   moved, and what a `read`, a `write` or an `lseek` makes of it may be undone. A pipe among the files (`mkfifo`) is one
-  of the system's as well, with `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program may
-  open meanwhile.
+  of the system's as well, with `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program
+  may open meanwhile.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
