@@ -195,7 +195,7 @@ internal sealed partial class FunctionCompiler
             var attributes = _function.ReturnAttributes;
             var type = CilTypes.Of(instruction.Operands[0].Type);
             EmitHandedAddress(ReturnedPlace, type);
-            EmitValue(
+            EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
             EmitHand(type);

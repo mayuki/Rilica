@@ -2356,8 +2356,8 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   and what is short or likely, and what is long and less likely are methods. Where no choice makes every method fit (a function that is
   one long block), the function stays one method.
 - **A part costs a call as often as it runs**, and takes its size off the function's method. How often is estimated from the function
-  alone (`BlockFrequencies`): a branch goes each way half of the time, one that leaves a loop does that once in eight, one to where
-  the program only ends never, a `switch` goes to each case as often as to another, and `__builtin_expect` or a profile says more
+  alone (`BlockFrequencies`): a branch goes each way half of the time, one that leaves a loop does that an eighth as often as it stays, one to
+  where the program only ends never, a `switch` goes to each case as often as to another, and `__builtin_expect` or a profile says more
   (`!prof`). Then size is given a worth, the least at which what is left fits (19 twentieths of each limit): of a block's part and of
   the parts in it together those are taken that are worth more, for their size less what they cost. So where a likely
   instruction of an interpreter has an unlikely way, that way is the part and not the instruction. A part of fewer than 96
@@ -3504,7 +3504,8 @@ What is not as on Linux there:
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
-- **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
+- **Branch weights.** `!prof` metadata of branches says which part of a large function is a method of its own ([A function as several methods](#a-function-as-several-methods))
+  and nothing else; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have.
