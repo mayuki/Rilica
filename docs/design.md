@@ -791,8 +791,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   Where the processor has no such vectors, as Arm64 has none, the runtime's `Vector256.Shuffle` is a loop over the
   elements.
 - **Vectors of 64 bits that are stored side by side** are one store of 128 (`JoinedStores`, with addresses of the host). A
-  load gets what a store wrote before it is in the cache, but from one store only: a row of coefficients that was written
-  in two halves and is read whole waits for both. The JIT makes a pair (`stp`) of two stores that follow each other, but
+  load gets what a store wrote before it is in the cache, but from one store only on many processors of x64: a row of
+  coefficients that was written in two halves and is read whole waits for both there (an Apple M4 does not wait, and runs an
+  instruction less). The JIT makes a pair (`stp`) of two stores that follow each other, but
   here the second one's value was computed between the two. On Arm64 it is the pair of the two registers
   (`Ops.VectorStoreHalves`), and on x64 they are put together first.
 - **What the IR says with wider elements** (`VectorIdioms`, `Ops.VectorProducts.cs`). The IR has no operation for the

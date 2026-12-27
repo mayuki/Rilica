@@ -310,4 +310,77 @@ public sealed unsafe class VectorElementTests
         Assert.Equal(expected, Halves(program));
         Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "run"));
     }
+
+    /// <summary>A vector of fewer bytes than the elements that are stored has, with others that are not defined after it.</summary>
+    [Theory]
+    [InlineData(4, "i8")]
+    [InlineData(2, "i16")]
+    public void AVectorOf32BitsIsPartOfOneOf64(int count, string element)
+    {
+        string mask = string.Join(", ", Enumerable.Range(0, 2 * count).Select(i => i < count ? $"i32 {i}" : "i32 poison"));
+        using var program = Build($$"""
+            define void @run(ptr %from, ptr %to) {
+              %a = load <1 x i64>, ptr %from, align 8
+              %few = load <{{count}} x {{element}}>, ptr %from, align 2
+              store <1 x i64> %a, ptr %to, align 8
+              %more = shufflevector <{{count}} x {{element}}> %few, <{{count}} x {{element}}> poison, <{{2 * count}} x i32> <{{mask}}>
+              %b = bitcast <{{2 * count}} x {{element}}> %more to <1 x i64>
+              %q = getelementptr i8, ptr %to, i64 8
+              store <1 x i64> %b, ptr %q, align 8
+              ret void
+            }
+            """);
+        short[] stored = Halves(program);
+        Assert.Equal([.. s_halves[..4], .. s_halves[..2]], stored[4..10]);
+        Assert.Equal(new short[4], stored[12..16]);
+    }
+
+    /// <summary>Addresses go around: stores half of all of them apart are not next to each other, and those on both sides of it are.</summary>
+    [Fact]
+    public void OffsetsOfStoresGoAround()
+    {
+        using var program = Build("""
+            define void @run(ptr %from, ptr %to) {
+              %a = load <4 x i16>, ptr %from, align 2
+              %x = add <4 x i16> %a, splat (i16 1)
+              %y = sub <4 x i16> %a, splat (i16 1)
+              %far = getelementptr i8, ptr %to, i64 -9223372036854775808
+              %p = getelementptr i8, ptr %far, i64 9223372036854775800
+              %q = getelementptr i8, ptr %far, i64 -9223372036854775808
+              %p8 = getelementptr i8, ptr %p, i64 8
+              store <4 x i16> %x, ptr %p8, align 2
+              %q8 = getelementptr i8, ptr %q, i64 8
+              store <4 x i16> %y, ptr %q8, align 2
+              ret void
+            }
+            define void @never(ptr %to, <4 x i16> %x, <4 x i16> %y) {
+              store <4 x i16> %x, ptr %to, align 2
+              %far = getelementptr i8, ptr %to, i64 -9223372036854775808
+              store <4 x i16> %y, ptr %far, align 2
+              ret void
+            }
+            """);
+        Assert.Equal([.. new short[4], .. s_halves[..4].Select(static value => (short)(value + 1)), .. s_halves[..4].Select(static value => (short)(value - 1)), .. new short[12]], Halves(program));
+        Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "never"));
+    }
+
+    /// <summary>A division by zero ends the function with an exception: what is stored before it is stored.</summary>
+    [Fact]
+    public void AStoreBeforeADivisionIsNotPutAfterIt()
+    {
+        using var program = Build("""
+            define void @run(ptr %from, ptr %to) {
+              %a = load <4 x i16>, ptr %from, align 2
+              %zero = load i32, ptr %to, align 4
+              store <4 x i16> %a, ptr %to, align 2
+              %d = sdiv i32 7, %zero
+              %x = insertelement <2 x i32> poison, i32 %d, i64 0
+              %y = insertelement <2 x i32> %x, i32 %d, i64 1
+              %q = getelementptr i8, ptr %to, i64 8
+              store <2 x i32> %y, ptr %q, align 4
+              ret void
+            }
+            """);
+        Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "run"));
+    }
 }

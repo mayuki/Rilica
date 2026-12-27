@@ -300,10 +300,11 @@ internal sealed class ShuffleCombining : FunctionRewriting
             return new ConstantUndef { Type = type, IsPoison = true };
         }
 
-        // In elements of the type that is wanted, or of narrower ones where some are put together of parts
+        // In elements of the type that is wanted, or of narrower ones where some are put together of parts, or a vector is
+        // not made of such elements (one of 32 bits, of which more are not defined, beside one of 64)
         int bytes = vectors.Max(static vector => SizeOf(vector.Type)), size = ElementSizeOf(type);
         int[]? mask;
-        while ((mask = MaskOf(size)) is null)
+        while (Array.Exists(vectors, vector => vector is not ConstantZero && SizeOf(vector.Type) % size != 0) || (mask = MaskOf(size)) is null)
         {
             size /= 2;
         }
