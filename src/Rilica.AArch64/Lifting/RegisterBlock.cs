@@ -33,13 +33,13 @@ internal static class RegisterBlock
         _ => register * sizeof(ulong),
     };
 
-    public static Value Load(InstructionBuilder build, Value block, int register)
+    public static Instruction Load(InstructionBuilder build, Value block, int register)
     {
         var type = Registers.TypeOf(register);
         var place = build.Step(block, OffsetOf(register));
 
         // (a flag is a byte, 0 or 1)
-        return type == IRTypes.I1 ? build.Truncate(build.LoadAligned(IRTypes.I8, place, align: 1), IRTypes.I1) : build.LoadAligned(type, place, type.Align);
+        return (Instruction)(type == IRTypes.I1 ? build.Truncate(build.LoadAligned(IRTypes.I8, place, align: 1), IRTypes.I1) : build.LoadAligned(type, place, type.Align));
     }
 
     public static Instruction Store(InstructionBuilder build, Value block, int register, Value value)

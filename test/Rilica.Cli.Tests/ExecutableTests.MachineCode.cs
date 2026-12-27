@@ -157,6 +157,7 @@ public sealed partial class ExecutableTests
         """
             .arch armv8.1-a
             .globl exclusive, ordered, pair, added, lock, unlock, wait_loaded, wait_yielding, wait_through, value, value_through, tell_and_look, thread
+            .globl value_of_vector, any_of_vector, value_of_double, value_of_two
         exclusive:
         1:  ldxr w2, [x0]
             add w2, w2, #1
@@ -221,6 +222,24 @@ public sealed partial class ExecutableTests
         value_through:
             ldr x0, [x0]
             ldr w0, [x0, #4]
+            ret
+        value_of_vector:
+            ldr q0, [x0]
+            umov w0, v0.s[0]
+            ret
+        any_of_vector:
+            ldr q0, [x0]
+            umaxv b0, v0.16b
+            fmov w0, s0
+            ret
+        value_of_double:
+            ldr d0, [x0]
+            fmov x0, d0
+            ret
+        value_of_two:
+            ld1 {v0.16b, v1.16b}, [x0]
+            orr v0.16b, v0.16b, v1.16b
+            umov w0, v0.s[0]
             ret
         tell_and_look:
             mov w2, #1
@@ -316,7 +335,8 @@ public sealed partial class ExecutableTests
             #include <stdio.h>
             #include <unistd.h>
             void wait_loaded(int *), wait_yielding(int *), wait_through(int **); int value(int *), value_through(int **);
-            static int flag, others[2], *place = others; static _Atomic int ended;
+            int value_of_vector(void *), any_of_vector(void *), value_of_double(void *), value_of_two(void *);
+            static _Alignas(16) int flags[8]; static int flag, others[2], *place = others; static _Atomic int ended;
             static void *wait(void *how)
             {
                 int found;
@@ -329,6 +349,10 @@ public sealed partial class ExecutableTests
                     case 4: while (!value_through(&place)) { } break;
                     case 5: do __asm__ __volatile__("ldr %w0, [%1]" : "=r"(found) : "r"(&flag) : "memory"); while (!found); break;
                     case 6: do __asm__ __volatile__("ldr %w0, %1" : "=r"(found) : "Q"(flag)); while (!found); break;
+                    case 7: while (!value_of_vector(flags)) { } break;
+                    case 8: while (!any_of_vector(flags)) { } break;
+                    case 9: while (!value_of_double(flags)) { } break;
+                    case 10: while (!value_of_two(flags)) { } break;
                 }
 
                 ended |= 1 << (long)how;
@@ -336,11 +360,11 @@ public sealed partial class ExecutableTests
             }
             int main(void)
             {
-                enum { WAYS = 7 };
+                enum { WAYS = 11 };
                 pthread_t threads[WAYS];
                 for (long i = 0; i < WAYS; i++) if (pthread_create(&threads[i], 0, wait, (void *)i)) return 1;
                 usleep(500000);
-                flag = others[1] = 1;
+                flag = others[1] = flags[0] = 1;
                 for (int i = 0; i < 100 && ended != (1 << WAYS) - 1; i++) usleep(100000);
                 printf("%x", ended);
                 fflush(stdout);
@@ -348,6 +372,6 @@ public sealed partial class ExecutableTests
             }
             """;
         Assert.Equal(0, CompileWithAssembly(["--executable"], source, AssemblyOfThreads));
-        Assert.Equal((0, "7f", ""), Run());
+        Assert.Equal((0, "7ff", ""), Run());
     }
 }

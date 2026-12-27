@@ -77,6 +77,7 @@ internal sealed partial class FunctionLifter
             _build.Store(value, _build.PointerTo(stack, scalar.StackOffset));
         }
 
+        _stackAtEntry = stack;
         _registers.Begin(_entry, Registers.StackPointer, stack);
         _registers.Begin(_entry, Registers.StackPosition, position);
     }

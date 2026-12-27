@@ -96,21 +96,24 @@ internal sealed partial class FunctionLifter
     {
         bool is64Bit = instruction.sf != 0, isDifference = instruction.op != 0;
         Value left = Read(instruction.Rn, is64Bit), right = Read(instruction.Rm, is64Bit), carry = _registers.Read(_build.Block, Registers.Carry);
-        Value first, result, carryOut;
+        Value result, carryOut;
+
+        // The carry is what the highest bits say of it: two comparisons would each take a register for its result, and in long
+        // numbers, where a carry goes into the next sum, that is twice the instructions
         if (isDifference)
         {
             // (the carry of a difference says that nothing is borrowed)
-            var borrowed = _build.ZeroExtend(_build.Not(carry), TypeOf(instruction));
-            first = _build.Subtract(left, right);
-            result = _build.Subtract(first, borrowed);
-            carryOut = _build.Not(_build.Or(_build.Compare(IntPredicate.Ult, left, right), _build.Compare(IntPredicate.Ult, first, borrowed)));
+            result = _build.Subtract(_build.Subtract(left, right), _build.ZeroExtend(_build.Not(carry), TypeOf(instruction)));
+            carryOut = _build.Not(IsNegative(_build.Or(
+                _build.And(_build.Not(left), right), _build.And(_build.Not(_build.And(_build.Not(right), left)), result))));
         }
         else
         {
-            first = _build.Add(left, right);
-            result = _build.Add(first, _build.ZeroExtend(carry, TypeOf(instruction)));
-            carryOut = _build.Or(_build.Compare(IntPredicate.Ult, first, left), _build.Compare(IntPredicate.Ult, result, first));
+            result = _build.Add(_build.Add(left, right), _build.ZeroExtend(carry, TypeOf(instruction)));
+            carryOut = IsNegative(_build.Or(_build.And(left, right), _build.And(_build.Not(result), _build.Or(left, right))));
         }
+
+        Value IsNegative(Value value) => _build.Compare(IntPredicate.Slt, value, InstructionBuilder.Constant(value.Type, 0));
 
         if (instruction.S != 0)
         {

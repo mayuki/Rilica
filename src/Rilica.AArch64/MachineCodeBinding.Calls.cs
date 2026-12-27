@@ -70,6 +70,10 @@ internal sealed partial class MachineCodeBinding
         public void NoteTable(ElfSection section, long offset, bool isOfCall) =>
             binding._tables[(section, offset)] = isOfCall || binding._tables.GetValueOrDefault((section, offset));
 
+        public void NotePassed(
+            Function function, IEnumerable<(int Register, Instruction Value)> taken, IEnumerable<(int Register, Instruction Store)> given, IEnumerable<CallWithRegisters> calls) =>
+            binding._passed.Add(function, taken, given, calls);
+
         public void NoteLacking(string function, string features)
         {
             if (!binding._lacking.TryGetValue(features, out var functions))

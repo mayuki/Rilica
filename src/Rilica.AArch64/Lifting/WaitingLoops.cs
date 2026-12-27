@@ -26,7 +26,9 @@ internal static class WaitingLoops
     private const int Few = 4;
 
     /// <summary>Makes the loads volatile that are to be done in each round of a loop.</summary>
-    public static void KeepLoads(Function function)
+    /// <param name="function">The function.</param>
+    /// <param name="block">Where functions hand it registers, if any do: no other thread stores there.</param>
+    public static void KeepLoads(Function function, Value? block)
     {
         var predecessors = function.Blocks.ToDictionary(static block => block, static _ => new List<BasicBlock>());
         var storing = function.Blocks.Where(static block => block.Instructions.Exists(Stores)).ToHashSet();
@@ -34,19 +36,22 @@ internal static class WaitingLoops
         {
             if (LoopOf(first, last, predecessors, storing) is { } loop)
             {
-                LoadsAtTheSame(loop).ForEach(static load => load.IsVolatile = true);
+                LoadsAtTheSame(loop, block).ForEach(static load => load.IsVolatile = true);
             }
         }
 
-        if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks]) is { Count: <= Few } loads)
+        if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks], block) is { Count: <= Few } loads)
         {
             loads.ForEach(static load => load.IsVolatile = true);
         }
     }
 
     /// <summary>The loads of a loop from an address that is the same in each round.</summary>
-    private static List<LoadInst> LoadsAtTheSame(HashSet<BasicBlock> loop) =>
-        [.. loop.SelectMany(static block => block.Instructions).OfType<LoadInst>().Where(load => IsTheSame(load.Operands[0], loop))];
+    private static List<LoadInst> LoadsAtTheSame(HashSet<BasicBlock> loop, Value? registers) =>
+    [
+        .. loop.SelectMany(static block => block.Instructions).OfType<LoadInst>().Where(load =>
+            (load.Operands[0] is GetElementPtrInst { Operands: [var from, ..] } ? from : load.Operands[0]) != registers && IsTheSame(load.Operands[0], loop)),
+    ];
 
     /// <summary>
     /// The branches that lead back to a block on the way to them, from the block and to it. Notes for each block those that

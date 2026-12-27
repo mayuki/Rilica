@@ -184,7 +184,13 @@ declarations of the C that calls it say. And not later, because the compiler rea
   caller and it. For a declaration without a prototype (`int f();`) or with any number of arguments (`int f(int, ...);`),
   which are where others are, the types are those of the calls.
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
-  is translated with each of them.
+  is translated with each of them. But a function of 200 instructions or more that others branch to
+  (`SeparateFunctions`) stays one, and the branch is a call and a return: OpenSSL's `bn_mul_mont` leads to four such
+  functions, and with all of them in one method the JIT keeps little in registers. Whether that is the same shows once both
+  are translated (`FunctionLifter.FindParts`). It is not, and the long one is part of the other, where a way leads back,
+  which would be calls within each other without an end; where the other has left something on the stack, or something
+  else than the way back in `x30`, or an exclusive load without its store; and where the long one needs what only the other
+  knows, such as where its frame began.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
   where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
@@ -202,7 +208,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
   where not (`llvm.aarch64.neon.ld3`). The compiler [knows those](#vectors) already.
 - **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
   them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
-  a carry that is added), and what nothing uses is not written.
+  a carry that is added), and what nothing uses is not written. The carry of a sum with a carry (`adcs`, `sbcs`) is computed
+  from the highest bits of what is added and of the sum, which takes fewer steps than two comparisons.
 - **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
   address are followed instead, through what is between them, and are one constant that names the variable. The address of
   a function is that function, as in C.
@@ -222,7 +229,9 @@ once more, as one that takes a block of memory with a place for each register (`
 the block is only what the call needs. Each such function has a summary (`CallSummary`) of the registers that it reads
 before it writes them and of those that may be others when it returns; the caller writes the former before the call and
 reads the latter after it, and all others stay values of its own. A register that a function saves and puts back is not
-among them if its values show that.
+among them if its values show that. Of what a function changes, its callers use little: once all functions are
+translated, `PassedRegisters` takes out of each what no caller reads, and out of the callers what is then not taken, with
+all that was computed for it (flags, mostly). A function that a pointer may lead to keeps everything.
 
 - The block belongs to the function that C calls first, as one of its variables, and goes from one function to the next.
   So a function that C does not call has no variables in memory, which in the isolated model would lie on the stack that
@@ -253,6 +262,9 @@ among them if its values show that.
   only a program that has the address of such a function is compiled with it.
   A function that C declares as `void f(void)` and does not call by its name counts as one that it does not declare. FFmpeg
   has such declarations for functions that take arguments, and converts the pointer.
+- **A function that two files of C declare with different types** is one function for each type, and its address in the one
+  file is not equal to that in the other. With one address for both, calls by one of the types would go through registers
+  in memory. No program was met that compares them.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the

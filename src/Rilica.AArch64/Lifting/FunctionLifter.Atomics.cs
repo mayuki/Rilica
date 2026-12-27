@@ -34,6 +34,8 @@ internal sealed partial class FunctionLifter
         _registers.Begin(_entry, Registers.ReservedValue, InstructionBuilder.Constant(IRTypes.I64, 0));
     }
 
+    private static bool IsNoReservation(Value address) => Registers.AreSame(address, s_noReservation) || Registers.AreSame(address, s_usedReservation);
+
     private void ClearReservation() => _registers.Write(_build.Block, Registers.ReservedAddress, s_usedReservation);
 
     /// <summary>A load or a store that is ordered with others (<c>ldar</c>, <c>stlr</c>).</summary>
