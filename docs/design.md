@@ -257,7 +257,8 @@ larger.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
   place has a number then, and these are joined as the addresses are.
-- The table itself has zeros in the place of what jumps go by, as code has no place in memory.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
+  distance to code, of which a warning tells.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
 - A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
   musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
@@ -276,7 +277,8 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
   module calls that function. What the text means depends on the registers that the operands get, by their constraints,
   and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
-  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function.
+  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
+  those that put something in another section, which is a variable of each.
 - **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
   for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
   with another number is another function.
@@ -319,7 +321,8 @@ Some of it is as it is because of what a program here is:
   vectors in registers, or return twice (`setjmp`, `vfork`).
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
-- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object.
+- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
+  and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs

@@ -1,4 +1,5 @@
 using Rilica.Linker;
+using Rilica.TestSupport;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
 
 namespace Rilica.AArch64.Tests;
@@ -318,5 +319,39 @@ public sealed class MachineCodeJumpTests
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 2L));
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", -1L));
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 1L << 32));
+    }
+
+    [Fact]
+    public void OnlyTheDistancesToCodeThatNoJumpGoesByAreToldOf()
+    {
+        const string assembly =
+            """
+                .globl f
+            f:
+                adrp x9, table
+                add x9, x9, :lo12:table
+                ldrsw x10, [x9, w0, uxtw #2]
+                add x9, x9, x10
+                br x9
+            2:  mov w0, #7
+                ret
+            3:  mov w0, #8
+                ret
+                .section .rodata
+                .p2align 2
+            table: .word 2b - table, 3b - table
+            """;
+        const string source = "int f(int); int run(int x) { return f(x); }";
+        var log = new WarningLog();
+        using (var program = Build(assembly, [source], log: log))
+        {
+            Assert.Equal(8, program.Call<int>("run", 1));
+        }
+
+        Assert.Empty(log.Messages);
+
+        using var other = Build(assembly + "\nend: .word 2b - .", [source], log: log);
+        Assert.Contains("1 distance(s) in its data are to code", Assert.Single(log.Messages));
+        Assert.EndsWith("(.rodata+0x8)", log.Messages[0]);
     }
 }

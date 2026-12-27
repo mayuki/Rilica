@@ -314,7 +314,7 @@ public sealed class MachineCodeTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void CodeFindsTheVariablesOfTheProgram(AddressModel model) => Check(
         """
-            .globl by_page, with_distance, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
+            .globl by_page, with_distance, a_page_on, loaded_a_page_on, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
         by_page:
             adrp x9, of_c
             add x9, x9, :lo12:of_c
@@ -327,6 +327,15 @@ public sealed class MachineCodeTests
             add x10, x9, :lo12:of_c+4
             ldr w1, [x10]
             add w0, w0, w1
+            ret
+        a_page_on:
+            // (the bits below the page are those of the variable itself)
+            adrp x0, of_c
+            add x0, x0, :lo12:of_c+4096
+            ret
+        loaded_a_page_on:
+            adrp x9, of_c
+            ldr w0, [x9, :lo12:of_c+4100]
             ret
         by_literal:
             ldr x9, =of_c
@@ -389,13 +398,14 @@ public sealed class MachineCodeTests
         """
         int of_c[] = { 11, 22, 33, 44 };
         extern int own_count;
-        int by_page(int), with_distance(void), by_literal(void), by_table(void), by_quarters(void), own(int), written(int), near(long);
+        int by_page(int), with_distance(void), *a_page_on(void), loaded_a_page_on(void), by_literal(void), by_table(void), by_quarters(void), own(int), written(int), near(long);
         void *missing_address(void);
         u64 constant(void), absolute(void);
         int check(void)
         {
             CHECK(by_page(3) == 44);
             CHECK(with_distance() == 33 + 22);
+            CHECK(a_page_on() == of_c && loaded_a_page_on() == 22);
             CHECK(by_literal() == 22);
             CHECK(by_table() == 11);
             CHECK(by_quarters() == 33);
@@ -592,6 +602,18 @@ public sealed class MachineCodeTests
     }
 
     [Fact]
+    public void ADistanceToCodeInDataIsToldToBeNone()
+    {
+        var log = new WarningLog();
+        using var program = Build(
+            "f: ret\n.data\n.globl d, e\nd: .word f - ., 5\ne: .xword f - .",
+            ["extern int d[2]; extern long e; int check(void) { CHECK(d[0] == 0 && d[1] == 5 && e == 0); return 0; }"],
+            log: log);
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal("test.o: 2 distance(s) in its data are to code, which has no place in memory: the program finds zero there (.data+0x0, .data+0x8)", Assert.Single(log.Messages));
+    }
+
+    [Fact]
     public void AFunctionThatOnlyTheHostIsToCallNeedsATypeOfC()
     {
         const string assembly = ".globl f\nf: ret\n";
@@ -601,6 +623,15 @@ public sealed class MachineCodeTests
         // Of one that C declares and uses it is known
         using var program = Build(assembly, ["long f(long); long (*const used)(long) = f;"], link: static options => options.Exports.Add("f"));
         Assert.Equal(5L, program.Call<long>("f", 5L));
+    }
+
+    [Theory]
+    [InlineData("long g(long); long (*const used)(long) = g;")]
+    [InlineData("long g(long); extern char f[]; long (*const used)(long) = g; char *address = f;")]
+    public void AFunctionThatOnlyTheHostIsToCallCanHaveItsTypeByAnotherName(string source)
+    {
+        using var program = Build(".globl f, g\nf:\ng: add x0, x0, #1\n ret\n", [source], link: static options => options.Exports.Add("f"));
+        Assert.Equal(6L, program.Call<long>("f", 5L));
     }
 
     [Fact]

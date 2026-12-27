@@ -189,8 +189,8 @@ internal sealed unsafe partial class AssemblyOutliner
     /// <summary>Copies a function that is nothing but assembly, which has even its return in it (<c>naked</c>).</summary>
     private bool CopyFunction(LLVMModuleRef module, Piece piece)
     {
-        LLVMTypeRef type = LLVM.GlobalGetValueType(piece.Site);
-        var function = module.AddFunction(piece.Name, type);
+        // (another piece may have the address of it, and has declared it then)
+        var function = Declare(module, piece.Site);
         function.Linkage = piece.Site.Linkage;
         function.Visibility = piece.Site.Visibility;
         AddAttribute(function, "naked");

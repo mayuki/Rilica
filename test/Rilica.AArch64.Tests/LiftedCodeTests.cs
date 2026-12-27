@@ -94,6 +94,30 @@ public sealed class LiftedCodeTests
         Assert.Equal(2, InstructionsOf(function).Count(static i => i.Op == Opcode.Phi));
     }
 
+    /// <summary>
+    /// The start of a page is that of other places of the variable too, where its alignment says that they are in one page.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 8, 12, true)]
+    [InlineData(4, 8, 16, false)]
+    [InlineData(4, 4, -4, false)]
+    [InlineData(12, 0, 4095, true)]
+    [InlineData(13, 0, 4096, false)]
+    [InlineData(3, 24, 24, true)]
+    public void AnAddressMayBeOfThePageOfAnother(int alignment, int ofPage, int low, bool isKnown)
+    {
+        var function = Lift($"""
+            adrp x9, aligned+{ofPage}
+            ldrb w0, [x9, :lo12:aligned+{low}]
+            ret
+            .section .data.aligned, "aw"
+            .p2align {alignment}
+        aligned: .zero 8192
+        """, "unsigned char f(void)");
+
+        Assert.Equal(isKnown, Assert.Single(InstructionsOf(function), static i => i.Op == Opcode.Load).Operands[0] is not Instruction);
+    }
+
     [Fact]
     public void ACopyOfAnAddressIsTheAddress()
     {
