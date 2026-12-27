@@ -344,7 +344,7 @@ public sealed partial class LinuxSyscallHost
         return LinuxErrno.None;
     }
 
-    /// <summary>A path of the user's, which is written as on Linux, with the long names in it.</summary>
+    /// <summary>A path of the user's or of a link, which is written as on Linux, with the long names in it.</summary>
     private string WithLongNames(string[] from, string path)
     {
         if (!path.Contains('~'))
@@ -1807,12 +1807,14 @@ public sealed partial class LinuxSyscallHost
 
         if (!HasDrives || !Path.IsPathFullyQualified(target) || WindowsPaths.Follow([], target, (0, target.Length), out string[] names) != LinuxErrno.None)
         {
-            return target.Replace('\\', '/');
+            target = target.Replace('\\', '/');
+            return parts is [.. var directory, _] ? WithLongNames(directory, target) : target;
         }
 
-        // (who made the link has named the server that it leads to)
+        // (who made the link has named the server that it leads to, and may have written short names, by which the program
+        // would find nothing)
         _windowsUser?.TakeServerOf(names);
-        return "/" + string.Join('/', names);
+        return WithLongNames([], "/" + string.Join('/', names));
     }
 
     private long ReadLink(long directory, long path, long buffer, long length)

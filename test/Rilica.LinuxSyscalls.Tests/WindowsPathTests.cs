@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
@@ -838,6 +839,72 @@ public sealed class WindowsPathTests : IDisposable
             ],
             program.Output.Split('\n'));
         Assert.Equal((0, "content"), Call("load", shortFile));
+    }
+
+    /// <summary>
+    /// What looks like a short name may be a file's own, which is meant then: also where a directory that another argument
+    /// names has a file with that for its short name.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnArgumentIsAFilesOwnNameBeforeItIsAShortOne(bool isThere)
+    {
+        SkipUnlessWindows();
+        string other = Path.Combine(_directory, "archive", "long file name.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(other)!);
+        File.WriteAllText(other, "other");
+        string name = Path.GetFileName(ShortPathOf(other));
+        Assert.SkipWhen(name == "long file name.txt", "This volume makes no short names.");
+        if (isThere)
+        {
+            File.WriteAllText(Path.Combine(_directory, name), "content");
+        }
+
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <string.h>
+
+            int main(int count, char **arguments)
+            {
+                char text[1000];
+                FILE *file = fopen(arguments[2], "r");
+                printf("%s %s", arguments[2], file ? fgets(text, sizeof(text), file) : strerror(errno));
+                return 0;
+            }
+            """);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+        program.Host.Arguments.AddRange(["archive", name]);
+        Assert.Equal(0, program.Run());
+        Assert.Equal(isThere ? $"{name} content" : "long file name.txt No such file or directory", program.Output);
+    }
+
+    /// <summary>Who makes a link may write a short name in it, and the program is to find what it leads to by what it reads there.</summary>
+    [Fact]
+    public void ALinkTellsLongNames()
+    {
+        SkipUnlessWindows();
+        string directory = Path.Combine(_directory, "long directory");
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "file.txt"), "content");
+        string shortDirectory = ShortPathOf(directory);
+        Assert.SkipWhen(Path.GetFileName(shortDirectory) == "long directory", "This volume makes no short names.");
+
+        // (a junction, which every user may make)
+        string link = Path.Combine(_directory, "link");
+        using (var made = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, shortDirectory]) { RedirectStandardOutput = true })!)
+        {
+            made.StandardOutput.ReadToEnd();
+            made.WaitForExit();
+        }
+
+        Assert.SkipWhen(new DirectoryInfo(link).LinkTarget is null, "This is no Windows that makes junctions.");
+        Assert.Equal((0, $"{OfTheLibrary}/long directory"), Call("lead", $"{OfTheLibrary}/link"));
+        Assert.Equal((0, $"{OfTheLibrary}/long directory/file.txt"), Call("resolve", $"{OfTheLibrary}/link/file.txt"));
+        Assert.Equal((0, "content"), Call("load", $"{OfTheLibrary}/link/file.txt"));
     }
 
     /// <summary><c>nul</c> is a device where a user names it, or C# code, and otherwise a name as others.</summary>

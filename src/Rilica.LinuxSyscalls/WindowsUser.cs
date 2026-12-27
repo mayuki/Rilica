@@ -148,7 +148,9 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, Fu
 
         if (!text.Contains('\\'))
         {
-            return directories.Select(directory => lengthen(directory, text)).FirstOrDefault(path => path != text);
+            // (a file's own name may look like a short one, and is meant where the first directory has it)
+            return directories.Select(each => lengthen(each, text) is var path && path != text ? path : LookAt(text, each, out _) is not null ? text : null)
+                .FirstOrDefault(static path => path is not null) is { } found && found != text ? found : null;
         }
 
         int end = text.LastIndexOfAny(['\\', '/']) + 1;
