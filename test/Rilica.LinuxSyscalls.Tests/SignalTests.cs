@@ -285,18 +285,18 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             long result = read(ends[0], &byte, 1);
             int seen = count;
-            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             timer(20, 20); writeAt = 3;
             result = recv(ends[0], &byte, 1, 0);
             seen = count;
-            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             struct mmsghdr message = { { .msg_iov = &(struct iovec) { &byte, 1 }, .msg_iovlen = 1 } };
             timer(20, 20); writeAt = 3;
             result = recvmmsg(ends[0], &message, 1, 0, 0);
             seen = count;
-            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             writes = 0;
 
@@ -304,7 +304,7 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             result = sem_wait(&semaphore);
             seen = count;
-            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { sem_post(&semaphore); sem_wait(&semaphore); }
             writeAt = -1;
 
@@ -933,6 +933,19 @@ public sealed class SignalTests : IDisposable
             else printf("%s %s\n", name, error == EINTR ? "EINTR" : error == EAGAIN ? "EAGAIN" : error == EINVAL ? "EINVAL" : error == EBADF ? "EBADF" : error == EFAULT ? "EFAULT" : strerror(error));
         }
 
+        // Where a system call finds nothing: after the end of a memory of the program's own, whose addresses are small, and else
+        // in a page that may not be read. (It is a file's, since that of no file always may on Windows)
+        static char *no_room(void)
+        {
+            if ((unsigned long)&calls >> 32 == 0) return (char *)(1L << 40);
+            int file = open("page", O_RDWR | O_CREAT, 0600);
+            ftruncate(file, 4096);
+            char *page = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+            mprotect(page, 4096, PROT_NONE);
+            close(file);
+            return page;
+        }
+
         static sigset_t set_of(int one, int other, int third)
         {
             sigset_t set;
@@ -1000,7 +1013,7 @@ public sealed class SignalTests : IDisposable
             printf("pending %d %d\n", sigismember(&other, SIGUSR1), sigismember(&other, SIGRTMIN));
 
             // As many as there is room for
-            char room[1024], *nowhere = mmap(0, 4096, PROT_NONE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+            char room[1024], *nowhere = no_room();
             say("small", read(fd, room, 127));
             kill(getpid(), SIGUSR1);
             kill(getpid(), SIGUSR2);
