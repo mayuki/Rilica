@@ -30,12 +30,13 @@ internal abstract class FunctionRewriting(Function function)
 
     /// <summary>
     /// Looks at each instruction in turn, puts what is made for one in front of it, and has everything take the new values
-    /// in the end. Until then the function's instructions have the operands that they had.
+    /// in the end. Until then the function's instructions have the operands that they had. What an instruction takes was
+    /// looked at before it, whatever order the blocks are written in, but for what a phi takes from further on.
     /// </summary>
     protected void ReplaceEach(Func<Instruction, List<Instruction>, Value?> replacement)
     {
         var code = new List<Instruction>();
-        foreach (var block in function.Blocks)
+        foreach (var block in InOrder())
         {
             for (int i = 0; i < block.Instructions.Count; i++)
             {
@@ -89,6 +90,20 @@ internal abstract class FunctionRewriting(Function function)
         }
 
         DropUnused();
+    }
+
+    /// <summary>The blocks, each after all that every way to it leads through, and in the end those that nothing leads to.</summary>
+    private IEnumerable<BasicBlock> InOrder()
+    {
+        if (function.Blocks.Count <= 2)
+        {
+            return function.Blocks;
+        }
+
+        var order = new Dominators(function).Order;
+        return order.Count == function.Blocks.Count
+            ? order.Select(block => function.Blocks[block])
+            : order.Select(block => function.Blocks[block]).Union(function.Blocks);
     }
 
     /// <summary>Takes out what only computes a vector that nothing takes any more, with what that alone was computed from.</summary>

@@ -133,7 +133,8 @@ internal sealed class ValuesAtUses
 
     private static bool IsCheap(Instruction value) => value switch
     {
-        ICmpInst { Operands: [{ Type: IntType { Bits: <= 64 } or PointerType }, _] } => true,
+        // (truth values that are compared may be comparisons themselves: each copy of one would copy all that it is made of)
+        ICmpInst { Operands: [{ Type: IntType { Bits: > 1 and <= 64 } or PointerType }, _] } => true,
         { Op: Opcode.Trunc, Type: IntType { Bits: 32 }, Operands: [{ Type: IntType { Bits: 64 } }] } => true,
         GetElementPtrInst address => IsNear(address),
         _ => false,

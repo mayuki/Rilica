@@ -1,3 +1,4 @@
+using System.Numerics;
 using Rilica.IR;
 
 namespace Rilica.Compiler;
@@ -135,7 +136,7 @@ internal sealed class VectorGroups : FunctionRewriting
     private static int WaysOfSplit(Instruction instruction, out int way)
     {
         way = 0;
-        if (instruction is not ShuffleVectorInst { Operands: [{ Type: VectorType points }, _], Mask: var mask, Type: VectorType type } || !AreParts(type, 1) && !IsHalf(type))
+        if (instruction is not ShuffleVectorInst { Operands: [{ Type: VectorType points }, _], Mask: var mask, Type: VectorType type } || !AreWhole(SizeOf(type)))
         {
             return 0;
         }
@@ -171,9 +172,8 @@ internal sealed class VectorGroups : FunctionRewriting
 
         foreach (int ways in (ReadOnlySpan<int>)[4, 3])
         {
-            // (with four, two of eight bytes are one vector that the steps can take)
             int count = mask.Length / ways;
-            if (mask.Length % ways == 0 && count > 1 && 2 * from.Count >= mask.Length && HasWay(ways, type) && (AreParts(type, ways == 4 ? 2 : 3) || SizeOf(type) == ways * Bytes / 2) &&
+            if (mask.Length % ways == 0 && count > 1 && 2 * from.Count >= mask.Length && HasWay(ways, type) && AreWhole(SizeOf(type) / ways) &&
                 Array.TrueForAll([.. mask.Index()], each => each.Item < 0 || each.Item == (each.Index % ways * count) + (each.Index / ways)) &&
                 Array.Exists(mask, static place => place >= 0))
             {
@@ -184,8 +184,11 @@ internal sealed class VectorGroups : FunctionRewriting
         return 0;
     }
 
-    /// <summary>Whether a vector is some whole ones of 128 bits, in so many equal shares.</summary>
-    private static bool AreParts(VectorType type, int shares) => SizeOf(type) is > 0 and var size && size % (Bytes * shares) == 0;
+    /// <summary>
+    /// Whether the vector of one element of the points, of so many bytes, is a power of two of vectors of 128 bits, or half of
+    /// one. Others only a program has that asks for vectors of its own lengths.
+    /// </summary>
+    private static bool AreWhole(int size) => size >= Bytes / 2 && BitOperations.IsPow2(size);
 
     private static bool IsHalf(IRType type) => SizeOf(type) == Bytes / 2;
 

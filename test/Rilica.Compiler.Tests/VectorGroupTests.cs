@@ -154,6 +154,92 @@ public abstract unsafe class VectorGroupTests(int widest)
         Assert.Equal(Taken(from, size, Split(ways, count, 1).Concat(Split(ways, count, 2))), Made(program, "apart", 2 * each, from));
     }
 
+    /// <summary>The order that blocks are written in is any: one may take what another computes that is written after it.</summary>
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void BlocksMayBeWrittenBeforeThoseThatLeadToThem(int ways, int count, string element)
+    {
+        int size = SizeOf(element), each = count * size, total = ways * count;
+        string points = $"<{total} x {element}>", vector = $"<{count} x {element}>";
+        using var program = Build($$"""
+            define void @apart(ptr %to, ptr %from) {
+              br label %read
+            taken:
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, ways - 1))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            read:
+              %points = load {{points}}, ptr %from, align 1
+              br label %taken
+            }
+            define void @computed(ptr %to, ptr %from) {
+              br label %read
+            taken:
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, 0))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            combined:
+              %points = shufflevector {{points}} %a, {{points}} %b, <{{total}} x i32> {{Mask(Enumerable.Range(0, total).Select(i => i % 2 == 0 ? i : i + total))}}
+              br label %taken
+            read:
+              %a = load {{points}}, ptr %from, align 1
+              %p = getelementptr i8, ptr %from, i64 {{ways * each}}
+              %b = load {{points}}, ptr %p, align 1
+              br label %combined
+            }
+            define void @together(ptr %to, ptr %from) {
+              br label %read
+            stored:
+              store {{points}} %points, ptr %to, align 1
+              ret void
+            joined:
+              %points = shufflevector {{points}} %all, {{points}} poison, <{{total}} x i32> {{Mask(Join(ways, count))}}
+              br label %stored
+            read:
+              %all = load {{points}}, ptr %from, align 1
+              br label %joined
+            }
+            """);
+        byte[] from = Bytes(2 * ways * each);
+        Assert.Equal(Taken(from, size, Split(ways, count, ways - 1)), Made(program, "apart", each, from));
+        Assert.Equal(Taken(from, size, Split(ways, count, 0).Select(i => i % 2 == 0 ? i : i + total)), Made(program, "computed", each, from));
+        Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "together", ways * each, from));
+    }
+
+    /// <summary>A program may ask for vectors of any length, of which only a part is a vector of 128 bits.</summary>
+    [Theory]
+    [InlineData(4, 24, "i8")]
+    [InlineData(4, 40, "i8")]
+    [InlineData(4, 48, "i8")]
+    [InlineData(4, 12, "i16")]
+    [InlineData(4, 24, "i16")]
+    [InlineData(4, 12, "i32")]
+    [InlineData(3, 24, "i8")]
+    [InlineData(3, 48, "i8")]
+    [InlineData(3, 24, "i16")]
+    public void VectorsOfThreeEighthsAreAsAnyOther(int ways, int count, string element)
+    {
+        int size = SizeOf(element), each = count * size, total = ways * count;
+        string points = $"<{total} x {element}>", vector = $"<{count} x {element}>";
+        using var program = Build($$"""
+            define void @apart(ptr %to, ptr %from) {
+              %points = load {{points}}, ptr %from, align 1
+              %v = shufflevector {{points}} %points, {{points}} poison, <{{count}} x i32> {{Mask(Split(ways, count, ways - 1))}}
+              store {{vector}} %v, ptr %to, align 1
+              ret void
+            }
+            define void @together(ptr %to, ptr %from) {
+              %all = load {{points}}, ptr %from, align 1
+              %points = shufflevector {{points}} %all, {{points}} poison, <{{total}} x i32> {{Mask(Join(ways, count))}}
+              store {{points}} %points, ptr %to, align 1
+              ret void
+            }
+            """);
+        byte[] from = Bytes(ways * each);
+        Assert.Equal(Taken(from, size, Split(ways, count, ways - 1)), Made(program, "apart", each, from));
+        Assert.Equal(Taken(from, size, Join(ways, count)), Made(program, "together", ways * each, from));
+    }
+
     [Theory]
     [MemberData(nameof(Shapes))]
     public void PointsArePutTogether(int ways, int count, string element)
