@@ -77,8 +77,10 @@ internal sealed partial class ModuleCompiler
         }
     }
 
-    /// <summary>Marks the methods with what is decided for their functions. Every body is compiled by now.</summary>
-    private void PlanInlining()
+    /// <summary>
+    /// Counts the calls of each function, for <see cref="HasTooManyLocals"/>, and marks those that are not only called by name.
+    /// </summary>
+    private void CountCallSites()
     {
         // What a pointer or the host calls has a copy that is not inlined
         foreach (var entry in Program.Table)
@@ -91,6 +93,59 @@ internal sealed partial class ModuleCompiler
             MarkAddressTaken(export.Target);
         }
 
+        if (!UsesHostAddresses)
+        {
+            return;
+        }
+
+        foreach (var function in _inliningPositions.Keys)
+        {
+            foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                var target = call.Callee switch
+                {
+                    Function callee => Program.ResolveFunction(callee),
+                    GlobalAlias alias => Program.ResolveFunction(alias),
+                    _ => null,
+                };
+                if (target is DefinedFunction defined)
+                {
+                    _inlining[_inliningPositions[defined.Function]].Facts.CallSites++;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the function that was just compiled, with a local for each value, is better off with locals that values share:
+    /// where that many keep the JIT from inlining into its method, and where the JIT would not inline the method itself for them.
+    /// </summary>
+    /// <param name="method">The function's method.</param>
+    /// <param name="notShared">How many locals fewer it would have.</param>
+    private bool HasTooManyLocals(MethodDef method, int notShared)
+    {
+        var (facts, options) = (_compiling!, Options.Inlining);
+        int locals = method.LocalCount;
+        if (notShared == 0 || method.Body is null)
+        {
+            return false;
+        }
+
+        if (InliningPlan.OwnLocals(facts, locals) > options.RootLocalsNotShared)
+        {
+            return true;
+        }
+
+        // (with fewer locals the code is a little shorter: the first four are named in one byte and not in two)
+        int code = method.Body.Code.Length * 15 / 16;
+        return options.Enabled && !facts.IsNever &&
+            locals > InliningPlan.MostOfAnInlinee && locals - notShared <= InliningPlan.MostOfAnInlinee &&
+            (code <= options.Small || (code <= options.OneCall && facts is { CallSites: 1, IsAddressTaken: false }));
+    }
+
+    /// <summary>Marks the methods with what is decided for their functions. Every body is compiled by now.</summary>
+    private void PlanInlining()
+    {
         var functions = new InliningFunction[_inlining.Count];
         for (int i = 0; i < functions.Length; i++)
         {

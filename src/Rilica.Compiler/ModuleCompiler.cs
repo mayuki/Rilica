@@ -673,6 +673,7 @@ internal sealed partial class ModuleCompiler
     {
         int compiled = 0;
         long codeBytes = 0;
+        CountCallSites();
         foreach (var (_, classFunctions) in _classes)
         {
             foreach (var (target, method) in classFunctions)
@@ -697,11 +698,22 @@ internal sealed partial class ModuleCompiler
                     ValuesAtUses.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 
-                    // Again where the method is past what the JIT optimizes: as several methods then
+                    // Again where the method has more locals than are good for it, and where it is past what the JIT
+                    // optimizes: as several methods then
+                    bool sharesLocals = !UsesHostAddresses;
                     for (MethodPlan? plan = null; ;)
                     {
-                        var compiler = new FunctionCompiler(this, target.Function, plan);
+                        _compiling.Calls.Clear();
+                        _compiling.Helpers = 0;
+                        var compiler = new FunctionCompiler(this, target.Function, plan, sharesLocals);
                         compiler.Compile(method);
+                        if (plan is null && HasTooManyLocals(method, compiler.LocalsNotShared))
+                        {
+                            sharesLocals = true;
+                            continue;
+                        }
+
+                        _compiling.HasLocalsNotShared = !sharesLocals;
                         plan = compiler.NextPlan;
                         if (plan is null)
                         {
@@ -714,9 +726,6 @@ internal sealed partial class ModuleCompiler
 
                             break;
                         }
-
-                        _compiling.Calls.Clear();
-                        _compiling.Helpers = 0;
                     }
                 }
                 catch (CompileException e)

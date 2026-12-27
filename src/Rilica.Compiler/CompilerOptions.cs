@@ -233,7 +233,10 @@ public sealed class CompilerOptions
     /// </summary>
     public bool KeepValuesOnStack { get; set; } = true;
 
-    /// <summary>Whether values whose lifetimes do not overlap share a local. Off, every value has its own.</summary>
+    /// <summary>
+    /// Whether locals are given out by the lifetimes of the values: a phi has one with the values it takes, and values whose
+    /// lifetimes do not overlap may share one. Off, every value has its own, and each edge copies: for looking into the compiler.
+    /// </summary>
     public bool ShareLocals { get; set; } = true;
 
     /// <summary>

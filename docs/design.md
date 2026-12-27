@@ -1825,6 +1825,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   instruction that nothing waited for, and took another on x64.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
+- **A local for each value** instead, with addresses of the host. A local that several values share is written at several
+  places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
+  register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it
+  has no register for it all the time (`lvSingleDefRegCandidate` in `lsra.cpp`), and takes the register away for nothing
+  after that. A phi and its values (below) are one value to this. Programs run 0.5 to 1.6% fewer instructions on Arm64, and
+  on an Apple M4 libwebp's lossless decoder takes 11% less time, Zstandard's decompression and SQLite's joins 4%. More
+  locals than the JIT has room for are worse than shared ones, so a function is compiled again with shared locals
+  (`HasTooManyLocals`) where its method would come to more than 450 (`InliningOptions.RootLocalsNotShared`) by the estimate of
+  Inlining, the JIT's limits, and where it is one that the plan has inlined and the JIT would refuse: past 32 locals with
+  its own, within them with shared ones.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where

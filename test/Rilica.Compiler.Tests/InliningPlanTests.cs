@@ -223,6 +223,32 @@ public class InliningPlanTests
     }
 
     [Fact]
+    public void AMethodWithLocalsNotSharedMayHaveMoreButNothingIsInlinedForIt()
+    {
+        var once = Add("once", codeSize: 800, locals: 10, parameters: 5);
+        var small = Add("small", codeSize: 50, locals: 3, parameters: 2);
+        var caller = Add("caller", codeSize: 5000, locals: 430, parameters: 5);
+        var other = Add("other", codeSize: 5000);
+        Call(caller, once);
+        Call(caller, small);
+        Call(other, small);
+
+        // It is past what a method is kept under, so the function that is called here alone is left out of it either way
+        var summary = Decide();
+        Assert.Equal(InliningDecision.Jit, once.Decision);
+        Assert.Equal(InliningDecision.Inline, small.Decision);
+        Assert.Equal((1, 1), (summary.KeptOut, summary.OverBudget));
+
+        caller.HasLocalsNotShared = true;
+        summary = Decide();
+        Assert.Equal(InliningDecision.Jit, once.Decision);
+        Assert.Equal((1, 0), (summary.KeptOut, summary.OverBudget));
+
+        summary = Decide(static options => options.RootLocalsNotShared = 430);
+        Assert.Equal((1, 1), (summary.KeptOut, summary.OverBudget));
+    }
+
+    [Fact]
     public void NothingIsDecidedWhenInliningIsOff()
     {
         var small = Add("small", codeSize: 50);

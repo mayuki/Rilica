@@ -63,10 +63,14 @@ internal sealed partial class FunctionCompiler
     private bool _needsEntryStack;
     private bool _callsOut;
 
+    private readonly bool _sharesLocals;
+
     /// <param name="plan">How the function is compiled as several methods; null: as one.</param>
-    public FunctionCompiler(ModuleCompiler module, Function function, MethodPlan? plan = null)
+    /// <param name="sharesLocals">Whether values whose lifetimes do not overlap share a local.</param>
+    public FunctionCompiler(ModuleCompiler module, Function function, MethodPlan? plan = null, bool sharesLocals = true)
     {
         _plan = plan;
+        _sharesLocals = sharesLocals;
         _module = module;
         _program = module.Program;
         _function = function;
