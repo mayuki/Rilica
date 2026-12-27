@@ -294,8 +294,11 @@ and looks like such a place only makes the function larger.
   one of the table's elements is no function of the object, it is a call through a pointer. So it is where a table of
   addresses has something else in it, or more than 16,384 elements.
 - The table itself has zeros in the place of what jumps go by, as code has no place in memory, and in that of distances by
-  which calls go. (The addresses of functions stay: the program may read them for something else.) So has other data with a
-  distance to code, of which a warning tells.
+  which calls go. (The addresses of functions in a table of calls stay: the program may read them for something else.) So has
+  other data with a distance to code, of which a warning tells.
+- What comes after a table whose end does not show may be other data, such as the addresses of functions that C calls. So the
+  zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
+  in the object has the address of. What comes after that stays as it is, though the jump could go there.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
 - **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
   function or from a variable: as with a branch, the arguments stay where they are, also those on the stack. What is loaded

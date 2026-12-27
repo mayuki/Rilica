@@ -50,6 +50,9 @@ public sealed class MachineCodeObject
 
     /// <summary>The relocations of the sections that were asked for, by their offsets.</summary>
     private readonly Dictionary<ElfSection, ElfRelocation[]> _relocations = [];
+
+    /// <summary>The places in data that relocations have the addresses of, once they were asked for.</summary>
+    private HashSet<(ElfSection Section, long Offset)>? _referred;
     private readonly Dictionary<ElfSymbol, GlobalValue> _symbols = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The names that symbols have in the program where they have others in the object.</summary>
@@ -585,6 +588,26 @@ public sealed class MachineCodeObject
         }
 
         return (known ?? end, known is not null);
+    }
+
+    /// <summary>
+    /// Whether something in the object has the address of a place in a section, so that something begins there. (A distance
+    /// within a section that the assembler has computed says nothing of it.)
+    /// </summary>
+    internal bool IsReferredTo(ElfSection section, long offset)
+    {
+        _referred ??=
+        [
+            .. from of in Code.Object.Sections
+               from relocation in of.Relocations
+               where relocation.Type != ElfRelocationType.NONE
+               let reference = ReferenceOf(relocation)
+               where reference is not null && !reference.Value.IsCode
+               let place = AddressOf(reference.Value)
+               where place.In is ElfSection
+               select ((ElfSection)place.In, (long)place.Offset),
+        ];
+        return _referred.Contains((section, offset));
     }
 
     /// <summary>The relocations that change bytes from one offset of a section up to another.</summary>
