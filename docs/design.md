@@ -484,8 +484,9 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   a loop stores something, a load is volatile if a branch of the loop goes by it and by nothing else that changes in the loop,
   such as a number that the loop counts, be it in a register or in memory. A loop that computes and loads the number of its
   rounds each time (`i < c->limit`) would take twice as long with volatile loads. Of a function that stores something, the
-  loads are volatile that it gives back, for a loop of its caller. A loop that stores something and looks at another place in
-  each round, through a table of flags for instance, does not see what a handler has written.
+  loads are volatile that it gives back, for a loop of its caller. A loop that stores something does not see what a
+  handler has written if it looks at another place in each round, through a table of flags for instance, or compares the flag
+  together with a number that it counts (`stop & mask`, where the mask changes).
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
   C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.

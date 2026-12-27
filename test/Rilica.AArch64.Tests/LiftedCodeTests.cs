@@ -479,6 +479,11 @@ public sealed class LiftedCodeTests
     [InlineData("1: str x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\ntbz x2, #3, 1b\nret", new[] { true })]
     [InlineData("mov x2, #0\n1: cbnz x2, 2f\nstr x1, [x0]\nadd x1, x1, #1\nldr x2, [x0, #8]\nb 1b\n2: ret", new[] { true })]
 
+    // (it waits for a change of what it saw last)
+    [InlineData("mov x3, #0\n1: ldr x2, [x0]\ncmp x2, x3\nb.eq 2f\nsub x4, x4, #1\nmov x3, x2\ncbz x4, 3f\n2: str x1, [x0, #8]\nadd x1, x1, #1\nb 1b\n3: ret", new[] { true })]
+
+    [InlineData("mov w3, #0\n1: ldr w2, [x0]\ncmp w2, w3\nb.ne 2f\nmov w2, w3\nb 3f\n2: cbz x4, 4f\nsub x4, x4, #1\n3: mov w3, w2\nstr x1, [x0, #8]\nadd x1, x1, #1\nb 1b\n4: ret", new[] { true })]
+
     // (it waits, but not longer than some rounds, or until an element says so)
     [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncbnz x2, 2f\nsubs x1, x1, #1\nb.ne 1b\n2: ret", new[] { true })]
     [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncmp x2, #0\nccmp x1, #9, #4, eq\nadd x1, x1, #1\nb.ne 1b\nret", new[] { true })]

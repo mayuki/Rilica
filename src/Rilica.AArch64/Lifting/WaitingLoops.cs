@@ -243,12 +243,40 @@ internal sealed class WaitingLoops
 
     /// <summary>
     /// The instructions of a loop whose results come from some loads and from what is the same in each round. A number that
-    /// counts the rounds comes from itself, and so is not among them.
+    /// counts the rounds comes from itself, and so is not among them. What was loaded in a round before is.
     /// </summary>
     private HashSet<Value> WhatFollowsFrom(List<LoadInst> loads, HashSet<BasicBlock> loop, ILookup<long, Value> stored) =>
         Grow([.. loads], loop, (instruction, before) =>
             instruction is not CallInst && !Stores(instruction) && (instruction is not LoadInst load || IsInTheFrame(load))
-            && MadeOf(instruction, stored).All(part => part is not Instruction made || !loop.Contains(made.Parent) || before.Contains(made)));
+            && WhatGoesInto(instruction, loop, stored).All(part => part is not Instruction made || !loop.Contains(made.Parent) || before.Contains(made)));
+
+    /// <summary>
+    /// What an instruction computes its result of, or what it only hands on. That is found through others that do so as well,
+    /// of which one may come from the other: a register that is moved to a second one, and back in the next round.
+    /// </summary>
+    private IEnumerable<Value> WhatGoesInto(Instruction instruction, HashSet<BasicBlock> loop, ILookup<long, Value> stored)
+    {
+        var seen = new HashSet<Instruction> { instruction };
+        var pending = new Stack<Instruction>(seen);
+        while (pending.TryPop(out var at))
+        {
+            foreach (var value in MadeOf(at, stored))
+            {
+                if (!HandsOn(instruction) || value is not Instruction before || !loop.Contains(before.Parent) || !HandsOn(before))
+                {
+                    yield return value;
+                }
+                else if (seen.Add(before))
+                {
+                    pending.Push(before);
+                }
+            }
+        }
+
+        // (a move of 32 bits is one that cuts the others off)
+        bool HandsOn(Instruction instruction) =>
+            instruction.Op is Opcode.Phi or Opcode.Trunc or Opcode.ZExt or Opcode.SExt or Opcode.BitCast || (instruction is LoadInst load && IsInTheFrame(load));
+    }
 
     /// <summary>Adds instructions of a loop to some values, as long as there are any that belong to them for those that are there.</summary>
     private static HashSet<Value> Grow(HashSet<Value> values, HashSet<BasicBlock> loop, Func<Instruction, HashSet<Value>, bool> belongs)
