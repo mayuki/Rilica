@@ -204,7 +204,22 @@ internal sealed class FusedOperations : FunctionRewriting
 
     /// <summary>A sum of elements that are widened and others.</summary>
     private CallInst? WithWidened(List<Instruction> code, VectorType type, Instruction sum, Value other, Value value) =>
-        WidenedFrom(value, sum) is { } widened ? Call(code, widened.Named("addw"), type, other, Halves(code, widened, type)) : null;
+        !IsOfHalf(other) && !IsOfHalf(Now(other)) && WidenedFrom(value, sum) is { } widened ? Call(code, widened.Named("addw"), type, other, Halves(code, widened, type)) : null;
+
+    /// <summary>
+    /// Whether a vector may be no more than the lower half of its register to the JIT, as what a method gives as a
+    /// <c>Vector64</c> is. By that the JIT of .NET 11.0 tells the two methods of the name <c>AddWideningLower</c> apart, after it
+    /// has taken the <c>ToVector128Unsafe</c> behind it away: such elements were widened as well.
+    /// </summary>
+    private static bool IsOfHalf(Value value) => value switch
+    {
+        Instruction { Op: Opcode.BitCast, Operands: [var same] } => IsOfHalf(same),
+        ShuffleVectorInst { Operands: [var from, _] } => value.Type.Size < 16 || IsOfHalf(from),
+        CallInst or Instruction { Op: Opcode.Trunc or Opcode.FPTrunc } => value.Type.Size < 16,
+
+        // (what is read, handed or computed by elements is of 128 bits, whatever of them the vector is)
+        _ => false,
+    };
 
     /// <summary>A sum or a difference of elements that are both widened, in the same way.</summary>
     private CallInst? BothWidened(List<Instruction> code, VectorType type, Instruction sum, string name) =>
@@ -384,7 +399,9 @@ internal sealed class FusedOperations : FunctionRewriting
             ShuffleVectorInst shuffle => ("{0}n", CutBy(shuffle)),
             _ => (null, null),
         };
-        if (kind is null || values is null || SizeOf(type) > 16 || values[0].Type.Size > 16 || !Array.TrueForAll(values, value => _uses[value] == 1) ||
+
+        // (of two vectors the instruction takes all of both registers: each has to be one of 128 bits)
+        if (kind is null || values is null || SizeOf(type) > 16 || values[0].Type.Size > 16 || (values.Length > 1 && values[0].Type.Size != 16) || !Array.TrueForAll(values, value => _uses[value] == 1) ||
             ShiftOf(values[0]) is not { } shift || FunctionCompiler.ElementBits(((VectorType)shift.Value.Type).Element) != 2 * FunctionCompiler.ElementBits(type.Element))
         {
             return null;
