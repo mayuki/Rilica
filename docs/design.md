@@ -1095,7 +1095,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   vectors). Each is a call of a helper that has the instruction for Arm64 and the same steps as before for any other
   processor, so nothing changes for x64: there the products of bytes and of 16 bits with their sums stay as `VectorIdioms`
   has found them. A constant that such a step widens is given in both widths, since the JIT does not compute it.
-  (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
+  (.NET 11.0.0 and 11.0.1 compile `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
 - **What only NEON has** (`FusedOperations.OnArm.cs`, `ArmInstructions`, `FunctionCompiler.OnArm.cs`). A product by one element of a
   vector (`mla v0.8h, v1.8h, v2.h[3]`), a rounded shift that is added (`ursra`), a choice of bits (`bsl`), elements that are cut into
