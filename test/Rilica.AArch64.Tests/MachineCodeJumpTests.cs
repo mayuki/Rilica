@@ -613,4 +613,202 @@ public sealed class MachineCodeJumpTests
         Assert.Equal(0, program.Call<int>("check"));
         Assert.Empty(log.Messages);
     }
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ATableOfFunctionsMayBeAnywhereAndHaveHoles(AddressModel model)
+    {
+        var log = new WarningLog();
+        using var program = Build(
+            """
+                .globl by_distance, by_distance_back, by_address, address, with_holes, with_a_number, distances_with_holes
+                .macro call_and_return
+                stp x29, x30, [sp, #-16]!
+                blr x9
+                ldp x29, x30, [sp], #16
+                ret
+                .endm
+            first:
+                // (at the start of the section, so that less than its place is before the section)
+                add x0, x0, #100
+                ret
+            by_distance:
+                adrp x9, distances
+                add x9, x9, :lo12:distances
+                ldrsw x10, [x9, x1, lsl #2]
+                add x9, x9, x10
+                call_and_return
+            by_distance_back:
+                // (from an address after the table)
+                adrp x9, distances_back
+                add x9, x9, :lo12:distances_back
+                ldrsw x10, [x9, x1, lsl #2]
+                add x9, x9, #64
+                add x9, x9, x10
+                call_and_return
+            by_address:
+                adrp x9, addresses
+                add x9, x9, :lo12:addresses
+                ldr x9, [x9, x1, lsl #3]
+                call_and_return
+            address:
+                adrp x9, addresses
+                add x9, x9, :lo12:addresses
+                ldr x0, [x9, x0, lsl #3]
+                ret
+            with_holes:
+                adrp x9, holes
+                add x9, x9, :lo12:holes
+                ldr x9, [x9, x1, lsl #3]
+                call_and_return
+            with_a_number:
+                adrp x9, number
+                add x9, x9, :lo12:number
+                ldr x9, [x9, x1, lsl #3]
+                call_and_return
+            distances_with_holes:
+                adrp x9, distances_and_holes
+                add x9, x9, :lo12:distances_and_holes
+                ldrsw x10, [x9, x1, lsl #2]
+                add x9, x9, x10
+                call_and_return
+
+                // At the end of the section, so that more than a place is after it
+                .irp n, 0, 1, 2, 3, 4, 5, 6, 7
+            f\n:
+                add x0, x0, #\n
+                lsl x0, x0, #1
+                ret
+                .endr
+
+                .section .rodata
+                .p2align 3
+                .zero 40
+            distances:
+                .irp n, 0, 1, 2, 3, 4, 5, 6, 7
+                .word f\n - distances
+                .endr
+            distances_back:
+                .word first - distances_back - 64, f7 - distances_back - 64
+                .zero 56
+            holes: .quad f1, 0, f2, 0, 0, f3
+            number: .quad f1, 7, f2
+            distances_and_holes: .word f1 - distances_and_holes, 0, f2 - distances_and_holes
+                .section .data.rel.ro, "aw"
+                .p2align 3
+            addresses: .quad f1, f2, f3
+                .size addresses, . - addresses
+            """,
+            [
+                """
+                typedef long function(long);
+                long by_distance(long, long), by_distance_back(long, long), by_address(long, long), with_holes(long, long), with_a_number(long, long);
+                long distances_with_holes(long, long);
+                function *address(long);
+                int check(void)
+                {
+                    for (int i = 0; i < 8; i++)
+                        CHECK(by_distance(5, i) == (5 + i) * 2);
+                    CHECK(by_distance_back(5, 0) == 105 && by_distance_back(5, 1) == 24);
+                    for (int i = 0; i < 3; i++)
+                        CHECK(by_address(5, i) == (6 + i) * 2 && address(i)(5) == (6 + i) * 2);
+                    CHECK(with_holes(5, 0) == 12 && with_holes(5, 2) == 14 && with_holes(5, 5) == 16);
+                    CHECK(with_a_number(5, 0) == 12 && with_a_number(5, 2) == 14);
+                    CHECK(distances_with_holes(5, 0) == 12 && distances_with_holes(5, 2) == 14);
+                    return 0;
+                }
+                void run(int i) { i == 0 ? with_holes(5, 1) : distances_with_holes(5, 1); }
+                """,
+            ],
+            model,
+            log: log);
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Empty(log.Messages);
+        Assert.ThrowsAny<Exception>(() => program.Call("run", 0));
+        Assert.ThrowsAny<Exception>(() => program.Call("run", 1));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ATableMayHaveMoreFunctionsThanAreLookedThrough(AddressModel model) => Check(
+        """
+            .globl by_table
+        by_table:
+            adrp x9, table
+            add x9, x9, :lo12:table
+            ldr x16, [x9, x1, lsl #3]
+            stp x29, x30, [sp, #-16]!
+            blr x16
+            ldp x29, x30, [sp], #16
+            ret
+        one: add x0, x0, #1
+            ret
+        two: add x0, x0, #2
+            ret
+            .section .data.rel.ro, "aw"
+            .p2align 3
+        table:
+            .rept 20000
+            .quad one
+            .endr
+            .quad two
+        """,
+        """
+        long by_table(long, long);
+        int check(void)
+        {
+            CHECK(by_table(5, 0) == 6 && by_table(5, 16384) == 6 && by_table(5, 19999) == 6 && by_table(5, 20000) == 7);
+            return 0;
+        }
+        """,
+        model);
+
+    /// <summary>What is loaded from the stack may be the address of a function, or where the caller goes on.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AJumpThroughAnyRegisterMayBeAReturn(AddressModel model) => Check(
+        """
+            .globl returns, returns_or_goes_on, by_result
+        returns:
+            str x30, [sp, #-16]!
+            bl help
+            ldr x16, [sp], #16
+            br x16
+        returns_or_goes_on:
+            stp x30, x1, [sp, #-16]!
+            str x2, [sp, #-16]!
+            bl help
+            ldr x2, [sp], #16
+            ldp x16, x17, [sp], #16
+            cmp x2, #0
+            csel x16, x16, x17, eq
+            br x16
+        by_result:
+            stp x29, x30, [sp, #-32]!
+            str x0, [sp, #16]
+            bl find
+            mov x16, x0
+            ldr x0, [sp, #16]
+            ldp x29, x30, [sp], #32
+            br x16
+        help:
+            add x0, x0, #3
+            ret
+        """,
+        """
+        typedef long function(long);
+        long returns(long), returns_or_goes_on(long, function *, long), by_result(long);
+        static long twice(long x) { return x * 2; }
+        static long negative(long x) { return -x; }
+        function *find(long x) { return x > 10 ? twice : negative; }
+        static long both(long x) { return returns(x) * 2 + returns(x + 1); }
+        int check(void)
+        {
+            CHECK(returns(4) == 7 && both(4) == 22);
+            CHECK(returns_or_goes_on(4, twice, 0) == 7 && returns_or_goes_on(4, twice, 1) == 14);
+            CHECK(by_result(20) == 40 && by_result(5) == -5);
+            return 0;
+        }
+        """,
+        model);
 }

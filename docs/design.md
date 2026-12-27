@@ -277,8 +277,8 @@ addresses. The register's value shows how the address is computed from an elemen
 element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
 element that the table does not have ends the program. The places are more code of the function, so it is translated
 again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
-element that is no place in the code; what is after its end in truth and looks like such a place only makes the function
-larger.
+element that is neither a place in the code nor 0, which may stand for what there is not; what is after its end in truth
+and looks like such a place only makes the function larger.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
   place has a number then, and these are joined as the addresses are. The same is done where not the address but that of
@@ -288,12 +288,16 @@ larger.
   by which nothing could be called at run time. A call that nothing is known of may change every register, also the one
   with the table's address, which the next call in a loop goes by. So the calls are looked for as if such calls changed
   none, and then the function is translated with what was found, which shows whether it holds. Where it does not, and where
-  one of the table's elements is no function of the object, it is a call through a pointer.
-- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
+  one of the table's elements is no function of the object, it is a call through a pointer. So it is where a table of
+  addresses has something else in it, or more than 16,384 elements.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory, and in that of distances by
+  which calls go. (The addresses of functions stay: the program may read them for something else.) So has other data with a
   distance to code, of which a warning tells.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
 - **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
-  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack.
+  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack. What is loaded
+  from memory may be where the caller goes on as well, saved on the stack and loaded into any register. That shows only
+  when the program runs, so such a jump looks for it first and is a return then.
 - A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
   twelve libraries (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
   [another matter here](#going-back-to-a-place-setjmp-and-longjmp).

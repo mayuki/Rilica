@@ -19,8 +19,8 @@ internal sealed partial class MachineCodeBinding
     /// <summary>Those that are being translated: each was asked for by the one before it.</summary>
     private readonly HashSet<Version> _open = new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>The places in the data of what jumps go by.</summary>
-    private readonly HashSet<(ElfSection Section, long Offset)> _tables = [];
+    /// <summary>The places in the data of what jumps and calls go by, and whether a call does.</summary>
+    private readonly Dictionary<(ElfSection Section, long Offset), bool> _tables = [];
 
     /// <summary>The functions that are made here, which call one of C each.</summary>
     private readonly HashSet<Function> _bridges = new(ReferenceEqualityComparer.Instance);
@@ -47,7 +47,8 @@ internal sealed partial class MachineCodeBinding
 
         public Function? Fault => source.Fault is { Resolved: { } resolved } fault && IsFunction(resolved) ? fault : null;
 
-        public void NoteTable(ElfSection section, long offset) => binding._tables.Add((section, offset));
+        public void NoteTable(ElfSection section, long offset, bool isOfCall) =>
+            binding._tables[(section, offset)] = isOfCall || binding._tables.GetValueOrDefault((section, offset));
 
         public void NoteLacking(string function, A64Requirement requirement)
         {
