@@ -21,11 +21,17 @@ namespace Rilica.Compiler;
 /// is, and costs no call. An interpreter's loop is the function this is for: the loop and the short instructions
 /// stay, and the long ones are methods.
 /// </para>
+/// <para>
+/// Where all of these are taken and what is left still does not fit, only the largest is, and then the largest of what is left
+/// without it, and so on. So a chain of blocks, each of which leads to all the rest, is taken apart from its end: the last of
+/// them are a part, those before them are the next, and each part returns to the function's method, which calls the one that
+/// comes after it.
+/// </para>
 /// </remarks>
 internal sealed class MethodPlan
 {
     /// <summary>The plan that says to compile the function as one method whatever its size: nothing else was possible.</summary>
-    public static readonly MethodPlan Whole = new() { PartOf = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0 };
+    public static readonly MethodPlan Whole = new() { PartOf = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0, OwnsAllocas = false };
 
     /// <summary>By the block: its part. 0 is the function's own method.</summary>
     public required int[] PartOf { get; init; }
@@ -45,6 +51,9 @@ internal sealed class MethodPlan
     /// <summary>The bytes of the frame that are kept for what the parts hand back.</summary>
     public required long Reserve { get; init; }
 
+    /// <summary>Whether what a block allocates is its method's memory.</summary>
+    public required bool OwnsAllocas { get; init; }
+
     public bool IsSplit => Entries.Length > 1;
 
     // What the call of a part adds to the function's method, and what a part has besides its blocks: an estimate,
@@ -60,80 +69,35 @@ internal sealed class MethodPlan
     /// <summary>
     /// Makes the plan of a function whose method was measured, or null where no parts make every method fit.
     /// </summary>
-    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve)
+    /// <param name="ownsAllocas">Whether memory that a block allocates is the method's, and gone when that returns.</param>
+    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas)
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
         var dominators = new Dominators(function);
         var order = dominators.Order;
 
-        // What a block and all it dominates come to
-        var total = new ILMeasure[count];
-        var whole = default(ILMeasure);
-        for (int b = 0; b < count; b++)
+        // A block that allocates memory of the method's, or that dominates one, is in no part: all of a part's memory ends with
+        // its method
+        var allocates = new bool[count];
+        if (ownsAllocas)
         {
-            total[b] = costs[b];
-            whole += costs[b];
-        }
-
-        // (a block that ends with a call that must be a tail call is in no part: a part returns to the function's method)
-        for (int i = order.Count - 1; i >= 1; i--)
-        {
-            if (!EndsWithTailCall(blocks[order[i]]))
+            for (int i = order.Count - 1; i >= 1; i--)
             {
-                total[dominators[order[i]]] += total[order[i]];
+                allocates[order[i]] |= blocks[order[i]].Instructions.Exists(static instruction => instruction is AllocaInst);
+                allocates[dominators[order[i]]] |= allocates[order[i]];
             }
         }
 
         bool Fits(ILMeasure measure) => !IsPast(limits, measure, measure.Instructions * bytesPerInstruction, share);
-
-        // The largest parts that fit a method, apart from what is too small to be worth a call
-        var candidates = new List<int>();
-        for (int i = 1; i < order.Count; i++)
-        {
-            int block = order[i];
-            if (!EndsWithTailCall(blocks[block]) && Fits(total[block] + s_partCost) && !Fits(total[dominators[block]] + s_partCost) &&
-                total[block].Instructions >= limits.SmallestPart)
-            {
-                candidates.Add(block);
-            }
-        }
-
-        candidates.Sort((a, b) => total[b].Instructions != total[a].Instructions
-            ? total[b].Instructions.CompareTo(total[a].Instructions)
-            : a.CompareTo(b));
-
-        var entries = new List<int> { 0 };
-        var rest = whole;
-        foreach (int candidate in candidates)
-        {
-            if (Fits(rest))
-            {
-                break;
-            }
-
-            entries.Add(candidate);
-            rest = rest - total[candidate] + s_callCost;
-        }
-
-        if (!Fits(rest) || entries.Count == 1)
+        if ((ChooseAtOnce() ?? ChooseOneByOne()) is not { } entries)
         {
             return null;
         }
 
         // In the order of the blocks, so that the methods are in the order of the source
         entries.Sort();
-        var partOfEntry = new Dictionary<int, int>();
-        for (int part = 1; part < entries.Count; part++)
-        {
-            partOfEntry[entries[part]] = part;
-        }
-
-        var partOf = new int[count];
-        foreach (int block in order)
-        {
-            partOf[block] = partOfEntry.TryGetValue(block, out int own) ? own : block == 0 || EndsWithTailCall(blocks[block]) ? 0 : partOf[dominators[block]];
-        }
+        int[] partOf = Array.ConvertAll(EntriesOf(entries), entries.IndexOf);
 
         // A block that nothing reaches is in the function's method, and may name a block in the middle of a part
         for (int b = 0; b < count; b++)
@@ -155,7 +119,137 @@ internal sealed class MethodPlan
             BytesPerInstruction = bytesPerInstruction,
             Share = share,
             Reserve = reserve,
+            OwnsAllocas = ownsAllocas,
         };
+
+        // What a block and all it dominates come to, without the parts that there are. (A block that ends with a call that must
+        // be a tail call is in no part: a part returns to the function's method)
+        ILMeasure[] Totals(List<int> entries)
+        {
+            ILMeasure[] total = [.. costs];
+            for (int i = order.Count - 1; i >= 1; i--)
+            {
+                int block = order[i];
+                if (!EndsWithTailCall(blocks[block]) && !entries.Contains(block))
+                {
+                    total[dominators[block]] += total[block];
+                }
+            }
+
+            return total;
+        }
+
+        // The largest parts that fit a method, apart from what is too small to be worth a call, the largest first
+        List<int> Candidates(List<int> entries, ILMeasure[] total)
+        {
+            var candidates = new List<int>();
+            var isTaken = new bool[count];
+            for (int i = 1; i < order.Count; i++)
+            {
+                int block = order[i];
+                if (EndsWithTailCall(blocks[block]))
+                {
+                    continue;
+                }
+
+                isTaken[block] = isTaken[dominators[block]] || entries.Contains(block);
+                if (!isTaken[block] && !allocates[block] && Fits(total[block] + s_partCost) &&
+                    (allocates[dominators[block]] || !Fits(total[dominators[block]] + s_partCost)) && total[block].Instructions >= limits.SmallestPart)
+                {
+                    candidates.Add(block);
+                }
+            }
+
+            candidates.Sort((a, b) => total[b].Instructions != total[a].Instructions
+                ? total[b].Instructions.CompareTo(total[a].Instructions)
+                : a.CompareTo(b));
+            return candidates;
+        }
+
+        List<int>? ChooseAtOnce()
+        {
+            var entries = new List<int> { 0 };
+            var total = Totals(entries);
+            var rest = costs.Aggregate(static (sum, cost) => sum + cost);
+            foreach (int candidate in Candidates(entries, total))
+            {
+                if (Fits(rest))
+                {
+                    break;
+                }
+
+                entries.Add(candidate);
+                rest = rest - total[candidate] + s_callCost;
+            }
+
+            return Fits(rest) && entries.Count > 1 ? entries : null;
+        }
+
+        List<int>? ChooseOneByOne()
+        {
+            var entries = new List<int> { 0 };
+            while (true)
+            {
+                int[] entryOf = EntriesOf(entries);
+                var rest = default(ILMeasure);
+                for (int b = 0; b < count; b++)
+                {
+                    rest += entryOf[b] == 0 ? costs[b] : default;
+                }
+
+                for (int part = 1; part < entries.Count; part++)
+                {
+                    rest += s_callCost;
+                }
+
+                if (Fits(rest))
+                {
+                    return entries.Count > 1 ? entries : null;
+                }
+
+                if (Candidates(entries, Totals(entries)) is not [var largest, ..])
+                {
+                    return null;
+                }
+
+                entries.Add(largest);
+                AddWhatPartsLeadTo(entries);
+            }
+        }
+
+        // A block in a part that contained another: what leads to it may have gone into that one. Such a block is an entry of a
+        // part as well
+        void AddWhatPartsLeadTo(List<int> entries)
+        {
+            for (bool changes = true; changes;)
+            {
+                changes = false;
+                int[] entryOf = EntriesOf(entries);
+                foreach (int block in order)
+                {
+                    foreach (int successor in dominators.Successors[block])
+                    {
+                        if (entryOf[successor] != entryOf[block] && entryOf[successor] != 0 && !entries.Contains(successor))
+                        {
+                            entries.Add(successor);
+                            changes = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // By the block: the entry of the part that it is in
+        int[] EntriesOf(List<int> entries)
+        {
+            var entryOf = new int[count];
+            foreach (int block in order)
+            {
+                entryOf[block] = entries.Contains(block) ? block : block == 0 || EndsWithTailCall(blocks[block]) ? 0 : entryOf[dominators[block]];
+            }
+
+            return entryOf;
+        }
     }
 
     private static bool EndsWithTailCall(BasicBlock block) => block.Instructions is [.., CallInst { IsMustTail: true }, _];

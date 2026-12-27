@@ -188,7 +188,7 @@ public static unsafe partial class Ops
 
     /// <summary>The bits of a vector of 128 bits as an integer.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static UInt128 VectorToInt128(Vector128<ulong> vector) => new(vector.GetElement(1), vector.GetElement(0));
+    public static UInt128 VectorToInt128(Vector128<ulong> vector) => new(vector.GetElement(1), VectorFirst(vector));
 
     /// <summary>The bits of an integer of 128 bits as a vector.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -19,8 +19,9 @@ namespace Rilica.Compiler;
 /// <para>
 /// Where pointers are addresses of the host, the frames are on the stack of the thread, and the machine's stack is another
 /// memory (<c>MachineStack</c>). Its position is no local of a method, and the runtime does not take it back when an exception
-/// leaves the function: all blocks of a function that begins with it are in one <c>try</c>, whose <c>finally</c> does. That
-/// is as well why a <c>longjmp</c>, which is an exception, has nothing to say of it.
+/// leaves the function: all blocks of a function that begins with it are in one <c>try</c>, whose <c>finally</c> does, and so
+/// are the calls of its parts where it is several methods. That is as well why a <c>longjmp</c>, which is an exception, has
+/// nothing to say of it.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionCompiler
