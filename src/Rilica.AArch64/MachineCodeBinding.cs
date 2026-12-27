@@ -39,6 +39,9 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
     /// <summary>The functions that have instructions which the processor lacks, by what these need.</summary>
     private readonly SortedDictionary<string, SortedSet<string>> _lacking = new(StringComparer.Ordinal);
 
+    /// <summary>The places in data of distances to code, by the object: they are zero here.</summary>
+    private readonly SortedDictionary<string, List<string>> _distancesToCode = new(StringComparer.Ordinal);
+
     public BoundMachineCode Run()
     {
         foreach (var source in _objects)
@@ -67,6 +70,7 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
 
         var definitions = ReplaceFunctions();
         TellLacking();
+        TellDistancesToCode();
         return new BoundMachineCode(
             definitions,
             _declared.Where(pair => pair.Value.Function != definitions[(Function)pair.Key.Resolved!]).ToDictionary(static pair => pair.Key, static pair => pair.Value.Function));
@@ -429,7 +433,7 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
                 {
                     int at = (int)relocation.Offset;
                     string? problem = null;
-                    var value = Relocated(source, relocation, IRTypes.Place(variable, at - start), ref problem);
+                    var value = Relocated(source, section, relocation, IRTypes.Place(variable, at - start), ref problem);
                     if (value is not null && (at < written || at + value.Type.Size > end))
                     {
                         problem = at < written ? "two relocations that write to one place" : "a relocation that writes after the end of the section";
@@ -461,7 +465,7 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
     }
 
     /// <summary>What a relocation puts into data, or null for what is not supported.</summary>
-    private Constant? Relocated(MachineCodeObject source, ElfRelocation relocation, Constant place, ref string? problem)
+    private Constant? Relocated(MachineCodeObject source, ElfSection section, ElfRelocation relocation, Constant place, ref string? problem)
     {
         (int bits, bool isDistance) = relocation.Type switch
         {
@@ -488,8 +492,13 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         var type = IRTypes.OfBits(bits);
         if (isDistance && reference.IsCode)
         {
-            // Code has no place in memory from which a distance could be. Only tables of jumps have such, and these are
-            // read from the object
+            // Code has no place in memory from which a distance could be
+            if (!_distancesToCode.TryGetValue(source.Module.Name, out var places))
+            {
+                _distancesToCode.Add(source.Module.Name, places = []);
+            }
+
+            places.Add($"{section.Name}+0x{relocation.Offset:x}");
             return IRTypes.Constant(type, 0);
         }
 
@@ -534,6 +543,16 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
             request.Logger.LogWarning(
                 "{Count} function(s) in machine code need {Requirement}, which the processor that the program finds does not have: the program ends if it comes to such an instruction ({Functions}{More})",
                 functions.Count, requirement, string.Join(", ", functions.Take(FunctionsNamed)), functions.Count > FunctionsNamed ? ", ..." : "");
+        }
+    }
+
+    private void TellDistancesToCode()
+    {
+        foreach (var (name, places) in _distancesToCode)
+        {
+            request.Logger.LogWarning(
+                "{Object}: {Count} distance(s) in its data are to code, which has no place in memory: the program finds zero there ({Places}{More})",
+                name, places.Count, string.Join(", ", places.Take(FunctionsNamed)), places.Count > FunctionsNamed ? ", ..." : "");
         }
     }
 }

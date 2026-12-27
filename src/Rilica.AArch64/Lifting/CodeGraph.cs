@@ -26,9 +26,12 @@ internal sealed class CodeBlock(CodePlace start)
 internal sealed class CodeGraph
 {
     /// <summary>How the code goes on after an instruction.</summary>
-    private readonly record struct Flow(bool GoesOn, CodePlace? Target)
+    /// <param name="GoesOn">With the next instruction, or that may be.</param>
+    /// <param name="IsBranch">Whether it may go elsewhere, also to another function. (A call comes back.)</param>
+    /// <param name="Target">The place in this function where a branch goes, if it is one.</param>
+    private readonly record struct Flow(bool GoesOn, bool IsBranch = false, CodePlace? Target = null)
     {
-        public bool IsPlain => GoesOn && Target is null;
+        public bool IsPlain => GoesOn && !IsBranch;
     }
 
     private CodeGraph(List<CodeBlock> blocks) => Blocks = blocks;
@@ -109,20 +112,20 @@ internal sealed class CodeGraph
         // Nothing runs after what is no instruction, or none that the processor has
         if (!A64Processor.Has(instruction))
         {
-            return new Flow(GoesOn: false, Target: null);
+            return new Flow(GoesOn: false);
         }
 
         const uint always = 14;
         return instruction.Group switch
         {
-            A64Group.branch_imm when instruction.op == 0 => new Flow(GoesOn: false, source.DestinationOf(at, instruction).Place),
-            A64Group.condbranch when instruction.cond >= always => new Flow(GoesOn: false, source.DestinationOf(at, instruction).Place),
-            A64Group.condbranch or A64Group.compbranch or A64Group.testbranch => new Flow(GoesOn: true, source.DestinationOf(at, instruction).Place),
-            A64Group.branch_reg => new Flow(GoesOn: instruction.Encoding == A64Encoding.BLR_64_branch_reg, Target: null),
+            A64Group.branch_imm when instruction.op == 0 => new Flow(GoesOn: false, IsBranch: true, source.DestinationOf(at, instruction).Place),
+            A64Group.condbranch when instruction.cond >= always => new Flow(GoesOn: false, IsBranch: true, source.DestinationOf(at, instruction).Place),
+            A64Group.condbranch or A64Group.compbranch or A64Group.testbranch => new Flow(GoesOn: true, IsBranch: true, source.DestinationOf(at, instruction).Place),
+            A64Group.branch_reg => new Flow(GoesOn: instruction.Encoding == A64Encoding.BLR_64_branch_reg),
 
             // (a system call goes on. What the others ask of a debugger or of what runs above the program, nobody does)
-            A64Group.exception => new Flow(GoesOn: instruction.Encoding is A64Encoding.SVC_EX_exception or A64Encoding.HVC_EX_exception or A64Encoding.SMC_EX_exception, Target: null),
-            _ => new Flow(GoesOn: true, Target: null),
+            A64Group.exception => new Flow(GoesOn: instruction.Encoding is A64Encoding.SVC_EX_exception or A64Encoding.HVC_EX_exception or A64Encoding.SMC_EX_exception),
+            _ => new Flow(GoesOn: true),
         };
     }
 

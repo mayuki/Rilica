@@ -548,12 +548,15 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private void ReturnTo(A64Instruction instruction)
     {
-        if (Read64(instruction.Rn) is ConstantExpr { Op: Opcode.PtrToInt })
+        if (MayBeAddress(Read64(instruction.Rn)))
         {
             Missing("a branch to an address that machine code computed, which is not translated yet");
         }
 
         Return();
+
+        static bool MayBeAddress(Value value) => value is ConstantExpr { Op: Opcode.PtrToInt } ||
+            (value is Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } && (MayBeAddress(one) || MayBeAddress(other)));
     }
 
     // ---- The end ----
