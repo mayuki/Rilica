@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using static Rilica.Runtime.WindowsFiles;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -9,21 +10,6 @@ internal static unsafe partial class HostKernel
     {
         private const uint ReadAttributes = 0x80, WriteAttributes = 0x100, DeleteAccess = 0x10000;
         private const uint ShareAll = 7, OpenExisting = 3, Directories = 0x02000000, TheLinkItself = 0x00200000;
-
-        /// <summary>
-        /// Takes away the name of a file or of a link, also where the file may not be written: that is no matter of the
-        /// file's own on Linux. False where the file system cannot do this.
-        /// </summary>
-        public static bool Delete(string path)
-        {
-            const int DispositionInformation = 21;
-            const uint Remove = 1, AsPosixHasIt = 2, IgnoreReadOnly = 0x10;
-
-            // (that a file may not be written is an attribute, which nobody passes over who may not change it)
-            using var file = CreateFile(Extended(path), DeleteAccess | WriteAttributes, ShareAll, 0, OpenExisting, Directories | TheLinkItself, 0);
-            uint information = Remove | AsPosixHasIt | IgnoreReadOnly;
-            return !file.IsInvalid && SetFileInformation(file, DispositionInformation, &information, sizeof(uint));
-        }
 
         public static long Link(string path, string newPath, bool follows)
         {

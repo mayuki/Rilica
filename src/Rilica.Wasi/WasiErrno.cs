@@ -27,6 +27,7 @@ public enum WasiErrno
     BrokenPipe = 64,
     ReadOnly = 69,
     NotSeekable = 70,
+    OtherDevice = 75,
     NotCapable = 76,
 }
 

@@ -247,6 +247,123 @@ public sealed class FileTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_directory, "box")));
     }
 
+    private const string Renames =
+        """
+        static int make(const char *path) { return path_create_directory(3, path, length_of(path)); }
+        static int rename(const char *from, const char *to) { return path_rename(3, from, length_of(from), 3, to, length_of(to)); }
+        static int is_directory(const char *path)
+        {
+            struct { u64 device, number; u8 type; u64 links, size, accessed, modified, changed; } stat;
+            return path_filestat_get(3, 0, path, length_of(path), &stat) == 0 && stat.type == 3;
+        }
+
+        """;
+
+    [Fact]
+    public void KeepsADirectoryThatIsGivenItsOwnNameOrOneInIt()
+    {
+        using var program = Build(
+            Renames +
+            """
+            int check(void)
+            {
+                if (make("empty") || make("full") || make("full/inner")) return 1;
+                if (rename("empty", "empty") || rename("full", "full") || rename("full/inner", "full/../full/inner")) return 2;
+                if (rename("full", "full/inner") != 28 || rename("full", "full/new") != 28 || !is_directory("full/inner")) return 3;
+
+                // To many file systems these are the same names, and it is only written otherwise
+                int is_same = is_directory("FULL");
+                if (is_same && (rename("full", "FULL/inner") != 28 || rename("full", "FULL/new") != 28 || !is_directory("full/inner"))) return 4;
+                if (rename("empty", "EMPTY") || rename("full", "FULL") || rename("FULL/inner", "FULL/INNER")) return 5;
+                if (is_same && (rename("empty", "EMPTY") || rename("full/INNER", "FULL/INNER"))) return 6;
+
+                // It takes the place of an empty one, and of nothing else
+                if (make("other") || rename("other", "FULL") != 55 || rename("other", "file") != 54 || !is_directory("other")) return 7;
+                return rename("FULL", "other") || rename("other", "EMPTY") || rename("none", "new") != 44 || rename("EMPTY", "none/new") != 44;
+            }
+            """);
+        File.WriteAllText(Path.Combine(_directory, "file"), "x");
+
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal(["EMPTY", "INNER"], Directory.EnumerateDirectories(_directory, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void PutsNoLinkInThePlaceOfTheDirectoryThatItLeadsTo()
+    {
+        Directory.CreateDirectory(Path.Combine(_directory, "inner"));
+        Link("link", "inner");
+        using var program = Build(Renames + """int check(void) { return rename("link", "inner") != 31 || rename("inner", "link") != 54 || rename("link", "LINK"); }""");
+
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal(["LINK", "inner"], Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal("inner", LinkTargetOf("LINK"));
+    }
+
+    [Fact]
+    public void PutsALinkInThePlaceOfAFileAndOfAnotherLink()
+    {
+        Directory.CreateDirectory(Path.Combine(_directory, "inner"));
+        Directory.CreateDirectory(Path.Combine(_directory, "other"));
+        File.WriteAllText(Path.Combine(_directory, "file"), "x");
+        Link("link", "inner");
+        Link("another", "other");
+        Link(Path.Combine("inner", "deep"), ".");
+        using var program = Build(
+            Renames +
+            """
+            int check(void) { return rename("link", "file") || rename("file", "another"); }
+
+            // The way to the link is through the one whose name it is to have: Linux does that, and Windows need not
+            int through(void) { return rename("another/deep", "another"); }
+            """);
+
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal(["another", "inner", "other"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal("inner", LinkTargetOf("another"));
+
+        bool isRenamed = program.Call<int>("through") == 0;
+        Assert.Equal(["another", "inner", "other"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(isRenamed ? (".", null) : ("inner", "."), (LinkTargetOf("another"), LinkTargetOf(Path.Combine("inner", "deep"))));
+        Assert.True(isRenamed || OperatingSystem.IsWindows());
+    }
+
+    [Fact]
+    public void MovesNoDirectoryToAnotherFileSystem()
+    {
+        const string Other = "/dev/shm";
+        Assert.SkipUnless(OperatingSystem.IsLinux() && Directory.Exists(Other) && !_directory.StartsWith(Other, StringComparison.Ordinal), "There is no other file system that is known.");
+        Directory.CreateDirectory(Path.Combine(_directory, "box"));
+        using var program = Build("""int move(void) { return path_rename(3, "box", 3, 4, "box", 3); }""");
+        string other = Path.Combine(Other, Path.GetFileName(_directory));
+        try
+        {
+            program.Host.Preopen("/other", Directory.CreateDirectory(other).FullName);
+
+            // (a program copies it then)
+            Assert.Equal((int)WasiErrno.OtherDevice, program.Call<int>("move"));
+            Assert.True(Directory.Exists(Path.Combine(_directory, "box")));
+        }
+        finally
+        {
+            Directory.Delete(other, recursive: true);
+        }
+    }
+
+    private void Link(string path, string target)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(_directory, path), target);
+        }
+        catch (Exception exception) when (OperatingSystem.IsWindows() && exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip("This user may not make symbolic links.");
+        }
+    }
+
+    private string? LinkTargetOf(string path) => new DirectoryInfo(Path.Combine(_directory, path)).LinkTarget;
+
     [Fact]
     public void ADirectoryOpenedToBeReadIsNotWrittenTo()
     {
