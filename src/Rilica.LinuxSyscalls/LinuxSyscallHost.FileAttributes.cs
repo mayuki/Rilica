@@ -44,7 +44,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(directory, path, out _, out string hostPath);
+        var errno = Resolve(directory, path, out _, out string hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -98,8 +98,9 @@ public sealed partial class LinuxSyscallHost
             return ChangeOwner((int)directory, user, group);
         }
 
-        var errno = Resolve(directory, path, out _, out string hostPath);
-        return errno != LinuxErrno.None ? Error(errno) : ChangeOwner(hostPath, user, group, (flags & AtSymbolicLinkNoFollow) == 0);
+        bool follows = (flags & AtSymbolicLinkNoFollow) == 0;
+        var errno = Resolve(directory, path, out _, out string hostPath, follows);
+        return errno != LinuxErrno.None ? Error(errno) : ChangeOwner(hostPath, user, group, follows);
     }
 
     private long ChangeOwner(string hostPath, uint user, uint group, bool follows)
@@ -148,7 +149,7 @@ public sealed partial class LinuxSyscallHost
         string hostPath;
         if (path != 0)
         {
-            var errno = Resolve(directory, path, out _, out hostPath);
+            var errno = Resolve(directory, path, out _, out hostPath, follows: (flags & AtSymbolicLinkNoFollow) == 0);
             if (errno != LinuxErrno.None)
             {
                 return Error(errno);
@@ -232,7 +233,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = Resolve(directory, path, out _, out string from);
+        var errno = Resolve(directory, path, out _, out string from, follows: (flags & AtSymbolicLinkFollow) != 0);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
