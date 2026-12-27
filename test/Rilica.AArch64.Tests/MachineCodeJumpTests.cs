@@ -10,7 +10,7 @@ public sealed class MachineCodeJumpTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void AJumpGoesByATable(AddressModel model) => Check(
         """
-            .globl by_words, by_addresses, by_bytes, by_halves, backwards, by_offsets, to_function, in_steps, one_table_for_two, chosen, inner
+            .globl by_words, by_addresses, by_bytes, by_halves, backwards, by_offsets, to_function, in_steps, one_table_for_two, chosen, inner, further
         by_words:
             // Distances from the table, in the section of constants
             cmp w0, #3
@@ -217,9 +217,21 @@ public sealed class MachineCodeJumpTests
         2:  ret x15
         3:  add x0, x0, x0, lsl #1
             ret
+
+        further:
+            // A place that is computed of an address to which two ways lead
+            adr x10, 1f
+            cbz x0, 2f
+            mov x9, x0
+        2:  add x10, x10, #8
+            br x10
+        1:  mov x0, #1
+            ret
+            mov x0, #2
+            ret
         """,
         """
-        long one_table_for_two(long, long), chosen(long, long), inner(long);
+        long one_table_for_two(long, long), chosen(long, long), inner(long), further(long);
         int by_words(int), by_bytes(long);
         long by_addresses(long), by_halves(int, long), backwards(long), by_offsets(long), to_function(long), in_steps(long, long);
         long elsewhere(long x) { return x * 3; }
@@ -237,6 +249,7 @@ public sealed class MachineCodeJumpTests
             CHECK(one_table_for_two(0, 0) == 11 && one_table_for_two(1, 0) == 12 && one_table_for_two(0, 1) == 21 && one_table_for_two(1, 1) == 22);
             CHECK(chosen(1, 0) == 6 && chosen(1, 1) == 7 && chosen(1, 2) == 6 && chosen(2, 0) == 6 && chosen(2, 1) == 6 && chosen(2, 2) == 7);
             CHECK(inner(2) == 18);
+            CHECK(further(0) == 2 && further(1) == 2);
             return 0;
         }
         """,

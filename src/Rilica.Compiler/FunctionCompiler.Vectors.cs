@@ -1814,6 +1814,14 @@ internal sealed partial class FunctionCompiler
         VecMethod(width, "Shuffle", VSig(width, Elem(lane)), [VSig(width, Elem(lane)), VSig(width, Elem(indexLane, signedIndex))]);
     }
 
+    /// <summary>
+    /// The number of the field that an index of a getelementptr names: a constant, or for several pointers at once a vector
+    /// that is the same constant throughout.
+    /// </summary>
+    private static int FieldOf(Value index) =>
+        (int)((index is ConstantInt known ? known.ZExtValue : SplatConstant(index)) ??
+            throw new CompileException("a getelementptr steps into a structure by an index that is no constant"));
+
     /// <summary>The addresses of the elements of several objects at once: a vector of pointers.</summary>
     private void EmitVectorGetElementPtr(GetElementPtrInst gep)
     {
@@ -1855,9 +1863,7 @@ internal sealed partial class FunctionCompiler
             }
             else if (stepped is StructType structure)
             {
-                int field = index is ConstantInt known
-                    ? (int)known.ZExtValue
-                    : (int)(SplatConstant(index) ?? throw new CompileException("a getelementptr steps into a structure by an index that is no constant"));
+                int field = FieldOf(index);
                 constant += structure.Offsets[field];
                 stepped = structure.Elements[field];
                 continue;
