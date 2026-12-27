@@ -14,7 +14,7 @@ public sealed partial class ConcurrentFileTests : IDisposable
     private const long Here = -100, DoNotReplace = 1, RemoveDirectory = 0x200, Exclusive = 0xc1, OrMade = 0x41;
     private const long NoEntry = -2, Exists = -17;
     private const long MakeDirectory = 34, Unlink = 35, MakeLink = 36, Truncate = 45, Access = 48, OpenAt = 56, Close = 57, ReadDirectory = 61, SetMask = 166,
-        ParentProcess = 173, RenameAt = 276, ReadLink = 78;
+        ParentProcess = 173, RenameAt = 276, ReadLink = 78, StatAt = 79;
 
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-concurrent-files-").FullName;
     private readonly LinuxSyscallHost _host = new();
@@ -247,6 +247,50 @@ public sealed partial class ConcurrentFileTests : IDisposable
         Volatile.Write(ref isOver, true);
         reads.Join();
         Assert.Equal((0, 0), (result, worst));
+    }
+
+    /// <summary>
+    /// A name that something else takes over is there all the time, also for who goes through it, and what is not there is
+    /// not found by that either. (Windows itself puts no directory in the place of another, so there it is two steps.)
+    /// </summary>
+    [Fact]
+    public void ADirectoryThatIsReplacedIsThereAllTheTime()
+    {
+        Directory.CreateDirectory(Path.Join(_directory, "name"));
+        long name = Text("/name"), next = Text("/next"), through = Text("/name/."), nothing = Text("/nothing"), buffer = Text(new string(' ', 200));
+        bool isOver = false;
+        var wrong = new ConcurrentQueue<string>();
+        Thread[] looks =
+        [
+            Looks("access", 0, () => Call(Access, Here, name)),
+            Looks("stat", 0, () => Call(StatAt, Here, through, buffer)),
+            Looks("open", 0, () => Call(OpenAt, Here, name) is >= 0 and var descriptor ? Call(Close, descriptor) : NoEntry),
+            Looks("access to nothing", NoEntry, () => Call(Access, Here, nothing)),
+        ];
+        long result = 0;
+        Start(() =>
+        {
+            for (int i = 0; i < 500 && result == 0; i++)
+            {
+                result = Call(MakeDirectory, Here, next, 0x1ed) is not 0 and var error ? error : Call(RenameAt, Here, next, Here, name);
+            }
+        }).Join();
+        Volatile.Write(ref isOver, true);
+        Array.ForEach(looks, static thread => thread.Join());
+        Assert.Equal(0, result);
+        Assert.Empty(wrong);
+
+        Thread Looks(string what, long expected, Func<long> call) => Start(() =>
+        {
+            for (int i = 0; !Volatile.Read(ref isOver); i++)
+            {
+                if (call() is var found && found != expected)
+                {
+                    wrong.Enqueue($"{what}: {found}, the {i + 1}th time");
+                    return;
+                }
+            }
+        });
     }
 
     /// <summary>

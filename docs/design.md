@@ -3146,9 +3146,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Threads that change the same name** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) do so one after the other, in
   all programs that the process runs, and one of them is told that it did. Linux and macOS see to that themselves.
   Windows opens a file and renames or deletes what it has opened, so that two threads can both have done it: other
-  processes there may still be told so. What does not change a name does not wait for it. On Windows it may find
-  nothing for a moment where a directory takes the place of another, or something that of a link and the file system
-  cannot do that in one step.
+  processes there may still be told so. What does not change a name does not wait for it.
+- **A name that is replaced** (`rename`) is there all the time for the programs that the process runs. Windows has
+  moments without either file, some of 15 ms, also where one takes the place of another in one step, and puts no
+  directory in the place of another at all, which are two steps then. So a call there that finds nothing while a thread
+  renames, whatever that is, asks once more when none does, for which it waits for what is under way, and only other
+  renames wait for it. Other processes may still find nothing for a moment.
 - **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
   host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
   open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows

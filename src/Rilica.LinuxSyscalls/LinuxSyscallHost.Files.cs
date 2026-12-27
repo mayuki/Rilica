@@ -2005,6 +2005,50 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>
+    /// What renames on Windows from the first look to the end (many at a time), and who asks again for something that was
+    /// not there (alone). Windows has moments without either file where one takes the place of another, some of 15 ms, also
+    /// where it does that in one step; on Linux a name that is replaced is there all the time. So a call that finds nothing
+    /// while a thread of the process renames, whatever that is, asks once more when none does
+    /// (<see cref="AnswerOfFiles"/>): what is not there then is not there. All others wait for nobody.
+    /// </summary>
+    /// <remarks>
+    /// It is asked for before a name (<see cref="Use"/>) and before the host's lock, and never by who has one of these. Who
+    /// waits to be alone comes before those that rename later, so the wait is for what is under way and no longer.
+    /// </remarks>
+    private static readonly ReaderWriterLockSlim s_renames = new();
+
+    /// <summary>
+    /// How many of these have begun, and how many are over. Where the first number after a look is the second one before it,
+    /// nothing was renamed meanwhile.
+    /// </summary>
+    private static int s_renamesBegun, s_renamesEnded;
+
+    private readonly ref struct Renaming
+    {
+        private readonly bool _isKnown;
+
+        public Renaming(LinuxSyscallHost host)
+        {
+            // (a call that is alone asks for a name by itself, and one that has the host's lock goes without, as with Use)
+            if (OperatingSystem.IsWindows() && !host._lock.IsHeldByCurrentThread && !s_renames.IsWriteLockHeld)
+            {
+                s_renames.EnterReadLock();
+                Interlocked.Increment(ref s_renamesBegun);
+                _isKnown = true;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_isKnown)
+            {
+                Interlocked.Increment(ref s_renamesEnded);
+                s_renames.ExitReadLock();
+            }
+        }
+    }
+
     private long MakeDirectory(long directory, long path, long permissions)
     {
         var errno = ResolveName(directory, path, out _, out string hostPath, out _);
@@ -2125,6 +2169,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Access);
         }
 
+        using var renaming = new Renaming(this);
         using var names = Use(from, to);
         bool replaces = (flags & RenameNoReplace) == 0;
         if (!replaces && Path.Exists(to))

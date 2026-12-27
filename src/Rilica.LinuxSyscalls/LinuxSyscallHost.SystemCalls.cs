@@ -143,8 +143,6 @@ public sealed partial class LinuxSyscallHost
             case 70: // pwritev
                 return TransferVector(Find(a), b, c, at: d, write: true);
 
-            case 56: // openat
-                return Open(a, b, c, d);
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
                 return WaitInSystem(number, a, b, c, d, e, f);
@@ -219,6 +217,40 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private long? AnswerOfFiles(long number, long a, long b, long c, long d, long e)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return AnswerWhateverIsRenamed(number, a, b, c, d, e);
+        }
+
+        int ended = Volatile.Read(ref s_renamesEnded);
+        try
+        {
+            long? answer = AnswerWhateverIsRenamed(number, a, b, c, d, e);
+            if (!MayBeForAMoment(answer is < 0 and > -4096 and { } error ? (LinuxErrno)(-error) : null) || Volatile.Read(ref s_renamesBegun) == ended)
+            {
+                return answer;
+            }
+        }
+        catch (IOException exception) when (MayBeForAMoment(ErrnoOf(exception)) && Volatile.Read(ref s_renamesBegun) != ended)
+        {
+        }
+
+        s_renames.EnterWriteLock();
+        try
+        {
+            return AnswerWhateverIsRenamed(number, a, b, c, d, e);
+        }
+        finally
+        {
+            s_renames.ExitWriteLock();
+        }
+
+        // (what comes back between two looks of a call is a file in the place of a directory to it, and no link to readlink)
+        bool MayBeForAMoment(LinuxErrno? errno) => errno is LinuxErrno.NoEntry or LinuxErrno.NotDirectory || (number == 78 && errno == LinuxErrno.Invalid);
+    }
+
+    private long? AnswerWhateverIsRenamed(long number, long a, long b, long c, long d, long e)
+    {
         try
         {
             switch (number)
@@ -251,6 +283,8 @@ public sealed partial class LinuxSyscallHost
                     return ChangeOwner(a, b, (uint)c, (uint)d, e);
                 case 55: // fchown
                     return ChangeOwner(a, (uint)b, (uint)c);
+                case 56: // openat
+                    return Open(a, b, c, d);
                 case 57: // close
                     return Close(a);
                 case 61: // getdents64
