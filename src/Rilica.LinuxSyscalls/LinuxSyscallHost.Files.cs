@@ -52,6 +52,9 @@ public sealed partial class LinuxSyscallHost
 
     private abstract class Descriptor : IDisposable
     {
+        /// <summary>Whether it is of the process, or of who made the host, and there is no less of it when the program is done with it.</summary>
+        public virtual bool StaysOpen => false;
+
         public virtual void Dispose()
         {
         }
@@ -69,22 +72,54 @@ public sealed partial class LinuxSyscallHost
 
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
         public bool IsNonBlocking { get; set; }
+
+        public override bool StaysOpen => true;
     }
 
+    /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
+    /// <param name="handle">The system's descriptor.</param>
+    /// <param name="access">What the program may do with it.</param>
     /// <param name="hostPath">What the file was called when it was opened.</param>
-    private sealed class FileDescriptor(FileStream stream, string hostPath) : Descriptor
+    /// <param name="standard">What the host's caller has the file as, where it is a standard stream of the process's, or null.</param>
+    private sealed class FileDescriptor(SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null) : Descriptor
     {
-        public FileStream Stream { get; } = stream;
-        public string HostPath { get; } = hostPath;
+        /// <summary>Whether the file is written behind its end, where the system does not know (<see cref="HostKernel.HasFileFlags"/>).</summary>
+        private bool _appends;
 
-        /// <summary>The operating system's descriptor (that <see cref="FileStream.SafeFileHandle"/> moves in the file each time it is asked).</summary>
-        public SafeFileHandle Handle { get; } = stream.SafeFileHandle;
-        public bool Append { get; set; }
+        public SafeFileHandle Handle { get; } = handle;
+        public string HostPath { get; } = hostPath;
+        public Stream? StandardStream { get; } = standard;
+        public bool CanRead { get; } = (access & FileAccess.Read) != 0;
+        public bool CanWrite { get; } = (access & FileAccess.Write) != 0;
+        public override bool StaysOpen => StandardStream is not null;
+
+        /// <summary>Of the flags of an open file, those that a program can change (<c>O_APPEND</c>, <c>O_NONBLOCK</c>).</summary>
+        public long GetFlags()
+        {
+            if (!HostKernel.HasFileFlags)
+            {
+                return _appends ? OpenAppend : 0;
+            }
+
+            long result = HostKernel.GetFileFlags(Handle, out bool append, out bool nonBlocking);
+            return result < 0 ? result : (append ? OpenAppend : 0) | (nonBlocking ? OpenNonBlocking : 0);
+        }
+
+        /// <inheritdoc cref="GetFlags"/>
+        public long SetFlags(long flags)
+        {
+            _appends = (flags & OpenAppend) != 0;
+            return HostKernel.HasFileFlags ? HostKernel.SetFileFlags(Handle, _appends, (flags & OpenNonBlocking) != 0) : 0;
+        }
+
+        public long Read(ReadOnlySpan<HostKernel.Buffer> buffers) => HostKernel.ReadFile(Handle, buffers);
+
+        public long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => HostKernel.WriteFile(Handle, buffers, _appends);
 
         public override void Dispose()
         {
             HostKernel.EndLocks(Handle, staysOpen: false);
-            Stream.Dispose();
+            Handle.Dispose();
         }
     }
 
@@ -403,30 +438,17 @@ public sealed partial class LinuxSyscallHost
         };
         int modeOfNew = ModeOfNew(permissions);
 
-        // Not buffered: a read or a write at a place of its own (pread, pwrite) goes past the stream to the file.
-        // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
-        // program then does with it)
-        var options = new FileStreamOptions
-        {
-            Mode = mode,
-            Access = write || truncate || mode == FileMode.CreateNew ? (read ? FileAccess.ReadWrite : FileAccess.Write) : FileAccess.Read,
-            Share = FileShare.ReadWrite | FileShare.Delete,
-            BufferSize = 0,
-        };
-        if (create && !OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = (UnixFileMode)modeOfNew;
-        }
-
-        FileStream stream;
+        bool append = (flags & OpenAppend) != 0;
+        var access = read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read;
+        SafeFileHandle handle;
         if (HostKernel.OpensFiles)
         {
             // Whether it is this call that makes the file has to be known where the file may lack some of its mode
-            bool makes = create && !exists && _creationMask is not null;
-            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, options.Access, modeOfNew, out var handle);
+            bool nonBlocking = (flags & OpenNonBlocking) != 0, makes = create && !exists && _creationMask is not null;
+            long result = HostKernel.Open(hostPath, makes ? FileMode.CreateNew : mode, access, append, nonBlocking, modeOfNew, out handle);
             if (makes && !exclusive && result == Error(LinuxErrno.Exists))
             {
-                (makes, result) = (false, HostKernel.Open(hostPath, mode, options.Access, modeOfNew, out handle));
+                (makes, result) = (false, HostKernel.Open(hostPath, mode, access, append, nonBlocking, modeOfNew, out handle));
             }
 
             if (result < 0)
@@ -438,15 +460,22 @@ public sealed partial class LinuxSyscallHost
             {
                 HostKernel.CompleteMode(handle, modeOfNew);
             }
-
-            stream = new FileStream(handle, options.Access, options.BufferSize);
         }
         else
         {
-            stream = new FileStream(hostPath, options);
+            // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
+            // program then does with it)
+            handle = File.OpenHandle(
+                hostPath, mode, truncate || mode == FileMode.CreateNew ? access | FileAccess.Write : access, FileShare.ReadWrite | FileShare.Delete);
         }
 
-        return Allocate(new FileDescriptor(stream, hostPath) { Append = (flags & OpenAppend) != 0 }, closeOnExecute);
+        var file = new FileDescriptor(handle, access, hostPath);
+        if (append && !HostKernel.OpensFiles)
+        {
+            file.SetFlags(OpenAppend);
+        }
+
+        return Allocate(file, closeOnExecute);
     }
 
     /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
@@ -532,155 +561,176 @@ public sealed partial class LinuxSyscallHost
 
     // ---- Reading and writing ----
 
+    /// <summary>Reads or writes one buffer (<c>read</c>, <c>pread64</c> and the like): see <see cref="Transfer(Descriptor?, ReadOnlySpan{HostKernel.Buffer}, long?, bool)"/>.</summary>
+    private unsafe long Transfer(Descriptor? open, long address, long length, long? at, bool write)
+    {
+        if (open is null || length < 0)
+        {
+            return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Invalid);
+        }
+
+        int size = (int)Math.Min(length, MaximumTransfer);
+        return Transfer(open, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)], at, write);
+    }
+
+    /// <summary>Reads or writes the buffers of a list, one after the other (<c>readv</c>, <c>preadv</c> and the like).</summary>
+    private unsafe long TransferVector(Descriptor? open, long vectors, long count, long? at, bool write)
+    {
+        if (open is null || count is < 0 or > MaximumBuffers)
+        {
+            return Error(open is null ? LinuxErrno.BadDescriptor : LinuxErrno.Invalid);
+        }
+
+        Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
+        buffers = buffers[..(int)count];
+        ReadBuffers(vectors, buffers);
+        return Transfer(open, buffers, at, write);
+    }
+
     /// <summary>
-    /// Reads or writes the buffers of a call one after the other: at the place of the descriptor, or, where
-    /// <paramref name="at"/> is no less than 0, at a place of the call's own.
+    /// Reads or writes buffers: at the place of what is open, or, where <paramref name="at"/> is not null, at one of the
+    /// call's own. Nothing of the host's is kept from other threads meanwhile, since it may have to wait (for the other end
+    /// of a pipe, for somebody who types, for a disk).
     /// </summary>
-    private long Transfer(long descriptor, ReadOnlySpan<(long Address, long Length)> buffers, long? at, bool write)
+    private long Transfer(Descriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, long? at, bool write)
     {
         if (at < 0)
         {
             return Error(LinuxErrno.Invalid);
         }
 
-        Stream stream;
-        SafeFileHandle? handle = null;
-        switch (Get(descriptor))
+        switch (open)
         {
-            case StreamDescriptor standard when at is null:
-                stream = standard.Stream;
-                break;
-            case StreamDescriptor or SystemDescriptor:
-                return Error(LinuxErrno.NotSeekable);
             case FileDescriptor file:
-                (stream, handle) = (file.Stream, file.Handle);
-                if (write && at is null && file.Append)
-                {
-                    stream.Seek(0, SeekOrigin.End);
-                }
-
-                break;
-            case DirectoryDescriptor:
-                return Error(write ? LinuxErrno.BadDescriptor : LinuxErrno.IsDirectory);
+                return Transfer(file, buffers, at, write);
+            case StreamDescriptor or SystemDescriptor when at is not null:
+                return Error(LinuxErrno.NotSeekable);
+            case StreamDescriptor standard:
+                return write ? Write(standard, buffers) : Read(standard, buffers);
+            case SystemDescriptor system:
+                return Transfer(system.Underlying, buffers, write);
             default:
-                return Error(LinuxErrno.BadDescriptor);
+                return Error(write ? LinuxErrno.BadDescriptor : LinuxErrno.IsDirectory);
         }
+    }
 
-        if (write ? !stream.CanWrite : !stream.CanRead)
+    private unsafe long Transfer(FileDescriptor file, ReadOnlySpan<HostKernel.Buffer> buffers, long? at, bool write)
+    {
+        if (write ? !file.CanWrite : !file.CanRead)
         {
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        long total = 0;
-        foreach (var (address, length) in buffers)
+        if (HostKernel.HangsOnMappedBuffers && AreMapped(buffers))
         {
-            if (length < 0)
-            {
-                return Error(LinuxErrno.Invalid);
-            }
+            return TransferCopies(file, buffers, at, write);
+        }
 
-            var given = _memory.GetSpan(address, (int)Math.Min(length, MaximumTransfer - total));
-            var buffer = given;
-            if (handle is not null && _memory.MustBeCopied(address, given.Length))
+        long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);
+        if (write)
+        {
+            HostKernel.FollowGrowth(file.Handle);
+        }
+
+        return result;
+    }
+
+    private unsafe bool AreMapped(ReadOnlySpan<HostKernel.Buffer> buffers)
+    {
+        lock (_lock)
+        {
+            foreach (var buffer in buffers)
             {
-                buffer = new byte[given.Length];
-                if (write)
+                if (_memory.MustBeCopied(buffer.Start, (int)buffer.Length))
                 {
-                    given.CopyTo(buffer);
+                    return true;
                 }
             }
 
-            int done = buffer.Length;
-            if (at is { } place)
+            return false;
+        }
+    }
+
+    /// <summary>The same by way of a buffer of the host's, where the system is not to have the program's.</summary>
+    private unsafe long TransferCopies(FileDescriptor file, ReadOnlySpan<HostKernel.Buffer> buffers, long? at, bool write)
+    {
+        long total = 0;
+        foreach (var buffer in buffers)
+        {
+            var given = new Span<byte>(buffer.Start, (int)buffer.Length);
+            byte[] copy = write ? given.ToArray() : new byte[given.Length];
+            long done;
+            fixed (byte* start = copy)
             {
-                if (write)
-                {
-                    RandomAccess.Write(handle!, buffer, place + total);
-                }
-                else
-                {
-                    done = RandomAccess.Read(handle!, buffer, place + total);
-                }
-            }
-            else if (write)
-            {
-                stream.Write(buffer);
-            }
-            else if (buffer.Length > 0)
-            {
-                done = stream.Read(buffer);
+                ReadOnlySpan<HostKernel.Buffer> one = [new HostKernel.Buffer(start, buffer.Length)];
+                done = at is { } place ? HostKernel.TransferAt(file.Handle, one, place + total, write) : write ? file.Write(one) : file.Read(one);
             }
 
-            if (!write && buffer != given)
+            if (done < 0)
             {
-                buffer[..done].CopyTo(given);
+                return total > 0 ? total : done;
+            }
+
+            if (!write)
+            {
+                copy.AsSpan(0, (int)done).CopyTo(given);
             }
 
             total += done;
-            if (done < length)
+            if (done < given.Length)
             {
                 break;
             }
-        }
-
-        if (write && handle is not null)
-        {
-            HostKernel.FollowGrowth(handle);
-        }
-
-        if (write && stream is not FileStream)
-        {
-            // What the program says is seen when it says it: its C library has done the buffering
-            stream.Flush();
         }
 
         return total;
     }
 
-    private long TransferVector(long descriptor, long vectors, long count, bool write, long? at = null)
+    /// <summary>Writes to a standard stream, of which other threads write no other at the same time.</summary>
+    private static unsafe long Write(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
-        if (count is < 0 or > 1024)
+        if (!standard.Stream.CanWrite)
         {
-            return Error(LinuxErrno.Invalid);
+            return Error(LinuxErrno.BadDescriptor);
         }
 
-        var buffers = new (long, long)[count];
-        for (int i = 0; i < buffers.Length; i++)
+        long total = 0;
+        lock (standard.Stream)
         {
-            buffers[i] = (_memory.ReadInt64(vectors + i * 16), _memory.ReadInt64(vectors + i * 16 + 8));
+            foreach (var buffer in buffers)
+            {
+                standard.Stream.Write(new ReadOnlySpan<byte>(buffer.Start, (int)buffer.Length));
+                total += (long)buffer.Length;
+            }
+
+            // What the program says is seen when it says it: its C library has done the buffering
+            standard.Stream.Flush();
         }
 
-        return Transfer(descriptor, buffers, at, write);
+        return total;
     }
 
     /// <summary>
     /// Writes what a file has to another descriptor (<c>sendfile</c>): from the place that <paramref name="at"/> points
-    /// at, which moves on, or without it from the file's own. What it is written to may have it wait, so the host's lock
-    /// is held only where a place of a descriptor's own is asked or changed.
+    /// at, which moves on, or without it from the file's own.
     /// </summary>
-    private long SendFile(long to, long from, long at, long count)
+    private unsafe long SendFile(long to, long from, long at, long count)
     {
         const int Piece = 1 << 17;
-        FileDescriptor file;
-        SystemDescriptor? system;
-        long place;
-        lock (_lock)
+        var (source, target) = (Find(from), Find(to));
+        if (source is null or FileDescriptor { CanRead: false } ||
+            target is null or DirectoryDescriptor or FileDescriptor { CanWrite: false } or StreamDescriptor { Stream.CanWrite: false })
         {
-            var (source, target) = (Get(from), Get(to));
-            if (source is null or FileDescriptor { Stream.CanRead: false } ||
-                target is null or DirectoryDescriptor or FileDescriptor { Stream.CanWrite: false } or StreamDescriptor { Stream.CanWrite: false })
-            {
-                return Error(LinuxErrno.BadDescriptor);
-            }
-
-            if (source is not FileDescriptor open || target is FileDescriptor { Append: true })
-            {
-                return Error(LinuxErrno.Invalid);
-            }
-
-            (file, system, place) = (open, target as SystemDescriptor, at == 0 ? open.Stream.Position : _memory.ReadInt64(at));
+            return Error(LinuxErrno.BadDescriptor);
         }
 
+        if (source is not FileDescriptor file || (target is FileDescriptor written && (written.GetFlags() & OpenAppend) != 0))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        // (what has no place is a pipe among the files, which Linux takes for none either)
+        long place = at == 0 ? HostKernel.Seek(file.Handle, 0, HostKernel.FromHere) : _memory.ReadInt64(at);
         if (place < 0 || count < 0)
         {
             return Error(LinuxErrno.Invalid);
@@ -690,27 +740,25 @@ public sealed partial class LinuxSyscallHost
         byte[] buffer = ArrayPool<byte>.Shared.Rent((int)Math.Min(count, Piece));
         try
         {
-            count = Math.Min(count, MaximumTransfer);
-            while (sent < count)
+            fixed (byte* start = buffer)
             {
-                var piece = buffer.AsSpan(0, (int)Math.Min(count - sent, buffer.Length));
-                piece = piece[..RandomAccess.Read(file.Handle, piece, place + sent)];
-                if (piece.IsEmpty)
+                count = Math.Min(count, MaximumTransfer);
+                while (sent < count)
                 {
-                    break;
-                }
+                    long read = HostKernel.TransferAt(
+                        file.Handle, [new HostKernel.Buffer(start, (nuint)Math.Min(count - sent, buffer.Length))], place + sent, write: false);
+                    long done = read <= 0 ? read : Transfer(target, [new HostKernel.Buffer(start, (nuint)read)], at: null, write: true);
+                    if (done <= 0)
+                    {
+                        error = done;
+                        break;
+                    }
 
-                long done = system is null ? WriteTo(to, piece) : WriteTo(system.Underlying, piece);
-                if (done < 0)
-                {
-                    error = done;
-                    break;
-                }
-
-                sent += done;
-                if (done < piece.Length)
-                {
-                    break;
+                    sent += done;
+                    if (done < read)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -730,41 +778,14 @@ public sealed partial class LinuxSyscallHost
         }
         else
         {
-            lock (_lock)
-            {
-                file.Stream.Position = place + sent;
-            }
+            HostKernel.Seek(file.Handle, place + sent, HostKernel.FromStart);
         }
 
         return sent;
     }
 
-    /// <summary>Writes all of <paramref name="bytes"/> to a file or a standard stream.</summary>
-    private long WriteTo(long descriptor, ReadOnlySpan<byte> bytes)
-    {
-        lock (_lock)
-        {
-            var open = Get(descriptor);
-            var stream = open is FileDescriptor file ? file.Stream : (open as StreamDescriptor)?.Stream;
-            if (stream is null)
-            {
-                return Error(LinuxErrno.BadDescriptor);
-            }
-
-            stream.Write(bytes);
-            stream.Flush();
-            if (open is FileDescriptor { Handle: var handle })
-            {
-                HostKernel.FollowGrowth(handle);
-            }
-
-            return bytes.Length;
-        }
-    }
-
     private long Seek(long descriptor, long offset, long whence)
     {
-        long position, length;
         switch (Get(descriptor))
         {
             case null:
@@ -772,39 +793,25 @@ public sealed partial class LinuxSyscallHost
             case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.NotSeekable);
             case FileDescriptor file:
-                (position, length) = (file.Stream.Position, file.Stream.Length);
-                break;
+                return whence is >= 0 and <= 2 ? HostKernel.Seek(file.Handle, offset, (int)whence) : Error(LinuxErrno.Invalid);
             case DirectoryDescriptor directory:
-                (position, length) = (directory.Position, long.MinValue);
-                break;
-            default:
-                throw new InvalidOperationException("a descriptor of no kind");
-        }
+                long from = whence switch { 0 => 0, 1 => directory.Position, _ => -1 };
+                if (from < 0 || offset < -from || offset > long.MaxValue - from)
+                {
+                    return Error(LinuxErrno.Invalid);
+                }
 
-        long from = whence switch { 0 => 0, 1 => position, 2 => length, _ => -1 };
-        if (from < 0 || offset < -from || offset > long.MaxValue - from)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        position = from + offset;
-        switch (Get(descriptor))
-        {
-            case FileDescriptor file:
-                file.Stream.Seek(position, SeekOrigin.Begin);
-                break;
-            case DirectoryDescriptor directory:
-                if (position == 0)
+                directory.Position = from + offset;
+                if (directory.Position == 0)
                 {
                     // (from the beginning, the directory is read as it is then)
                     directory.Entries = null;
                 }
 
-                directory.Position = position;
-                break;
+                return directory.Position;
+            default:
+                throw new InvalidOperationException("a descriptor of no kind");
         }
-
-        return position;
     }
 
     private long TruncateDescriptor(long descriptor, long length)
@@ -814,15 +821,12 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        if (length < 0 || open is not FileDescriptor { Stream.CanWrite: true } file)
+        if (length < 0 || open is not FileDescriptor { CanWrite: true } file)
         {
             return Error(LinuxErrno.Invalid);
         }
 
-        // (a place of the descriptor's after the new end stays where it is, which SetLength would move)
-        long position = file.Stream.Position;
-        file.Stream.SetLength(length);
-        file.Stream.Position = position;
+        RandomAccess.SetLength(file.Handle, length);
         HostKernel.FollowGrowth(file.Handle);
         return 0;
     }
@@ -835,8 +839,8 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.BadDescriptor);
             case StreamDescriptor or SystemDescriptor:
                 return Error(LinuxErrno.Invalid);
-            case FileDescriptor { Stream.CanWrite: true } file:
-                file.Stream.Flush(flushToDisk: true);
+            case FileDescriptor { CanWrite: true } file:
+                RandomAccess.FlushToDisk(file.Handle);
                 break;
         }
 
@@ -906,18 +910,17 @@ public sealed partial class LinuxSyscallHost
                 var (read, write) = open switch
                 {
                     StreamDescriptor standard => (standard.Stream.CanRead, standard.Stream.CanWrite),
-                    FileDescriptor file => (file.Stream.CanRead, file.Stream.CanWrite),
+                    FileDescriptor file => (file.CanRead, file.CanWrite),
                     _ => (true, false),
                 };
-                return (write ? (read ? OpenReadWrite : OpenWriteOnly) : 0)
-                    | (open is FileDescriptor { Append: true } ? OpenAppend : 0) | (open is StreamDescriptor { IsNonBlocking: true } ? OpenNonBlocking : 0);
+                long flags = open is FileDescriptor changed ? changed.GetFlags() : open is StreamDescriptor { IsNonBlocking: true } ? OpenNonBlocking : 0;
+                return flags < 0 ? flags : flags | (write ? (read ? OpenReadWrite : OpenWriteOnly) : 0);
 
             case SetStatusFlags:
                 switch (open)
                 {
                     case FileDescriptor file:
-                        file.Append = (argument & OpenAppend) != 0;
-                        break;
+                        return file.SetFlags(argument);
                     case StreamDescriptor standard:
                         standard.IsNonBlocking = (argument & OpenNonBlocking) != 0;
                         break;
@@ -944,9 +947,8 @@ public sealed partial class LinuxSyscallHost
     /// </remarks>
     private long LockRange(long descriptor, long command, long argument)
     {
-        const short Unlocked = 2, FromStart = 0, FromPosition = 1;
+        const short Unlocked = 2;
         SafeFileHandle handle;
-        long position;
         lock (_lock)
         {
             switch (Get(descriptor))
@@ -954,7 +956,7 @@ public sealed partial class LinuxSyscallHost
                 case null:
                     return Error(LinuxErrno.BadDescriptor);
                 case FileDescriptor file:
-                    (handle, position) = (file.Handle, file.Stream.CanSeek ? file.Stream.Position : 0);
+                    handle = file.Handle;
                     break;
                 default:
                     return Error(LinuxErrno.Invalid);
@@ -975,19 +977,7 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        // (the place of the descriptor in the file is the stream's to know, and not the system's)
         var range = MemoryMarshal.Read<HostKernel.FileLock>(memory);
-        if (range.Whence == FromPosition)
-        {
-            if (range.Start > long.MaxValue - position)
-            {
-                return Error(LinuxErrno.Overflow);
-            }
-
-            range.Start += position;
-            range.Whence = FromStart;
-        }
-
         long result = HostKernel.Lock(handle, (int)command, ref range);
         if (asks && result == 0)
         {
@@ -1132,6 +1122,16 @@ public sealed partial class LinuxSyscallHost
     {
         switch (Get(descriptor))
         {
+            // (what Windows tells of a console or a pipe is no more than a file has)
+            case StreamDescriptor { IsOfTheSystem: true } standard when HostKernel.HasStatus && !OperatingSystem.IsWindows():
+                long told = HostKernel.GetStatus(new SafeFileHandle(standard.Number, ownsHandle: false), out var stream);
+                if (told == 0)
+                {
+                    WriteStat(buffer, in stream);
+                }
+
+                return told;
+
             case StreamDescriptor standard:
                 WriteStat(buffer, StatusOf(standard.Number, (standard.IsTerminal ? ModeCharacterDevice : ModeFifo) | 0x180, 0, DateTime.UnixEpoch, DateTime.UnixEpoch));
                 return 0;
@@ -1146,10 +1146,10 @@ public sealed partial class LinuxSyscallHost
 
                 return result;
 
-            case FileDescriptor { Stream: var stream, Handle: var handle, HostPath: var hostPath }:
+            case FileDescriptor { Handle: var handle, HostPath: var hostPath }:
                 int permissions = OperatingSystem.IsWindows() ? 0x1a4 : (int)File.GetUnixFileMode(handle);
                 WriteStat(buffer, StatusOf(
-                    FileNumber(hostPath), permissions | ModeRegularFile, stream.Length, File.GetLastAccessTimeUtc(handle), File.GetLastWriteTimeUtc(handle)));
+                    FileNumber(hostPath), permissions | ModeRegularFile, RandomAccess.GetLength(handle), File.GetLastAccessTimeUtc(handle), File.GetLastWriteTimeUtc(handle)));
                 return 0;
 
             case DirectoryDescriptor directory:

@@ -47,12 +47,12 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    /// <summary>The standard stream that a descriptor is, or null for anything else.</summary>
-    private StreamDescriptor? GetStandardStream(long descriptor)
+    /// <summary>What a descriptor is of, for a call that then keeps no other thread from the host, or null where it is of nothing.</summary>
+    private Descriptor? Find(long descriptor)
     {
         lock (_lock)
         {
-            return Get(descriptor) as StreamDescriptor;
+            return Get(descriptor);
         }
     }
 
@@ -118,54 +118,6 @@ public sealed partial class LinuxSyscallHost
 
     // ---- Reading and writing ----
 
-    /// <summary>Reads or writes one buffer.</summary>
-    private unsafe long Transfer(SystemDescriptor open, long address, long length, bool write)
-    {
-        if (length < 0)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        int size = (int)Math.Min(length, MaximumTransfer);
-        return Transfer(open.Underlying, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)], write);
-    }
-
-    private unsafe long TransferVector(SystemDescriptor open, long vectors, long count, bool write)
-    {
-        if (count is < 0 or > MaximumBuffers)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
-        buffers = buffers[..(int)count];
-        ReadBuffers(vectors, buffers);
-        return Transfer(open.Underlying, buffers, write);
-    }
-
-    private unsafe long Read(StreamDescriptor standard, long address, long length)
-    {
-        if (length < 0)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        int size = (int)Math.Min(length, MaximumTransfer);
-        return Read(standard, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)]);
-    }
-
-    private long ReadVector(StreamDescriptor standard, long vectors, long count)
-    {
-        if (count is < 0 or > MaximumBuffers)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        var buffers = new HostKernel.Buffer[count];
-        ReadBuffers(vectors, buffers);
-        return Read(standard, buffers);
-    }
-
     /// <summary>
     /// Reads from a standard stream, which may wait for whoever types it: only other threads that read the same stream do
     /// so meanwhile, and are told to come again (<c>EAGAIN</c>) if the program asked not to wait. What has come is given at
@@ -228,14 +180,6 @@ public sealed partial class LinuxSyscallHost
 
     private static long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write) =>
         write ? open.Write(buffers) : open.Read(buffers);
-
-    private static unsafe long WriteTo(HostDescriptor open, ReadOnlySpan<byte> bytes)
-    {
-        fixed (byte* first = bytes)
-        {
-            return open.Write([new HostKernel.Buffer(first, (nuint)bytes.Length)]);
-        }
-    }
 
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>
     private const int MaximumBuffers = 1024;

@@ -140,8 +140,8 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     /// (Looked for only where the system needs it. The pages that another library of the process has mapped are not known
     /// here.)
     /// </summary>
-    public override bool MustBeCopied(long address, int length) =>
-        HostKernel.HangsOnMappedBuffers && Within(address, address + length).Any(static range => range.Mapping.File is not null);
+    public override bool MustBeCopied(void* bytes, int length) =>
+        HostKernel.HangsOnMappedBuffers && Within((long)bytes, (long)bytes + length).Any(static range => range.Mapping.File is not null);
 
     public override string ReadCString(long address, int maximumLength)
     {
