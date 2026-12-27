@@ -981,7 +981,9 @@ public sealed class Linker
 
     /// <summary>
     /// The layout of a program that brings no script. The stack is before the data and not after it: it grows downwards, and
-    /// one that is too small would write over the data and go on.
+    /// one that is too small would write over the data and go on. The names that linkers of machine code give the ends of
+    /// text, of data and of the program (<c>etext</c>, <c>edata</c>, <c>end</c>) are there where the program asks for them:
+    /// they are no reserved ones, and <c>end</c> is a likely name for something else.
     /// </summary>
     /// <param name="named">The sections that are to lie in one piece each, for the program asks for their bounds.</param>
     private LinkerScript DefaultScript(IEnumerable<string> named) => ScriptParser.Parse(
@@ -995,13 +997,16 @@ public sealed class Linker
           __stack_high = .;
           {{_options.StackPointerSymbol}} = .;
           __dso_handle = .;
+          {{Provide("etext", "_etext")}}
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
           .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }
+          {{Provide("edata", "_edata", "__bss_start")}}
           .bss : { *(.bss .bss.*) *(COMMON) }
           {{string.Join(' ', named.Select(static name => $"{name} : {{ *({name}) }}"))}}
           .other : { *(*) }
           __data_end = .;
+          {{Provide("end", "_end")}}
           . = ALIGN(16);
           __heap_base = .;
           . = ALIGN(65536);
@@ -1009,6 +1014,11 @@ public sealed class Linker
         }
         """,
         "<default layout>");
+
+    /// <summary>Assignments of the place in the layout to those of the names that the program refers to and does not define.</summary>
+    private string Provide(params string[] names) => string.Join(' ', names
+        .Where(name => _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null)
+        .Select(static name => $"{name} = .;"));
 
     /// <summary>
     /// The names of the sections whose start or end the program refers to by <c>__start_NAME</c> or <c>__stop_NAME</c>
