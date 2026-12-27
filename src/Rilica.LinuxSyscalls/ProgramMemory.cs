@@ -28,7 +28,7 @@ internal abstract class ProgramMemory : IDisposable
     /// Whether a file is not to be read into these bytes, or written from them, by the operating system itself: another
     /// buffer goes between.
     /// </summary>
-    public virtual bool MustBeCopied(long address, int length) => false;
+    public abstract bool MustBeCopied(long address, int length);
 
     /// <summary>Reads a string that a zero byte ends, as UTF-8, and no more than so many bytes of it.</summary>
     public abstract string ReadCString(long address, int maximumLength);
@@ -56,15 +56,14 @@ internal abstract class ProgramMemory : IDisposable
     public abstract bool IsShared(long address);
 
     /// <summary>
-    /// Gives the program pages that are a file's, and answers where they are, or an error's number as its negative. A
-    /// memory that a file cannot be mapped into has none.
+    /// Gives the program pages that are a file's, and answers where they are, or an error's number as its negative.
     /// </summary>
     /// <param name="file">The file, which may be closed after that.</param>
     /// <param name="length">How many bytes, a multiple of <see cref="PageSize"/>: they may go beyond the file's end.</param>
     /// <param name="protection">Whether the program reads (1) and writes (2) them.</param>
     /// <param name="shared">Whether what the program writes is written to the file, or is its own.</param>
     /// <param name="offset">Where in the file they begin, a multiple of <see cref="PageSize"/>.</param>
-    public virtual long MapFile(SafeFileHandle file, long length, int protection, bool shared, long offset) => -(long)LinuxErrno.NoDevice;
+    public abstract long MapFile(SafeFileHandle file, long length, int protection, bool shared, long offset);
 
     /// <summary>Takes the pages from one address to before another back. What of them was not given stays as it is.</summary>
     public abstract void Unmap(long start, long end);
@@ -76,15 +75,14 @@ internal abstract class ProgramMemory : IDisposable
     public abstract LinuxErrno Clear(long start, long end);
 
     /// <summary>Has what the program may do with the pages of a file from one address to before another change.</summary>
-    public virtual LinuxErrno Protect(long start, long end, int protection) => LinuxErrno.None;
+    public abstract LinuxErrno Protect(long start, long end, int protection);
 
     /// <summary>Has what was written to the pages of a file from one address to before another written to where the file is kept.</summary>
     /// <param name="flags">Those of <c>msync</c>.</param>
-    public virtual LinuxErrno Synchronize(long start, long end, int flags) => LinuxErrno.None;
+    public abstract LinuxErrno Synchronize(long start, long end, int flags);
 
-    public virtual void Dispose()
-    {
-    }
+    /// <summary>Gives the operating system back what the program still has of its own: it is not to run after that.</summary>
+    public abstract void Dispose();
 
     public int ReadInt32(long address) => MemoryMarshal.Read<int>(GetSpan(address, sizeof(int)));
 

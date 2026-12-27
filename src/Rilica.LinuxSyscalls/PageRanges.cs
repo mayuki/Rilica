@@ -26,4 +26,16 @@ internal static class PageRanges
             }
         }
     }
+
+    /// <summary>The parts of ranges that are between two addresses.</summary>
+    public static IEnumerable<(long Start, long End)> Within(List<(long Start, long End)> ranges, long start, long end)
+    {
+        foreach (var range in ranges)
+        {
+            if (range.Start < end && range.End > start)
+            {
+                yield return (Math.Max(range.Start, start), Math.Min(range.End, end));
+            }
+        }
+    }
 }

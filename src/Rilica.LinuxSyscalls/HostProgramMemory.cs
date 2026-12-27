@@ -53,82 +53,6 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         }
     }
 
-    /// <summary>Pages that are a file's, or that several processes have: what is done with them the system does.</summary>
-    /// <param name="start">Where they begin.</param>
-    /// <param name="end">Where they end.</param>
-    /// <param name="protection">What the program asked to do with them.</param>
-    /// <param name="shared">Whether what is written to them is written to the file, and is there for other processes.</param>
-    /// <param name="isFile">Whether there is a file behind them.</param>
-    private sealed class SystemPages(long start, long end, int protection, bool shared, bool isFile)
-    {
-        /// <summary>What the program may do with each of its pages, once that is not the same for all.</summary>
-        private byte[]? _protections;
-
-        public bool IsShared => shared;
-        public bool IsFile => isFile;
-
-        /// <summary>
-        /// Has the operating system let the program do no more than this with a range of the pages. Where the system's
-        /// pages are larger than the program's, one that the range has a part of is for what any of the program's pages
-        /// in it is for: less would keep the program from what it may do beside the range.
-        /// </summary>
-        public long Protect(long from, long to, int asked)
-        {
-            long systemPage = Environment.SystemPageSize;
-            if (systemPage == PageSize)
-            {
-                return HostKernel.Protect(from, to - from, asked);
-            }
-
-            if (_protections is null)
-            {
-                _protections = new byte[(end - start) / PageSize];
-                Array.Fill(_protections, (byte)protection);
-            }
-
-            var range = _protections.AsSpan((int)((from - start) / PageSize), (int)((to - from) / PageSize));
-            byte[] previous = range.ToArray();
-            range.Fill((byte)asked);
-
-            // (all but the first and the last of the system's pages are the range's alone)
-            long inner = Math.Min((from + systemPage - 1) / systemPage * systemPage, to), innerEnd = Math.Max(to / systemPage * systemPage, inner);
-            long result = 0;
-            if (inner > from)
-            {
-                result = ProtectPage(from / systemPage * systemPage, systemPage);
-            }
-
-            if (result >= 0 && innerEnd > inner)
-            {
-                result = HostKernel.Protect(inner, innerEnd - inner, asked);
-            }
-
-            if (result >= 0 && to > innerEnd)
-            {
-                result = ProtectPage(innerEnd, systemPage);
-            }
-
-            if (result < 0)
-            {
-                previous.CopyTo(range);
-            }
-
-            return result;
-        }
-
-        /// <summary>Has one page of the system's be for what the program's pages in it are for.</summary>
-        private long ProtectPage(long address, long length)
-        {
-            int all = 0;
-            for (long page = Math.Max(address, start); page < Math.Min(address + length, end); page += PageSize)
-            {
-                all |= _protections![(int)((page - start) / PageSize)];
-            }
-
-            return HostKernel.Protect(address, length, all);
-        }
-    }
-
     /// <summary>What the program was given and has not given back as a whole, by address.</summary>
     private readonly List<Mapping> _mappings = [];
 
@@ -295,12 +219,9 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     {
         for (int i = FirstAfter(start); i < _mappings.Count && _mappings[i].Start < end; i++)
         {
-            foreach (var range in _mappings[i].Mapped)
+            foreach (var range in PageRanges.Within(_mappings[i].Mapped, start, end))
             {
-                if (range.Start < end && range.End > start)
-                {
-                    yield return (_mappings[i], Math.Max(range.Start, start), Math.Min(range.End, end));
-                }
+                yield return (_mappings[i], range.Start, range.End);
             }
         }
     }
@@ -317,7 +238,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
                     NativeMemory.Clear((void*)range.Start, (nuint)(range.End - range.Start));
                 }
             }
-            else if (HostKernel.DropPages(range.Start, range.End - range.Start, pages.IsShared) is < 0 and var error)
+            else if (pages.Drop(range.Start, range.End) is < 0 and var error)
             {
                 return (LinuxErrno)(-error);
             }
@@ -346,9 +267,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         long done = 0;
         foreach (var range in Within(start, end))
         {
-            // (from the start of a page of the system's: what is before the range is the same file)
-            long before = range.Start % Environment.SystemPageSize;
-            if (range.Mapping.Pages is { IsFile: true } && HostKernel.Synchronize(range.Start - before, range.End - range.Start + before, flags) is < 0 and var error)
+            if (range.Mapping.Pages?.Synchronize(range.Start, range.End, flags) is < 0 and var error)
             {
                 return (LinuxErrno)(-error);
             }

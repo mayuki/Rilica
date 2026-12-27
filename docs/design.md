@@ -2351,17 +2351,19 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
   where Linux has it at two, and is given back as often as it was asked for. In neither can the program say where it is to be
   (`EINVAL`).
-- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux, on Windows and
-  on macOS with Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program
+- **A file in memory** (`mmap` of a descriptor) is there on Linux, on macOS with Apple silicon and, for programs with
+  addresses of the host, on Windows: the operating system's own mapping, shared (`MAP_SHARED`) or private. A program with a
+  memory of its own has it in that, in place of the memory's own pages, as it has shared pages. What the program
   writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
   SQLite's write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file
   has grown (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`,
   `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
   (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
-  then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of
-  its own is refused (`ENODEV`), and so is any program on another system than those three.
+  then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. Any other program is refused
+  (`ENODEV`): on Windows one with a memory of its own, since a file is put there only into room that was set aside for just
+  that, at multiples of 64 KiB, and anywhere one whose memory is not guarded, which is no matter of pages.
 - **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
-  of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
+  of 4: a page of the system's allows what any of the program's pages in it is to allow (`SystemPages`), so a write to a
   page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
   the same place of it, or to write it from there, never returns there, and the process cannot be ended any more: a
   transfer to or from mapped pages goes through a buffer. And `madvise` with `MADV_DONTNEED` does not drop what the
@@ -2377,6 +2379,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   mapping that is private, or of a file that was opened to be read, reaches no further than the file does at the time, and
   is refused (`EINVAL`) where it begins after that; so is any of an empty file; and a file cannot be made shorter while
   any process has it mapped (`EBUSY`).
+- **Where a range of a file is kept** is asked of Linux alone. `fallocate` gives a range its place there, so that a later
+  write finds one; elsewhere the file is made as long, which is all that a program sees of it until the disk is full, and
+  what else can be asked for (`FALLOC_FL_PUNCH_HOLE` and so on) is refused (`EOPNOTSUPP`), as by a file system that has
+  none of it. `sync_file_range` has a range begin to be written there; elsewhere it does nothing, but for one who
+  waits for the end of it, for whom all of the file is written.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
@@ -2632,10 +2639,10 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not there
-  ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
-  which the linker warns of; those of `atexit` are.
+  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, exceptions of C++ and a
+  libc++ that comes with the sysroot. The compiler tells a call of what is not there ([Calls that cannot
+  work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker warns
+  of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

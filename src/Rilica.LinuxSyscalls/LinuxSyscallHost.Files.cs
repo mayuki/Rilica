@@ -819,12 +819,91 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        SetLength(file, length);
+        return 0;
+    }
+
+    private static void SetLength(FileDescriptor file, long length)
+    {
         // (a place of the descriptor's after the new end stays where it is, which SetLength would move)
         long position = file.Stream.Position;
         file.Stream.SetLength(length);
         file.Stream.Position = position;
         HostKernel.FollowGrowth(file.Handle);
-        return 0;
+    }
+
+    /// <summary>
+    /// Has a range of a file have its place where the file is kept (<c>fallocate</c>). Where the system does not do that for
+    /// a range, the file is made as long, which is all of it that a program sees until there is no room; what else can
+    /// be asked for is refused there.
+    /// </summary>
+    private long Allocate(long descriptor, int mode, long offset, long length)
+    {
+        var open = Get(descriptor);
+        if (open is null)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (offset < 0 || length <= 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (open)
+        {
+            case FileDescriptor { Handle: var handle } when HostKernel.HasRangesOfFiles:
+                return HostKernel.Allocate(handle, mode, offset, length);
+            case not null when mode != 0:
+                return Error(LinuxErrno.NotSupported);
+            case DirectoryDescriptor or FileDescriptor { Stream.CanWrite: false } or StreamDescriptor { Stream.CanWrite: false }:
+                return Error(LinuxErrno.BadDescriptor);
+            case StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe }:
+                return Error(LinuxErrno.NotSeekable);
+            case FileDescriptor when offset > long.MaxValue - length:
+                return Error(LinuxErrno.FileTooLarge);
+            case FileDescriptor file:
+                if (file.Stream.Length < offset + length)
+                {
+                    SetLength(file, offset + length);
+                }
+
+                return 0;
+            default:
+                return Error(LinuxErrno.NoDevice);
+        }
+    }
+
+    /// <summary>
+    /// Has what was written to a range of a file go to where the file is kept (<c>sync_file_range</c>), which a program asks
+    /// for so that a later <c>fsync</c> finds little to do. Where the system does not do that for a range, only one who
+    /// waits for the end of it is given something: all of the file is written then.
+    /// </summary>
+    private long WriteBack(long descriptor, long offset, long length, uint flags)
+    {
+        const uint WaitBefore = 1, Write = 2, WaitAfter = 4;
+        var open = Get(descriptor);
+        if (open is null)
+        {
+            return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (offset < 0 || length < 0 || offset > long.MaxValue - length || (flags & ~(WaitBefore | Write | WaitAfter)) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (open)
+        {
+            case FileDescriptor { Handle: var handle } when HostKernel.HasRangesOfFiles:
+                return HostKernel.WriteBack(handle, offset, length, flags);
+            case FileDescriptor when (flags & WaitAfter) != 0:
+                return Synchronize(descriptor);
+            case FileDescriptor or DirectoryDescriptor:
+                return 0;
+            default:
+                return Error(LinuxErrno.NotSeekable);
+        }
     }
 
     private long Synchronize(long descriptor)
