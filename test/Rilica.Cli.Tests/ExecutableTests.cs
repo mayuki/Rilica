@@ -200,6 +200,29 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(42, Run().ExitCode);
     }
 
+    /// <summary>
+    /// A program that recurses until its own stack of 8 MiB is nearly full does so here too, though a frame of .NET's is
+    /// larger than one of a C compiler's (48 bytes natively).
+    /// </summary>
+    [Theory]
+    [InlineData(Library.Musl)]
+    [InlineData(Library.Musl, "--address-model", "isolated")]
+    [InlineData(Library.Wasi)]
+    public void RecursesAsDeepAsNatively(Library library, params string[] options)
+    {
+        const string Source =
+            """
+            __attribute__((noinline)) int sum(int rest, const int *above)
+            {
+                int here[4] = { rest, above[0], above[1], above[2] };
+                return rest == 0 ? here[1] : (sum(rest - 1, here) + here[rest & 3]) & 0xffff;
+            }
+            int main(void) { return sum(150000, (int[]) { 1, 2, 3, 4 }) % 100; }
+            """;
+        Assert.Equal(0, Compile(library, Source, ["--executable", .. options]));
+        Assert.Equal(33, Run().ExitCode);
+    }
+
     [Fact]
     public void EndsAsAProgramThatAborts()
     {
