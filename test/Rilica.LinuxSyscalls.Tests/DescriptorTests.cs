@@ -101,14 +101,14 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
         var run = OwnThread.Run(program.Run);
         var talk = OwnThread.Run(Talk);
 
-        // A program that ends early leaves the clients waiting for an answer: they get none before its sockets are closed,
-        // which is at the end of this test
+        // A program that ends early, whatever it ends with, leaves the clients waiting for its port or for an answer: they get
+        // none before its sockets are closed, which is at the end of this test
         if (await Task.WhenAny(run, talk) == run)
         {
             Assert.Equal(0, await run);
         }
 
-        await talk;
+        await talk.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Assert.Equal(0, await run);
 
         void Talk()
