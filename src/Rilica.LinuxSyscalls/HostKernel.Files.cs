@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
@@ -92,6 +93,16 @@ internal static unsafe partial class HostKernel
     public static string? PathOf(int descriptor) =>
         OperatingSystem.IsLinux() ? new FileInfo($"/proc/self/fd/{descriptor}").LinkTarget : s_isMacOS ? MacOS.PathOf(descriptor) : null;
 
+    /// <summary>What a symbolic link says that it leads to, or null for what is none. Not for Windows.</summary>
+    public static string? LinkTargetOf(string path)
+    {
+        // (not FileInfo.LinkTarget, which takes 0.8 µs in place of 0.3 to say that something is no link)
+        const int MostBytes = 4096;
+        byte* target = stackalloc byte[MostBytes];
+        nint length = readlink(path, target, MostBytes);
+        return length < 0 ? null : Encoding.UTF8.GetString(target, (int)length);
+    }
+
     /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
     public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Read(file, buffers) : Read(file, buffers);
@@ -162,6 +173,9 @@ internal static unsafe partial class HostKernel
     }
 
 #pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint readlink(string path, byte* target, nint length);
+
     [LibraryImport("libc", SetLastError = true)]
     private static partial long lseek(SafeFileHandle file, long offset, int from);
 

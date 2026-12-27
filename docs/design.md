@@ -3234,10 +3234,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
   which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
   directory than the system's, there is nothing of this but what is in it.
-    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
-      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
-      such a link tells of the process's.
-    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
+    - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
+      have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
+      number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
+      question to the system for each path of such a call (0.3 µs: a `stat` takes 0.9 in place of 0.6).
+    - By any other way there the system still finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
       `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
       itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
