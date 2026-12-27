@@ -191,23 +191,22 @@ public sealed partial class LinuxSyscallHost
     private long WaitInSystem(long number, long a, long b, long c, long d, long e, long f)
     {
         using var wait = CurrentSignals.Enter();
-        return SystemWait.GoesOn
-            ? number switch
-            {
-                25 => LockRange(a, b, c), // fcntl
-                32 => LockWhole(a, b), // flock
-                71 => SendFile(a, b, c, d), // sendfile
-                202 => AcceptConnection(a, b, c, 0), // accept
-                203 => ConnectSocket(a, b, (int)c), // connect
-                206 => SendTo(a, b, c, d, e, f), // sendto
-                207 => ReceiveFrom(a, b, c, d, e, f), // recvfrom
-                211 => SendMessage(a, b, c), // sendmsg
-                212 => ReceiveMessage(a, b, c), // recvmsg
-                242 => AcceptConnection(a, b, c, d), // accept4
-                243 => ReceiveMessages(a, b, c, d, e), // recvmmsg
-                _ => throw new ArgumentOutOfRangeException(nameof(number)),
-            }
-            : Error(LinuxErrno.Interrupted);
+        SystemWait.LookBeforeCall();
+        return number switch
+        {
+            25 => LockRange(a, b, c), // fcntl
+            32 => LockWhole(a, b), // flock
+            71 => SendFile(a, b, c, d), // sendfile
+            202 => AcceptConnection(a, b, c, 0), // accept
+            203 => ConnectSocket(a, b, (int)c), // connect
+            206 => SendTo(a, b, c, d, e, f), // sendto
+            207 => ReceiveFrom(a, b, c, d, e, f), // recvfrom
+            211 => SendMessage(a, b, c), // sendmsg
+            212 => ReceiveMessage(a, b, c), // recvmsg
+            242 => AcceptConnection(a, b, c, d), // accept4
+            243 => ReceiveMessages(a, b, c, d, e), // recvmmsg
+            _ => throw new ArgumentOutOfRangeException(nameof(number)),
+        };
     }
 
     private long Answer(long number, long a, long b, long c, long d, long e, long f)

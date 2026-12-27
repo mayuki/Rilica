@@ -1837,16 +1837,17 @@ public sealed class SignalTests : IDisposable
     {
         Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");
         using var program = Build(source, model);
-        program.Host.SystemDescriptors = descriptors switch
-        {
-            Descriptors.OnLinux => new EmulatedDescriptors(new LinuxSockets()),
-            Descriptors.OnMacOS => new EmulatedDescriptors(new MacOSLikeSockets()),
-            Descriptors.OnWindows => new EmulatedDescriptors(new WindowsLikeSockets()),
-            _ => program.Host.SystemDescriptors,
-        };
-
+        Use(program, descriptors);
         Check(program, output);
     }
+
+    private static void Use(LinuxProgram program, Descriptors descriptors) => program.Host.SystemDescriptors = descriptors switch
+    {
+        Descriptors.OnLinux => new EmulatedDescriptors(new LinuxSockets()),
+        Descriptors.OnMacOS => new EmulatedDescriptors(new MacOSLikeSockets()),
+        Descriptors.OnWindows => new EmulatedDescriptors(new WindowsLikeSockets()),
+        _ => program.Host.SystemDescriptors,
+    };
 
     private LinuxProgram Build(string source, AddressModel model)
     {
@@ -2017,6 +2018,148 @@ public sealed class SignalTests : IDisposable
             """;
         using var program = Build(Source, model);
         Check(program, "0 0 0\n");
+    }
+
+    /// <summary>
+    /// A signal ends what waits, and nothing else: a call that has all that it needs is done though one has come just
+    /// before, and no program expects otherwise. (Only <c>sendfile</c> looks for signals first on Linux too.)
+    /// </summary>
+    [Theory]
+    [InlineData(Descriptors.OfTheSystem)]
+    [InlineData(Descriptors.OnLinux)]
+    [InlineData(Descriptors.OnMacOS)]
+    [InlineData(Descriptors.OnWindows)]
+    public void ASignalDoesNotEndACallThatNeedNotWait(Descriptors descriptors)
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <poll.h>
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <string.h>
+            #include <sys/epoll.h>
+            #include <sys/eventfd.h>
+            #include <sys/file.h>
+            #include <sys/select.h>
+            #include <sys/socket.h>
+            #include <sys/uio.h>
+            #include <sys/un.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            static volatile int handled, done;
+            static pthread_t first;
+            static char ended[512];
+
+            static void handler(int signal) { handled++; }
+
+            // Sends the next signal once the last one has been taken: those that come before that are one with it
+            static void *sends(void *argument)
+            {
+                while (!done) {
+                    int seen = handled;
+                    pthread_kill(first, SIGUSR1);
+                    for (int i = 0; handled == seen && !done && i < 1000; i++) { }
+                }
+                return 0;
+            }
+
+            static long now(void)
+            {
+                struct timespec time;
+                clock_gettime(CLOCK_MONOTONIC, &time);
+                return time.tv_sec * 1000 + time.tv_nsec / 1000000;
+            }
+
+            static void note(const char *name)
+            {
+                if (errno != EINTR) { perror(name); _exit(1); }
+                if (!strstr(ended, name)) strcat(ended, name);
+            }
+
+            // (a call that was ended is made again, so that the next one finds what it needs)
+            #define DO(name, call) while ((call) == -1) note(name " ")
+
+            int main(void)
+            {
+                int ends[2], pair[2], counter = eventfd(0, 0), epoll = epoll_create1(0), listener = socket(AF_UNIX, SOCK_STREAM, 0);
+                int file = open("file", O_RDWR | O_CREAT, 0600), named = open("pipe", O_RDWR);
+                char room[8] = "1234567";
+                struct sockaddr_un address = { AF_UNIX, "listener" };
+                struct iovec part = { room, 8 };
+                struct msghdr message = { .msg_iov = &part, .msg_iovlen = 1 };
+                struct mmsghdr messages = { message };
+                struct epoll_event event = { EPOLLOUT };
+                struct flock lock = { .l_type = F_WRLCK }, unlock = { .l_type = F_UNLCK };
+                sem_t semaphore;
+                pipe(ends);
+                socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+                bind(listener, (struct sockaddr *)&address, sizeof address);
+                listen(listener, 8);
+                epoll_ctl(epoll, EPOLL_CTL_ADD, ends[1], &event);
+                sem_init(&semaphore, 0, 0);
+
+                first = pthread_self();
+                sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+                pthread_t sender;
+                pthread_create(&sender, 0, sends, 0);
+                for (long end = now() + 1000; now() < end;) {
+                    fd_set set;
+                    FD_ZERO(&set);
+                    FD_SET(ends[1], &set);
+                    struct pollfd entry = { ends[1], POLLOUT };
+                    long long number = 1;
+                    DO("write", write(ends[1], room, 8));
+                    DO("read", read(ends[0], room, 8));
+                    if (named != -1) {
+                        DO("writev", writev(named, &part, 1));
+                        DO("readv", readv(named, &part, 1));
+                    }
+                    DO("send", send(pair[0], room, 8, 0));
+                    DO("recv", recv(pair[1], room, 8, 0));
+                    DO("sendmsg", sendmsg(pair[0], &message, 0));
+                    DO("recvmsg", recvmsg(pair[1], &message, 0));
+                    DO("send", send(pair[0], room, 8, 0));
+                    DO("recvmmsg", recvmmsg(pair[1], &messages, 1, 0, 0));
+                    DO("eventfd_write", write(counter, &number, 8));
+                    DO("eventfd_read", read(counter, &number, 8));
+                    DO("flock", flock(file, LOCK_EX));
+                    DO("flock", flock(file, LOCK_UN));
+                    DO("fcntl", fcntl(file, F_SETLKW, &lock));
+                    DO("fcntl", fcntl(file, F_SETLKW, &unlock));
+                    DO("poll", poll(&entry, 1, -1));
+                    DO("epoll_wait", epoll_wait(epoll, &event, 1, -1));
+                    DO("select", select(ends[1] + 1, 0, &set, 0, 0));
+                    sem_post(&semaphore);
+                    DO("sem_wait", sem_wait(&semaphore));
+                    int client = socket(AF_UNIX, SOCK_STREAM, 0), served;
+                    DO("connect", connect(client, (struct sockaddr *)&address, sizeof address));
+                    DO("accept", served = accept(listener, 0, 0));
+                    close(client);
+                    close(served);
+                }
+
+                done = 1;
+                pthread_join(sender, 0);
+                printf("ended: %s\n%d\n", ended, handled > 10);
+                return 0;
+            }
+            """;
+        Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");
+        if (!OperatingSystem.IsWindows())
+        {
+            using var make = Process.Start("mkfifo", [Path.Combine(_directory, "pipe")]);
+            make.WaitForExit();
+        }
+
+        using var program = Build(Source, AddressModel.Host);
+        Use(program, descriptors);
+        Check(program, "ended: \n1\n");
     }
 
     /// <summary>What the program does nothing about ends it, wherever it is by then, and what it blocks does so once it does no longer.</summary>

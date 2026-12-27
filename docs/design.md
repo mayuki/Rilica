@@ -3155,8 +3155,9 @@ wherever the thread is, which no method is, and that one does nothing but to loo
 the call ends with `EINTR`. Two things make that right:
 
 - A signal that comes just before the thread is in the call would end nothing. So the thread says when it goes in, looks
-  after that whether it is to wait at all, and is sent the signal again, after 100 µs and then every few milliseconds,
-  until it has seen why.
+  after that for what has come, and is sent the signal again, after 100 µs or 1 ms and then every few milliseconds, until
+  it has seen why. What has come by then does not keep it from making the call: Linux ends a wait, and does what needs
+  none whatever has come, so a `write` to a pipe with room never gives `EINTR`. `poll` and the like look once first.
 - One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
   sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
 
