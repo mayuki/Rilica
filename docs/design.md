@@ -2488,7 +2488,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   read and written as the program's own access would. In both the host knows which of the pages that are the system's own
   mapping the program may not write to, or not read either (`mmap`, `mprotect`): what it does there itself would end the
   process, so each call says whether it reads (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT`
-  for those. A call that transfers as much as it can does so up to such a page (`CountAccessible`). It does not know which
+  for those. A call that transfers as much as it can does so up to such a page (`CountAccessible`), and so does each that
+  reads, of a pipe or a socket too, where Linux may say `EFAULT` and keep what there is to read. It does not know which
   pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
