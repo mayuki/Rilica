@@ -143,4 +143,8 @@ public static class Archive
 }
 
 /// <summary>Thrown when a program cannot be linked.</summary>
-public class LinkException(string message) : Exception(message);
+public class LinkException(string message) : Exception(message)
+{
+    /// <summary>Whether it is for an object of machine code that the program cannot be linked, so that it might be without it.</summary>
+    public bool IsOfMachineCode { get; init; }
+}

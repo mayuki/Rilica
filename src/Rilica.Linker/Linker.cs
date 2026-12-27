@@ -533,7 +533,10 @@ public sealed class Linker
             }
             else if (!symbol.IsWeak && !isWeak)
             {
-                throw new LinkException($"duplicate symbol: {value.Name} (in {symbol.Definition.Parent.Name} and in {module.Name})");
+                throw new LinkException($"duplicate symbol: {value.Name} (in {symbol.Definition.Parent.Name} and in {module.Name})")
+                {
+                    IsOfMachineCode = (symbol.Definition.Parent.MachineCode ?? module.MachineCode) is not null,
+                };
             }
         }
     }

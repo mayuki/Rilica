@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Rilica.AArch64;
+using Rilica.Compiler;
 using Rilica.Linker;
 using Rilica.Linker.Script;
 using Rilica.Llvm;
@@ -9,11 +10,11 @@ namespace Rilica.Cli;
 /// <summary>What is done with objects of AArch64's machine code.</summary>
 internal enum MachineCodeMode
 {
-    /// <summary>They are left out of the link, and what they define is missing to the program.</summary>
-    Skip,
-
     /// <summary>They are linked like any other object, and the functions of them that the program calls are translated.</summary>
     Lift,
+
+    /// <summary>They are left out of the link, and what they define is missing to the program.</summary>
+    Skip,
 }
 
 /// <summary>What a link is asked to do: its inputs, its script, what it makes known to the host.</summary>
@@ -66,6 +67,16 @@ internal sealed class LinkRequest
         return value is "trap" or "error";
     }
 
+    /// <summary>What there is to do about an error that is of machine code alone, or null for any other.</summary>
+    public string? AdviceFor(Exception error) => error switch
+    {
+        LinkException { IsOfMachineCode: true } when MachineCode == MachineCodeMode.Lift =>
+            "--machine-code skip links the program without its objects of machine code and without the assembly between the functions of its C",
+        CompileException { Problems: var problems } when problems.Any(static problem => problem.Place is not null) =>
+            "--machine-code-missing trap compiles the program with such machine code in it, which ends if it comes to that",
+        _ => null,
+    };
+
     /// <summary>Reads the inputs and links them.</summary>
     public LinkedProgram Link(ILogger logger) => Link(Load(logger), logger);
 
@@ -117,7 +128,7 @@ internal sealed class LinkRequest
         {
             foreach (var member in input.LeftOut)
             {
-                logger.LogWarning("{File} is {What}, and is left out of the link", member.Name, member.What);
+                logger.LogWarning("{File} is {What}, and is left out of the link{Reason}", member.Name, member.What, member.Reason);
             }
 
             if (input.Source.IsArchive && !input.Source.WholeArchive)

@@ -74,7 +74,10 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         RelocateData();
         if (_problems.Count > 0)
         {
-            throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Distinct()));
+            throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Distinct()))
+            {
+                IsOfMachineCode = _objects.Any(static source => source.Problems.Count > 0 && !source.HasInlineAssembly),
+            };
         }
 
         var definitions = ReplaceFunctions();

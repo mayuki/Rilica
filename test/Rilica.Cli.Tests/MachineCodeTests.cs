@@ -9,7 +9,7 @@ using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
 
-/// <summary>Objects of machine code among the inputs: left out of the link and told of, or linked where that is asked for.</summary>
+/// <summary>Objects of machine code among the inputs: linked, or left out of the link and told of.</summary>
 public sealed class MachineCodeTests : IDisposable
 {
     private const string Assembly =
@@ -34,22 +34,25 @@ public sealed class MachineCodeTests : IDisposable
     private static byte[] Assemble(string source, string triple = Clang.TripleAArch64) =>
         Clang.Run(source, "input.S", triple == Clang.TripleAArch64 ? ["-march=armv8-a+aes"] : [], triple);
 
-    private static byte[] CProgram => Clang.CompileToBitcode("int f(int v) { return v + 1; }", Clang.TripleAArch64, []);
+    private static byte[] CProgram => CProgramFor(Clang.TripleAArch64);
+
+    private static byte[] CProgramFor(string triple) => Clang.CompileToBitcode("int f(int v) { return v + 1; }", triple, []);
 
     /// <summary>Links a program of C with another object, and gives back what the link warns of.</summary>
-    private static List<string> WarningsFor(byte[] other, bool inArchive = false)
+    private static List<string> WarningsFor(
+        byte[] other, bool inArchive = false, MachineCodeMode mode = MachineCodeMode.Lift, string name = "other.o", byte[]? program = null, bool isFirst = false)
     {
         var log = new WarningLog();
-        var request = new LinkRequest { ExportAll = true };
-        request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", CProgram)]));
-        request.Inputs.Add(inArchive
-            ? new InputSource("lib.a", IsArchive: true, WholeArchive: false, [new InputMember("lib.a(other.o)", other)])
-            : new InputSource("other.o", IsArchive: false, WholeArchive: true, [new InputMember("other.o", other)]));
+        var request = new LinkRequest { ExportAll = true, MachineCode = mode };
+        request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", program ?? CProgram)]));
+        request.Inputs.Insert(isFirst ? 0 : 1, inArchive
+            ? new InputSource("lib.a", IsArchive: true, WholeArchive: false, [new InputMember($"lib.a({name})", other)])
+            : new InputSource(name, IsArchive: false, WholeArchive: true, [new InputMember(name, other)]));
 
-        var program = request.Link(log);
+        var linked = request.Link(log);
 
         // The link is what it is without it
-        Assert.Equal(["f"], program.Modules.SelectMany(static m => m.Functions).Where(static f => !f.IsDeclaration).Select(static f => f.Name));
+        Assert.Equal(["f"], linked.Modules.SelectMany(static m => m.Functions).Where(static f => !f.IsDeclaration).Select(static f => f.Name));
         return log.Messages;
     }
 
@@ -57,11 +60,11 @@ public sealed class MachineCodeTests : IDisposable
     public void ALinkTellsOfMachineCodeAndGoesOnWithoutIt()
     {
         Assert.Equal(
-            ["other.o is an object for AArch64 with 2 functions, whose machine code is linked only with --machine-code lift, and is left out of the link"],
-            WarningsFor(Assemble(Assembly)));
+            ["other.o is an object for AArch64 with 2 functions, and is left out of the link (--machine-code skip)"],
+            WarningsFor(Assemble(Assembly), mode: MachineCodeMode.Skip));
         Assert.Equal(
-            ["lib.a(other.o) is an object for AArch64 with 1 function, whose machine code is linked only with --machine-code lift, and is left out of the link"],
-            WarningsFor(Assemble(".globl one\none: ret"), inArchive: true));
+            ["lib.a(other.o) is an object for AArch64 with 1 function, and is left out of the link (--machine-code skip)"],
+            WarningsFor(Assemble(".globl one\none: ret"), inArchive: true, MachineCodeMode.Skip));
     }
 
     [Fact]
@@ -70,8 +73,38 @@ public sealed class MachineCodeTests : IDisposable
         Assert.Equal(["other.o is an object for x86-64, and is left out of the link"], WarningsFor(Assemble("nop", "x86_64-unknown-linux-gnu")));
         Assert.Equal(["other.o is neither LLVM IR nor an object of assembly, and is left out of the link"], WarningsFor([0, 1, 2, 3, 4]));
 
-        string damaged = Assert.Single(WarningsFor(Assemble(Assembly)[..^1]));
+        string damaged = Assert.Single(WarningsFor(Assemble(Assembly)[..^1], mode: MachineCodeMode.Skip));
         Assert.StartsWith("other.o is an object for AArch64 that cannot be read (", damaged, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void MachineCodeIsNothingToAProgramForAnotherProcessor(bool inArchive, bool isFirst)
+    {
+        string name = inArchive ? "lib.a(other.o)" : "other.o";
+        Assert.Equal(
+            [$"{name} is an object for AArch64 with 2 functions, and is left out of the link: the program is for {Clang.Triple}"],
+            WarningsFor(Assemble(Assembly), inArchive, program: CProgramFor(Clang.Triple), isFirst: isFirst));
+    }
+
+    [Theory]
+    [InlineData("/usr/lib/crti.o")]
+    [InlineData("crtn.o")]
+    [InlineData("crtbeginT.o")]
+    [InlineData("crtendS.o")]
+    [InlineData("clang_rt.crtbegin-aarch64.o")]
+    public void TheCompilersObjectsForAStartInMachineCodeAreLeftOut(string name)
+    {
+        byte[] start = Assemble(".globl _init\n.section .init,\"ax\",%progbits\n_init: ret\n.section .init_array,\"aw\",%init_array\n.xword _init");
+        Assert.Equal(
+            [$"{name} is an object for AArch64 with 1 function, and is left out of the link: it is for the start and the end of a program in machine code"],
+            WarningsFor(start, name: name));
+
+        // Any other that wants to run at the start does not get what it wants, which is an error
+        var error = Assert.Throws<LinkException>(() => WarningsFor(start));
+        Assert.Contains("the section .init_array: functions that run at the start or the end of the program", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -146,9 +179,9 @@ public sealed class MachineCodeTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AnObjectIsLinkedWhereThatIsAskedFor(bool inArchive)
+    public void AnObjectIsLinkedLikeAnyOther(bool inArchive)
     {
-        var request = new LinkRequest { MachineCode = MachineCodeMode.Lift, AddressModel = AddressModel.Host };
+        var request = new LinkRequest { AddressModel = AddressModel.Host };
         request.Exports.Add("twice");
         request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller))]));
         var member = new InputMember("added.o", Assemble(Added));
@@ -158,9 +191,9 @@ public sealed class MachineCodeTests : IDisposable
     }
 
     [Fact]
-    public void WithoutItWhatTheObjectDefinesIsMissing()
+    public void WhatAnObjectDefinesThatIsLeftOutIsMissing()
     {
-        var request = new LinkRequest();
+        var request = new LinkRequest { MachineCode = MachineCodeMode.Skip };
         request.Exports.Add("twice");
         request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller))]));
         request.Inputs.Add(new InputSource("added.o", IsArchive: false, WholeArchive: true, [new InputMember("added.o", Assemble(Added))]));
@@ -173,11 +206,36 @@ public sealed class MachineCodeTests : IDisposable
     [Fact]
     public void ADamagedObjectIsAnErrorWhereItIsLinked()
     {
-        var request = new LinkRequest { MachineCode = MachineCodeMode.Lift };
+        var request = new LinkRequest();
         request.Inputs.Add(new InputSource("other.o", IsArchive: false, WholeArchive: true, [new InputMember("other.o", Assemble(Assembly)[..^1])]));
 
         var error = Assert.Throws<LinkException>(() => request.Link(NullLogger.Instance));
         Assert.StartsWith("other.o cannot be read: ", error.Message, StringComparison.Ordinal);
+        Assert.StartsWith("--machine-code skip ", request.AdviceFor(error), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ANameThatCHasTooIsAnErrorThatSaysWhatToDo(bool isLinked)
+    {
+        var request = new LinkRequest { MachineCode = isLinked ? MachineCodeMode.Lift : MachineCodeMode.Skip };
+        request.Exports.Add("twice");
+        request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile("long added(long a, long b) { return a + b; }" + Caller))]));
+        request.Inputs.Add(new InputSource("added.o", IsArchive: false, WholeArchive: true, [new InputMember("added.o", Assemble(Added))]));
+
+        var error = Record.Exception(() => request.Link(NullLogger.Instance));
+        Assert.Equal(isLinked ? "duplicate symbol: added (in c.bc and in added.o)" : null, error?.Message);
+        Assert.Equal(isLinked, error is not null && request.AdviceFor(error) is not null);
+    }
+
+    [Fact]
+    public void AnErrorThatIsNotOfMachineCodeHasNoAdvice()
+    {
+        const string source = "int f(void) { return 1; }";
+        var request = RequestFor(source);
+        request.Inputs.Add(new InputSource("d.bc", IsArchive: false, WholeArchive: true, [new InputMember("d.bc", Compile(source))]));
+        Assert.Null(request.AdviceFor(Assert.Throws<LinkException>(() => request.Link(NullLogger.Instance))));
     }
 
     [Fact]
@@ -187,7 +245,7 @@ public sealed class MachineCodeTests : IDisposable
         string assembly = Write("added.o", Assemble(Unfinished));
         string bundle = Path.Combine(_directory, "linked");
 
-        Assert.Equal(0, LdCommand.Run(["--machine-code=lift", "--machine-code-missing", "trap", "--export=twice", "--export=other", "-o", bundle, c, assembly]));
+        Assert.Equal(0, LdCommand.Run(["--machine-code-missing", "trap", "--export=twice", "--export=other", "-o", bundle, c, assembly]));
         var request = LinkBundle.Read(bundle);
         Assert.Equal((MachineCodeMode.Lift, MissingMachineCode.Trap), (request.MachineCode, request.MissingMachineCode));
         request.AddressModel = AddressModel.Host;
@@ -197,7 +255,7 @@ public sealed class MachineCodeTests : IDisposable
         request = LinkBundle.Read(bundle);
         Assert.Equal((MachineCodeMode.Lift, MissingMachineCode.Error), (request.MachineCode, request.MissingMachineCode));
 
-        Assert.Equal(0, LdCommand.Run(["--export=twice", "-o", bundle, c, assembly]));
+        Assert.Equal(0, LdCommand.Run(["--machine-code=skip", "--export=twice", "-o", bundle, c, assembly]));
         Assert.Equal(MachineCodeMode.Skip, LinkBundle.Read(bundle).MachineCode);
     }
 
@@ -212,7 +270,7 @@ public sealed class MachineCodeTests : IDisposable
     {
         LinkRequest Request(MissingMachineCode missing)
         {
-            var request = new LinkRequest { MachineCode = MachineCodeMode.Lift, MissingMachineCode = missing, AddressModel = AddressModel.Host };
+            var request = new LinkRequest { MissingMachineCode = missing, AddressModel = AddressModel.Host };
             request.Exports.AddRange(["twice", "other"]);
             request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller + " long level(void); long other(void) { return level(); }"))]));
             request.Inputs.Add(new InputSource("added.o", IsArchive: false, WholeArchive: true, [new InputMember("added.o", Assemble(Unfinished))]));
@@ -222,6 +280,11 @@ public sealed class MachineCodeTests : IDisposable
         string path = Path.Combine(_directory, "refused.dll");
         Assert.Equal(1, CompileCommand.Run(Request(MissingMachineCode.Error), new CompilerOptions { AssemblyName = "program" }, executable: null, path, NullLogger.Instance));
         Assert.False(File.Exists(path));
+
+        var refused = Request(MissingMachineCode.Error);
+        var program = refused.Link(NullLogger.Instance);
+        var error = Assert.Throws<CompileException>(() => Compiler.Compiler.Compile(program, new CompilerOptions { AssemblyName = "program" }, Stream.Null));
+        Assert.StartsWith("--machine-code-missing trap ", refused.AdviceFor(error), StringComparison.Ordinal);
 
         Assert.Equal(42L, Run<long>(Request(MissingMachineCode.Trap), "twice", 21L));
     }
@@ -234,7 +297,7 @@ public sealed class MachineCodeTests : IDisposable
         int is_zero(int v) { __asm__ goto("cbz %w0, %l1" : : "r"(v) : : zero); return 0; zero: return 1; }
         """;
 
-    private static LinkRequest RequestFor(string source, MachineCodeMode mode = MachineCodeMode.Skip, params string[] exports)
+    private static LinkRequest RequestFor(string source, MachineCodeMode mode = MachineCodeMode.Lift, params string[] exports)
     {
         var request = new LinkRequest { MachineCode = mode, AddressModel = AddressModel.Host };
         request.Exports.AddRange(exports);
@@ -243,13 +306,14 @@ public sealed class MachineCodeTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("default<O2>")]
-    public void InlineAssemblyIsTranslatedWithoutBeingAskedFor(string? linkedPasses)
+    [InlineData(null, false)]
+    [InlineData("default<O2>", false)]
+    [InlineData(null, true)]
+    public void InlineAssemblyIsTranslatedInEitherCase(string? linkedPasses, bool withoutObjects)
     {
         LinkRequest Request()
         {
-            var request = RequestFor(Reversing, exports: ["reversed", "is_zero"]);
+            var request = RequestFor(Reversing, withoutObjects ? MachineCodeMode.Skip : MachineCodeMode.Lift, "reversed", "is_zero");
             request.LinkedPasses = linkedPasses;
             return request;
         }
@@ -277,6 +341,20 @@ public sealed class MachineCodeTests : IDisposable
 
         var program = RequestFor(source, MachineCodeMode.Skip, "twice").Link(NullLogger.Instance);
         Assert.True(program.Modules.SelectMany(static m => m.Functions).Single(static f => f.Name == "added").IsDeclaration);
+    }
+
+    [Fact]
+    public void VersionsOfALibrarysFunctionsMeanNothing()
+    {
+        // (as in liblzma: the versions are for the linker that makes a shared library)
+        const string source =
+            """
+            long twice_old(long v) { return v; }
+            __asm__(".symver twice_old, twice@LIB_1.0");
+            long twice_new(long v) { return v + v; }
+            __asm__(".symver twice_new, twice@@LIB_2.0");
+            """;
+        Assert.Equal(42L, Run<long>(RequestFor(source, exports: "twice_new"), "twice_new", 21L));
     }
 
     [Theory]

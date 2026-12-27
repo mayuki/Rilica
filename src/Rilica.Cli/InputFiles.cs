@@ -81,7 +81,10 @@ internal static class InputFiles
     /// A member of another archive is of the program only if the link finds a use for it, which is the linker's to
     /// find; and an object of assembly is no IR.
     /// </param>
-    /// <param name="machineCode">What is done with objects of AArch64's machine code.</param>
+    /// <param name="machineCode">
+    /// What is done with objects of AArch64's machine code. Those that are linked are none of a program for another processor,
+    /// and not those of the C compiler's (<see cref="LeftOutMember.IsOfTheCompiler"/>).
+    /// </param>
     /// <param name="assembly">What is to become of the assembly in modules of IR; null: it stays as it is.</param>
     public static List<LoadedInput> Load(
         IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null)
@@ -135,7 +138,15 @@ internal static class InputFiles
                     modules[n] = ModuleLoader.Load(data.Span, name, assembly);
                     MachineCodeObject.ReadAssembly(modules[n]!);
                 }
-                else if (machineCode == MachineCodeMode.Lift && ElfObject.Identify(data.Span) is { IsAArch64Object: true })
+                else if (machineCode == MachineCodeMode.Skip)
+                {
+                    leftOut[n] = LeftOutMember.Of(name, data, " (--machine-code skip)");
+                }
+                else if (!sources[members[n].Input].IsArchive && LeftOutMember.IsOfTheCompiler(name))
+                {
+                    leftOut[n] = LeftOutMember.Of(name, data, ": it is for the start and the end of a program in machine code");
+                }
+                else if (ElfObject.Identify(data.Span) is { IsAArch64Object: true })
                 {
                     modules[n] = MachineCodeObject.Read(data, name);
                 }
@@ -146,7 +157,7 @@ internal static class InputFiles
             }
             catch (ElfException e)
             {
-                errors[n] = new LinkException($"{name} cannot be read: {e.Message}");
+                errors[n] = new LinkException($"{name} cannot be read: {e.Message}") { IsOfMachineCode = true };
             }
             catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
             {
@@ -171,6 +182,24 @@ internal static class InputFiles
 
             modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly);
             MachineCodeObject.ReadAssembly(modules[linked[0]]!);
+        }
+
+        // Such an object among those of a program for another processor is nothing to it, and no reason to refuse it. (What
+        // the program is for is told by its own modules, as in TargetOf, before those that an archive may have.)
+        var first = Enumerable.Range(0, members.Count)
+            .OrderBy(n => sources[members[n].Input] is { IsArchive: true, WholeArchive: false })
+            .Select(n => modules[n])
+            .FirstOrDefault(static module => module is { MachineCode: null, TargetTriple.Length: > 0 });
+        if (first is not null && ProgramTargets.Of(first.TargetTriple) != ProgramTarget.AArch64Linux)
+        {
+            for (int n = 0; n < members.Count; n++)
+            {
+                if (modules[n] is { MachineCode: not null })
+                {
+                    modules[n] = null;
+                    leftOut[n] = LeftOutMember.Of(members[n].Member.Name, members[n].Member.Data, $": the program is for {first.TargetTriple}");
+                }
+            }
         }
 
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();

@@ -49,9 +49,9 @@ internal static class LinkBundle
             manifest.Append("export-all\n");
         }
 
-        if (request.MachineCode == MachineCodeMode.Lift)
+        if (request.MachineCode == MachineCodeMode.Skip)
         {
-            manifest.Append("machine-code lift\n");
+            manifest.Append("machine-code skip\n");
         }
 
         if (request.MissingMachineCode == MissingMachineCode.Trap)
