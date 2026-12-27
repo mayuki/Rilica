@@ -621,9 +621,13 @@ public static unsafe partial class Ops
     /// equal, and it is what was found then; but the JIT (of .NET 10.0.16 and 11.0.1) takes it for written and leaves
     /// out a zero extension that follows. Arm64's instruction always writes it.
     /// </summary>
+    /// <remarks>
+    /// (It is asked for the architecture, a constant for the JIT: <c>X86Base.X64.IsSupported</c> is false where a setting
+    /// takes the methods for single instructions away.)
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int Comparand(long expected) =>
-        X86Base.X64.IsSupported ? (int)((ulong)(expected << 32) >> 32) : (int)expected;
+        RuntimeInformation.ProcessArchitecture == Architecture.X64 ? (int)((ulong)(expected << 32) >> 32) : (int)expected;
 
     /// <summary>The numbers of <see cref="AtomicReadModifyWrite"/>'s operations.</summary>
     public const int RmwExchange = 0, RmwAdd = 1, RmwSubtract = 2, RmwAnd = 3, RmwNand = 4, RmwOr = 5, RmwXor = 6,
