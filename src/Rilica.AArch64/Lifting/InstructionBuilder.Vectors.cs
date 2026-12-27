@@ -209,7 +209,8 @@ internal sealed partial class InstructionBuilder
             return Shuffle(value, Zero(half), [.. Enumerable.Range(0, half.Count * 2)]);
         }
 
-        return value is ConstantUndef ? Undefined(IRTypes.Whole) : Insert(Zero(IRTypes.Vector(value.Type, (int)(16 / value.Type.Size))), value, 0);
+        // (above a value that is anything the register is zero all the same, which a register that is anything is not)
+        return value is ConstantUndef ? Zero(IRTypes.Whole) : Insert(Zero(IRTypes.Vector(value.Type, (int)(16 / value.Type.Size))), value, 0);
     }
 
     /// <summary>The lower half of a vector of 128 bits, as a vector of a type.</summary>
