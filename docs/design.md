@@ -3421,9 +3421,12 @@ that is new to a library does not look before its first system call: it has no s
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
 no answer (`RILICA_SIGNAL`), and musl's side (`eng/musl/src/signal/sigaction.c`) asks which handler it is, calls it with
 `rilica.call.by.registers`, says that it has returned, and then answers what the system call gave, or makes it once more.
-A program that never names `sigaction` has nothing of this but one comparison in each system call. The library says in
-`rt_sigaction` that it can do this (a fifth argument): a program that makes its system calls without musl never gets that
-answer, and a signal that it has a handler for is refused (`ENOSYS`).
+A program that never names `sigaction` has nothing of this but two comparisons in each system call. The library says in
+`rt_sigaction` that it can do this (a fifth argument), also where a program makes that call itself (`syscall`, `svc`), so
+its handler is called as well. The host takes a handler from nobody else (`ENOSYS`): a program without musl never gets that
+answer, and one that has musl but not `sigaction` has nothing that would call the handler. Naming `sigaction` anywhere is
+enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
+for signals where it is.
 
 **What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
 takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its

@@ -255,10 +255,6 @@ public sealed partial class LinuxSyscallHost
                 Log($"Rilica.LinuxSyscalls: the signal {signal.Number} is not sent: a program cannot be stopped here");
                 return Error(LinuxErrno.NotImplemented);
 
-            case SignalEffect.Handler when !action.IsCallable:
-                Log($"Rilica.LinuxSyscalls: the signal {signal.Number} is not sent: a handler is called by the C library of eng/musl, and the program does not have it");
-                return Error(LinuxErrno.NotImplemented);
-
             default:
                 var sender = CurrentSignals;
                 Raise(signal, sender.Group, to, sender);
@@ -295,7 +291,7 @@ public sealed partial class LinuxSyscallHost
             _ => false,
         };
         var action = _signalActions[SignalSet.Pipe];
-        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler ? action.IsCallable : effect == SignalEffect.End && (IsTheProcess || _hosted is not null)))
+        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler || effect == SignalEffect.End && (IsTheProcess || _hosted is not null)))
         {
             var thread = CurrentSignals;
             Raise(SentByProgram(SignalSet.Pipe, SignalInfo.ByUser), thread.Group, thread);
@@ -351,7 +347,7 @@ public sealed partial class LinuxSyscallHost
                     {
                         case SignalEffect.End:
                             throw new LinuxExitException(128 + next);
-                        case SignalEffect.Handler when found.IsCallable:
+                        case SignalEffect.Handler:
                             restarts = from is null ? endsWait && found.Restarts : restarts;
                             (from, number, maskBelow) = (pending, next, mask);
                             mask |= found.Mask | SignalSet.Of(next);
@@ -492,7 +488,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             ref var action = ref thread.Actions[(int)signal];
-            if (action.EffectOf((int)signal) != SignalEffect.Handler || !action.IsCallable)
+            if (action.EffectOf((int)signal) != SignalEffect.Handler)
             {
                 return 0;
             }
@@ -697,25 +693,35 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         int number = (int)signal;
-        SignalAction? changed = action != 0 ? SignalAction.Read(_memory.GetSpan(action, SignalAction.Size), caller == CallsHandlers) : null;
-        if (lookedAt != 0 && changed is { IsCallable: true })
+        SignalAction? changed = action != 0 ? SignalAction.Read(_memory.GetSpan(action, SignalAction.Size)) : null;
+        if (caller != CallsHandlers)
+        {
+            if (changed is { HasHandler: true })
+            {
+                Log($"Rilica.LinuxSyscalls: the program has no handler for the signal {number}: what calls handlers is a part of sigaction in the C library of eng/musl, which the program does not have");
+                return Error(LinuxErrno.NotImplemented);
+            }
+
+            lookedAt = 0;
+        }
+
+        if (lookedAt != 0 && changed is not null)
         {
             // (it is written to when a signal comes, on a thread that has no program to answer EFAULT to)
             _memory.GetWritableSpan(lookedAt, sizeof(int));
         }
 
-        if (previous != 0)
+        var told = previous != 0 ? _memory.GetWritableSpan(previous, SignalAction.Size) : default;
+        SignalAction before;
+        lock (_signalLock)
         {
-            thread.Actions[number].Write(_memory.GetWritableSpan(previous, SignalAction.Size));
-        }
-
-        if (changed is { } set)
-        {
-            _hasHandlers |= set is { HasHandler: true, IsCallable: true };
-            lock (_signalLock)
+            // (with the lock: of two threads that set the same one, the second is told what the first has set)
+            before = thread.Actions[number];
+            if (changed is { } set)
             {
+                _hasHandlers |= set.HasHandler;
                 thread.Actions[number] = set;
-                if (set.IsCallable && lookedAt != 0)
+                if (lookedAt != 0)
                 {
                     thread.Group.AddLookedAt(lookedAt);
                 }
@@ -733,8 +739,16 @@ public sealed partial class LinuxSyscallHost
                     HostKernel.Ignore(number, set.IsIgnored);
                 }
             }
+        }
 
+        if (changed is not null)
+        {
             TellSignalQueues();
+        }
+
+        if (previous != 0)
+        {
+            before.Write(told);
         }
 
         return 0;
