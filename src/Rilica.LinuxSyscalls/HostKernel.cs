@@ -125,9 +125,14 @@ internal static unsafe partial class HostKernel
 
     /// <summary>Opens a file: 0, or an error.</summary>
     /// <param name="append">Whether it is written behind its end, wherever that is by then.</param>
-    /// <param name="nonBlocking">Whether neither this nor what is done with the file waits for the other end, where it is a pipe.</param>
+    /// <param name="nonBlocking">
+    /// Whether neither this nor what is done with the file waits for the other end, where it is a pipe. A wait here is ended by
+    /// what ends one of <see cref="SystemWait"/>.
+    /// </param>
+    /// <param name="followsLink">Whether a link is what it leads to, and no error (<c>ELOOP</c>).</param>
     /// <param name="permissions">Those of a file that is made.</param>
-    public static long Open(string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, int permissions, out SafeFileHandle file)
+    public static long Open(
+        string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, bool followsLink, int permissions, out SafeFileHandle file)
     {
         var (create, exclusive, truncate, closeOnExecute) = s_isMacOS ? (0x200, 0x800, 0x400, 0x1000000) : (0x40, 0x80, 0x200, 0x80000);
         int flags = closeOnExecute
@@ -145,14 +150,14 @@ internal static unsafe partial class HostKernel
                 FileMode.Truncate => truncate,
                 _ => 0,
             }
-            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0);
+            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow);
 
         int result;
         do
         {
             result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         // (a socket cannot be opened, which macOS says otherwise)
         long answer = Answer(result);

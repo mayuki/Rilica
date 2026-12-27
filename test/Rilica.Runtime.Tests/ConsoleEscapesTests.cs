@@ -87,6 +87,16 @@ public sealed partial class ConsoleEscapesTests
     }
 
     [Fact]
+    public void LeaveWhatAnotherProgramHasChanged()
+    {
+        var escapes = Escapes();
+        escapes.Prepare(Output, "\u001b[1m");
+        _modes[Output] &= ~Wrapped;
+        escapes.PutBack();
+        Assert.Equal(Processed, _modes[Output]);
+    }
+
+    [Fact]
     public void AreOverWithTheProgram()
     {
         // (another thread of it may still write)

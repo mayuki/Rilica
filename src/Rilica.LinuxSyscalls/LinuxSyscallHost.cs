@@ -739,12 +739,13 @@ public sealed partial class LinuxSyscallHost : IDisposable
     private long GetSystemName(long buffer)
     {
         const int FieldSize = 65;
-        string[] fields = ["Linux", "rilica", "6.6.0", "#1 Rilica", "aarch64", "(none)"];
+        string[] fields = ["Linux", HasSurroundings ? SystemNames.MachineName : OwnName, "6.6.0", "#1 Rilica", "aarch64", "(none)"];
         var name = _memory.GetWritableSpan(buffer, FieldSize * fields.Length);
         name.Clear();
         for (int i = 0; i < fields.Length; i++)
         {
-            Encoding.UTF8.GetBytes(fields[i], name[(i * FieldSize)..]);
+            byte[] text = Encoding.UTF8.GetBytes(fields[i]);
+            text.AsSpan(0, Math.Min(text.Length, FieldSize - 1)).CopyTo(name[(i * FieldSize)..]);
         }
 
         return 0;
