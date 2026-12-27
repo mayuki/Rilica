@@ -279,7 +279,7 @@ public sealed partial class LinuxSyscallHost
 
         if (OperatingSystem.IsWindows())
         {
-            if (text is ['/' or '\\', ..] or [_, ':', ..])
+            if (text[0] == '/')
             {
                 errno = Follow([], text, out string[] parts);
                 if (errno != LinuxErrno.None)
@@ -288,6 +288,11 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 text = HostPathOf(parts);
+            }
+            else if (text.Split('/').Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name)))
+            {
+                // (it comes from anywhere, an archive for one, and Windows would read it as it writes paths)
+                return Error(LinuxErrno.Invalid);
             }
 
             // (Windows has two kinds of links, for files and for directories)
