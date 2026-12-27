@@ -441,7 +441,13 @@ internal sealed partial class FusedOperations
         var rest = new int[half];
         for (int i = 0; i < half; i++)
         {
-            rest[i] = shuffle.Mask[half + i] - ((VectorType)lower.Type).Count;
+            int place = shuffle.Mask[half + i], first = ((VectorType)lower.Type).Count;
+            if (place >= 0 && place < first)
+            {
+                return null;
+            }
+
+            rest[i] = place < 0 ? place : place - first;
         }
 
         if (value is ShuffleVectorInst { Operands: [{ Type.Size: 8 } part, _], Mask: var places } && places.Length == type.Count && IsInOrder(places.AsSpan(0, half), 0) && _uses[value] == 1)

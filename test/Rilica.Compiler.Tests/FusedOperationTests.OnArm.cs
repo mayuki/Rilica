@@ -339,6 +339,173 @@ public abstract unsafe partial class FusedOperationTests
         }
     }
 
+    /// <summary>
+    /// A vector of 128 bits whose upper half is made of another's elements, but for some that are of the first vector or are of no
+    /// matter: these are not what an instruction that writes to the upper half would put there.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 5, true)]
+    [InlineData(-1, 5, true)]
+    [InlineData(4, -1, true)]
+    [InlineData(0, 5, false)]
+    [InlineData(4, 1, false)]
+    [InlineData(1, 0, false)]
+    public void AnElementOfTheFirstVectorIsNotOneOfTheHalf(int third, int fourth, bool isHalf)
+    {
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes($$"""
+            {{Header}}
+            define void @run(ptr %first, ptr %second, ptr %to) {
+              %a = load <4 x float>, ptr %first
+              %w = load <2 x double>, ptr %second
+              %n = fptrunc <2 x double> %w to <2 x float>
+              %l = shufflevector <2 x float> %n, <2 x float> poison, <4 x i32> <i32 0, i32 1, i32 poison, i32 poison>
+              %r = shufflevector <4 x float> %a, <4 x float> %l, <4 x i32> <i32 0, i32 1, i32 {{Place(third)}}, i32 {{Place(fourth)}}>
+              %s = fadd <4 x float> %r, %r
+              store <4 x float> %s, ptr %to
+              ret void
+            }
+            """), "half.ll")],
+            new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host, Compile = options => options.WidestVector = widest });
+        float[] a = [1, 2, 3, 4], result = new float[4];
+        double[] b = [5, 6];
+        fixed (float* first = a, to = result)
+        fixed (double* second = b)
+        {
+            program.Call("run", (nint)first, (nint)second, (nint)to);
+        }
+
+        float[] all = [.. a, 5, 6];
+        Assert.Equal([2, 4, third < 0 ? result[2] : 2 * all[third], fourth < 0 ? result[3] : 2 * all[fourth]], result);
+        Assert.Equal(isHalf, MethodCode.CallsOf(program, "run").Contains("ConvertToSingleUpper"));
+
+        static string Place(int place) => place < 0 ? "poison" : place.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// NEON's functions of two values, one of which is known: a constant that is computed with is not a number in the instruction, as
+    /// the count of a shift is.
+    /// </summary>
+    [Fact]
+    public void AConstantIsAnOperandLikeAnother()
+    {
+        string[] integers =
+        [
+            "sqdmulh", "sqrdmulh", "sqadd", "uqadd", "sqsub", "uqsub", "suqadd", "usqadd", "shadd", "uhadd", "srhadd", "urhadd", "shsub", "uhsub", "sabd", "uabd", "smax", "umin",
+            "addp", "smaxp", "uminp", "pmul", "sqshl", "uqshl", "sqrshl", "uqrshl", "sshl", "ushl", "srshl", "urshl",
+        ];
+        var functions = new List<(string Name, string Type, int Bits, bool IsFloat, string Result, string Code)>();
+        foreach (string name in integers)
+        {
+            foreach (var (count, bits) in ((int, int)[])[(16, 8), (8, 8), (8, 16), (4, 16), (4, 32), (2, 32), (2, 64), (1, 32), (1, 64)])
+            {
+                bool isScalar = count == 1, isShift = name.Contains("shl", StringComparison.Ordinal), saturates = name.Contains('q', StringComparison.Ordinal);
+                bool hasIt = name switch
+                {
+                    "sqdmulh" or "sqrdmulh" => bits is 16 or 32,
+                    "pmul" => bits == 8,
+                    "sshl" or "ushl" or "srshl" or "urshl" => !isScalar || bits == 64,
+                    _ => isScalar ? saturates : bits < 64 || saturates || isShift || name == "addp",
+                };
+                if (hasIt)
+                {
+                    string type = isScalar ? $"i{bits}" : $"<{count} x i{bits}>";
+                    functions.Add(($"{name}.{(isScalar ? "" : $"v{count}")}i{bits}", type, bits, false, type, ""));
+                }
+            }
+        }
+
+        foreach (string name in (string[])["fmulx", "frecps", "frsqrts", "fmaxnm", "fminnm", "fabd", "faddp", "fmaxnmp"])
+        {
+            foreach (var (count, bits) in ((int, int)[])[(4, 32), (2, 32), (2, 64), (1, 32), (1, 64)])
+            {
+                if (count == 1 && name is not ("fmulx" or "frecps" or "frsqrts"))
+                {
+                    continue;
+                }
+
+                string number = bits == 32 ? "float" : "double", type = count == 1 ? number : $"<{count} x {number}>";
+                functions.Add(($"{name}.{(count == 1 ? "" : $"v{count}")}f{bits}", type, bits, true, type, ""));
+            }
+        }
+
+        foreach (string name in (string[])["facge", "facgt"])
+        {
+            functions.Add(($"{name}.v4i32.v4f32", "<4 x float>", 32, true, "<4 x i32>", ""));
+            functions.Add(($"{name}.i64.f64", "double", 64, true, "i64", ""));
+        }
+
+        functions.Add(("sqdmull.v4i32", "<4 x i16>", 16, false, "<4 x i32>", ""));
+        functions.Add(("sqdmull.v2i64", "<2 x i32>", 32, false, "<2 x i64>", ""));
+        functions.Add(("smull.v2i64", "<2 x i32>", 32, false, "<2 x i64>", ""));
+        functions.Add(("pmull.v8i16", "<8 x i8>", 8, false, "<8 x i16>", ""));
+        functions.Add(("sqdmulls.scalar", "i32", 32, false, "i64", ""));
+
+        // (a product that is added to something, which is one instruction)
+        const string Added = "%s = call i64 @llvm.aarch64.neon.sqadd.i64(i64 -4611686018427387904, i64 %r)\n", Taken = "%s = call i64 @llvm.aarch64.neon.sqsub.i64(i64 -9223372036854775000, i64 %r)\n";
+        functions.Add(("sqdmulls.scalar", "i32", 32, false, "i64", Added));
+        functions.Add(("sqdmulls.scalar", "i32", 32, false, "i64", Taken));
+
+        foreach (string constant in (string[])["3", "-1", "least", "2"])
+        {
+            var code = new StringBuilder();
+            var declared = new HashSet<string>();
+            for (int n = 0; n < functions.Count; n++)
+            {
+                var (name, type, bits, isFloat, result, more) = functions[n];
+                if (declared.Add(name))
+                {
+                    code.AppendLine($"declare {result} @llvm.aarch64.neon.{name}({type}, {type})");
+                }
+
+                foreach (string one in (string[])["ab", "aK", "Kb", "KK"])
+                {
+                    string known = isFloat ? constant == "least" ? "0x47E0000000000000" : constant + ".0" : constant == "least" ? $"{-(BigInteger.One << (bits - 1))}" : constant;
+                    string all = type[0] == '<' ? $"<{string.Join(", ", Enumerable.Repeat($"{type[(type.IndexOf('x') + 2)..^1]} {known}", int.Parse(type[1..type.IndexOf(' ')], System.Globalization.CultureInfo.InvariantCulture)))}>" : known;
+                    code.AppendLine($"define void @{one}{n}(ptr %first, ptr %second, ptr %to) {{")
+                        .AppendLine($"%a = load {type}, ptr %first, align 1\n%b = load {type}, ptr %second, align 1")
+                        .AppendLine($"%r = call {result} @llvm.aarch64.neon.{name}({type} {(one[0] == 'a' ? "%a" : all)}, {type} {(one[1] == 'b' ? "%b" : all)})")
+                        .Append(more)
+                        .AppendLine($"store {result} {(more.Length > 0 ? "%s" : "%r")}, ptr %to, align 1\nret void\n}}");
+                }
+            }
+
+            using var program = CompiledProgram.Build(
+                [ModuleLoader.Load(Encoding.UTF8.GetBytes(Header + code), "constants.ll")],
+                new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host, Compile = options => options.WidestVector = widest });
+            var random = new Random(5);
+            byte[] any = new byte[16], same = new byte[16], expected = new byte[16], found = new byte[16];
+            for (int n = 0; n < functions.Count; n++)
+            {
+                var (name, _, bits, isFloat, _, _) = functions[n];
+                for (int i = 0; i < 128 / bits; i++)
+                {
+                    BigInteger element = constant == "least" ? -(BigInteger.One << (bits - 1)) : BigInteger.Parse(constant, System.Globalization.CultureInfo.InvariantCulture);
+                    ulong all = isFloat
+                        ? bits == 32 ? BitConverter.SingleToUInt32Bits(constant == "least" ? MathF.ScaleB(1, 127) : (float)element) : BitConverter.DoubleToUInt64Bits(constant == "least" ? Math.ScaleB(1, 127) : (double)element)
+                        : (ulong)Bits(element, bits);
+                    for (int at = 0; at < bits / 8; at++)
+                    {
+                        same[(i * bits / 8) + at] = (byte)(all >> (8 * at));
+                    }
+                }
+
+                random.NextBytes(any);
+                fixed (byte* a = any, k = same, to = expected, result = found)
+                {
+                    foreach (var (one, first, second) in ((string, nint, nint)[])[("aK", (nint)a, (nint)k), ("Kb", (nint)k, (nint)a), ("KK", (nint)k, (nint)k)])
+                    {
+                        Array.Clear(expected);
+                        Array.Clear(found);
+                        program.Call("ab" + n, first, second, (nint)to);
+                        program.Call(one + n, first, second, (nint)result);
+                        Assert.True(expected.AsSpan().SequenceEqual(found), $"{name} with {constant} as {one}: {Convert.ToHexString(found)} and not {Convert.ToHexString(expected)}");
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>The bits of each byte the other way round.</summary>
     [Fact]
     public void BitsAreInTheOtherOrder() => CheckOnArm(

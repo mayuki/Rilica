@@ -20,6 +20,8 @@ namespace Rilica.Compiler;
 /// same name does something else. The other types follow from the operands, but where the method takes elements of other
 /// bits the letter has those behind it (<c>u32.ReverseElement8</c>). A method for vectors of 64 bits is taken where there is
 /// one for no others, or where the letter has a <c>d</c> behind it.</para>
+/// <para>A number that is part of the instruction is a constant of 8 bits (<see cref="IsInInstruction"/>). Any other constant is
+/// a value that the program computes with, which goes to a register.</para>
 /// </remarks>
 internal static class ArmInstructions
 {
@@ -36,6 +38,9 @@ internal static class ArmInstructions
 
     internal sealed record Method(bool IsOfArm64, string Name, Parameter[] Parameters, Parameter Result);
 
+    /// <summary>Whether an operand is part of the instruction: a count, or the place of an element. No number of 8 bits is computed with by itself.</summary>
+    public static bool IsInInstruction(Value operand) => operand is ConstantInt { Bits: 8 };
+
     public static bool Is(string intrinsic) => intrinsic.StartsWith(Prefix, StringComparison.Ordinal);
 
     /// <summary>The name of the method in the name of such an intrinsic, or null for any other.</summary>
@@ -45,7 +50,7 @@ internal static class ArmInstructions
     /// <summary>The method for an intrinsic (its name without LLVM's suffix) with these operands, the last of which is the steps' value.</summary>
     public static Method Of(string intrinsic, CallInst call)
     {
-        string key = intrinsic + "(" + string.Join(",", call.Operands[..^1].Select(static operand => operand is ConstantInt ? "n" : KindOf(operand.Type).ToString())) + ")" + KindOf(call.Type);
+        string key = intrinsic + "(" + string.Join(",", call.Operands[..^1].Select(static operand => IsInInstruction(operand) ? "n" : KindOf(operand.Type).ToString())) + ")" + KindOf(call.Type);
         return s_found.GetOrAdd(key, _ => Find(intrinsic[Prefix.Length..], call) ?? throw new CompileException($".NET has no method {key}"));
     }
 
@@ -97,7 +102,7 @@ internal static class ArmInstructions
 
                 for (int i = 0; i < taken.Vectors; i++, operand++)
                 {
-                    if (operand >= call.Operands.Length - 1 || call.Operands[operand] is ConstantInt != (taken.Width == 0) ||
+                    if (operand >= call.Operands.Length - 1 || IsInInstruction(call.Operands[operand]) != (taken.Width == 0) ||
                         (taken.Width > 0 && (elements > 0 ? CilTypes.BitsOf(taken.Lane) != elements : KindOf(call.Operands[operand].Type) != taken.Lane)))
                     {
                         return false;

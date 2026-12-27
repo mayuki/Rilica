@@ -201,8 +201,10 @@ internal sealed partial class FunctionLowering
                 return on.OnArm("s." + doubled, steps, [a, .. factors]);
             }
 
-            // (a count that is known)
-            int? by = operands.Length < 2 ? null : operands[^1] is ConstantInt count ? (sbyte)count.ZExtValue : FunctionCompiler.SplatConstant(operands[^1]) is { } all ? (sbyte)all : null;
+            // The count of a shift, or the place of an element, that is known: a number in the instruction
+            bool isShift = operation is "vsli" or "vsri" || operation.Contains("shl", StringComparison.Ordinal) || operation.Contains("shr", StringComparison.Ordinal);
+            bool hasPlace = operation.Contains(".lane", StringComparison.Ordinal);
+            int? by = !(isShift || hasPlace) || operands.Length < 2 ? null : operands[^1] is ConstantInt count ? (sbyte)count.ZExtValue : FunctionCompiler.SplatConstant(operands[^1]) is { } all ? (sbyte)all : null;
             string kind = operation is "faddv" or "fmaxv" or "fminv" or "fmaxnmv" or "fminnmv" ? Kind() : operation is "cls" or "scalar.sqxtn" or "scalar.sqxtun" ? "s" : operation == "scalar.uqxtn" ? "u" : Kind()[..1];
             string? method = operation switch
             {
@@ -259,9 +261,8 @@ internal sealed partial class FunctionLowering
                 return steps;
             }
 
-            // A count that all elements have is a number in the instruction
-            return by is { } known && operation is not ("vsli" or "vsri") && !operation.Contains(".lane", StringComparison.Ordinal)
-                ? on.OnArm($"{kind}.{method}", steps, a, new ConstantInt { Type = IntegerOf(8), Value = (uint)known })
+            return by is { } known
+                ? on.OnArm($"{kind}.{method}", steps, [.. operands[..^1], new ConstantInt { Type = IntegerOf(8), Value = (byte)known }])
                 : on.OnArm($"{kind}.{method}", steps, operands);
 
             string NameOfAll() => operation switch { "faddv" => "Add", "fmaxv" => "Max", "fminv" => "Min", "fmaxnmv" => "MaxNumber", _ => "MinNumber" };
@@ -438,9 +439,15 @@ internal sealed partial class FunctionLowering
                 return value;
             }
 
-            if (count < 0 && -count <= bits)
+            if (count < 0 && (-count <= bits || (isSigned && !rounds)))
             {
-                return ShiftRight(on, value, -count, isSigned, rounds);
+                return ShiftRight(on, value, Math.Min(-count, bits), isSigned, rounds);
+            }
+
+            if (count < 0 || (count >= bits && !saturates))
+            {
+                // (nothing is left: a constant count of more than all the bits is no count to the shifts below)
+                return on.Number(value.Type, 0);
             }
 
             if (count > 0 && count < bits)
