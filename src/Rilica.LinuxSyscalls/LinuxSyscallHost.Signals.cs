@@ -711,16 +711,15 @@ public sealed partial class LinuxSyscallHost
             _memory.GetWritableSpan(lookedAt, sizeof(int));
         }
 
-        if (previous != 0)
+        var told = previous != 0 ? _memory.GetWritableSpan(previous, SignalAction.Size) : default;
+        SignalAction before;
+        lock (_signalLock)
         {
-            thread.Actions[number].Write(_memory.GetWritableSpan(previous, SignalAction.Size));
-        }
-
-        if (changed is { } set)
-        {
-            _hasHandlers |= set.HasHandler;
-            lock (_signalLock)
+            // (with the lock: of two threads that set the same one, the second is told what the first has set)
+            before = thread.Actions[number];
+            if (changed is { } set)
             {
+                _hasHandlers |= set.HasHandler;
                 thread.Actions[number] = set;
                 if (lookedAt != 0)
                 {
@@ -740,8 +739,16 @@ public sealed partial class LinuxSyscallHost
                     HostKernel.Ignore(number, set.IsIgnored);
                 }
             }
+        }
 
+        if (changed is not null)
+        {
             TellSignalQueues();
+        }
+
+        if (previous != 0)
+        {
+            before.Write(told);
         }
 
         return 0;

@@ -2412,6 +2412,69 @@ public sealed class SignalTests : IDisposable
         Check(program, "0 1 1 1\n0 1 1\n-1 1 1\n1\n0 1 1\n-1 1 -1 1\n");
     }
 
+    /// <summary>
+    /// Of threads that set what is done about the same signal at once, each is told what it has replaced: each setting is told
+    /// once, but for the last one, which is there in the end.
+    /// </summary>
+    [Fact]
+    public void ThreadsThatSetAnActionAtOnceAreToldWhatEachReplaces()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <string.h>
+
+            enum { Threads = 4, Turns = 20000 };
+            static _Atomic unsigned long together;
+            static _Atomic int there, mixed;
+
+            // A setting that has its number in two places. The numbers of all that were set and of all that were told are the
+            // same ones: together they are 0
+            static struct sigaction with(unsigned long number)
+            {
+                struct sigaction action = { .sa_handler = (void (*)(int))(number << 4) };
+                memcpy(&action.sa_mask, &(unsigned long) { number << 32 }, 8);
+                return action;
+            }
+
+            static unsigned long number_of(const struct sigaction *action)
+            {
+                unsigned long mask;
+                memcpy(&mask, &action->sa_mask, 8);
+                if (mask >> 32 != (unsigned long)action->sa_handler >> 4) mixed++;
+                return mask >> 32;
+            }
+
+            static void *sets(void *first)
+            {
+                unsigned long all = 0;
+                there++;
+                while (there < Threads) { }
+                for (unsigned long number = (unsigned long)first; number < (unsigned long)first + Turns; number++) {
+                    struct sigaction action = with(number), before;
+                    sigaction(SIGUSR1, &action, &before);
+                    all ^= number ^ number_of(&before);
+                }
+                together ^= all;
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t threads[Threads];
+                struct sigaction last;
+                for (long i = 0; i < Threads; i++) pthread_create(&threads[i], 0, sets, (void *)((i + 1) << 20));
+                for (int i = 0; i < Threads; i++) pthread_join(threads[i], 0);
+                sigaction(SIGUSR1, 0, &last);
+                printf("%lu %d\n", together ^ number_of(&last), mixed);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "0 0\n");
+    }
+
     /// <summary>Without <c>sigaction</c> there is nobody who would call it, and the program is told so when it sets it.</summary>
     [Theory]
     [InlineData(AddressModel.Isolated)]
