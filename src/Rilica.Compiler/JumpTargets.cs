@@ -53,7 +53,7 @@ internal sealed class JumpTargets
     /// <summary>Rewrites a function that calls <c>setjmp</c>, and leaves every other as it is.</summary>
     public static void Run(ModuleCompiler module, Function function)
     {
-        var calls = new List<CallInst>();
+        var calls = new List<(CallInst Call, Function? KeepsMask)>();
         foreach (var block in function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -67,7 +67,9 @@ internal sealed class JumpTargets
                         return;
                     }
 
-                    calls.Add(call);
+                    // (what the program does not ask for, as most do not, is no call)
+                    bool isAsked = call.Operands is [_, not ConstantInt { IsZero: true }];
+                    calls.Add((call, isAsked ? Jumps.KeeperOf(target.Function) : null));
                 }
             }
         }
@@ -89,7 +91,7 @@ internal sealed class JumpTargets
         return call.IsMustTail ? $"a call of '{callee.Name}' that must be a tail call (musttail) is not supported" : null;
     }
 
-    private void Rewrite(List<CallInst> calls)
+    private void Rewrite(List<(CallInst Call, Function? KeepsMask)> calls)
     {
         var entry = _function.Blocks[0];
         var dispatch = _function.InsertBlock(0, new BasicBlock { Type = _label });
@@ -104,7 +106,7 @@ internal sealed class JumpTargets
         var value = Add(dispatch, Call(Value, _int32), at: null);
 
         var cases = new List<(ConstantInt Value, BasicBlock Target)> { (Int32(0), entry) };
-        foreach (var call in calls)
+        foreach (var (call, keepsMask) in calls)
         {
             // What follows the call is a block of its own, which the blocks that came after the old one come after
             var before = call.Parent;
@@ -130,16 +132,43 @@ internal sealed class JumpTargets
 
             int number = cases.Count;
             Add(before, Call(Save, _nothing, call.Operands[0], anchor, Int32(number)), call);
-            Add(before, Branch(after), call);
-
             var resumed = _function.AddBlock(new BasicBlock { Type = _label });
             Add(resumed, Call(Restore, _nothing), call);
-            Add(resumed, Branch(after), call);
             cases.Add((Int32(number), resumed));
+
+            // Both ways go to what follows, each with its result, and keep the mask of signals or set it on the way
+            var ways = new List<(BasicBlock From, Value Result)>();
+            foreach (var (block, result) in (ReadOnlySpan<(BasicBlock, Value)>)[(before, Int32(0)), (resumed, value)])
+            {
+                var last = block;
+                if (keepsMask is not null)
+                {
+                    if (call.Operands[1] is not ConstantInt)
+                    {
+                        last = _function.AddBlock(new BasicBlock { Type = _label });
+                        Add(block, new SwitchInst { Type = _nothing, Op = Opcode.Switch, Operands = [call.Operands[1]], DefaultTarget = last, Cases = [(Int32(0), after)] }, call);
+                        ways.Add((block, result));
+                    }
+
+                    Add(last, new CallInst { Type = _int32, Op = Opcode.Call, FunctionType = keepsMask.FunctionType, Callee = keepsMask, Operands = [call.Operands[0], result] }, call);
+                }
+
+                Add(last, Branch(after), call);
+                ways.Add((last, result));
+            }
 
             var returned = call.Type.IsVoid
                 ? null
-                : Add(after, new PhiInst { Type = call.Type, Op = Opcode.Phi, Operands = [Int32(0), value], IncomingBlocks = [before, resumed] }, call);
+                : Add(
+                    after,
+                    new PhiInst
+                    {
+                        Type = call.Type,
+                        Op = Opcode.Phi,
+                        Operands = [.. ways.Select(static way => way.Result)],
+                        IncomingBlocks = [.. ways.Select(static way => way.From)],
+                    },
+                    call);
             foreach (var moved in rest)
             {
                 Add(after, moved, at: null);
