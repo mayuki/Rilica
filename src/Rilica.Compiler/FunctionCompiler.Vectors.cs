@@ -286,7 +286,7 @@ internal sealed partial class FunctionCompiler
             {
                 bool set = constant switch
                 {
-                    ConstantAggregate aggregate => aggregate.Elements[i] is ConstantInt { IsZero: false },
+                    ConstantAggregate aggregate => IsSet(aggregate.Elements[i]),
                     ConstantBytes data => data.Data[i] != 0,
                     _ => false,
                 };
@@ -316,6 +316,11 @@ internal sealed partial class FunctionCompiler
         EmitVectorBytes(wanted, bytes);
         AddToElements(addresses, () => _il.LoadLocal(MemoryLocal));
         AddToElements(ofThread, EmitThreadLocals);
+
+        // (a truth value may be computed from an address, whose lowest bit is known where the layout gives the address)
+        bool IsSet(Constant element) => _program.Evaluate(element) is var value && !value.IsAddress && !value.IsLessAddress
+            ? value.Number != UInt128.Zero
+            : throw new CompileException($"a constant of type {vector} that is computed from an address of the host is not supported");
 
         // What the elements that are addresses are counted from is added to them
         void AddToElements(List<int> at, Action loadBase)

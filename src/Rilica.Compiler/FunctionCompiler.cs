@@ -937,6 +937,25 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (type is CilType.R4 or CilType.R8 && constant is ConstantExpr)
+        {
+            // The bits of something else: C code that keeps a pointer in a number (a value of a script language) has the
+            // address of a variable so
+            var asInteger = type == CilType.R4 ? CilType.I4 : CilType.I8;
+            var bitsOf = _program.Evaluate(constant);
+            if (bitsOf.IsAddress || bitsOf.IsLessAddress)
+            {
+                EmitWithAddress(bitsOf, asInteger);
+            }
+            else
+            {
+                EmitInteger(bitsOf.Number, asInteger);
+            }
+
+            Ops(type == CilType.R4 ? "Int32BitsToSingle" : "Int64BitsToDouble", type, asInteger);
+            return;
+        }
+
         if (type is CilType.R4 or CilType.R8)
         {
             // zeroinitializer, undef

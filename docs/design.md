@@ -1104,9 +1104,10 @@ the pointer's, since nothing is masked between the two. A vector constant with a
 the place added to the elements that are addresses. A constant from which an address is subtracted is compiled as well,
 the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~first` of how often a loop from the symbol
 `first` to the symbol `last` runs. Either may be cut to fewer bits, as `(char)-table` is where a program keeps an index as
-a byte. (The image has neither, since there the place is only added, and to a whole word.) What a constant
-expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled without the limit of
-4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
+a byte, and may be the bits of a floating-point number, as in a value of a script language that is either a number or a
+pointer. (The image has no address that is subtracted or cut, since there the place is only added, and to a whole word.)
+What a constant expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled
+without the limit of 4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a

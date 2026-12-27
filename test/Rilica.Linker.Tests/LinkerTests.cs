@@ -938,12 +938,13 @@ public class LinkerTests
             int *aliased = &same[3];
             int *none = &nowhere;
             long distance = (char *)&target[3] - (char *)&target[1];
+            union { int *pointer; double number; } boxed = { target };
             """;
         var program = Link(WithHostAddresses, Source);
 
         // Each place that has an address of the program's data, and no other: null, a function's number, a distance
         long target = Address(program, "target"), items = Address(program, "items"), loose = Address(program, "loose");
-        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased")];
+        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased"), Address(program, "boxed")];
         Assert.Equal(AddressModel.Host, program.AddressModel);
         Assert.Equal(expected.Order(), program.Relocations);
 
@@ -961,6 +962,9 @@ public class LinkerTests
 
     [Theory]
     [InlineData("i32 trunc (i64 ptrtoint (ptr @target to i64) to i32)")]
+    [InlineData("i8 trunc (i64 ptrtoint (ptr @target to i64) to i8)")]
+    [InlineData("i63 trunc (i64 ptrtoint (ptr @target to i64) to i63)")]
+    [InlineData("float bitcast (i32 ptrtoint (ptr @target to i32) to float)")]
     [InlineData("i64 xor (i64 ptrtoint (ptr @target to i64), i64 1)")]
     [InlineData("i64 add (i64 ptrtoint (ptr @target to i64), i64 ptrtoint (ptr @value to i64))")]
     public void RefusesDataThatIsMadeOfAnAddressOtherThanByAdding(string value)

@@ -42,8 +42,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     }
 
     /// <summary>
-    /// The value of a constant as an integer of its type's width (a pointer: of the pointer's width). One of fewer bits
-    /// than an address has may be an address as well, of which it is the lowest bits.
+    /// The value of a constant as an integer of its type's width (a pointer: of the pointer's width, a floating-point
+    /// number: its bits). One of fewer bits than an address has may be an address as well, of which it is the lowest bits.
     /// </summary>
     public LinkedValue Evaluate(Constant constant)
     {
@@ -304,7 +304,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         return offset;
     }
 
-    private static int Bits(IRType type) => type.IntegerBits is > 0 and var bits ? bits : 64;
+    private static int Bits(IRType type) => type is FloatType real ? real.Bits : type.IntegerBits is > 0 and var bits ? bits : 64;
 
     private static bool IsAllOnes(Sum value, IRType type) => value == Truncate(UInt128.MaxValue, Bits(type));
 

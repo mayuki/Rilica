@@ -488,6 +488,57 @@ public unsafe class HostAddressTests
         Assert.Equal(-3, program.Call<int>("less"));
     }
 
+    [Theory]
+    [InlineData("-O0", AddressModel.Host)]
+    [InlineData("-O2", AddressModel.Host)]
+    [InlineData("-O2", AddressModel.Isolated)]
+    public void AnAddressIsKeptInAFloatingPointNumber(string level, AddressModel model)
+    {
+        // (as the values of script languages are: a number, or a pointer in the bits of one)
+        using var program = CompiledProgram.Build(
+            """
+            typedef union { void *pointer; double number; unsigned word; float half; } value;
+            static int things[4];
+            double boxed(void) { value v; v.pointer = &things[1]; return v.number; }
+            float cut(void) { value v; v.word = (unsigned)(unsigned long)&things[2]; return v.half; }
+            long place(void) { return (long)things; }
+            """,
+            new CompiledProgram.Options { Triple = Clang.TripleAArch64, ClangOptions = [level], Link = options => options.AddressModel = model });
+        long place = program.Call<long>("place");
+        Assert.NotEqual(0, place);
+        Assert.Equal(place + 4, BitConverter.DoubleToInt64Bits(program.Call<double>("boxed")));
+        Assert.Equal((int)(place + 8), BitConverter.SingleToInt32Bits(program.Call<float>("cut")));
+    }
+
+    [Fact]
+    public void ATruthValueOfAMaskMayBeComputedFromAnAddress()
+    {
+        const string Source =
+            """
+            @bytes = global [4 x i8] zeroinitializer, align 4
+            define <4 x i32> @chosen(<4 x i32> %a, <4 x i32> %b) {
+              %c = select <4 x i1> <i1 trunc (i64 ptrtoint (ptr getelementptr (i8, ptr @bytes, i64 1) to i64) to i1), i1 trunc (i64 ptrtoint (ptr @bytes to i64) to i1), i1 true, i1 false>, <4 x i32> %a, <4 x i32> %b
+              ret <4 x i32> %c
+            }
+            define i32 @sum() {
+              %c = call <4 x i32> @chosen(<4 x i32> <i32 1, i32 2, i32 4, i32 8>, <4 x i32> <i32 16, i32 32, i32 64, i32 128>)
+              %s = call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> %c)
+              ret i32 %s
+            }
+            declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)
+            """;
+        static CompiledProgram Compile(AddressModel model) => CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes(Source), "input.ll")],
+            new CompiledProgram.Options { Link = options => options.AddressModel = model });
+
+        using var program = Compile(AddressModel.Isolated);
+        Assert.Equal(1 + 32 + 4 + 128, program.Call<int>("sum"));
+
+        // Where the data is, is known only when the program runs, and a constant of a vector is written before
+        var error = Assert.Throws<CompileException>(() => Compile(AddressModel.Host));
+        Assert.Contains("address", Assert.Single(error.Problems).Message);
+    }
+
     [Fact]
     public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
     {
