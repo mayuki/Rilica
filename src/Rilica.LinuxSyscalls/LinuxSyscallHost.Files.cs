@@ -47,6 +47,9 @@ public sealed partial class LinuxSyscallHost
     private string[] _currentDirectory = [];
     private string? _root;
 
+    /// <summary>The same as it begins the host's paths.</summary>
+    private string _hostRoot = "";
+
     /// <summary>A number that no lower one than is free.</summary>
     private int _lowestFree;
 
@@ -165,6 +168,7 @@ public sealed partial class LinuxSyscallHost
             }
 
             _root = value is null || value == FileSystemRoot ? value : Path.GetFullPath(value);
+            _hostRoot = _root is not null && OperatingSystem.IsWindows() ? WindowsPaths.AsItIs(_root) : _root ?? "";
             _currentDirectory = [];
         }
     }
@@ -230,7 +234,7 @@ public sealed partial class LinuxSyscallHost
 
     private string HostPathOf(string[] parts) =>
         HasDrives ? WindowsPaths.HostPathOf(parts, Path.GetTempPath()) :
-        parts.Length == 0 ? _root! : Path.Join(_root, string.Join(Path.DirectorySeparatorChar, parts));
+        parts.Length == 0 ? _hostRoot : Path.Join(_hostRoot, string.Join(Path.DirectorySeparatorChar, parts));
 
     /// <summary>Whether a path is a directory's, one of Windows' or one that only the program has.</summary>
     private bool IsDirectory(string hostPath) => IsOfTheProgramAlone(hostPath) || Directory.Exists(hostPath);
@@ -259,9 +263,23 @@ public sealed partial class LinuxSyscallHost
 
         if (HasDrives)
         {
+            if (path.Equals("nul", StringComparison.OrdinalIgnoreCase) && user?.NamesNull != false)
+            {
+                parts = WindowsPaths.NullDevice;
+                return LinuxErrno.None;
+            }
+
             var written = user is null ? WindowsPaths.FindOfCSharp(path, CurrentDirectory) : user.FindIn(path, from);
             var errno = WindowsPaths.Follow(from, path, written, out parts);
-            return errno == LinuxErrno.None && user?.MayAsk(parts) == false ? LinuxErrno.NoEntry : errno;
+            if (errno != LinuxErrno.None || user?.MayAsk(parts) == false)
+            {
+                return errno == LinuxErrno.None ? LinuxErrno.NoEntry : errno;
+            }
+
+            int known = user is null ? parts.Length
+                : written.End > 0 && WindowsPaths.Follow(from, path[..written.End], written, out string[] named) == LinuxErrno.None ? parts.AsSpan().CommonPrefixLength(named)
+                : 0;
+            return TakeLongNames(parts, known);
         }
 
         List<string> names = path[0] == '/' ? [] : [.. from];
@@ -294,7 +312,57 @@ public sealed partial class LinuxSyscallHost
         }
 
         parts = [.. names];
+        return OperatingSystem.IsWindows() ? TakeLongNames(parts, known: 0) : LinuxErrno.None;
+    }
+
+    /// <summary>
+    /// Puts the names in a path that Windows' file systems make for others (<c>LONGNA~1</c>) back into those that they are
+    /// made for. A user and C# code have paths with such names in them; anywhere else nothing is found by one, since the
+    /// program has not learnt of it: it may be one that a server refuses to everybody.
+    /// </summary>
+    /// <param name="known">How many of the names it is known of who wrote them.</param>
+    private LinuxErrno TakeLongNames(string[] parts, int known)
+    {
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (!parts[i].Contains('~') || HostPathOf(parts[..(i + 1)]) is var hostPath && IsOfTheProgramAlone(hostPath))
+            {
+                continue;
+            }
+
+            if (WindowsFiles.LongNameOf(hostPath) is { } name && !name.Equals(parts[i], StringComparison.OrdinalIgnoreCase))
+            {
+                if (i >= known)
+                {
+                    return LinuxErrno.Invalid;
+                }
+
+                parts[i] = name;
+            }
+        }
+
         return LinuxErrno.None;
+    }
+
+    /// <summary>A path of the user's, which is written as on Linux, with the long names in it.</summary>
+    private string WithLongNames(string[] from, string path)
+    {
+        if (!path.Contains('~'))
+        {
+            return path;
+        }
+
+        string[] names = path.Split('/');
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (names[i].Contains('~') && WindowsPaths.Follow(from, string.Join('/', names[..(i + 1)]), default, out string[] parts) == LinuxErrno.None
+                && _windowsUser?.MayAsk(parts) != false && TakeLongNames(parts, parts.Length) == LinuxErrno.None)
+            {
+                names[i] = parts[^1];
+            }
+        }
+
+        return string.Join('/', names);
     }
 
     /// <summary>How the text of a path ends: with a name, with a slash after one, or with a "." (or it is the root).</summary>
@@ -383,6 +451,11 @@ public sealed partial class LinuxSyscallHost
         if (errno == LinuxErrno.None)
         {
             hostPath = HostPathOf(parts);
+            if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && WindowsPaths.OfOtherPrograms(hostPath) is null && !Path.Exists(hostPath))
+            {
+                // (nothing is made that other programs could not take away)
+                return LinuxErrno.Invalid;
+            }
 
             // (what is before a "." is no name any more, but a directory that is looked into)
             if (end == PathEnd.Dot)
@@ -484,6 +557,15 @@ public sealed partial class LinuxSyscallHost
         }
 
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
+        if (HasDrives && parts.AsSpan().SequenceEqual(WindowsPaths.NullDevice))
+        {
+            // (a device, which is neither made nor emptied)
+            file = new(
+                hostPath, FileMode.Open, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
+                Appends: false, IsNonBlocking: false, FollowsLink: true, Permissions: 0, IsCompleted: false);
+            return (flags & OpenDirectory) != 0 ? Error(LinuxErrno.NotDirectory) : create && exclusive ? Error(LinuxErrno.Exists) : 0;
+        }
+
         if (IsDirectory(hostPath))
         {
             if (write || create || truncate)

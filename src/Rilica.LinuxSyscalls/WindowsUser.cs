@@ -13,8 +13,11 @@ namespace Rilica.LinuxSyscalls;
 /// </remarks>
 /// <param name="start">The directory that the program starts in.</param>
 /// <param name="look">Tells whether a directory (true), a file (false) or nothing (null) of the host's is at a path.</param>
+/// <param name="lengthen">
+/// Has a path that is followed from a directory with the long names in it for the short ones that Windows makes of them.
+/// </param>
 /// <param name="isOfAClient">Whether a web server starts the program for somebody (CGI), whose words are among all these.</param>
-internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bool isOfAClient = false)
+internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, Func<string[], string, string> lengthen, bool isOfAClient = false)
 {
     /// <summary>What a path may be behind in an argument (<c>if=C:\x</c>), and what may be behind it there.</summary>
     private static readonly SearchValues<char> s_before = SearchValues.Create("=@:,;|\"'"), s_behind = SearchValues.Create(",;|\"'");
@@ -26,6 +29,9 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     /// or of the value of an option.
     /// </summary>
     private readonly Dictionary<string, bool> _texts = [];
+
+    /// <summary>Whether an argument names <c>nul</c>, which is a device in every directory of Windows.</summary>
+    public bool NamesNull { get; private set; }
 
     private readonly HashSet<string> _servers = new(start is [WindowsPaths.Shares, var server, ..] ? [server] : [], StringComparer.OrdinalIgnoreCase);
 
@@ -47,7 +53,7 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
         // A program may look for one file in the directory that another argument names (@"-p C:\www -c conf\x"). A few of
         // these do: all that there are, for each of a thousand arguments, would take longer than the program
         const int MostDirectories = 5;
-        string[][] directories = !taken.Any(static argument => argument.Contains('\\')) ? [] :
+        string[][] directories = !taken.Any(static argument => argument.AsSpan().ContainsAny('\\', '~')) ? [] :
             [.. taken.SelectMany(static argument => StartsOf(argument).Select(at => argument[at..])).Select(DirectoryAt).OfType<string[]>().Prepend(start).Take(MostDirectories)];
         var isThere = new Dictionary<(string[], string), bool>();
         for (int i = 0; i < taken.Length; i++)
@@ -119,7 +125,7 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
         if (WindowsPaths.BeginsWithDrive(path))
         {
             // (where there is no such drive it is something else: "x:\n")
-            return look([$"{char.ToUpperInvariant(path[0])}:"]) == true ? "/" + path.Replace('\\', '/') : null;
+            return look([$"{char.ToUpperInvariant(path[0])}:"]) == true ? lengthen(start, "/" + path.Replace('\\', '/')) : null;
         }
 
         string share = path[2..].Replace('\\', '/');
@@ -128,22 +134,27 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
             _servers.Add(share[..share.IndexOf('/')]);
         }
 
-        return $"/{WindowsPaths.Shares}/{share}";
+        return lengthen(start, $"/{WindowsPaths.Shares}/{share}");
     }
 
     /// <summary>A path from one of some directories as Linux has it, or null for any other text, and where nothing is there.</summary>
     /// <param name="isThere">Which directories on the way are known to be there, or not to be.</param>
     private string? TakeRelative(string text, string[][] directories, Dictionary<(string[], string), bool> isThere)
     {
-        if (!text.Contains('\\') || !IsPath(text) || IsWhole(text))
+        if (!text.AsSpan().ContainsAny('\\', '~') || !IsPath(text) || IsWhole(text))
         {
             return null;
         }
 
+        if (!text.Contains('\\'))
+        {
+            return directories.Select(directory => lengthen(directory, text)).FirstOrDefault(path => path != text);
+        }
+
         int end = text.LastIndexOfAny(['\\', '/']) + 1;
         string way = text[..end], name = text[end..];
-        return directories.Any(directory => IsWayThere(directory) && (name.Length == 0 || IsLikeOneToBeMade(name) || LookAt(text, directory, out _) is not null))
-            ? text.Replace('\\', '/') : null;
+        return directories.FirstOrDefault(each => IsWayThere(each) && (name.Length == 0 || IsLikeOneToBeMade(name) || LookAt(text, each, out _) is not null)) is { } directory
+            ? lengthen(directory, text.Replace('\\', '/')) : null;
 
         bool IsWayThere(string[] directory) =>
             isThere.TryGetValue((directory, way), out bool known) ? known : isThere[(directory, way)] = LookAt(way, directory, out _) == true;
@@ -176,8 +187,10 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
 
         void Keep(string text, bool isAll)
         {
+            NamesNull |= text.Equals("nul", StringComparison.OrdinalIgnoreCase);
+
             // (a directory is of no use to the program, which would want what is in it, but it may be to somebody else)
-            if ((text.Contains('\\') || IsWhole(text)) && IsPath(text) && HasName(text) && LookAt(text, start, out _) != true)
+            if ((text.AsSpan().ContainsAny('\\', '~') || IsWhole(text)) && IsPath(text) && HasName(text) && LookAt(text, start, out _) != true)
             {
                 // (just what leaves the directory, and nothing beside it, since a server never means to give that)
                 _texts[text] = (isAll && !NamesOf(text).Contains("..")) || _texts.GetValueOrDefault(text);

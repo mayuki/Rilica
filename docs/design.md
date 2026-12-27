@@ -3015,9 +3015,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is nothing else
-  (`/etc/passwd` is not found). Upper and lower case are the file system's matter. Under a directory that is given as
-  a root nothing of this holds.
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev/null` takes what
+  is written to it; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
+  matter. Under a directory that is given as a root nothing of this holds.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
@@ -3069,6 +3069,14 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **Names that Windows has no files by** are refused in the same way, whoever wrote them: a stream of a file
   (`file.txt:stream`), a path from a drive's own directory (`C:file.txt`), a drive that is not in the root, what has
   one of `<>"|?*` or a control character in it, and what consists of dots and spaces.
+- **Other names of a file.** Windows finds `x` by `x.` and `x `, and `long directory` by `LONGDI~1`, and takes `con` for
+  a device in every directory. A server that refuses `/deny` to everybody does not know `/deny.` for the same. So the
+  host's paths are such that Windows takes them as they are (`\\?\C:\data`), and a file has one name, but for upper and
+  lower case, which are the file system's matter. What the user of a program has in its arguments, or C# code calls a
+  library with, may have short names: they are given to the program as the long ones, or taken for them. In anything
+  else a short name finds nothing (`ENOENT`). Nothing is made by a name that Windows would take for another one
+  (`EINVAL` for `x.` and `con`), since other programs could not even delete that. `nul` is `/dev/null` where a user or
+  C# code writes just that.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
