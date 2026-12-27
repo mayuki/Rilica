@@ -20,6 +20,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
+| QuickJS | 2024-01-13 | its interpreter over programs of JavaScript: calls, loops of integers, a sort that calls back, strings and regular expressions, typed arrays, objects of a class |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -1038,6 +1039,24 @@ On the M4 (nine runs, medians), new divided by the jump by a table alone, and of
 | Geometric mean | 0.876 | 1.19 | 0.919 | 1.14 |
 
 LZ4, Zstandard and libwebp take as long as before (0.994 to 1.000 in the mean of each).
+
+QuickJS's `JS_CallInternal` is such a function too, and past every limit of the JIT by itself, so that it was never optimized:
+functions with a frame of variable size weren't compiled as several methods
+([design.md](design.md#a-function-as-several-methods)). Times on the Xeon by `native`'s (the least of three runs), before the three
+changes of this section and after them:
+
+| | `native` | WASI before | WASI | `node` | `musl`, isolated before | `musl`, isolated | `musl` before | `musl` | Native AOT before | Native AOT |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `quickjs.calls` | 3.1 ms | 34.4 | 1.53 | 1.42 | 37.0 | 2.34 | 13.9 | 1.41 | 25.0 | 1.55 |
+| `quickjs.loops` | 5.2 ms | 14.7 | 1.52 | 1.57 | 16.0 | 2.75 | 14.3 | 1.53 | 26.3 | 1.77 |
+| `quickjs.sort` | 3.0 ms | 16.4 | 1.38 | 1.35 | 18.8 | 2.04 | 6.5 | 1.28 | 11.5 | 1.32 |
+| `quickjs.strings` | 7.2 ms | 1.32 | 1.03 | 1.38 | 2.88 | 2.51 | 2.00 | 1.79 | 2.21 | 1.71 |
+| `quickjs.arrays` | 2.5 ms | 9.55 | 1.44 | 1.39 | 10.6 | 2.76 | 9.28 | 1.45 | 17.0 | 1.42 |
+| `quickjs.objects` | 1.9 ms | 10.2 | 1.23 | 1.36 | 11.9 | 2.47 | 5.74 | 1.67 | 9.72 | 1.79 |
+| Geometric mean | | 10.1 | 1.34 | 1.41 | 12.6 | 2.46 | 7.19 | 1.51 | 11.8 | 1.58 |
+
+`musl` and Native AOT are with addresses of the host again, but for the columns that say isolated. A value of QuickJS's is 8 bytes on a
+machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
 
 ### Compiled ahead with a measured profile
 
