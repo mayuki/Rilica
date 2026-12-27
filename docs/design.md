@@ -206,7 +206,7 @@ below.)
   32 bits (the tables of distances that clang makes for AArch64); null and the number of a function never had it.
   What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
   written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
-  one cut to 32 bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
+  one cut to fewer bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
@@ -1103,9 +1103,11 @@ reads the place once, where it has such an address. A constant offset of any siz
 the pointer's, since nothing is masked between the two. A vector constant with addresses in it is the constant, and
 the place added to the elements that are addresses. A constant from which an address is subtracted is compiled as well,
 the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~first` of how often a loop from the symbol
-`first` to the symbol `last` runs. (The image has no such numbers, since there the place is only added.) What a constant
-expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled without the limit of
-4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
+`first` to the symbol `last` runs. Either may be cut to fewer bits, as `(char)-table` is where a program keeps an index as
+a byte, and may be the bits of a floating-point number, as in a value of a script language that is either a number or a
+pointer. (The image has no address that is subtracted or cut, since there the place is only added, and to a whole word.)
+What a constant expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled
+without the limit of 4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a

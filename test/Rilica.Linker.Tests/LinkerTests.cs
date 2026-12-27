@@ -939,12 +939,13 @@ public class LinkerTests
             int *aliased = &same[3];
             int *none = &nowhere;
             long distance = (char *)&target[3] - (char *)&target[1];
+            union { int *pointer; double number; } boxed = { target };
             """;
         var program = Link(WithHostAddresses, Source);
 
         // Each place that has an address of the program's data, and no other: null, a function's number, a distance
         long target = Address(program, "target"), items = Address(program, "items"), loose = Address(program, "loose");
-        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased")];
+        long[] expected = [Address(program, "plain"), Address(program, "past"), items + 8, loose + 1, loose + 10, Address(program, "aliased"), Address(program, "boxed")];
         Assert.Equal(AddressModel.Host, program.AddressModel);
         Assert.Equal(expected.Order(), program.Relocations);
 
@@ -962,6 +963,11 @@ public class LinkerTests
 
     [Theory]
     [InlineData("i32 trunc (i64 ptrtoint (ptr @target to i64) to i32)")]
+    [InlineData("i8 trunc (i64 ptrtoint (ptr @target to i64) to i8)")]
+    [InlineData("i63 trunc (i64 ptrtoint (ptr @target to i64) to i63)")]
+    [InlineData("float bitcast (i32 ptrtoint (ptr @target to i32) to float)")]
+    [InlineData("<4 x i8> bitcast (i32 ptrtoint (ptr @target to i32) to <4 x i8>)")]
+    [InlineData("<2 x float> <float 1.0, float bitcast (i32 ptrtoint (ptr @target to i32) to float)>")]
     [InlineData("i64 xor (i64 ptrtoint (ptr @target to i64), i64 1)")]
     [InlineData("i64 add (i64 ptrtoint (ptr @target to i64), i64 ptrtoint (ptr @value to i64))")]
     public void RefusesDataThatIsMadeOfAnAddressOtherThanByAdding(string value)
@@ -978,6 +984,20 @@ public class LinkerTests
         Assert.Contains("data.ll", error.Message);
         Assert.Contains("address", error.Message);
         Assert.NotNull(LinkIr(new LinkOptions()));
+    }
+
+    [Theory]
+    [InlineData("double bitcast (i64 ptrtoint (ptr @target to i64) to double)", 0)]
+    [InlineData("<8 x i8> bitcast (i64 ptrtoint (ptr @target to i64) to <8 x i8>)", 0)]
+    [InlineData("<2 x double> <double -0.0, double bitcast (i64 ptrtoint (ptr @target to i64) to double)>", 8)]
+    public void AWordOfDataIsAnAddressWhateverItsTypeIs(string value, int at)
+    {
+        var linker = new Linker(WithHostAddresses);
+        linker.Add(ModuleLoader.Load(System.Text.Encoding.UTF8.GetBytes($"@target = global i32 1\n@value = global {value}\n"), "data.ll"));
+        var program = linker.Link();
+        long place = Address(program, "value") + at;
+        Assert.Equal([place], program.Relocations);
+        Assert.Equal(Address(program, "target"), BinaryPrimitives.ReadInt64LittleEndian(Memory(program, place, 8)));
     }
 
     [Fact]

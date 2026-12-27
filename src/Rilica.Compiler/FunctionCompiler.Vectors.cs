@@ -286,7 +286,7 @@ internal sealed partial class FunctionCompiler
             {
                 bool set = constant switch
                 {
-                    ConstantAggregate aggregate => aggregate.Elements[i] is ConstantInt { IsZero: false },
+                    ConstantAggregate aggregate => IsSet(aggregate.Elements[i]),
                     ConstantBytes data => data.Data[i] != 0,
                     _ => false,
                 };
@@ -317,6 +317,11 @@ internal sealed partial class FunctionCompiler
         AddToElements(addresses, () => _il.LoadLocal(MemoryLocal));
         AddToElements(ofThread, EmitThreadLocals);
 
+        // (a truth value may be computed from an address, whose lowest bit is known where the layout gives the address)
+        bool IsSet(Constant element) => _program.Evaluate(element) is var value && !value.IsAddress && !value.IsLessAddress
+            ? value.Number != UInt128.Zero
+            : throw new CompileException($"a constant of type {vector} that is computed from an address of the host is not supported");
+
         // What the elements that are addresses are counted from is added to them
         void AddToElements(List<int> at, Action loadBase)
         {
@@ -325,9 +330,18 @@ internal sealed partial class FunctionCompiler
                 return;
             }
 
+            // (as numbers, whatever the elements are: a sum of floating-point numbers would be another one than that of their bits)
+            int width = CilTypes.WidthOf(wanted);
+            var lane = CilTypes.LaneOf(wanted);
+            var words = CilTypes.Vector(width, Lane.U64);
+            if (lane != Lane.U64)
+            {
+                EmitAs(width, lane, false, Lane.U64, false);
+            }
+
             loadBase();
             _il.Emit(ILOpCode.Conv_u8);
-            VecMethod(CilTypes.WidthOf(wanted), "Create", VSig(CilTypes.WidthOf(wanted), s_t0), [s_t0], Elem(Lane.U64));
+            VecMethod(width, "Create", VSig(width, s_t0), [s_t0], Elem(Lane.U64));
             if (at.Count < vector.Count)
             {
                 var only = new byte[bytes.Length];
@@ -336,11 +350,15 @@ internal sealed partial class FunctionCompiler
                     only.AsSpan(element, 8).Fill(0xFF);
                 }
 
-                EmitVectorBytes(wanted, only);
-                VecCall(wanted, "BitwiseAnd", 2);
+                EmitVectorBytes(words, only);
+                VecCall(words, "BitwiseAnd", 2);
             }
 
-            VecCall(wanted, "Add", 2);
+            VecCall(words, "Add", 2);
+            if (lane != Lane.U64)
+            {
+                EmitAs(width, Lane.U64, false, lane, false);
+            }
         }
     }
 
