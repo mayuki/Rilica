@@ -1911,6 +1911,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
+  addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
+  one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
+  LLVM's back ends put it where it is needed (MachineSink), which the JIT does not. What a loop computes for behind it leaves
+  the loop. A load goes over one jump if nothing is written behind it in its block. LZ4 runs 2.8% fewer instructions on Arm64
+  and Zstandard 1.7%: they look at several places for a match, and find none in most of them. What a value is computed from is
+  held longer for it, and to leave it where that takes more registers was no better.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand

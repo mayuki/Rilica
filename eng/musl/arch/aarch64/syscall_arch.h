@@ -18,7 +18,7 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_host(long n, long a
 #define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
 #define RILICA_STACK_BOUNDS (-0x7fffffffffffffffL + 1)
 #define RILICA_START_THREAD (-0x7fffffffffffffffL + 2)
-#define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 7)
+#define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
 
 /* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,
  * and each of them has a thread pointer of its own */

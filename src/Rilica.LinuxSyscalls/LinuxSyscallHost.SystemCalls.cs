@@ -9,7 +9,7 @@ public sealed partial class LinuxSyscallHost
     /// to start a thread (<c>RILICA_START_THREAD</c>), and to start another program (<c>RILICA_START_PROGRAM</c>).
     /// </summary>
     private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3,
-        NewProgram = long.MinValue + 8;
+        NewProgram = long.MinValue + 24;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
