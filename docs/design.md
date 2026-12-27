@@ -2716,15 +2716,16 @@ their own (that of the memory for compiled code is one). So on Linux (`HostKerne
   library's that were looked up before, and is called twice in a way that does nothing first, so that nothing is left to
   be done for it.
 - **A signal finds no handler of .NET's in the end.** Those write to a pipe, by a number that may be of a file of the
-  program's by then. The thread holds all signals back while it moves the descriptors, but has to let them through before
-  `execve`, or the other program would not take them. So the handlers are taken away for that moment, but for those of
-  faults: a signal does then what it does after `execve` anyway.
-- **After an error the descriptors and the handlers go back**, and the thread ends. A call that fails takes about 0.3 ms.
+  program's by then. The thread holds all signals back while it moves the descriptors, but has to let them through
+  before `execve`, or the other program would not take them. So the handlers are taken away for that moment, but for
+  those of faults: a signal does then what it does after `execve` anyway.
+- **After an error the descriptors and the handlers go back**, and the thread ends. A call that fails takes about
+  0.3 ms.
 
 macOS does all of it in one call (`posix_spawn` with `POSIX_SPAWN_SETEXEC`), but moves the descriptors of the whole
 process before it looks for the program. So the program is started beside this one first, suspended, and killed: every
-error comes from there. It takes no descriptor that is closed for other programs as the source of another, as it does for
-a program beside this one, so those are open for it and are among what it is told to close.
+error comes from there. It takes no descriptor that is closed for other programs as the source of another, as it does
+for a program beside this one, so those are open for it and are among what it is told to close.
 
 What is not as natively:
 
