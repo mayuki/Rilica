@@ -1253,7 +1253,17 @@ dropped, as the lower word of a product is of which only the upper is taken.
 The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
 floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
 exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
-There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two. Most such sums are of four numbers
+or more, the products of one digit, and what they carry can be found at once in the end. Beside the lower words themselves, each without its lowest
+*k* bits is taken from 0, and the sum of the lower words without its lowest *k* bits is added to that. All that carried is missing in that sum, a
+multiple of 2^(64 - *k*) here, while the bits that were left out come to less than one for each number: so the highest *k* bits are the number of
+carries, negative. That is three instructions for each number, for a shift is part of a subtraction on Arm64. What one digit hands on to the
+next does not count as one of the four: the digits wait for each other there, and with three products and such a carry the longer way through the sum
+costs more than the fewer instructions save (Poly1305, 2% on the Apple M4).
+
+LLVM has all products of such a function before the first sum, for its back end puts them in another order; the JIT keeps the order that it is
+given, and 24 words of the 25 products went through memory. So a product that such a sum takes is put where it is first used. With both,
+signatures and key exchange run 1.20 to 1.26 of native code's instructions on Arm64, in 0.90 to 0.92 of the time before on the Apple M4.
 
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`

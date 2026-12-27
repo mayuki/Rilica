@@ -312,6 +312,189 @@ public unsafe class IntegersOfTwoWordsTests
         }
     }
 
+    /// <summary>A function that writes what <paramref name="code"/> has computed of the integers at <c>%p</c>, <c>%v0</c> and so on, as <c>%r</c>.</summary>
+    private static string OfMany(string name, int numbers, string code) => $$"""
+        define void @{{name}}(ptr %p, ptr %pr) {
+        {{string.Join("\n", Enumerable.Range(0, numbers).Select(static i => $"  %p{i} = getelementptr i128, ptr %p, i64 {i}\n  %v{i} = load i128, ptr %p{i}, align 16"))}}
+        {{code}}
+          store i128 %r, ptr %pr, align 16
+          ret void
+        }
+
+        """;
+
+    /// <summary>Sums of a number of values in any order, the last one of which is <c>%r</c>.</summary>
+    private static string SumInAnyOrder(List<string> values, Random random)
+    {
+        var code = new StringBuilder();
+        for (int i = 0; values.Count > 1; i++)
+        {
+            string Next()
+            {
+                int at = random.Next(values.Count);
+                string value = values[at];
+                values.RemoveAt(at);
+                return value;
+            }
+
+            string sum = values.Count == 2 ? "%r" : $"%s{i}";
+            code.AppendLine($"  {sum} = add i128 {Next()}, {Next()}");
+            values.Add(sum);
+        }
+
+        return code.ToString();
+    }
+
+    [Theory]
+    [InlineData(3, 2)]
+    [InlineData(4, 0)]
+    [InlineData(5, 0)]
+    [InlineData(8, 0)]
+    [InlineData(9, 0)]
+    [InlineData(16, 0)]
+    [InlineData(17, 0)]
+    [InlineData(100, 0)]
+    public void ASumOfManyFindsAllThatIsCarriedAtOnce(int numbers, int comparisons)
+    {
+        var random = new Random(numbers);
+        string[] orders =
+        [
+            string.Concat(Enumerable.Range(1, numbers - 1).Select(i => $"  {(i == numbers - 1 ? "%r" : $"%s{i}")} = add i128 {(i == 1 ? "%v0" : $"%s{i - 1}")}, %v{i}\n")),
+            .. Enumerable.Range(0, 6).Select(_ => SumInAnyOrder([.. Enumerable.Range(0, numbers).Select(static i => $"%v{i}")], random)),
+        ];
+        using var program = Build(string.Concat(orders.Select((code, i) => OfMany($"sum{i}", numbers, code))));
+        ulong[] words = [0, 1, 2, long.MaxValue, 1UL << 63, ulong.MaxValue - 1, ulong.MaxValue, ulong.MaxValue];
+        var values = new UInt128[numbers + 1];
+        for (int round = 0; round < 200; round++)
+        {
+            foreach (ref var value in values.AsSpan())
+            {
+                value = round switch
+                {
+                    0 => 0,
+                    1 => UInt128.MaxValue,
+                    2 => ulong.MaxValue,
+                    < 100 => new(words[random.Next(words.Length)], words[random.Next(words.Length)]),
+                    _ => new((ulong)random.NextInt64(), (ulong)random.NextInt64() << random.Next(2)),
+                };
+            }
+
+            var expected = values[..numbers].Aggregate(UInt128.Zero, static (sum, value) => sum + value);
+            fixed (UInt128* at = values)
+            {
+                for (int i = 0; i < orders.Length; i++)
+                {
+                    program.Call($"sum{i}", (nint)at, (nint)(at + numbers));
+                    Assert.Equal(expected, at[numbers]);
+                    at[numbers] = 0;
+                }
+            }
+        }
+
+        Assert.All(orders.Index(), order => Assert.Equal(comparisons, MethodCode.Of(program, $"sum{order.Index}").Count(static code => code == OpCodes.Clt_Un)));
+    }
+
+    [Fact]
+    public void ASumOfManyMayHaveConstantsWordsAndPartsThatOthersTake()
+    {
+        // (of which %s2 is taken twice, so that what is added after it is a sum of its own)
+        using var program = Build(
+            OfMany("run", 3, """
+                  %n = trunc i128 %v1 to i64
+                  %w = zext i64 %n to i128
+                  %s0 = add i128 %v0, %w
+                  %s1 = add i128 %s0, 340282366920938463463374607431768211455
+                  %s2 = add i128 %s1, %v2
+                  %s3 = add i128 %s2, %v2
+                  %s4 = add i128 %s3, %w
+                  %s5 = add i128 18446744073709551615, %s4
+                  %s6 = add i128 %s5, %s2
+                  %s7 = add i128 %s6, %s6
+                  %r = add i128 %s7, %v0
+                """));
+        var random = new Random(1);
+        UInt128* at = stackalloc UInt128[4];
+        for (int round = 0; round < 1000; round++)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                at[i] = s_numbers[random.Next(s_numbers.Length)];
+            }
+
+            UInt128 w = (ulong)at[1], s2 = at[0] + w + UInt128.MaxValue + at[2], s6 = s2 + at[2] + w + ulong.MaxValue + s2;
+            program.Call("run", (nint)at, (nint)(at + 3));
+            Assert.Equal(s6 + s6 + at[0], at[3]);
+        }
+    }
+
+    /// <summary>What is carried from one digit to the next is what they wait for: it is added with the others, but makes no sum one of many.</summary>
+    [Theory]
+    [InlineData(3, "%high", 5)]
+    [InlineData(4, "%high", 0)]
+    [InlineData(3, "%part", 5)]
+    [InlineData(4, "%part", 0)]
+    [InlineData(3, "%v0", 0)]
+    public void WhatComesOfAnotherSumDoesNotCount(int each, string last, int comparisons)
+    {
+        string Sum(string name) => string.Concat(Enumerable.Range(1, each - 1).Select(i => $"  %{name}{i} = add i128 {(i == 1 ? "%v0" : $"%{name}{i - 1}")}, %v{i}\n"));
+        using var program = Build(OfMany("run", 4, $"""
+            {Sum("a")}
+              %high = lshr i128 %a{each - 1}, 44
+              %part = and i128 %high, 18446744073709551615
+            {Sum("b")}
+              %r = add i128 %b{each - 1}, {last}
+            """));
+        UInt128* at = stackalloc UInt128[5];
+        var random = new Random(2);
+        for (int round = 0; round < 1000; round++)
+        {
+            UInt128 sum = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                at[i] = s_numbers[random.Next(s_numbers.Length)];
+                sum += i < each ? at[i] : 0;
+            }
+
+            program.Call("run", (nint)at, (nint)(at + 4));
+            Assert.Equal(sum + (last switch { "%high" => sum >> 44, "%part" => (ulong)(sum >> 44), _ => at[0] }), at[4]);
+        }
+
+        Assert.Equal(comparisons, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Clt_Un));
+    }
+
+    /// <summary>LLVM has all products before the first sum, and many of their words would be held at once. A few of them are no trouble.</summary>
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(4, true)]
+    [InlineData(2, false)]
+    public void AProductOfASumOfManyIsComputedWhereItIsAdded(int each, bool isBetween)
+    {
+        string Product(int i) => $"  %x{i} = zext i64 %w{i % 4} to i128\n  %y{i} = zext i64 %w{i / 4} to i128\n  %m{i} = mul nuw i128 %x{i}, %y{i}\n";
+        string Sum(int from) => string.Concat(Enumerable.Range(1, each - 1).Select(i => $"  %s{from + i} = add i128 {(i == 1 ? $"%m{from}" : $"%s{from + i - 1}")}, %m{from + i}\n"));
+        using var program = Build(OfMany("run", 4, $"""
+            {string.Concat(Enumerable.Range(0, 4).Select(static i => $"  %w{i} = trunc i128 %v{i} to i64\n"))}
+            {string.Concat(Enumerable.Range(0, 2 * each).Select(Product))}
+            {Sum(0)}
+            {Sum(each)}
+              %over = lshr i128 %s{each - 1}, 51
+              %r = add i128 %s{(2 * each) - 1}, %over
+            """));
+        UInt128* at = stackalloc UInt128[5];
+        (at[0], at[1], at[2], at[3]) = (ulong.MaxValue, 0x123456789ABCDEF, ulong.MaxValue - 5, 1UL << 63);
+        UInt128 low = 0, high = 0;
+        for (int i = 0; i < 2 * each; i++)
+        {
+            (i < each ? ref low : ref high) += at[i % 4] * at[i / 4];
+        }
+
+        program.Call("run", (nint)at, (nint)(at + 4));
+        Assert.Equal(high + (low >> 51), at[4]);
+        OpCode[] code = [.. MethodCode.Of(program, "run")];
+        int[] products = [.. code.Index().Where(static c => c.Item == OpCodes.Call).Select(static c => c.Index)];
+        Assert.Equal(2 * each, products.Length);
+        Assert.Equal(isBetween, code[products[each - 1]..products[each]].Contains(OpCodes.Shr_Un));
+    }
+
     [Fact]
     public void ValuesChangePlacesInALoop()
     {
