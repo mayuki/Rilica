@@ -728,6 +728,135 @@ public sealed class MachineCodeJumpTests
         Assert.ThrowsAny<Exception>(() => program.Call("run", 1));
     }
 
+    // Where a table without a name ends does not show: the addresses of functions after it are the program's
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void WhatComesAfterATableOfJumpsKeepsItsAddresses(AddressModel model)
+    {
+        var log = new WarningLog();
+        using var program = Build(
+            """
+                .globl jumps, with_hole, callbacks, others
+                .macro jump_by table
+                adrp x9, \table
+                add x9, x9, :lo12:\table
+                ldr x9, [x9, x1, lsl #3]
+                br x9
+                .endm
+            jumps:
+                jump_by .Ltable
+            1:  add x0, x0, #1
+                ret
+            2:  add x0, x0, #2
+                ret
+            with_hole:
+                jump_by .Ltable_with_hole
+            1:  add x0, x0, #3
+                ret
+            2:  add x0, x0, #4
+                ret
+            callbacks:
+                adrp x9, .Lcallbacks
+                add x9, x9, :lo12:.Lcallbacks
+                ldr x0, [x9, x0, lsl #3]
+                ret
+            others:
+                adrp x9, .Lothers
+                add x9, x9, :lo12:.Lothers
+                ldr x0, [x9, x0, lsl #3]
+                ret
+            twice:
+                lsl x0, x0, #1
+                ret
+            thrice:
+                add x0, x0, x0, lsl #1
+                ret
+
+                .section .data.rel.ro, "aw"
+                .p2align 3
+            .Ltable: .quad jumps + 16, jumps + 24
+            .Lothers: .quad thrice, twice
+            .Ltable_with_hole: .quad with_hole + 16, 0, with_hole + 24
+                .quad 0
+            .Lcallbacks: .quad twice, thrice
+            """,
+            [
+                """
+                typedef long function(long);
+                long jumps(long, long), with_hole(long, long);
+                function *callbacks(long), *others(long);
+                int check(void)
+                {
+                    CHECK(jumps(5, 0) == 6 && jumps(5, 1) == 7);
+                    CHECK(with_hole(5, 0) == 8 && with_hole(5, 2) == 9);
+                    CHECK(callbacks(0) && callbacks(1) && others(0) && others(1));
+                    CHECK(callbacks(0)(5) == 10 && callbacks(1)(5) == 15);
+                    CHECK(others(0)(5) == 15 && others(1)(5) == 10);
+                    return 0;
+                }
+                """,
+            ],
+            model,
+            log: log);
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Empty(log.Messages);
+    }
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ATableOfSeveralMayBeginWithAHole(AddressModel model) => Check(
+        """
+            .globl one_of_two_tables, one_of_two_elements
+        one_of_two_tables:
+            stp x29, x30, [sp, #-16]!
+            adrp x9, .Lone
+            add x9, x9, :lo12:.Lone
+            adrp x10, .Lother
+            add x10, x10, :lo12:.Lother
+            cmp x1, #0
+            csel x9, x9, x10, eq
+            ldr x9, [x9, x2, lsl #3]
+            blr x9
+            ldp x29, x30, [sp], #16
+            ret
+        one_of_two_elements:
+            stp x29, x30, [sp, #-16]!
+            adrp x9, .Lone
+            add x9, x9, :lo12:.Lone
+            ldr x9, [x9, x2, lsl #3]
+            adrp x10, .Lother
+            add x10, x10, :lo12:.Lother
+            ldr x10, [x10, x2, lsl #3]
+            cmp x1, #0
+            csel x9, x9, x10, eq
+            blr x9
+            ldp x29, x30, [sp], #16
+            ret
+        twice:
+            lsl x0, x0, #1
+            ret
+        thrice:
+            add x0, x0, x0, lsl #1
+            ret
+
+            .section .data.rel.ro, "aw"
+            .p2align 3
+        .Lone: .quad 0, twice, thrice
+        .Lother: .quad thrice, twice
+        """,
+        """
+        long one_of_two_tables(long, long, long), one_of_two_elements(long, long, long);
+        int check(void)
+        {
+            CHECK(one_of_two_tables(5, 0, 1) == 10 && one_of_two_tables(5, 0, 2) == 15);
+            CHECK(one_of_two_tables(5, 1, 0) == 15 && one_of_two_tables(5, 1, 1) == 10);
+            CHECK(one_of_two_elements(5, 0, 1) == 10 && one_of_two_elements(5, 0, 2) == 15);
+            CHECK(one_of_two_elements(5, 1, 0) == 15 && one_of_two_elements(5, 1, 1) == 10);
+            return 0;
+        }
+        """,
+        model);
+
     [Theory]
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void ATableMayHaveMoreFunctionsThanAreLookedThrough(AddressModel model) => Check(
