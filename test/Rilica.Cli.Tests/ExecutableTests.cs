@@ -322,6 +322,61 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal((3, "1"), RunAndStopReading());
     }
 
+    /// <summary>Starts <c>program.dll</c> with an input that nothing comes from, and that is not closed.</summary>
+    private (int ExitCode, string Output) RunWithoutAWord()
+    {
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            var output = process.StandardOutput.ReadToEndAsync();
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program does not end by itself.");
+            return (process.ExitCode, output.Result);
+        }
+        finally
+        {
+            process.Kill();
+        }
+    }
+
+    /// <summary>A signal ends a wait for the standard input, and one that the program does nothing about ends it also while it computes.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void IsInterruptedAsItReadsAndComputes(string model)
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <poll.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/time.h>
+            #include <unistd.h>
+            static volatile int handled;
+            static void handler(int signal) { handled++; }
+            static void after(int milliseconds) { setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, milliseconds * 1000 } }, 0); }
+            int main(void)
+            {
+                char byte;
+                struct sigaction action = { .sa_handler = handler };
+                struct pollfd entry = { 0, POLLIN, 0 };
+                sigaction(SIGALRM, &action, 0);
+                after(50);
+                long result = read(0, &byte, 1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                after(50);
+                result = poll(&entry, 1, -1);
+                printf("%ld %d %d\n", result, errno == EINTR, handled);
+                fflush(stdout);
+                signal(SIGALRM, SIG_DFL);
+                after(50);
+                for (volatile unsigned long i = 0;; i++) { }
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable", "--address-model", model));
+        Assert.Equal((128 + 14, "-1 1 1\n-1 1 2\n"), RunWithoutAWord());
+    }
+
     [Fact]
     public void EndsWithASocketOfItsOwnUnlessItAsksForNoSignal()
     {
@@ -434,6 +489,37 @@ public sealed partial class ExecutableTests : IDisposable
 
         Assert.Equal((0, "0 2", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <&- 2>&-"));
         Assert.Equal("error", File.ReadAllText(At("second.txt")));
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void SharesItsPlacesInFilesWithTheProcessesBesideIt(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that starts several with one file.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <string.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                struct stat in, out;
+                char text[8];
+                if (fstat(0, &in) || !S_ISREG(in.st_mode) || in.st_size != 14 || fstat(1, &out) || !S_ISREG(out.st_mode)) return 1;
+
+                /* What it has read too much it leaves to the next, as a shell does with its script */
+                if (read(0, text, 8) != 8 || memcmp(text, "one\ntwo\n", 8) || lseek(0, -4, SEEK_CUR) != 4) return 2;
+                if (lseek(1, 0, SEEK_CUR) != 7 || write(1, "program\n", 8) != 8 || lseek(1, 0, SEEK_END) != 15) return 3;
+                return fstat(2, &out) || !S_ISCHR(out.st_mode) ? 4 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        File.WriteAllText(At("in"), "one\ntwo\nthree\n");
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"{{ echo before; {Dotnet} program.dll 2>/dev/null && cat; }} <in >out"));
+        Assert.Equal("before\nprogram\ntwo\nthree\n", File.ReadAllText(At("out")));
     }
 
     [Fact]

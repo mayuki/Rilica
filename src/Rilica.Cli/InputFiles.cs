@@ -49,6 +49,29 @@ internal static class InputFiles
     /// <summary>The name of the one module that LLVM links the modules of a program into.</summary>
     public const string LinkedModuleName = "lto.o";
 
+    /// <summary>Has the runtime unwind the stack for the first time while there is one thread.</summary>
+    /// <remarks>
+    /// The .NET of a Linux distribution may use the system's libunwind, and that of Ubuntu 26.04 does. From 1.8 on, that library
+    /// opens a pipe when it first checks an address, and has no lock there (<c>_write_validate</c> of
+    /// <c>src/mi/Gaddress_validator.c</c>, 1.8.3): of two threads that come to it at once, one can close the pipe that the other
+    /// is about to use. The other's step fails, which ends the process with "Internal CLR error. (0x80131506)". The runtime
+    /// unwinds for an exception, and to go on in optimized code in the middle of a loop, which several threads soon do here
+    /// after they start. It was one compilation in about 900.
+    /// </remarks>
+    private static void UnwindOnce()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+    }
+
     /// <summary>Reads the members of all inputs on several threads, and gives them back in the order given.</summary>
     /// <param name="sources">The inputs.</param>
     /// <param name="linkedPasses">
@@ -86,6 +109,7 @@ internal static class InputFiles
             isLinked[n] = true;
         }
 
+        UnwindOnce();
         Parallel.For(0, members.Count, n =>
         {
             if (isLinked[n])

@@ -70,12 +70,9 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
 
     protected override long CountFrom(long address) => IsAddress(address) ? long.MaxValue - address : 0;
 
-    /// <summary>
-    /// (Looked for only where the system needs it. The pages that another library of the process has mapped are not known
-    /// here.)
-    /// </summary>
-    public override bool MustBeCopied(long address, int length) =>
-        HostKernel.HangsOnMappedBuffers && Within(address, address + length).Any(static range => range.Mapping.Pages is { IsFile: true });
+    /// <summary>(The pages that another library of the process has mapped are not known here.)</summary>
+    public override bool AreOfFile(void* bytes, int length) =>
+        Within((long)bytes, (long)bytes + length).Any(static range => range.Mapping.Pages is { IsFile: true });
 
     protected override string ReadString(long address, int maximumLength)
     {

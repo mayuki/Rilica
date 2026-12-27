@@ -78,7 +78,7 @@ internal static unsafe partial class HostKernel
             {
                 result = readv(from, first, buffers.Length);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return AnswerOf(result);
         }
@@ -94,7 +94,7 @@ internal static unsafe partial class HostKernel
             {
                 result = writev(to, first, buffers.Length);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return AnswerOf(result);
         }
@@ -211,7 +211,7 @@ internal static unsafe partial class HostKernel
                 length = address.Length;
                 result = accept4(socket, start, ref length, CloseOnExecute | (nonBlocking ? NonBlocking : 0));
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return Take(result, out accepted);
         }
@@ -226,7 +226,7 @@ internal static unsafe partial class HostKernel
             result = connect(socket, start, address.Length);
         }
 
-        if (!IsInterrupted(result))
+        if (!IsInterrupted(result) || !SystemWait.GoesOn)
         {
             return Answer(result);
         }
@@ -238,7 +238,10 @@ internal static unsafe partial class HostKernel
         {
             socket.DangerousAddRef(ref added);
             var entry = new PollEntry { Descriptor = (int)socket.DangerousGetHandle(), Asked = PollOutput };
-            Poll(new Span<PollEntry>(ref entry), null);
+            if (Poll(new Span<PollEntry>(ref entry), null) is var found and < 0)
+            {
+                return found;
+            }
         }
         finally
         {
@@ -274,7 +277,7 @@ internal static unsafe partial class HostKernel
         {
             result = sendmsg(socket, ref message, flags | NoSignal);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return AnswerOf(result);
     }
@@ -286,7 +289,7 @@ internal static unsafe partial class HostKernel
         {
             result = recvmsg(socket, ref message, flags);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return AnswerOf(result);
     }
@@ -322,7 +325,7 @@ internal static unsafe partial class HostKernel
 
                 result = ppoll(first, (nuint)entries.Length, time is null ? null : &left, null);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return Answer(result);
         }
@@ -353,7 +356,7 @@ internal static unsafe partial class HostKernel
         {
             count = epoll_wait(epoll, events, maximum, deadline.Left is { } left ? (int)Math.Ceiling(left.TotalMilliseconds) : -1);
         }
-        while (IsInterrupted(count));
+        while (IsInterrupted(count) && SystemWait.GoesOn);
 
         // (from the last on, since those of the system are no larger and begin at the same place)
         int size = s_eventDataAt + sizeof(long);

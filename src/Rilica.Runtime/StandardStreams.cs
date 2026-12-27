@@ -5,7 +5,7 @@ namespace Rilica.Runtime;
 /// <summary>The standard streams of the process as a program of C has them, where those of .NET are not good enough.</summary>
 internal static unsafe partial class StandardStreams
 {
-    private const uint Pipe = 3;
+    private const uint Disk = 1, Pipe = 3;
 
     /// <summary>The standard input: a <see cref="WatchedInputStream"/> where it is a console or a pipe of Windows.</summary>
     public static Stream OpenInput()
@@ -54,6 +54,11 @@ internal static unsafe partial class StandardStreams
 
         return number == 1 ? Console.OpenStandardOutput() : Console.OpenStandardError();
     }
+
+    /// <summary>What the system has a standard stream by, or null where it says at once that it is no file.</summary>
+    public static nint? FileHandleOf(int number) =>
+        !OperatingSystem.IsWindows() ? number
+        : HandleOf(number) is not (0 or -1) and var handle && GetFileType(handle) == Disk ? handle : null;
 
     private static nint HandleOf(int number) => GetStdHandle(-10 - number);
 

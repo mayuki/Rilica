@@ -43,7 +43,12 @@ public static class LinkMap
         writer.Write("\n   Table Function\n");
         for (int index = 1; index < program.Table.Count; index++)
         {
-            string name = program.Table[index] switch
+            if (program.Table[index] is not { } target)
+            {
+                continue;
+            }
+
+            string name = target switch
             {
                 DefinedFunction defined => $"{defined.Function.Parent.Name}:({defined.Name})",
                 ImportedFunction imported => $"<import>:({imported.ImportModule}.{imported.ImportName})",

@@ -311,7 +311,8 @@ below.)
   has another, and refuses `new (std::nothrow)` then. The address of a function is its number, so the functions of such
   a section get the last numbers, one after another, and the two names are the numbers around them.
 - **The function table.** A function whose address is taken gets a number, from 1, in the order the program names
-  them (module by module, data before code). The same program gets the same numbers: a snapshot of the memory
+  them (module by module, data before code). In a program for Linux it is from 3: Linux says with 1 and 2 in place of a
+  handler that a signal is ignored or held (`SIG_IGN`, `SIG_HOLD`), and a handler with such a number would never be called. The same program gets the same numbers: a snapshot of the memory
   holds them. They are not wasm-ld's numbers, which follow the relocations of each object (its code before its
   data, in the order of the machine code): the two tables hold the same functions in another order, and nothing
   outside a link reads a number.
@@ -489,9 +490,8 @@ dotnet program.dll ARGUMENTS
 - **It is a command as a native program is**, of which .NET hides some:
   - It ends when nobody reads any more what it writes (`yes | head -1`), with 141, as a shell says that `SIGPIPE`
     ended a process. .NET has the process ignore that signal and its own stream takes the error for a success, so the
-    hosts write the descriptor themselves (`StandardOutputStream`). A program that ignores the signal, or blocks it,
-    gets the error (`EPIPE`), as natively; and so does one that has a handler, which is never called. WASI has no
-    signals, and a program for it ends the same.
+    hosts write the descriptor themselves (`StandardOutputStream`). A program that ignores the signal, blocks it or has
+    a handler for it gets the error (`EPIPE`), as natively. WASI has no signals, and a program for it ends the same.
   - A standard stream that is closed when it starts (`>&-`) is closed to it (`EBADF`), and its next `open` gets the
     number. The runtime has often opened a file of its own there before any of this runs (a pipe, `/dev/urandom`), which
     the program must neither read nor write. `HostProcess.ClosedStreams` tells it by `FD_CLOEXEC`: no descriptor that a process
@@ -1292,6 +1292,16 @@ programs ask for as little as 16, by what machine code needs; the frames of meth
 JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
 program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
 
+**With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
+first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
+as Ubuntu 26.04 does (Microsoft's build has a copy of its own), and libunwind 1.8 has a race where it is first used,
+which the runtime does for an exception and to go on in optimized code in the middle of a loop. So the host throws and
+catches one exception before it starts the first thread (`LinuxSyscallHost.UnwindOnce`), as `rilica` does for itself.
+Without it 26 of 2,000 runs of a program that starts 16 threads at once ended so, with it none; it takes about 1 ms, and
+a program without threads does not have it. In a library it is not certain to help, since threads of the application's
+may be there before, which come to the same place whether they call the library or not. An application for such a .NET that
+starts many threads at once can throw and catch an exception itself first.
+
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
 leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
@@ -1301,9 +1311,10 @@ library, that exception is what the caller gets, and its thread goes on.
 **How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
 `main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
 thread of .NET's cannot be stopped from outside: one that waits for another thread, or for a time to pass, is woken
-and ends at once, and any other at its next system call. One that waits in a read or for a connection ends when that
-is over, and a loop that calls nothing never does; what the program had is there for them until the last is gone
-(`LinuxSyscallHost._users`), also when the host is disposed. In a program that is the process (`--executable`) none of
+and ends at once, and any other at its next system call, or where a program with handlers looks for
+[signals](#signals). One that waits in a read or for a connection ends when that is over, and a loop that does neither
+never does; what the program had is there for them until the last is gone (`LinuxSyscallHost._users`), also when the
+host is disposed. In a program that is the process (`--executable`) none of
 that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
 `Run`, and there ends the process, with the stack trace of that thread.
 
@@ -1312,18 +1323,20 @@ returned, as natively, until they end themselves or the host is disposed. They a
 process from ending. `exit` in one of them, and what goes wrong in it, is an exception that nobody catches, and ends
 the process.
 
-**Cancelling a thread** (`pthread_cancel`) works at the calls where POSIX has a thread look for it, and where the
-thread already waits for another one or for time to pass, in which the host ends its wait (`WaitInterruption`). A read
-or a wait for a connection that has begun is not ended by it: the thread is cancelled when it is over. Cancelling at
-any place (`PTHREAD_CANCEL_ASYNCHRONOUS`) is done at the next such call too, since no signal can interrupt a method.
+**Cancelling a thread** (`pthread_cancel`) is musl's own: a [signal](#signals) (`SIGCANCEL`) to that thread, which ends
+what it waits in. musl's handler looks whether the thread was at a call where POSIX has it cancelled, by the address of
+the instruction; here the library calls the handler itself, and tells it so in place of an address (`syscall_cp.c`). Any
+other call goes on (that of `fread`, and all while cancelling is off), and so does one that has given something by then:
+what it has read would be lost. The thread's next call ends it. Cancelling at any place (`PTHREAD_CANCEL_ASYNCHRONOUS`)
+is done where the thread next takes a signal, since none can interrupt a method.
 
 **What a thread is to the program.** Its number (`gettid`) is made of .NET's own (`ManagedThreadId`); the first thread
 of a program that is the process has the number of the process, by which programs tell it. A name (`prctl`,
 `pthread_setname_np` of the calling thread) is the .NET thread's as well, for a debugger to show; the name of another
 thread is one in `/proc`, which is not there. The processors that there are for the program (`sched_getaffinity`, and
 `sysconf` and `nproc` with it) are as many as .NET says. Which one a thread runs on cannot be asked or set, and no
-other way of scheduling than the ordinary one can be asked for (`EPERM`). Signals are not there, so `pthread_kill`
-ends the program or does nothing, as `kill` does.
+other way of scheduling than the ordinary one can be asked for (`EPERM`). It has a mask of [signals](#signals), which is
+that of the thread that started it.
 
 **What it costs**, on a Xeon of 2.1 GHz with four processors, against the same C with glibc natively: to start a
 thread and join it 200 µs (45), to lock a mutex and unlock it 19 to 24 ns (16), and 235 with four threads that all
@@ -1655,10 +1668,14 @@ place catches it and goes on from there.
 - **The linker makes the functions** (`Jumps`), in a module of their own, where a program refers to `setjmp`,
   `_setjmp`, `sigsetjmp`, `__sigsetjmp`, `longjmp`, `_longjmp` or `siglongjmp` and nothing defines the name once the
   libraries are searched. So no C library has to have them, and none is asked: a program's own function of such a name
-  is its own. They are made by the declaration, which gives a pointer and, for a jump, a number of 32 bits; what else
-  `sigsetjmp` is given is not looked at, since no signal comes to a program. A name that is declared another way stays
-  an import. `longjmp` is a call of the runtime that throws (`Ops.LongJump`). `setjmp` is nothing that could be
+  is its own. They are made by the declaration, which gives a pointer and, for a jump, a number of 32 bits. A name that
+  is declared another way stays an import. `longjmp` is a call of the runtime that throws (`Ops.LongJump`). `setjmp` is nothing that could be
   called: the place is where the call is.
+- **The mask of signals** is kept by `sigsetjmp` where its second argument asks for it, and set again when the place is
+  gone back to: a handler that jumps away leaves its signal blocked otherwise. musl has a function that does the one when
+  it is given 0 and the other when not (`__sigsetjmp_tail`), and the rewritten function calls it on the way of each,
+  unless the argument is the constant 0. The linker takes it from the library for a program that names `sigsetjmp`; where
+  there is none (WASI) the argument is not looked at.
 - **The header is the C library's**: musl's as it is, and wasi-libc's with `-mexception-handling`, which it asks
   for. Nothing of exceptions is used then, and `libsetjmp.a`, which has that library's functions, is not linked.
 - **A function that calls `setjmp` by its name is rewritten** (`JumpTargets`), after every other pass over the IR,
@@ -1973,6 +1990,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
+  addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
+  one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
+  LLVM's back ends put it where it is needed (MachineSink), which the JIT does not. What a loop computes for behind it leaves
+  the loop. A load goes over one jump if nothing is written behind it in its block. LZ4 runs 2.8% fewer instructions on Arm64
+  and Zstandard 1.7%: they look at several places for a match, and find none in most of them. What a value is computed from is
+  held longer for it, and to leave it where that takes more registers was no better.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
@@ -2297,6 +2321,10 @@ the place of musl's files of the same name:
 
 - **A system call** (`syscall_arch.h`) is a call of `__rilica_syscall(n, a, b, c, d, e, f)`, a function that is not
   defined and so is imported: the one thing the library asks of its host, unless its `malloc` is the host's (below).
+  Everything of the library goes through `__rilica_call_host` before that, by whose name and type lifted machine code may
+  call it as well: it has a thread that is new to the library join it, and the handlers of [signals](#signals) called.
+- **Signals** (`sigaction.c`, `pthread_cancel.c`, `syscall_cp.c`) are musl's but for who calls a handler: the library
+  does, when the host has answered a system call so.
 - **The atomic operations** (`atomic_arch.h`) are the compiler's; `a_crash` is a trap, since address 0, which musl
   writes to, is memory here. **The thread pointer** (`pthread_arch.h`) is a variable, `__rilica_thread_pointer`, of
   which each thread has its own where the pointers of a program are addresses of the host. A program that reads the
@@ -2541,17 +2569,31 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   none of it. `sync_file_range` has a range begin to be written there; elsewhere it does nothing, but for one who
   waits for the end of it, for whom all of the file is written.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
-  host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
-  In both the host knows which of the pages that are the system's own mapping the program may not write to, or not read
-  either (`mmap`, `mprotect`): what it does there itself would end the process, so each call says whether it reads
-  (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT` for those. A call that transfers as much as it
-  can does so up to such a page (`CountAccessible`). It does not know which pages are after a mapped file's end:
-  what the host does there itself ends the process, where Linux says `EFAULT`.
+  host only one near null can be told (below 64 KiB), and with a read or a write any that the system finds; any other is
+  read and written as the program's own access would. In both the host knows which of the pages that are the system's own
+  mapping the program may not write to, or not read either (`mmap`, `mprotect`): what it does there itself would end the
+  process, so each call says whether it reads (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT`
+  for those. A call that transfers as much as it can does so up to such a page (`CountAccessible`). It does not know which
+  pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread, and since a program starts some. The host answers one at a time, files among them: two threads that read two
-  files take turns for as long as each read lasts. What is there to wait is answered beside the others: a sleep,
-  `sched_yield`, a futex, a lock on a file, a read of the standard input, and all that is done with a socket or a pipe
+  thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
+  closing, paths, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
+  on a file, all reads and writes, and all that is done with a socket or a pipe
   ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
+- **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
+  host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
+  open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows
+  has such a place too, but nothing that a file is opened with says to write behind the end and to read anywhere: there
+  the host keeps that, and asks for it with each write. A read or a write at a place of the call's own (`pread`,
+  `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
+  process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
+  as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
+  `O_NONBLOCK`.
+- **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
+  and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
+  the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
+  stays open when the program closes it. Of a terminal or a pipe `fstat` tells what the system does; on Windows it says
+  no more than which of the two it is.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
@@ -2664,8 +2706,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   the same time, with any `FileShare`, is in the way of the program's `flock(LOCK_EX)`, whichever process it is in, and
   fails to open one that is so locked. On macOS that is so for the locks of `fcntl` too, which Linux keeps apart from
   them: C# code that opens a database's file while it is in use is in the way of it there.
-- **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
-  would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
+- **Signals** are those that the program sends itself and that its timer has come: [Signals](#signals).
 - **A console of Windows** is text of UTF-16, and its bytes are of a code page that is seldom that of UTF-8. The host
   reads and writes the text (`ConsoleStream`), so that a program's UTF-8 is shown and typed whichever code page there
   is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
@@ -2682,8 +2723,107 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
   the time of that one instead, so that a run can be repeated.
 
-A function's address is its number in the function table here, and small: the first of a program is 1, which is
-also `SIG_IGN`.
+### Signals
+
+A program has its handlers called for what it sends itself (`raise`, `kill`, `pthread_kill`, `sigqueue`), for its timer
+(`setitimer`, `alarm`) and for a pipe that nobody reads (`SIGPIPE`), and can block signals, wait for them (`sigsuspend`,
+`sigtimedwait`), read them from a descriptor (`signalfd`) and be ended by them. It is so in both address models, and on
+Windows as on Linux: a signal here is the host's own thing, and none of the system's. What the process is sent from
+outside goes to .NET as before.
+
+**A handler runs where the program makes a system call**: before the call is made, while it waits, or when it is done.
+Nothing can interrupt a method of .NET's in its middle and have it call another. A signal that comes is noted
+(`LinuxSyscallHost.Raise`), a thread that waits is woken, and one that computes finds it at its next system call.
+
+**And where it reads what a handler may have written.** A loop that computes until a handler says stop (`while (!stop)
+step();`, a database's check for a time limit) makes no system call. C has a handler write to variables that are
+`volatile sig_atomic_t` or atomic, and to no others that the program reads elsewhere. So the compiler puts a call
+before each read of a volatile or atomic variable, whatever its type (`SignalLooks`; not of the function's own, unless
+its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
+library's, whose address the host got with the first handler and to which it gives another number whenever a signal
+has come that another thread than the one that sent it may take. Only then it makes a system call, one that does
+nothing. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the JIT
+to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
+There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+
+The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
+is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
+looked last (`signals_seen`). A signal may stay for long, where its thread makes no system call and reads no such
+variable: until then a read costs the others 2 to 5 ns more, and not a system call each time (150 ns). When the
+program ends the number stays too, so that every thread that computes ends where it looks next. A thread of the host's
+that is new to a library does not look before its first system call: it has no signal to take until then.
+
+**The library calls it.** The host cannot: the address of a handler is a number of the program's, and the types of the
+functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
+no answer (`RILICA_SIGNAL`), and musl's side (`eng/musl/src/signal/sigaction.c`) asks which handler it is, calls it with
+`rilica.call.by.registers`, says that it has returned, and then answers what the system call gave, or makes it once more.
+A program that never names `sigaction` has nothing of this but one comparison in each system call. The library says in
+`rt_sigaction` that it can do this (a fifth argument): a program that makes its system calls without musl never gets that
+answer, and a signal that it has a handler for is refused (`ENOSYS`).
+
+**What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
+takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
+handler blocks them) leaves them to the other threads. A signal below 32 that comes twice before it is taken comes once,
+those from 32 on are queued. While a handler runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`,
+`SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in `uc_sigmask` is the mask afterwards. Of
+several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
+wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
+has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
+does that: reads, writes, connections, locks of files and futexes without a time do, `poll`, `select`, `epoll`, sleeping
+and a socket with `SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a
+process of its own also while it computes; those that would stop it are refused.
+
+**Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
+own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
+system's on Linux and macOS). Only a signal of the system's ends such a call. The host takes one that nobody else in the
+process has a use for (`SIGSTKFLT` on Linux, or one of real time where that is in use; `SIGEMT` on macOS), when a thread is
+to be woken for the first time. Its handler is `abs` of the C library: a handler has to be machine code that can run
+wherever the thread is, which no method is, and that one does nothing but to look at its argument. Without `SA_RESTART`
+the call ends with `EINTR`. Two things make that right:
+
+- A signal that comes just before the thread is in the call would end nothing. So the thread says when it goes in, looks
+  after that whether it is to wait at all, and is sent the signal again, after 100 µs and then every few milliseconds,
+  until it has seen why.
+- One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
+  sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
+
+A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
+back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
+look by themselves whether the wait is to end; a read of a console or a pipe looks every 10 ms, once the program has a
+handler.
+
+**The timer** is .NET's clock on a thread of the host's (`DueWork`), and not the pool's, which a program that computes on
+all of its threads would keep waiting. It begins with the first timer that is set.
+
+**A descriptor that signals are read from** (`signalfd`, `SignalQueue`) keeps none: they stay where they are until
+somebody takes them, be it a `read` of it, `sigwaitinfo` or a handler. What `poll`, `select` and `epoll` wait for is a
+counter (`eventfd`), the system's on Linux and the host's own elsewhere, so nothing that waits for descriptors has to
+know of signals. The host has it count for as long as a signal has come that the descriptor is for, and looks at that
+anew whenever one comes (once more too for each that comes while others are there, which `EPOLLET` tells of) or was
+taken.
+
+**A failing instruction** is a signal natively. `__rilica_fault(signal, code)` of the library is that for one that is known
+to fail when the program is compiled: the handler runs there and then, and a program that asks what the processor has
+jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, it is a trap. An access to
+an address that is not there stays an exception of .NET's.
+
+**What is not so.**
+
+- A loop that neither makes a system call nor reads a volatile or atomic variable is not interrupted, be it by a handler
+  that jumps out of it (`siglongjmp`).
+- Signals from other processes, and `SIGCHLD`; `kill` of another process is refused (`ESRCH`).
+- Timers of the processor's time (`ITIMER_VIRTUAL`, `ITIMER_PROF`) and `timer_create` (`ENOSYS`).
+- On Windows a timer goes off with a tick of the system's clock, which is every 15.6 ms unless the process asked for
+  more. A signal is late by up to that, and a timer of 10 ms goes off as rarely.
+- A handler runs on the stack that the thread is on: `sigaltstack` is noted, and told again. The registers in the context
+  (`uc_mcontext`) are 0.
+- What is written to the standard output is not interrupted, and neither is `open` of a pipe that has a name.
+- A signal goes to a thread that waits before one that computes, where Linux prefers the first thread: that one would take
+  it later.
+- A descriptor of signals is ready for every thread once one has come for a thread (`pthread_kill`), where on Linux it is
+  so for that thread alone. A `read` by another waits on, or says that there is nothing (`EAGAIN`). So another thread that
+  goes back to waiting for the descriptor (`epoll_wait`, `poll`) is told at once each time, and keeps a processor busy
+  until the first has read its signal.
 
 ### Sockets, and what waits for them
 
@@ -2718,18 +2858,19 @@ What is not simply passed on:
   that comes from a program outside the root comes without a name.
 - **Waiting is done beside the host's other calls**, so that one thread of a library can wait for a connection while
   others go on. A signal that .NET uses for itself ends no wait of the program's: the call is made again, with the time
-  that is left.
+  that is left. One of the program's own does ([Signals](#signals)).
 - **What waits for descriptors takes all kinds of them.** The system is asked for its own and for the standard streams
   that are the process's; a file is always ready to be read and written, which `epoll_ctl` refuses (`EPERM`) as Linux
   does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
   read would wait.
 - **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
-  signal comes, and there are none. A thread that is the only one is answered `ENOSYS`, and does not wait for ever; one
-  of several waits until another ends the program or cancels it.
-- **No signal for a connection that is closed.** `SIGPIPE` would end the process and not the program: what is written
-  to a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. The program gets `EPIPE`, as one
-  that ignores the signal. One that [starts by itself](#a-program-that-starts-by-itself) is all of its process, and
-  ends as if by the signal, unless it ignores it or sends with `MSG_NOSIGNAL` itself.
+  signal comes, and so is a `read` of the signals themselves (`signalfd`). Where nothing is there that could send one
+  (the only thread of a program that is not the process, with no timer set) it is answered `ENOSYS`, and does not wait
+  for ever.
+- **The signal for a connection that is closed** is the host's. The system's `SIGPIPE` would end the process and not the
+  program: what is written to a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. A program
+  that has a handler has it called; one that does nothing about it gets `EPIPE` alone, unless it [starts by
+  itself](#a-program-that-starts-by-itself) and is all of its process: that one ends as if by the signal.
 - **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
   is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
   has started.
@@ -2800,8 +2941,8 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, exceptions of C++ and a
-  libc++ that comes with the sysroot, and most functions in assembly: of their machine code only a part is translated
+  `EAGAIN`), signals from other processes, `fork` and `exec`, `timerfd` and `inotify`, dynamic loading, exceptions of C++
+  and a libc++ that comes with the sysroot, and most functions in assembly: of their machine code only a part is translated
   ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call of what is not there ([Calls that
   cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker
   warns of; those of `atexit` are.
