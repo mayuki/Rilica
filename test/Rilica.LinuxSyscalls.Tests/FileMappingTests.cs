@@ -133,6 +133,64 @@ public sealed class FileMappingTests : IDisposable
     }
 
     [Fact]
+    public void AreAccessedAsAskedOnceTheFileHasGrownToThem()
+    {
+        // (as large as the pages of any system. A page that may not be written to is told by the system, which does not read into it)
+        const long Large = 4 * Page;
+        File.WriteAllBytes(FilePath, new byte[Page]);
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 6 * Large, ReadWrite, Shared, 0));
+        Assert.Equal(0, Call("protect", Large, Large, 0));
+        Assert.Equal(0, Call("protect", 3 * Large, 2 * Large, ReadOnly));
+        Assert.Equal(0, Call("protect", 4 * Large, Large, ReadWrite));
+
+        // The file gets there step by step, and each page is for what was asked of that one
+        foreach (long size in (long[])[2 * Large, 3 * Large + Page, 6 * Large])
+        {
+            Assert.Equal(0, Call("resize", file, size));
+            for (long page = 0; page * Large < size; page++)
+            {
+                bool isWritten = page is not (1 or 3);
+                if (isWritten || !OperatingSystem.IsMacOS())
+                {
+                    Assert.Equal((page, isWritten), (page, Call("read_into_it", file, page * Large) == 1));
+                }
+            }
+        }
+
+        // What is asked of a page that the file has by now holds as well
+        Assert.Equal(0, Call("get", 3 * Large));
+        Assert.Equal(0, Call("protect", 0, 6 * Large, ReadWrite));
+        Assert.Equal((1, 1), (Call("read_into_it", file, Large), Call("read_into_it", file, 3 * Large)));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(16)]
+    [InlineData(100)]
+    public void BeginAfterTheEndOfTheFile(long page)
+    {
+        // (a program may make the file as long only after it has mapped it. Windows maps from every sixteenth page alone)
+        File.WriteAllBytes(FilePath, new byte[Page]);
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 2 * Page, ReadWrite, Shared, page * Page));
+        Assert.Equal(1, Mappings);
+        Assert.Equal(0, Call("resize", file, (page + 2) * Page));
+        Call("put", 0, 'X');
+        Call("put", 2 * Page - 1, 'Y');
+        byte[] content = Content();
+        Assert.Equal(((byte)'X', (byte)'Y', (page + 2) * Page), (content[page * Page], content[^1], content.Length));
+        Assert.Equal(0, Call("give_back", 0, 2 * Page));
+        Assert.Equal(0, Mappings);
+
+        // Of pages that are not written to the file Windows has none before the file has them
+        long expected = OperatingSystem.IsWindows() ? -(long)LinuxErrno.Invalid : 0;
+        Assert.Equal(expected, Call("map_file", file, Page, ReadWrite, Private, (page + 2) * Page));
+        file = Open("data", 0);
+        Assert.Equal(expected, Call("map_file", file, Page, ReadOnly, Shared, (page + 2) * Page));
+    }
+
+    [Fact]
     public void KeepWhatIsPrivateFromTheFile()
     {
         long file = Open("data", 0);
@@ -225,6 +283,12 @@ public sealed class FileMappingTests : IDisposable
         Assert.Equal(-(long)LinuxErrno.NotSupported, Call("map_file", file, Page, ReadWrite, Shared | 0x10, 0));
         Assert.Equal(-(long)LinuxErrno.NoMemory, Call("map_file", file, 1L << 60, ReadWrite, Shared, 0));
         Assert.Equal(-(long)LinuxErrno.NoMemory, Call("map_file", file, long.MaxValue, ReadWrite, Shared, 0));
+        foreach (long offset in (long[])[-Page, -16 * Page, -17 * Page, long.MinValue])
+        {
+            Assert.Equal(-(long)LinuxErrno.Overflow, Call("map_file", file, Page, ReadWrite, Shared, offset));
+            Assert.Equal(-(long)LinuxErrno.Overflow, Call("map_file", file, 20 * Page, ReadOnly, Private, offset));
+        }
+
         Assert.Equal(-(long)LinuxErrno.BadDescriptor, Call("map_file", 77, Page, ReadWrite, Shared, 0));
         Assert.Equal(-(long)LinuxErrno.Access, Call("map_file", writeOnly, Page, ReadWrite, Shared, 0));
         Assert.Equal(-(long)LinuxErrno.NoDevice, Call("map_file", directory, Page, ReadOnly, Shared, 0));

@@ -33,10 +33,13 @@ public sealed class WindowsPathTests : IDisposable
         }
         int change(const char *path, char *to) { return chdir(path) || !getcwd(to, 1000) ? -errno : 0; }
         int resolve(const char *path, char *to) { char *found = realpath(path, NULL); return found ? strcpy(to, found), 0 : -errno; }
+        static int from = AT_FDCWD;
+        int start(const char *path, char *to) { return from = open(path, O_RDONLY | O_DIRECTORY), from < 0 ? -errno : 0; }
+        int follow(const char *path, char *to) { return readlinkat(from, path, to, 1000) < 0 ? -errno : 0; }
         int lead(const char *path, char *to)
         {
             struct stat s;
-            return lstat(path, &s) || readlink(path, to, 1000) != s.st_size ? -errno : 0;
+            return fstatat(from, path, &s, AT_SYMLINK_NOFOLLOW) || readlinkat(from, path, to, 1000) != s.st_size ? -errno : 0;
         }
         int kind(const char *path, char *to) { struct stat s; return stat(path, &s) ? -errno : S_ISDIR(s.st_mode) ? 1 : S_ISREG(s.st_mode) ? 2 : 3; }
         int list(const char *path, char *to)
@@ -68,7 +71,7 @@ public sealed class WindowsPathTests : IDisposable
     public WindowsPathTests()
     {
         LinuxSyscallHost.Default = null;
-        _library = LinuxProgram.BuildSelfStarting(Source, "load", "save", "change", "resolve", "lead", "kind", "list", "temporary", "replace");
+        _library = LinuxProgram.BuildSelfStarting(Source, "load", "save", "change", "resolve", "start", "follow", "lead", "kind", "list", "temporary", "replace");
         File.WriteAllText(Path.Combine(_directory, "file.txt"), "content");
     }
 
@@ -184,6 +187,30 @@ public sealed class WindowsPathTests : IDisposable
             Assert.Equal((0, "content"), Call("load", $@"{_directory}\{link}"));
             Assert.Equal((0, $"{OfTheLibrary}/file.txt"), Call("resolve", $@"{_directory}\{link}"));
         });
+
+        // (also from a directory's descriptor, whichever directory the library is in)
+        Assert.Equal((0, "/C:/Windows"), Call("change", "/C:/Windows"));
+        Assert.Equal((0, ""), Call("start", _directory));
+        Assert.Equal((0, $"{OfTheLibrary}/inner/relative"), Call("lead", @"inner\relative"));
+    }
+
+    [Fact]
+    public void APathOfWindowsIsFollowedFromTheDirectoryItIsGivenWith()
+    {
+        SkipUnlessWindows();
+        string inner = Path.Combine(_directory, "inner"), other = Path.Combine(_directory, "other", "inner");
+        foreach (string directory in (string[])[inner, other])
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "file.txt"), "content");
+        }
+
+        Assert.Equal((0, OfTheLibrary), Call("change", _directory));
+        Assert.Equal((0, $"{OfTheLibrary}/inner/file.txt"), Call("follow", @"inner\file.txt"));
+        Assert.Equal((0, ""), Call("start", Path.Combine(_directory, "other")));
+        Assert.Equal((0, $"{OfTheLibrary}/other/inner/file.txt"), Call("follow", @"inner\file.txt"));
+        Assert.Equal((0, $"{OfTheLibrary}/inner/file.txt"), Call("follow", @"..\inner\file.txt"));
+        Assert.Equal((0, $"{OfTheLibrary}/inner/file.txt"), Call("follow", $@"{inner}\file.txt"));
     }
 
     [Fact]
