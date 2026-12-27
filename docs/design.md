@@ -1230,12 +1230,15 @@ programs ask for as little as 16, by what machine code needs; the frames of meth
 JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
 program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
 
-**With the .NET of a Linux distribution** the process can end with "Internal CLR error. (0x80131506)", rarely, soon after
-its first threads start. It is no fault of the program: a distribution may build the runtime with the system's
-libunwind, as Ubuntu 26.04 does (Microsoft's build has a copy of its own), and libunwind 1.8 has a race where it is
-first used, which the runtime does for an exception and to go on in optimized code in the middle of a loop. One
-exception that is thrown and caught before the first thread starts avoids it, as `rilica` does for itself
-(`InputFiles.UnwindOnce`). An application in C# can do the same; the programs that Rilica makes do not.
+**With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
+first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
+as Ubuntu 26.04 does (Microsoft's build has a copy of its own), and libunwind 1.8 has a race where it is first used,
+which the runtime does for an exception and to go on in optimized code in the middle of a loop. So the host throws and
+catches one exception before it starts the first thread (`LinuxSyscallHost.UnwindOnce`), as `rilica` does for itself.
+Without it 26 of 2,000 runs of a program that starts 16 threads at once ended so, with it none; it takes about 1 ms, and
+a program without threads does not have it. In a library it is not certain to help, since threads of the application's
+may be there before, which come to the same place whether they call the library or not. An application for such a .NET that
+starts many threads at once can throw and catch an exception itself first.
 
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
