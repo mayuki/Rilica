@@ -312,6 +312,44 @@ public sealed class InlineAssemblyTests
         Assert.Equal(0, program.Call<int>("check"));
     }
 
+    [Theory]
+    [InlineData("int which(void) { return 2; }")]
+    [InlineData("""__asm__(".globl which\nwhich: mov w0, #2\nret"); int unused;""")]
+    public void AMemberOfAnArchiveIsTakenForItsAssemblyAsForItsC(string strong)
+    {
+        // As lld does it: the first that is taken with a definition has the name, and a weak one is one
+        const string program = "int which(void), other(void); int check(void) { return which() * 10 + other(); }";
+        const string weak = "__attribute__((weak)) int which(void) { return 1; } int other(void) { return 4; }";
+        const string weakAssembly = """__asm__(".weak which\nwhich: mov w0, #1\nret"); int other(void) { return 4; }""";
+        foreach (string first in (string[])[weak, weakAssembly])
+        {
+            Assert.Equal(14, Run(AddressModel.Host, program, [first, strong]));
+            Assert.Equal(24, Run(AddressModel.Host, program, [strong, first]));
+            Assert.Equal(14, Run(AddressModel.Host, program + weak, [strong]));
+
+            // But one that is for the program's address model goes before what a member for any defines weakly
+            const string Mark = """__asm__(".ident \"rilica.address-model=host\"");""";
+            const string later = "int other(void), last(void); int check(void) { return other() + last() * 10; }";
+            const string asks = "int which(void); int last(void) { return which(); }";
+            Assert.Equal(24, Run(AddressModel.Host, later, [first, asks, Mark + strong]));
+            Assert.Equal(14, Run(AddressModel.Isolated, later, [first, asks, Mark + strong]));
+        }
+
+        static int Run(AddressModel model, string program, string[] members)
+        {
+            using var built = CompiledProgram.Build([ReadC(program)], new CompiledProgram.Options
+            {
+                Archives = { members.Select(static (member, i) => ReadC(member, $"{i}.c")).ToArray() },
+                Link = options =>
+                {
+                    options.AddressModel = model;
+                    options.MachineCode = new MachineCodeBinder();
+                },
+            });
+            return built.Call<int>("check");
+        }
+    }
+
     [Fact]
     public void WhatTheLinkerReadsOfItStaysForTheLinker()
     {

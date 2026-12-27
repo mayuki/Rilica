@@ -118,6 +118,9 @@ public sealed class Linker
     private readonly List<Module> _modules = [];
     private readonly List<List<Module>> _archives = [];
     private readonly HashSet<Module> _members = [];
+
+    /// <summary>For the assembly of a module that is a module of its own here, the one that it is a part of.</summary>
+    private readonly Dictionary<Module, Module> _wholes = [];
     private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
 
     /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
@@ -160,6 +163,7 @@ public sealed class Linker
         AddSymbols(module);
         if (module.AssemblyPart is { } part)
         {
+            _wholes.Add(part, module);
             _modules.Add(part);
             AddSymbols(part);
         }
@@ -590,7 +594,8 @@ public sealed class Linker
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
         bool TakesThePlaceOf(Module member, Symbol symbol) =>
-            symbol.IsWeak && _members.Contains(symbol.Definition!.Parent) && ModelOf(member) is not null && ModelOf(symbol.Definition.Parent) is null;
+            symbol.IsWeak && _wholes.GetValueOrDefault(symbol.Definition!.Parent, symbol.Definition.Parent) is var other &&
+            _members.Contains(other) && ModelOf(member) is not null && ModelOf(other) is null;
     }
 
     // ---- Constructors ----
