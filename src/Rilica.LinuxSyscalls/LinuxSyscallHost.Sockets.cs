@@ -25,7 +25,7 @@ public sealed partial class LinuxSyscallHost
     /// Whether the program has the network of the process: sockets of the internet, and all others that are not between
     /// two ends of the program's own (<c>socketpair</c>) or under a path, which is one of its files; and the names of
     /// machines that the system finds. Without it the program is refused them (<c>EACCES</c>), which is told to
-    /// <see cref="Log"/>.
+    /// <see cref="Log"/>. No other setting keeps a program from the network, a <see cref="RootDirectory"/> neither.
     /// </summary>
     public bool HasNetwork { get; set; }
 

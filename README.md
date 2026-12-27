@@ -206,7 +206,8 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
-A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`.
+A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`. The two do not depend
+on each other: a root does not keep the program from the network, nor from the names of machines that the system finds.
 A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
 as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
 

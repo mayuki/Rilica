@@ -2710,11 +2710,14 @@ system calls (`RILICA_FIND_ADDRESSES`, `RILICA_FIND_NAME`), and the host asks it
 | A directory without one, or no root | The system |
 | All files of Windows or of macOS (`FileSystemRoot`) | The system |
 
+**A root does not keep a program from the network: `HasNetwork` alone does.** With it, a program in a directory without an
+`/etc/resolv.conf` finds every name that the machine finds, those of a company's network too.
+
 - `/etc/hosts` under the program's root goes before either. Windows' own list is the system's, which looks at it.
 - On Linux a program finds what a native one with musl does. macOS has an `/etc/resolv.conf` too, whose first lines say that
   most programs do not go by it (`scutil --dns` shows what they do): names of the local network (`.local`), and those of a
   VPN that has servers for some names only, are not found by it.
-- A program without the network (`HasNetwork`) is refused them: `EAI_SYSTEM` with `EACCES`, which it also gets where
+- A program without `HasNetwork` is refused them: `EAI_SYSTEM` with `EACCES`, which it also gets where
   musl asks for the socket itself. What its `/etc/hosts` has it still finds.
 - The addresses keep the order of the system, which has rules of its own for it. musl sorts what it was told by a server.
 - A thread that waits for an answer does not have the others wait.
