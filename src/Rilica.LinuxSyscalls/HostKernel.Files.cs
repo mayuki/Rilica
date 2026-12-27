@@ -14,6 +14,9 @@ internal static unsafe partial class HostKernel
     /// <summary>Whether the system keeps for an open file that it is written behind its end (<see cref="SetFileFlags"/>).</summary>
     public static bool HasFileFlags => !OperatingSystem.IsWindows();
 
+    /// <summary>Whether the system writes behind the end of a file with <c>O_APPEND</c> even if a call names a place (<see cref="TransferAt"/>).</summary>
+    public static bool AppendsAtAnyPlace => OperatingSystem.IsLinux();
+
     /// <summary>The numbers of <c>O_APPEND</c> and <c>O_NONBLOCK</c>, which are of the system and not of the processor.</summary>
     private static readonly (int Append, int NonBlocking) s_fileFlags = OperatingSystem.IsLinux() ? (0x400, NonBlocking) : (8, 4);
 
@@ -90,6 +93,27 @@ internal static unsafe partial class HostKernel
     /// <summary>Reads or writes at a place of the call's own, and leaves the file's where it is.</summary>
     public static long TransferAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.TransferAt(file, buffers, place, write) : AskAt(file, buffers, place, write);
+
+    /// <summary>
+    /// Writes behind the end of a file that has <c>O_APPEND</c>, and leaves its place where it is. That is put back after a
+    /// write that moves it, since only such a write finds the end by itself: to ask for the end and to write there would
+    /// lose what others write in between.
+    /// </summary>
+    public static long WriteBehindEnd(SafeFileHandle file, ReadOnlySpan<Buffer> buffers)
+    {
+        lock (file)
+        {
+            long before = Seek(file, 0, FromHere);
+            if (before < 0)
+            {
+                return before;
+            }
+
+            long result = WriteFile(file, buffers, append: true);
+            Seek(file, before, FromStart);
+            return result;
+        }
+    }
 
     private static long AskAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write)
     {
