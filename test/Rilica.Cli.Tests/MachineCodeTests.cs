@@ -87,6 +87,9 @@ public sealed class MachineCodeTests : IDisposable
         Assert.Equal(
             [$"{name} is an object for AArch64 with 2 functions, and is left out of the link: the program is for {Clang.Triple}"],
             WarningsFor(Assemble(Assembly), inArchive, program: CProgramFor(Clang.Triple), isFirst: isFirst));
+
+        string damaged = Assert.Single(WarningsFor(Assemble(Assembly)[..^1], inArchive, program: CProgramFor(Clang.Triple), isFirst: isFirst));
+        Assert.StartsWith($"{name} is an object for AArch64 that cannot be read (", damaged, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -103,8 +106,11 @@ public sealed class MachineCodeTests : IDisposable
             WarningsFor(start, name: name));
 
         // Any other that wants to run at the start does not get what it wants, which is an error
-        var error = Assert.Throws<LinkException>(() => WarningsFor(start));
-        Assert.Contains("the section .init_array: functions that run at the start or the end of the program", error.Message, StringComparison.Ordinal);
+        foreach (string other in (string[])["other.o", "crtbegin_helpers.o", "crtend-of-line.o"])
+        {
+            var error = Assert.Throws<LinkException>(() => WarningsFor(start, name: other));
+            Assert.Contains("the section .init_array: functions that run at the start or the end of the program", error.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -229,13 +235,31 @@ public sealed class MachineCodeTests : IDisposable
         Assert.Equal(isLinked, error is not null && request.AdviceFor(error) is not null);
     }
 
-    [Fact]
-    public void AnErrorThatIsNotOfMachineCodeHasNoAdvice()
+    /// <summary>The advice there is where a program cannot be linked with an object, or not compiled.</summary>
+    private static string? AdviceFor(string source, byte[] other, string export)
     {
-        const string source = "int f(void) { return 1; }";
-        var request = RequestFor(source);
-        request.Inputs.Add(new InputSource("d.bc", IsArchive: false, WholeArchive: true, [new InputMember("d.bc", Compile(source))]));
-        Assert.Null(request.AdviceFor(Assert.Throws<LinkException>(() => request.Link(NullLogger.Instance))));
+        var request = RequestFor(source, exports: export);
+        request.Inputs.Add(new InputSource("other.o", IsArchive: false, WholeArchive: true, [new InputMember("other.o", other)]));
+        var error = Assert.ThrowsAny<Exception>(() => Compiler.Compiler.Compile(request.Link(NullLogger.Instance), new CompilerOptions { AssemblyName = "program" }, Stream.Null));
+        Assert.True(error is LinkException or CompileException, error.ToString());
+        return request.AdviceFor(error);
+    }
+
+    [Fact]
+    public void AnErrorHasAdviceWhereAllOfItIsOfMachineCode()
+    {
+        // A relocation in data that is not supported
+        Assert.StartsWith("--machine-code skip ", AdviceFor(Caller, Assemble($"{Added}\n.data\n.globl table\ntable: .word added@PLT - ."), "twice"), StringComparison.Ordinal);
+
+        // A name that C has twice
+        Assert.Null(AdviceFor("int f(void) { return 1; }", Compile("int f(void) { return 2; }"), "f"));
+
+        // A name for the host that is only in an object, without which it is none
+        Assert.Null(AdviceFor(Caller, Assemble(Added + "\n.globl other\nother: ret"), "other"));
+
+        // An instruction that is not translated, by itself and with something of C that is not compiled either
+        Assert.StartsWith("--machine-code-missing trap ", AdviceFor("long level(void); long f(void) { return level(); }", Assemble(Unfinished), "f"), StringComparison.Ordinal);
+        Assert.Null(AdviceFor("long level(void); long f(void) { __asm__(\"no_such_instruction\"); return level(); }", Assemble(Unfinished), "f"));
     }
 
     [Fact]
@@ -256,6 +280,21 @@ public sealed class MachineCodeTests : IDisposable
         Assert.Equal((MachineCodeMode.Lift, MissingMachineCode.Error), (request.MachineCode, request.MissingMachineCode));
 
         Assert.Equal(0, LdCommand.Run(["--machine-code=skip", "--export=twice", "-o", bundle, c, assembly]));
+        Assert.Equal(MachineCodeMode.Skip, LinkBundle.Read(bundle).MachineCode);
+    }
+
+    [Fact]
+    public void ALinkThatSaysNothingOfMachineCodeIsOfAVersionThatLeftItOut()
+    {
+        string bundle = Path.Combine(_directory, "linked");
+        Assert.Equal(0, LdCommand.Run(["--export=f", "-o", bundle, Write("c.o", CProgram)]));
+
+        // (empty lines in the place of the one that says it, as the bundle has the length of what is in it)
+        byte[] content = File.ReadAllBytes(bundle);
+        int at = content.AsSpan().IndexOf("machine-code lift\n"u8);
+        Assert.True(at > 0);
+        content.AsSpan(at, "machine-code lift\n".Length).Fill((byte)'\n');
+        File.WriteAllBytes(bundle, content);
         Assert.Equal(MachineCodeMode.Skip, LinkBundle.Read(bundle).MachineCode);
     }
 
@@ -352,7 +391,7 @@ public sealed class MachineCodeTests : IDisposable
             long twice_old(long v) { return v; }
             __asm__(".symver twice_old, twice@LIB_1.0");
             long twice_new(long v) { return v + v; }
-            __asm__(".symver twice_new, twice@@LIB_2.0");
+            __asm__(".text; .symver twice_new, twice@@LIB_2.0");
             """;
         Assert.Equal(42L, Run<long>(RequestFor(source, exports: "twice_new"), "twice_new", 21L));
     }

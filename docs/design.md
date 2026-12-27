@@ -124,13 +124,18 @@ instructions for ciphers, and those for other threads and the system ([What is t
 **A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
 says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
 that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
-has too. (Where the C's definition is weak, the object's is taken without a word, as with any linker: a library's own C is
-often there for processors without the assembly.) Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
-rest of the objects is in the program then. The errors name the option that helps. Left out in any case, and told of:
+has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
+
+An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
+taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
+reference finds it (`if (fast) fast();`).
+
+Left out in any case, and told of:
 
 - objects for AArch64 among those of a program for WebAssembly, and any object for another processor
-- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`),
-  which are known by their names. They have the beginnings and the ends of functions that a linker puts together, for a start
+- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker puts together, for a start
   in machine code; the start of a program here is its C library's, which calls the constructors itself.
 
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,

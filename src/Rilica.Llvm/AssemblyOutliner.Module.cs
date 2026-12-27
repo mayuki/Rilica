@@ -88,7 +88,8 @@ internal sealed unsafe partial class AssemblyOutliner
             return;
         }
 
-        string[] lines = text.Split('\n');
+        // (a line may have several statements, of which a version is to stay alone)
+        string[] lines = [.. text.Split('\n').SelectMany(static line => line.Contains(".symver", StringComparison.Ordinal) && !line.Contains('"') ? line.Split(';') : [line])];
         string[][] words = [.. lines.Select(static line => line.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries))];
         var aliases = words
             .Where(words => words is [".set", _, var target] && (_module.GetNamedFunction(target).Handle != 0 || _module.GetNamedGlobal(target).Handle != 0))

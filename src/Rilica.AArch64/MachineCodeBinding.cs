@@ -41,7 +41,9 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     private readonly HashSet<Function> _addressed = new(ReferenceEqualityComparer.Instance);
 
     private readonly Dictionary<(Module Module, string Name), Function> _builtins = [];
-    private readonly List<string> _problems = [];
+
+    /// <summary>What of the machine code is not supported, and whether it would be gone without the object that has it.</summary>
+    private readonly List<(string Text, bool IsOfObject)> _problems = [];
 
     private readonly PassedRegisters _passed = new();
 
@@ -55,7 +57,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     {
         foreach (var source in _objects)
         {
-            _problems.AddRange(source.Problems.Select(problem => $"{source.Module.Name}: {problem}"));
+            _problems.AddRange(source.Problems.Select(problem => ($"{source.Module.Name}: {problem}", !source.HasInlineAssembly)));
             foreach (var (function, place) in source.Entries)
             {
                 _entries.Add(function, (source, place));
@@ -74,9 +76,9 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         RelocateData();
         if (_problems.Count > 0)
         {
-            throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Distinct()))
+            throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Select(static problem => problem.Text).Distinct()))
             {
-                IsOfMachineCode = _objects.Any(static source => source.Problems.Count > 0 && !source.HasInlineAssembly),
+                IsOfMachineCode = _problems.TrueForAll(static problem => problem.IsOfObject),
             };
         }
 
@@ -213,7 +215,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             }
             else
             {
-                _problems.Add($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does");
+                _problems.Add(($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does", false));
             }
         }
     }
@@ -467,7 +469,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
 
                     if (problem is not null || value is null)
                     {
-                        _problems.Add($"{source.Module.Name}: {problem} (at {section.Name}+0x{at:x})");
+                        _problems.Add(($"{source.Module.Name}: {problem} (at {section.Name}+0x{at:x})", !source.HasInlineAssembly));
                         continue;
                     }
 

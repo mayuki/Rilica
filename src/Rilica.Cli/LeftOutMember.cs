@@ -56,13 +56,8 @@ internal sealed record LeftOutMember(string Name, string What, MachineCode? Code
     /// </remarks>
     public static bool IsOfTheCompiler(string path)
     {
-        string name = Path.GetFileNameWithoutExtension(path);
-        if (name.StartsWith("clang_rt.", StringComparison.Ordinal))
-        {
-            name = name["clang_rt.".Length..];
-        }
-
-        return name is "crti" or "crtn" or "crtfastmath" ||
-            name.StartsWith("crtbegin", StringComparison.Ordinal) || name.StartsWith("crtend", StringComparison.Ordinal);
+        string name = Path.GetFileName(path);
+        return name is "crti.o" or "crtn.o" or "crtfastmath.o" or "crtbegin.o" or "crtbeginS.o" or "crtbeginT.o" or "crtend.o" or "crtendS.o" or
+            "clang_rt.crtbegin.o" or "clang_rt.crtend.o" or "clang_rt.crtbegin-aarch64.o" or "clang_rt.crtend-aarch64.o";
     }
 }

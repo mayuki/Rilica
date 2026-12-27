@@ -72,8 +72,8 @@ internal sealed class LinkRequest
     {
         LinkException { IsOfMachineCode: true } when MachineCode == MachineCodeMode.Lift =>
             "--machine-code skip links the program without its objects of machine code and without the assembly between the functions of its C",
-        CompileException { Problems: var problems } when problems.Any(static problem => problem.Place is not null) =>
-            "--machine-code-missing trap compiles the program with such machine code in it, which ends if it comes to that",
+        CompileException { Problems: { Count: > 0 } problems } when problems.All(static problem => problem.Place is not null) =>
+            "--machine-code-missing trap makes such machine code no error: the program ends if it comes to it",
         _ => null,
     };
 

@@ -49,10 +49,8 @@ internal static class LinkBundle
             manifest.Append("export-all\n");
         }
 
-        if (request.MachineCode == MachineCodeMode.Skip)
-        {
-            manifest.Append("machine-code skip\n");
-        }
+        // (always one of the two: a bundle that says nothing is of a version that left the objects out)
+        manifest.Append(request.MachineCode == MachineCodeMode.Lift ? "machine-code lift\n" : "machine-code skip\n");
 
         if (request.MissingMachineCode == MissingMachineCode.Trap)
         {
@@ -122,7 +120,7 @@ internal static class LinkBundle
             throw new LinkException($"{path}: a link bundle of a version this tool does not read ('{(lines.Length > 0 ? lines[0] : "")}')");
         }
 
-        var request = new LinkRequest();
+        var request = new LinkRequest { MachineCode = MachineCodeMode.Skip };
         InputSource? input = null;
         foreach (string line in lines.Skip(1))
         {
