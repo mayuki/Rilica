@@ -352,7 +352,7 @@ Some of it is as it is because of what a program here is:
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), 1,110 for those of vectors (`VectorInstructions.cs`), and 47 that use the stack,
+`Instructions/IntegerInstructions.cs`), 1,113 for those of vectors (`VectorInstructions.cs`), and 47 that use the stack,
 call and jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what
 they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host
 that is one) it compares with the record of such a run.

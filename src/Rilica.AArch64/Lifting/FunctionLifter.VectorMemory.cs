@@ -52,7 +52,10 @@ internal sealed partial class FunctionLifter
         var type = TypeOfBytes(4 << (int)instruction.opc);
         if (from is { } place && _source.BytesAt(place, type.Size) is { } bytes)
         {
-            WriteVector(instruction.Rt, InstructionBuilder.OfBytes(IRTypes.VectorOf(8, type.Size), bytes));
+            // (with the zeros above it: there is no vector of 32 bits)
+            byte[] all = new byte[16];
+            bytes.CopyTo(all);
+            WriteVector(instruction.Rt, InstructionBuilder.OfBytes(IRTypes.VectorOf(8, 16), all));
         }
         else
         {
