@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
+using Rilica.AArch64;
 using Rilica.Compiler;
 using Rilica.Linker;
 using Rilica.Linker.Script;
@@ -59,6 +60,13 @@ internal static class LdCommand
             string argument = arguments[i];
             string Value() => i + 1 < arguments.Length ? arguments[++i] : throw new LinkException($"{argument}: a value is missing");
 
+            // (an option of this tool's own, with its value after it or after an equals sign)
+            bool IsOption(string name, out string value)
+            {
+                value = argument == name ? Value() : argument.StartsWith(name + "=", StringComparison.Ordinal) ? argument[(name.Length + 1)..] : "";
+                return value.Length > 0;
+            }
+
             switch (argument)
             {
                 case "-v" or "--version" or "-V":
@@ -96,6 +104,17 @@ internal static class LdCommand
                     break;
                 case "--shared-memory":
                     request.SharedMemory = true;
+                    break;
+
+                case var _ when IsOption("--machine-code", out string mode):
+                    request.MachineCode = LinkRequest.TryParse(mode, out MachineCodeMode machineCode)
+                        ? machineCode
+                        : throw new LinkException($"--machine-code takes skip or lift, not '{mode}'");
+                    break;
+                case var _ when IsOption("--machine-code-missing", out string missing):
+                    request.MissingMachineCode = LinkRequest.TryParse(missing, out MissingMachineCode missingMachineCode)
+                        ? missingMachineCode
+                        : throw new LinkException($"--machine-code-missing takes error or trap, not '{missing}'");
                     break;
 
                 case var _ when argument.StartsWith("--script=", StringComparison.Ordinal):

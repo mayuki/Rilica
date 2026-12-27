@@ -172,6 +172,22 @@ public sealed class ElfObjectTests
     }
 
     [Fact]
+    public void ANameOfDataInACodeSectionIsNoFunction()
+    {
+        const string source =
+            """
+                .globl table, after, end
+            table:
+                .quad 123
+            after:
+                ret
+            end:
+            """;
+
+        Assert.Equal(["after"], MachineCode.Of(Read(source)).Functions.Select(static f => f.Name));
+    }
+
+    [Fact]
     public void ReadsWhatACompilerWrites()
     {
         var elf = ElfObject.Read(Clang.Run(
@@ -250,5 +266,10 @@ public sealed class ElfObjectTests
 
         byte[] cut = Assemble(Source);
         Assert.Contains("the table of sections is past the end", Assert.Throws<ElfException>(() => ElfObject.Read(cut.AsMemory(0, cut.Length - 1))).Message);
+
+        // Without the place of its sections an object would be one that has nothing
+        byte[] lost = [.. cut];
+        lost.AsSpan(0x28, sizeof(ulong)).Clear();
+        Assert.Contains("not where their table is", Assert.Throws<ElfException>(() => ElfObject.Read(lost)).Message);
     }
 }

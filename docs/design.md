@@ -116,14 +116,21 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
-Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their
-builds make ELF objects of it, beside the bitcode of the C. Those objects are read and their instructions are decoded;
-**they are not translated yet**. A link leaves them out as before, says of each how many functions it has, and a function
-that is only there is undefined. `rilica inspect` counts the instructions of such objects by the names of their encodings,
-and the features that they need, so that one can see what a translation of a library has to know.
+Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
+make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
+(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
+and a function that is only there is undefined. **What is translated so far is code with integers**
+([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect` counts the
+instructions of such objects by the names of their encodings, and the features that they need, so that one can see what
+a library asks for.
+
+Assembly that is written into C goes the same way, and nobody has to ask for it
+([Assembly in C](#assembly-in-c)).
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
+
+### Reading it
 
 - **Reading an object** (`ElfObject`): its sections, symbols and relocations, with the names that the ELF supplement for
   AArch64 has for them. A damaged file is an `ElfException` that says what is wrong. So are relocations in the forms
@@ -137,11 +144,12 @@ conditions are the assembler's work, which a build has done already.
 **The table of the encodings is made from Arm's own.** `eng/aarch64/encodings.sh` writes `A64Encodings.g.cs` from Arm's
 machine readable description of the instruction set (AARCHMRS, whose open source edition is under the BSD license; its
 notice is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)). For each of the 4,485 encodings it has the bits that
-are fixed, the fields, and the features that a processor needs to have it. The description has 118 MB and is fetched by
-the script; what the script writes is in the repository, so a build needs neither it nor a network.
+are fixed and the features that a processor needs to have it, and for all but those of SVE and SME, which are only
+named, the fields. The description has 118 MB and is fetched by the script; what the script writes is in the repository,
+so a build needs neither it nor a network.
 
 That edition does not say what the instructions do, and so lacks what Arm says in those parts: which values of the fields
-are reserved, and which features only some values need (`scvtf` of half floats). `eng/aarch64/encodings/omitted.txt` has
+are reserved, and which features only some values need (`scvtf` of half floats, `smstart` as a value of `msr`). `eng/aarch64/encodings/omitted.txt` has
 these, written by hand, for the instructions of the processor that programs are to find:
 
 | | |
@@ -157,6 +165,179 @@ instruction. It makes no difference: the processor has neither.
 encoding and two million of any kind have to be the same instruction for both, or none for both. The few kinds of words
 where LLVM is the one that is less strict are named in the test (`IsLessStrict`), as are loads and stores whose registers
 overlap, of which Arm leaves open what they do.
+
+### Machine code as a part of a program
+
+An object of machine code becomes a module like any other (`MachineCodeObject`): its data are variables, its names are
+symbols, and its functions are there without content. What the linker does with archives, weak definitions and aliases
+goes for it as for the rest. Nothing that is not supported is an error at that point, since most members of a library's
+archive are in no program.
+
+**Its functions are translated within the link** (`MachineCodeBinder`, which the linker is given as
+`LinkOptions.MachineCode` and calls when the symbols are resolved and before the table of functions is built). Not
+earlier, because machine code has no types: which registers have the arguments, and whether there is a result, only the
+declarations of the C that calls it say. And not later, because the compiler reads the table.
+
+- A function is translated to IR, once for **each type that C has for it**. The arguments are where AAPCS64 puts what the
+  type says, and the result is taken from there; the function that C calls has C's type, and so nothing stands between a
+  caller and it. For a declaration without a prototype (`int f();`) the types are those of the calls.
+- **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
+  is translated with each of them.
+- **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
+  where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
+  is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
+  said of it, not that it is a constant or half of an address. The second pass knows from the first which they are, and
+  looks at the end whether it is so in what it wrote; if not, it is done once more with a phi there.
+- **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
+  them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
+  a carry that is added), and what nothing uses is not written.
+- **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
+  address are followed instead, through what is between them, and are one constant that names the variable. The address of
+  a function is that function, as in C.
+- **What an instruction does** is written by hand from what Arm documents of it. No code of an emulator was used for it.
+
+A function that uses what is not translated yet is one that is not compiled, if it is in the program: the error names each
+kind of instruction once, with the functions that have it and the first place in each (`memchr+0x18`).
+`--machine-code-missing trap` makes such instructions ones at which the program ends, for a program that has the function
+and does not call it. An instruction of a feature that [the processor](#reading-it) does not have is
+that in either case, with a warning: libraries have code for processors that they ask for first.
+
+### Its calls and its stack
+
+**Functions of machine code call each other with their registers** (`FunctionLifter.Calls.cs`). They need not do it by a
+convention (dav1d's keep to none), so nothing is taken for granted: a function that machine code calls is translated
+once more, as one that takes a block of memory with a place for each register (`Function.TakesRegisters`). What is in
+the block is only what the call needs. Each such function has a summary (`CallSummary`) of the registers that it reads
+before it writes them and of those that may be others when it returns; the caller writes the former before the call and
+reads the latter after it, and all others stay values of its own. A register that a function saves and puts back is not
+among them if its values show that.
+
+- The block belongs to the function that C calls first, as one of its variables, and goes from one function to the next.
+  So a function that C does not call has no variables in memory, which in the isolated model would lie on the stack that
+  the machine code itself uses.
+- Where functions call each other in a circle, one of them is asked for its summary before it has one. It is taken to
+  read and change everything then, which is always right: what a function does not change is in the block what it was.
+- **The way back** (`x30`) has a number that is a mark. A return by `x30` goes to the caller, as what was loaded into it is
+  what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
+  error where the register may have anything else.
+- **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
+  (`x0` to `x18`, the flags) is lost after it. The type is that of its definition, or of a declaration in C if it is the
+  host's. A name that nothing defines and no C declares is an error.
+- **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
+  by it.
+- **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
+  neither whether machine code or C is behind the address nor how that is called. The type's number in the table of
+  functions does not say it: a pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each
+  function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
+  parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
+  of that type for each shape, or with the registers for a function of machine code.
+  A function of assembly that C declares has the shape of its type there, so what it gives in other registers is lost.
+- **C's call through a pointer** of machine code that C does not declare: OpenSSL's assembly chooses a function for the
+  processor and stores its address in a structure of C. The caller's type is all that a processor would go by, so each type
+  of such a call has a function that puts the arguments in registers and on the stack (`CallInst.ForMachineCode`). It is
+  called where the type of the table's entry is not the call's and the entry is machine code. This is a second way out of the
+  check, which costs the other calls something (`qsort` 1 to 3% with host addresses, 5 to 7% in the isolated model), so
+  only a program that has the address of such a function is compiled with it.
+
+**The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
+it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
+stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
+of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
+(`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
+touch. A page above the first position may be read, as the frame of a caller is there on a processor.
+
+- Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
+  it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
+  position is written only before something is called that may ask for it.
+- A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
+  or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
+- **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
+  written to where the function looks for them.
+- The stack pointer may only have what is computed from what it was, or was kept on the stack itself. One from elsewhere
+  is another stack, of a coroutine that is resumed, and an error.
+
+**Jumps to an address in a register** (`FunctionLifter.Jumps.cs`) are those of a `switch`, by a table of distances or of
+addresses. The register's value shows how the address is computed from an element, and the same is done here with every
+element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
+element that the table does not have ends the program. The places are more code of the function, so it is translated
+again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
+element that is no place in the code; what is after its end in truth and looks like such a place only makes the function
+larger.
+
+- A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
+  place has a number then, and these are joined as the addresses are.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
+  distance to code, of which a warning tells.
+- `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
+- A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
+  musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+
+**An instruction that the processor does not have** tells the program, if it can be told: a function `void
+__rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find
+out what a processor has by trying it, and leave the handler of the signal by a `longjmp`. Without such a function, or
+when it returns, the program ends.
+
+### Assembly in C
+
+A module of IR has assembly in three forms. LLVM's own assembler makes machine code of each when the module is read
+(`AssemblyOutliner` in `Rilica.Llvm`), and the rest is as above: the machine code is a module beside that of the IR
+(`Module.AssemblyPart`), and as the two were one file, the linker has both in a program or neither.
+
+- **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
+  module calls that function. What the text means depends on the registers that the operands get, by their constraints,
+  and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
+  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
+  those that put something in another section, which is a variable of each.
+- **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
+  for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
+  with another number is another function.
+- **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
+  by a `switch`.
+- **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
+  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
+  reads itself ([The linker](#the-linker-rilicalinker)).
+
+Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
+is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
+the hash of the file. A line of the source is that of the call.
+
+What the compiler knows by its text (`Compiler.IsCompiled`: empty templates, barriers, the instructions for a CRC, and a
+few others, [The calling convention](#aggregates-and-the-calling-convention-of-aarch64)) stays in the IR. It is code in its place, where a translated piece
+is a call.
+
+What LLVM refuses is an error with its words; what is not translated names the text of the assembly. What is not there:
+
+- An address of a label of C (`&&label`) as an operand, and assembly after which an exception may leave (`invoke`).
+- Assembly that notes its own place in another section (the kernel's tables of alternatives), as code has no place here.
+
+mbedTLS (its products of large numbers, and choices that take one time whatever the values are) and the arithmetic of
+PHP's engine, which notices an overflow by `asm goto`, were run so, with the results of a native build in both address
+models.
+
+### What is translated of it
+
+Loads and stores of general registers (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
+products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
+the relocations of addresses, literals and branches. Not yet: vectors and floating point, atomic instructions, system
+calls, and the lines of the source (`.debug_line`).
+
+Some of it is as it is because of what a program here is:
+
+- C can call a function of machine code that it does not declare only if the call's type has nothing in vector registers for
+  the result, and not as a function that takes any number of arguments. Such a call ends the program.
+- Machine code cannot call functions of C that take any number of arguments, take or return numbers of floating point or
+  vectors in registers, or return twice (`setjmp`, `vfork`).
+- `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
+  addresses of the host are not known when the program is linked.
+- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
+  and zero with a warning for code of the same object.
+
+`Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
+`Instructions/IntegerInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
+translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where
+no such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a
+run.
 
 ## The linker (`Rilica.Linker`)
 
@@ -1712,9 +1893,10 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, but for single instructions that libraries write so: `umaddl` (a product of 32 bits
+Of assembly in C the compiler knows single instructions that libraries write so: `umaddl` (a product of 32 bits
 by 32 added to 64), which xxHash has, those for a CRC (below), which zlib has, and those by which threads wait for each
-other and know themselves (below), which mimalloc has.
+other and know themselves (below), which mimalloc has. Other assembly is
+[translated from its machine code](#assembly-in-c).
 clang vectorizes for AArch64 by itself, also to vectors of more bits than a processor has ([Vectors](#vectors)), and no option is
 needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
 that computes little by loops, while loops of arithmetic take several times as long without
@@ -1880,8 +2062,9 @@ A variable of the program's state that is no part of its memory: the stack point
 flags. They are static fields of `State`. The program names them in three ways, all found before code is
 generated: module-level assembly (`.globaltype current, i64`), inline assembly (`global.get current`,
 `global.set current`: what `arch/wasm` has), and calls of `rilica.global.get.NAME` and `rilica.global.set.NAME`.
-Other inline assembly is the empty templates of C and a few instructions
-[of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error. An empty template is a
+Other inline assembly that the compiler knows is the empty templates of C and a few instructions
+[of AArch64](#aggregates-and-the-calling-convention-of-aarch64). The rest is translated from its machine code for AArch64
+([Assembly in C](#assembly-in-c)) and an error for WebAssembly. An empty template is a
 barrier, or hides values from the optimizer: each output, a result or in memory, has the value of the input that is tied
 to it, wherever that is among the operands. An output without one has no value that anything says, and is an error.
 Comments are taken out first, and a `;` is the end of a line, as for LLVM's assembler (`InlineAsm.Statements`), so a
@@ -3049,10 +3232,10 @@ What is not as on Linux there:
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
   `EAGAIN`), signals from other processes, `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`,
-  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine
-  code is read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler
-  tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks
-  `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
+  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and most functions in assembly: of their
+  machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
+  of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
+  called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

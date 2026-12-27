@@ -1,0 +1,372 @@
+using Rilica.Linker;
+using Rilica.TestSupport;
+using static Rilica.AArch64.Tests.MachineCodeProgram;
+
+namespace Rilica.AArch64.Tests;
+
+/// <summary>Where the jumps of functions in assembly go that have an address in a register.</summary>
+public sealed class MachineCodeJumpTests
+{
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AJumpGoesByATable(AddressModel model) => Check(
+        """
+            .globl by_words, by_addresses, by_bytes, by_halves, backwards, by_offsets, to_function, in_steps, one_table_for_two, chosen, inner, further, chosen_in_a_loop
+        by_words:
+            // Distances from the table, in the section of constants
+            cmp w0, #3
+            b.hi 9f
+            adrp x9, words
+            add x9, x9, :lo12:words
+            ldrsw x10, [x9, w0, uxtw #2]
+            add x9, x9, x10
+            br x9
+        1:  mov w0, #10
+            ret
+        2:  mov w0, #20
+            ret
+        3:  mov w0, #30
+            ret
+        9:  mov w0, #-1
+            ret
+            .section .rodata.words, "a"
+            .p2align 2
+        words:
+            .word 1b - words, 2b - words, 3b - words, 1b - words
+            .text
+
+        by_addresses:
+            adrp x9, addresses
+            add x9, x9, :lo12:addresses
+            and x0, x0, #3
+            ldr x9, [x9, x0, lsl #3]
+            br x9
+        4:  add x0, x0, #100
+            ret
+        5:  add x0, x0, #200
+            ret
+            .section .data.rel.ro.addresses, "aw"
+            .p2align 3
+        addresses:
+            .quad 4b, 5b, 5b, 4b
+            .size addresses, . - addresses
+            .text
+
+        by_bytes:
+            // As clang has it for a switch: a quarter of the distance from the first place, in one byte
+            adr x9, bytes
+            ldrb w10, [x9, x0]
+            adr x11, 6f
+            add x11, x11, x10, lsl #2
+            br x11
+        6:  mov w0, #1
+            ret
+        7:  mov w0, #2
+            ret
+        8:  mov w0, #3
+            ret
+        bytes:
+            .byte 0, (7b - 6b) / 4, (8b - 6b) / 4, (7b - 6b) / 4
+            .p2align 2
+
+        by_halves:
+            // Back from the table to each place, for the number of elements that are left
+            adr x9, halves
+            clz w10, w0
+            sub w10, w10, #28
+            ldrh w10, [x9, x10, lsl #1]
+            sub x9, x9, w10, uxtw
+            br x9
+        1:  add x1, x1, #1000
+        2:  add x1, x1, #100
+        3:  add x1, x1, #10
+        4:  mov x0, x1
+            ret
+        halves:
+            .hword halves - 1b, halves - 2b, halves - 3b, halves - 4b
+            .p2align 2
+
+        backwards:
+            // Into a loop, more than once
+            mov x9, #0
+            adrp x10, loops
+            add x10, x10, :lo12:loops
+        5:  cbz x0, 8f
+            sub x0, x0, #1
+            and x11, x0, #1
+            ldr w11, [x10, x11, lsl #2]
+            add x11, x10, w11, sxtw
+            br x11
+        6:  add x9, x9, #1
+            b 5b
+        7:  add x9, x9, #100
+            b 5b
+        8:  mov x0, x9
+            ret
+            .section .rodata.loops, "a"
+            .p2align 2
+        loops:
+            .word 6b - loops, 7b - loops
+            .text
+
+        by_offsets:
+            // The number is one of bytes
+            and w9, w0, #12
+            adr x10, 9f
+            ldrsw x9, [x10, x9]
+            add x10, x10, x9
+            br x10
+        9:  .word 1f - 9b, 2f - 9b, 1f - 9b, 3f - 9b
+        1:  mov x0, #1
+            ret
+        2:  mov x0, #2
+            ret
+        3:  mov x0, #3
+            ret
+
+        to_function:
+            // A way back that is a place of the function itself, and a jump to another by its address
+            mov x15, x30
+            adr x30, 1f
+            add x0, x0, #1
+            ret
+        1:  mov x30, x15
+            adrp x9, elsewhere
+            add x9, x9, :lo12:elsewhere
+            br x9
+
+        in_steps:
+            // Two tables, the second of which only the first shows
+            adr x9, 1f
+            and x10, x0, #1
+            ldrsw x10, [x9, x10, lsl #2]
+            add x9, x9, x10
+            br x9
+        1:  .word 2f - 1b, 3f - 1b
+        2:  mov x0, #7
+            ret
+        3:  adr x9, 4f
+            and x10, x1, #1
+            ldrsw x10, [x9, x10, lsl #2]
+            add x9, x9, x10
+            br x9
+        4:  .word 5f - 4b, 6f - 4b
+        5:  mov x0, #8
+            ret
+        6:  mov x0, #9
+            ret
+
+        one_table_for_two:
+            // Two jumps by one table, one after the other: it does not say which places are the second's
+            adr x9, 9f
+            and x10, x0, #1
+            and x11, x1, #1
+            add x11, x11, #2
+            ldrsw x10, [x9, x10, lsl #2]
+            ldrsw x11, [x9, x11, lsl #2]
+            add x10, x9, x10
+            add x11, x9, x11
+            mov x0, #0
+            br x10
+        1:  add x0, x0, #1
+            br x11
+        2:  add x0, x0, #2
+            br x11
+        3:  add x0, x0, #10
+            mov w11, #1
+            ret
+        4:  add x0, x0, #20
+            // (and here the register is another number by then)
+            ldrsw x11, [x9]
+            cbz x1, 1b
+            ret
+        9:  .word 1b - 9b, 2b - 9b, 3b - 9b, 4b - 9b
+
+        chosen:
+            // One of two places, and then one of two tables or a place
+            cmp x0, #1
+            adr x9, 1f
+            adr x10, 2f
+            csel x9, x9, x10, eq
+            and x10, x1, #1
+            br x9
+        1:  adr x9, 8f
+            ldrsw x10, [x9, x10, lsl #2]
+            add x10, x10, x9
+            b 5f
+        2:  cbz x1, 4f
+            adr x9, 9f
+            ldrsw x10, [x9, x10, lsl #2]
+            add x10, x10, x9
+            b 5f
+        4:  adr x10, 6f
+        5:  br x10
+        6:  mov x0, #6
+            ret
+        7:  mov x0, #7
+            ret
+        8:  .word 6b - 8b, 7b - 8b
+        9:  .word 7b - 9b, 6b - 9b
+
+        inner:
+            // A part that several places of the function call, each in its way
+            mov x15, x30
+            adr x30, 1f
+            b 3f
+        1:  adr x30, 2f
+            b 3f
+        2:  ret x15
+        3:  add x0, x0, x0, lsl #1
+            ret
+
+        further:
+            // A place that is computed of an address to which two ways lead
+            adr x10, 1f
+            cbz x0, 2f
+            mov x9, x0
+        2:  add x10, x10, #8
+            br x10
+        1:  mov x0, #1
+            ret
+            mov x0, #2
+            ret
+
+        chosen_in_a_loop:
+            // The choice is made again and again, and may leave it at what it was
+            adr x9, 1f
+            adr x10, 2f
+        3:  cmp x0, x1
+            csel x9, x10, x9, eq
+            subs x0, x0, #1
+            b.gt 3b
+            br x9
+        1:  mov x0, #1
+            ret
+        2:  mov x0, #2
+            ret
+        """,
+        """
+        long one_table_for_two(long, long), chosen(long, long), inner(long), further(long), chosen_in_a_loop(long, long);
+        int by_words(int), by_bytes(long);
+        long by_addresses(long), by_halves(int, long), backwards(long), by_offsets(long), to_function(long), in_steps(long, long);
+        long elsewhere(long x) { return x * 3; }
+
+        int check(void)
+        {
+            CHECK(by_words(0) == 10 && by_words(1) == 20 && by_words(2) == 30 && by_words(3) == 10 && by_words(4) == -1);
+            CHECK(by_addresses(0) == 100 && by_addresses(1) == 201 && by_addresses(2) == 202 && by_addresses(7) == 103);
+            CHECK(by_bytes(0) == 1 && by_bytes(1) == 2 && by_bytes(2) == 3 && by_bytes(3) == 2);
+            CHECK(by_halves(8, 1) == 1111 && by_halves(4, 1) == 111 && by_halves(3, 1) == 11 && by_halves(1, 1) == 1);
+            CHECK(backwards(5) == 203);
+            CHECK(by_offsets(0) == 1 && by_offsets(4) == 2 && by_offsets(9) == 1 && by_offsets(12) == 3);
+            CHECK(to_function(4) == 15);
+            CHECK(in_steps(0, 0) == 7 && in_steps(1, 0) == 8 && in_steps(1, 1) == 9);
+            CHECK(one_table_for_two(0, 0) == 11 && one_table_for_two(1, 0) == 12 && one_table_for_two(0, 1) == 21 && one_table_for_two(1, 1) == 22);
+            CHECK(chosen(1, 0) == 6 && chosen(1, 1) == 7 && chosen(1, 2) == 6 && chosen(2, 0) == 6 && chosen(2, 1) == 6 && chosen(2, 2) == 7);
+            CHECK(inner(2) == 18);
+            CHECK(further(0) == 2 && further(1) == 2);
+            CHECK(chosen_in_a_loop(5, 3) == 2 && chosen_in_a_loop(5, 1) == 2 && chosen_in_a_loop(5, 7) == 1);
+            return 0;
+        }
+        """,
+        model);
+
+    [Fact]
+    public void AJumpToNoneOfSeveralPlacesEndsTheProgram()
+    {
+        using var program = Build(
+            """
+                .globl f
+            f:
+                adr x9, 8f
+                ldrsw x10, [x9, x1, lsl #2]
+                add x9, x9, x10
+                cmp x0, #1
+                b.eq 1f
+                b.hi 2f
+                adr x9, 9f
+                ldrsw x10, [x9, x1, lsl #2]
+                add x9, x9, x10
+                b 2f
+            1:  mov w9, w1
+            2:  br x9
+            3:  mov x0, #3
+                ret
+            4:  mov x0, #4
+                ret
+            5:  mov x0, #5
+                ret
+            8:  .word 3b - 8b, 4b - 8b
+            9:  .word 5b - 9b, 3b - 9b
+            """,
+            ["long f(long, long); long run(long x, long y) { return f(x, y); }"]);
+        foreach (var (table, number, place) in ((long, long, long)[])[(0, 0, 5), (0, 1, 3), (2, 0, 3), (2, 1, 4)])
+        {
+            Assert.Equal(place, program.Call<long>("run", table, number));
+        }
+
+        foreach (var (table, number) in ((long, long)[])[(0, 2), (0, 3), (0, -1), (0, -2), (2, -1), (1, 0), (1, 1), (1, 3)])
+        {
+            Assert.ThrowsAny<Exception>(() => program.Call<long>("run", table, number));
+        }
+    }
+
+    [Fact]
+    public void AnElementThatATableDoesNotHaveEndsTheProgram()
+    {
+        using var program = Build(
+            """
+                .globl f
+            f:
+                adr x9, 1f
+                ldrsw x10, [x9, x0, lsl #2]
+                add x9, x9, x10
+                br x9
+            1:  .word 2f - 1b, 3f - 1b
+            2:  mov x0, #7
+                ret
+            3:  mov x0, #8
+                ret
+            """,
+            ["long f(long); long run(long x) { return f(x); }"]);
+        Assert.Equal(7L, program.Call<long>("run", 0L));
+        Assert.Equal(8L, program.Call<long>("run", 1L));
+        Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 2L));
+        Assert.ThrowsAny<Exception>(() => program.Call<long>("run", -1L));
+        Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 1L << 32));
+    }
+
+    [Fact]
+    public void OnlyTheDistancesToCodeThatNoJumpGoesByAreToldOf()
+    {
+        const string assembly =
+            """
+                .globl f
+            f:
+                adrp x9, table
+                add x9, x9, :lo12:table
+                ldrsw x10, [x9, w0, uxtw #2]
+                add x9, x9, x10
+                br x9
+            2:  mov w0, #7
+                ret
+            3:  mov w0, #8
+                ret
+                .section .rodata
+                .p2align 2
+            table: .word 2b - table, 3b - table
+            """;
+        const string source = "int f(int); int run(int x) { return f(x); }";
+        var log = new WarningLog();
+        using (var program = Build(assembly, [source], log: log))
+        {
+            Assert.Equal(8, program.Call<int>("run", 1));
+        }
+
+        Assert.Empty(log.Messages);
+
+        using var other = Build(assembly + "\nend: .word 2b - .", [source], log: log);
+        Assert.Contains("1 distance(s) in its data are to code", Assert.Single(log.Messages));
+        Assert.EndsWith("(.rodata+0x8)", log.Messages[0]);
+    }
+}

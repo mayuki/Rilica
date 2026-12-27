@@ -1,5 +1,6 @@
 using System.CommandLine;
 using Microsoft.Extensions.Logging;
+using Rilica.AArch64;
 using Rilica.Cli;
 using Rilica.Compiler;
 using Rilica.Compiler.Rulidot;
@@ -53,6 +54,8 @@ var rulidotRuntime = new Option<string?>("--rulidot-runtime") { Description = "T
 var providers = new Option<string[]>("--provider") { Description = "An assembly whose types answer import modules of the program (it names them in its metadata, Rulidot.ImportProvider); it is merged into the program's afterwards. A later one answers a module in place of an earlier one" };
 var customSections = new Option<string[]>("--custom-section") { Description = "NAME=FILE: a file that the program's description carries for its host under a name (unkernel.initrd, unkernel.cmdline, unkernel.datadisk)" };
 var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, pipes, ...), and one that must be a tail call and passes a variable of its caller. warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
+var machineCode = new Option<string?>("--machine-code") { Description = "What is done with objects of AArch64's machine code, which assembly is made into (clang -c of a .S file), for a program of Linux on AArch64. skip (default): they are left out, and the functions in them are missing to the program; lift: they are linked like any other object, and the functions of them that the program calls are translated, as is the assembly between the functions of a C file. (Assembly in a function is translated in either case.)" };
+var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects (--machine-code lift) and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
@@ -60,7 +63,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -119,6 +122,28 @@ compile.SetAction(result =>
     request.ExportsIfDefined.AddRange(result.GetValue(exportsIfDefined) ?? []);
     request.MaxMemory = result.GetValue(maxMemory) ?? request.MaxMemory;
     request.LinkedPasses = result.GetValue(lto) ? Rilica.Llvm.ModuleLoader.DefaultPasses : null;
+
+    if (result.GetValue(machineCode) is { } machineCodeMode)
+    {
+        if (!LinkRequest.TryParse(machineCodeMode, out MachineCodeMode mode))
+        {
+            Console.Error.WriteLine("rilica: error: --machine-code takes skip or lift");
+            return 2;
+        }
+
+        request.MachineCode = mode;
+    }
+
+    if (result.GetValue(missingMachineCode) is { } whatIsMissing)
+    {
+        if (!LinkRequest.TryParse(whatIsMissing, out MissingMachineCode mode))
+        {
+            Console.Error.WriteLine("rilica: error: --machine-code-missing takes error or trap");
+            return 2;
+        }
+
+        request.MissingMachineCode = mode;
+    }
 
     string outputPath = result.GetRequiredValue(output);
     var options = new CompilerOptions

@@ -76,6 +76,12 @@ public sealed class LinkOptions
 
     /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>); null: any amount.</summary>
     public long? MaxMemory { get; set; }
+
+    /// <summary>
+    /// What translates the machine code of the program's objects (<see cref="Module.MachineCode"/>). Without it a program
+    /// has none: a module with machine code is an error.
+    /// </summary>
+    public IMachineCodeBinder? MachineCode { get; set; }
 }
 
 /// <summary>
@@ -112,7 +118,13 @@ public sealed class Linker
     private readonly List<Module> _modules = [];
     private readonly List<List<Module>> _archives = [];
     private readonly HashSet<Module> _members = [];
+
+    /// <summary>For the assembly of a module that is a module of its own here, the one that it is a part of.</summary>
+    private readonly Dictionary<Module, Module> _wholes = [];
     private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
+
+    /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
+    private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
 
     /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
     private readonly HashSet<string> _named = new(StringComparer.Ordinal);
@@ -149,6 +161,12 @@ public sealed class Linker
         AddAssemblyAliases(module);
         _modules.Add(module);
         AddSymbols(module);
+        if (module.AssemblyPart is { } part)
+        {
+            _wholes.Add(part, module);
+            _modules.Add(part);
+            AddSymbols(part);
+        }
     }
 
     /// <summary>
@@ -239,6 +257,11 @@ public sealed class Linker
         AddJumps();
         AddConstructors();
         var definitions = Resolve();
+        if (BindMachineCode())
+        {
+            definitions = Resolve();
+        }
+
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
@@ -529,7 +552,7 @@ public sealed class Linker
         var first = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < members.Count; i++)
         {
-            foreach (var value in AllValues(members[i]))
+            foreach (var value in ValuesOf(members[i]))
             {
                 if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
                 {
@@ -569,10 +592,15 @@ public sealed class Linker
         bool IsWanted(Module member, Symbol symbol) =>
             symbol.Definition is null ? symbol.IsNeeded : (symbol.IsReferenced || symbol.IsNeeded) && TakesThePlaceOf(member, symbol);
 
+        // (what the assembly in a member defines is the member's too)
+        static IEnumerable<GlobalValue> ValuesOf(Module member) =>
+            member.AssemblyPart is { } part ? AllValues(member).Concat(AllValues(part)) : AllValues(member);
+
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
         bool TakesThePlaceOf(Module member, Symbol symbol) =>
-            symbol.IsWeak && _members.Contains(symbol.Definition!.Parent) && ModelOf(member) is not null && ModelOf(symbol.Definition.Parent) is null;
+            symbol.IsWeak && _wholes.GetValueOrDefault(symbol.Definition!.Parent, symbol.Definition.Parent) is var other &&
+            _members.Contains(other) && ModelOf(member) is not null && ModelOf(other) is null;
     }
 
     // ---- Constructors ----
@@ -724,6 +752,39 @@ public sealed class Linker
         }
     }
 
+    // ---- Machine code ----
+
+    /// <summary>
+    /// Has the machine code of the program translated, now that it is known what every name is: what a function is called
+    /// with decides its type, which machine code does not say. The symbols are to be resolved again afterwards; whether
+    /// that is so is what is returned.
+    /// </summary>
+    private bool BindMachineCode()
+    {
+        var modules = _modules.FindAll(static module => module.MachineCode is not null);
+        if (modules.Count == 0)
+        {
+            return false;
+        }
+
+        if (_options.MachineCode is not { } binder)
+        {
+            throw new LinkException($"{modules[0].Name} is machine code, and nothing was given to translate it");
+        }
+
+        var bound = binder.Bind(new MachineCodeRequest(_modules, _options.Exports, _options.AddressModel, _logger));
+        foreach (var symbol in _symbols.Values)
+        {
+            if (symbol.Definition is Function function && bound.Definitions.TryGetValue(function, out var translated))
+            {
+                symbol.Definition = translated;
+            }
+        }
+
+        _bound = bound.Declarations;
+        return true;
+    }
+
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
     private Dictionary<string, GlobalValue> Resolve()
     {
@@ -746,7 +807,7 @@ public sealed class Linker
                 }
                 else if (IsSymbol(value))
                 {
-                    value.Resolved = _symbols[value.Name!].Definition;
+                    value.Resolved = value is Function function && _bound.TryGetValue(function, out var version) ? version : _symbols[value.Name!].Definition;
                 }
             }
         }
@@ -1145,6 +1206,11 @@ public sealed class Linker
                     break;
                 case GlobalAlias alias:
                     Visit(alias.Aliasee);
+                    break;
+
+                // (what a variable is declared as may be a function: machine code does not say what it takes the address of)
+                case GlobalVariable { IsDeclaration: true, Resolved: { } and not GlobalVariable and var other }:
+                    Visit(other);
                     break;
                 case ConstantAggregate aggregate:
                     foreach (var element in aggregate.Elements)

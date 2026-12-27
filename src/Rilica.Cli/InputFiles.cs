@@ -1,3 +1,4 @@
+using Rilica.AArch64;
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -80,7 +81,10 @@ internal static class InputFiles
     /// A member of another archive is of the program only if the link finds a use for it, which is the linker's to
     /// find; and an object of assembly is no IR.
     /// </param>
-    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources, string? linkedPasses = null)
+    /// <param name="machineCode">What is done with objects of AArch64's machine code.</param>
+    /// <param name="assembly">What is to become of the assembly in modules of IR; null: it stays as it is.</param>
+    public static List<LoadedInput> Load(
+        IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null)
     {
         // Each parse has an LLVM context of its own, so all members can be parsed at once
         var members = new List<(int Input, InputMember Member)>();
@@ -128,12 +132,21 @@ internal static class InputFiles
                 }
                 else if (IsIR(data.Span))
                 {
-                    modules[n] = ModuleLoader.Load(data.Span, name);
+                    modules[n] = ModuleLoader.Load(data.Span, name, assembly);
+                    MachineCodeObject.ReadAssembly(modules[n]!);
+                }
+                else if (machineCode == MachineCodeMode.Lift && ElfObject.Identify(data.Span) is { IsAArch64Object: true })
+                {
+                    modules[n] = MachineCodeObject.Read(data, name);
                 }
                 else
                 {
                     leftOut[n] = LeftOutMember.Of(name, data);
                 }
+            }
+            catch (ElfException e)
+            {
+                errors[n] = new LinkException($"{name} cannot be read: {e.Message}");
             }
             catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
             {
@@ -156,7 +169,8 @@ internal static class InputFiles
                 parts[i] = new ModuleSource(members[linked[i]].Member.Name, members[linked[i]].Member.Data);
             }
 
-            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses);
+            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly);
+            MachineCodeObject.ReadAssembly(modules[linked[0]]!);
         }
 
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();

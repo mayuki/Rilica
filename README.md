@@ -221,6 +221,14 @@ runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1
 A call of something that cannot work with musl here (`fork`, and `pthread_create` with `--address-model isolated`) is a
 warning; `--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
 
+Files of assembly (`.S`), which clang makes ELF objects of, are left out of the link, and it says so. With
+`--machine-code lift` they are linked like the rest, and the functions of them that the program calls are translated. That
+works for functions that compute with integers (GMP's, OpenSSL's large numbers and elliptic curves, Arm's `strcmp`); for
+any other the compiler says what it lacks
+([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)). A library that has C for the same functions is
+better built without its assembly until then. Assembly in C (`asm`, `asm goto`) needs no option and is translated in the
+same way, with the same limits: that of mbedTLS's large numbers and of PHP's arithmetic is within them.
+
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:
 
@@ -281,9 +289,9 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | Project | |
 |---|---|
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
-| `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp) |
+| `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp), and has LLVM make machine code of assembly in C |
 | `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
-| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and decodes their instructions. They are not translated yet: a link leaves them out and says so |
+| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and translates those with integers to IR (`--machine-code lift`); assembly in C goes the same way |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |

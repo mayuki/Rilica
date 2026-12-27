@@ -65,10 +65,11 @@ internal enum Lane : byte
 }
 
 /// <summary>The signature a function has as a method: the types of CIL, with nothing left of the IR's.</summary>
-internal sealed record FunctionSignature(CilType Return, CilType[] Parameters)
+/// <param name="TakesRegisters">Whether it is that of functions that are called as machine code is (<see cref="Function.TakesRegisters"/>).</param>
+internal sealed record FunctionSignature(CilType Return, CilType[] Parameters, bool TakesRegisters = false)
 {
     /// <summary>A text that is the same for equal signatures and for no others.</summary>
-    public string Key { get; } = Return + "(" + string.Join(",", Parameters) + ")";
+    public string Key { get; } = (TakesRegisters ? "registers:" : "") + Return + "(" + string.Join(",", Parameters) + ")";
 
     public bool Equals(FunctionSignature? other) => other is not null && Key == other.Key;
 

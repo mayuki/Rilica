@@ -91,6 +91,7 @@ internal sealed partial class FunctionCompiler
         _displacement = new long[count];
         _omittedConstant = new long[count];
         FindJumps();
+        FindMachineStack();
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -169,6 +170,7 @@ internal sealed partial class FunctionCompiler
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
         BeginJumps();
+        BeginMachineStack();
         var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
@@ -229,6 +231,7 @@ internal sealed partial class FunctionCompiler
 
         CheckKeptOffsets();
         EndJumps();
+        EndMachineStack();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
@@ -316,6 +319,14 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var instruction in block.Instructions)
             {
+                if (instruction is UnsupportedInst { Place: { } place } ofMachineCode)
+                {
+                    // (what it is says it all: it is no instruction of the IR)
+                    _module.Report(_function, ofMachineCode.Description, instruction.Line, place, ofMachineCode.Note);
+                    ok = false;
+                    continue;
+                }
+
                 if (instruction is UnsupportedInst unsupported)
                 {
                     Report($"the instruction '{unsupported.Description}' is not supported", instruction);
@@ -426,7 +437,7 @@ internal sealed partial class FunctionCompiler
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
         // the former is an address that is rounded, and nothing is given back)
-        _needsEntryStack = _frameAlign > 16 && !_module.UsesHostAddresses;
+        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -441,6 +452,8 @@ internal sealed partial class FunctionCompiler
                 }
             }
         }
+
+        CheckFrame();
     }
 
     private void PlaceValues()
@@ -631,6 +644,7 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitNoJump(prologue);
+        EmitEnterMachineStack(prologue);
         if (_module.UsesHostAddresses)
         {
             EmitFrameOnThreadStack(prologue);
@@ -1515,9 +1529,9 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (HasJumps)
+        if (HasJumps || KeepsMachineStack)
         {
-            EmitReturnAfterJumps(instruction);
+            EmitReturnFromTry(instruction, HasJumps ? _jumpsReturn : _machineStackReturn);
             return;
         }
 

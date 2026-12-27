@@ -77,6 +77,9 @@ public sealed class InlineAsm : Value
     public bool HasSideEffects { get; init; }
     public required FunctionType FunctionType { get; init; }
 
+    /// <summary>Why no machine code could be made of it, in the words of LLVM's assembler; null where none was asked for.</summary>
+    public string? Problem { get; init; }
+
     /// <summary>
     /// Takes comments out as LLVM's assembler does for all of its targets: <c>//</c> to the end of the line and what is
     /// between <c>/*</c> and <c>*/</c>, and a line's rest from <c>#</c> on where a statement would begin (after a
@@ -341,6 +344,20 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsLowered { get; set; }
 
+    /// <summary>
+    /// The function was machine code, and is called as such: its one parameter points to the registers, where it finds what
+    /// it takes and leaves what it gives. The compiler gives it no memory of its own below the machine's stack, whose
+    /// position it finds as its caller left it, and a call through a pointer as C makes it does not take it for a function
+    /// with a pointer for a parameter.
+    /// </summary>
+    public bool TakesRegisters { get; init; }
+
+    /// <summary>
+    /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
+    /// address knows how (<see cref="MachineCodeFunctions.Shape"/>); 0 for none.
+    /// </summary>
+    public int CallShape { get; set; }
+
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 
     /// <summary>
@@ -363,8 +380,11 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsCallByRegisters => Name == "rilica.call.by.registers";
 
+    /// <summary>True for a function that code which was machine code asks something of the compiler by (<see cref="MachineCodeFunctions"/>).</summary>
+    public bool IsForMachineCode => Name is not null && Name.StartsWith(MachineCodeFunctions.Prefix, StringComparison.Ordinal);
+
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsForMachineCode;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 
@@ -393,6 +413,17 @@ public sealed class Function : GlobalValue
     }
 }
 
+/// <summary>
+/// The machine code of the assembly in a module of IR: a function for each piece of inline assembly, which the module
+/// declares and calls in its place, and what the assembly between its functions defines.
+/// </summary>
+/// <param name="Object">An ELF object.</param>
+/// <param name="Suffix">What makes a name that only this module and its assembly know one that no other module has.</param>
+/// <param name="Texts">The inline assembly that each function made of one has in it, by the function's name.</param>
+/// <param name="Problems">What there is no machine code of though it is part of the module, and why.</param>
+public sealed record AssembledCode(
+    ReadOnlyMemory<byte> Object, string Suffix, IReadOnlyDictionary<string, string> Texts, IReadOnlyList<string> Problems);
+
 /// <summary>A translation unit as read from one LLVM module.</summary>
 public sealed class Module
 {
@@ -409,6 +440,25 @@ public sealed class Module
 
     /// <summary>The module's pointer type of address space 0.</summary>
     public required PointerType PointerType { get; init; }
+
+    /// <summary>
+    /// The machine code of a module that was read from an object of it, which is translated when the program is linked; null
+    /// for every other. What it is only its reader and its translator know. The module's functions stand for the names of
+    /// the code until then, and have nothing in them.
+    /// </summary>
+    public object? MachineCode { get; init; }
+
+    /// <summary>
+    /// The machine code of the assembly that stands in a module of IR, where its reader had some made; null for a module
+    /// without any. What reads such code makes <see cref="AssemblyPart"/> of it.
+    /// </summary>
+    public AssembledCode? Assembled { get; init; }
+
+    /// <summary>
+    /// The module that the machine code of this one's assembly became. The two are one file: whoever asks for a name of
+    /// either has both in the program.
+    /// </summary>
+    public Module? AssemblyPart { get; set; }
 
     public void Add(GlobalValue value)
     {
