@@ -1,0 +1,102 @@
+using System.Runtime.InteropServices;
+
+namespace Rilica.Runtime;
+
+/// <summary>What programs of C ask of a directory and .NET does not do as they expect it.</summary>
+internal static partial class HostDirectory
+{
+    /// <summary>
+    /// Gives a directory another name, as <c>rename</c> does: in place of an empty directory too, and of nothing else.
+    /// </summary>
+    /// <returns>0, or the number of the system's error. On Windows that is Linux's, or an exception of .NET's.</returns>
+    public static int Rename(string from, string to)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return RenameOnWindows(from, to);
+        }
+
+        // Directory.Move puts no directory in the place of another, and to take that away before is not the same: it may
+        // be the one that is renamed, by another of its names, or be in it
+        return rename(from, to) == 0 ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    private static int RenameOnWindows(string from, string to)
+    {
+        const int NotDirectory = 20, IsDirectory = 21, Invalid = 22, NotEmpty = 39;
+        if (IsIn(from, to))
+        {
+            return Invalid;
+        }
+
+        if (WindowsFiles.AreSame(from, to))
+        {
+            // What can change is how the name is written, and not where the directory is, whatever way leads there
+            string written = Path.Join(Path.GetDirectoryName(from), Path.GetFileName(to));
+            if (written != from)
+            {
+                Directory.Move(from, written);
+            }
+
+            return 0;
+        }
+
+        bool isLink = IsLink(from), isOverLink = IsLink(to);
+        if (isOverLink ? !isLink : File.Exists(to))
+        {
+            return NotDirectory;
+        }
+
+        bool isOverDirectory = !isOverLink && Directory.Exists(to);
+        if (isOverDirectory && isLink)
+        {
+            return IsDirectory;
+        }
+
+        if (isOverDirectory && Directory.EnumerateFileSystemEntries(to).Any())
+        {
+            return NotEmpty;
+        }
+
+        // Windows puts nothing in the place of a directory
+        if (isOverDirectory || isOverLink)
+        {
+            Directory.Delete(to);
+        }
+
+        try
+        {
+            Directory.Move(from, to);
+        }
+        catch when (isOverDirectory)
+        {
+            // (a file in the one that was to be renamed is open, say)
+            Directory.CreateDirectory(to);
+            throw;
+        }
+
+        return 0;
+    }
+
+    /// <summary>Whether a path leads through a directory of Windows'.</summary>
+    private static bool IsIn(string directory, string path)
+    {
+        var key = WindowsFiles.KeyOf(directory, follows: false);
+        for (string? above = Path.GetDirectoryName(path); above is not null; above = Path.GetDirectoryName(above))
+        {
+            if (key is null ? string.Equals(above, directory, StringComparison.OrdinalIgnoreCase) : WindowsFiles.KeyOf(above, follows: true) == key)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsLink(string path) => new DirectoryInfo(path).LinkTarget is not null;
+
+#pragma warning disable IDE1006 // The name is the C library's
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int rename(string from, string to);
+#pragma warning restore IDE1006
+}
