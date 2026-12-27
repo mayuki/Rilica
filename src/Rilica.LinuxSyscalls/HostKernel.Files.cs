@@ -46,6 +46,13 @@ internal static unsafe partial class HostKernel
         return Seek(file, 0, FromHere) >= 0 && GetStatus(file, out var status) == 0 && (status.Mode & Kind) == RegularFile ? file : null;
     }
 
+    /// <summary>
+    /// Whether two descriptors of the process are of one open file. That is asked on Windows alone: elsewhere the system
+    /// keeps all that they have in common, and the host need not know.
+    /// </summary>
+    public static bool AreOfOneOpenFile(SafeFileHandle first, SafeFileHandle second) =>
+        OperatingSystem.IsWindows() && Windows.AreOfOneOpenFile(first, second);
+
     /// <summary>What an open file can be used for.</summary>
     public static FileAccess GetAccess(SafeFileHandle file)
     {

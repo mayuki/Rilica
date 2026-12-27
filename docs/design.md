@@ -2954,8 +2954,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
-  stays open when the program closes it. Of a terminal or a pipe `fstat` tells what the system does; on Windows it says
-  no more than which of the two it is.
+  stays open when the program closes it. Output and errors that go to one open file (`> out 2>&1`) have its place and
+  `O_APPEND` in common, on Windows too, where the host asks whether they are one. Of a terminal or a pipe `fstat` tells
+  what the system does; on Windows it says no more than which of the two it is.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
