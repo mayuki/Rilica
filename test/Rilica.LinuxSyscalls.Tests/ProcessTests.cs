@@ -102,6 +102,29 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfWaits.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    /// <summary>There is no other program in the place of a part of a process.</summary>
+    [Fact]
+    public void AreNotPutInThePlaceOfTheWholeProcess()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <stdio.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                int result = execl("/bin/sh", "sh", "-c", "echo no", (char *)0);
+                printf("%d %d", result, errno);
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Isolated);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal($"-1 {NotImplemented}", program.Output);
+        Assert.Contains("ENOSYS", Assert.Single(program.Logged));
+    }
+
     /// <summary>What a program reads that waits for it in a <c>poll</c> meanwhile, and what the host makes itself on macOS.</summary>
     [Theory]
     [InlineData(false)]

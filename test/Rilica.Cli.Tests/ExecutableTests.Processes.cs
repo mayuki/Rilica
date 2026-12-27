@@ -1,3 +1,4 @@
+using System.Text;
 using Rilica.TestSupport;
 
 namespace Rilica.Cli.Tests;
@@ -35,6 +36,34 @@ public sealed partial class ExecutableTests
     [InlineData("isolated")]
     public void WaitsForThoseThatItHasStarted(string model) =>
         CheckProcesses(model, ProcessPrograms.Waits, "", ProcessPrograms.OutputOfWaits);
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void PutsAnotherProgramInItsPlace(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        Assert.Equal(0, Compile(Library.Musl, ProcessPrograms.Replacements, "--executable", "--address-model", model));
+
+        var (written, expected) = (new StringBuilder(), new StringBuilder());
+        foreach (string way in ProcessPrograms.OutputOfReplacements.ReplaceLineEndings(s_line).Split("-- ", StringSplitOptions.RemoveEmptyEntries))
+        {
+            string name = way[..way.IndexOf('\n')];
+
+            // (an isolated program has one thread, and macOS starts no program by its descriptor)
+            if ((name == "threads" && model == "isolated") || (name == "opened" && OperatingSystem.IsMacOS()))
+            {
+                continue;
+            }
+
+            string[] command = name == "children" ? [Dotnet, At("program.dll"), "wait"] : [];
+            var (code, output, _) = Run("typed\n", [name, .. command]);
+            written.Append($"-- {name}\n{output}= {code}\n");
+            expected.Append($"-- {way.TrimEnd()}\n");
+        }
+
+        Assert.Equal(expected.ToString(), written.ToString());
+    }
 
     /// <summary>What it was told not to end by while it waited for a command ends it again after that.</summary>
     [Fact]

@@ -7,7 +7,7 @@ namespace Rilica.LinuxSyscalls;
 // Other processes: how one is started, waited for and sent a signal. Numbers and structures are Linux's.
 internal static unsafe partial class HostKernel
 {
-    /// <summary>Whether another program can be started (<see cref="NewProcess"/>).</summary>
+    /// <summary>Whether another program can be started (<see cref="NewProgram"/>).</summary>
     public static bool HasProcesses => s_isLinux || s_isMacOS;
 
     /// <summary>The number of the process that has started this one.</summary>
@@ -156,23 +156,94 @@ internal static unsafe partial class HostKernel
     // ---- Starting ----
 
     /// <summary>
-    /// What another program is started with, besides its arguments. It has the descriptors of this process that are not to
-    /// be closed for it, and what is said here, in the order that it is said in.
+    /// What another program begins with, besides its arguments. It has the descriptors of this process that are not to be
+    /// closed for it, and what is said here.
     /// </summary>
-    public sealed class NewProcess : IDisposable
+    public sealed partial class NewProgram
     {
         /// <summary>The flags of <c>posix_spawnattr_t</c>.</summary>
         public const int ResetsUser = 1, HasGroup = 2, HasDefaults = 4, HasMask = 8, HasSession = 0x80;
 
-        // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
-        private const int Enough = 512;
+        private readonly List<(int Descriptor, int Number)> _given = [];
+        private readonly List<int> _closed = [];
+        private string? _directory;
+        private int _flags, _group;
+        private ulong _mask, _defaults;
 
-        private readonly void* _actions = NativeMemory.AllocZeroed(Enough), _attributes = NativeMemory.AllocZeroed(Enough);
+        /// <summary>Whether a program can be started in another directory than this process is in.</summary>
+        public static bool HasDirectory { get; } =
+            HasProcesses && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "posix_spawn_file_actions_addchdir_np", out _);
 
-        public NewProcess()
+        public void BeginIn(string directory) => _directory = directory;
+
+        /// <summary>Gives the program what a descriptor of this process is of, at a number, which is less than any of these descriptors.</summary>
+        public void Give(int descriptor, int number) => _given.Add((descriptor, number));
+
+        public void Close(int number) => _closed.Add(number);
+
+        /// <param name="group">The group of processes that it is in, or 0 for one of its own (<see cref="HasGroup"/>).</param>
+        /// <param name="mask">The signals that it does not take yet (<see cref="HasMask"/>), a bit for each.</param>
+        /// <param name="defaults">Those that it is not to ignore (<see cref="HasDefaults"/>), whatever this process does.</param>
+        public void Set(int flags, int group, ulong mask, ulong defaults) => (_flags, _group, _mask, _defaults) = (flags, group, mask, defaults);
+
+        /// <summary>Starts the program beside this one: the number of its process, or an error, after which there is none.</summary>
+        /// <param name="path">The program, by a path from the directory that it begins in.</param>
+        /// <param name="arguments">Its arguments, the last of which is null.</param>
+        /// <param name="variables">Its environment variables, in the same way.</param>
+        public long Start(byte* path, byte** arguments, byte** variables) => Start(path, arguments, variables, 0);
+
+        /// <param name="flags">What the system does besides what is said here.</param>
+        private long Start(byte* path, byte** arguments, byte** variables, int flags)
         {
-            Check(posix_spawn_file_actions_init(_actions));
-            Check(posix_spawnattr_init(_attributes));
+            // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
+            const int Enough = 512, SessionOnMacOS = 0x400;
+            byte* actions = stackalloc byte[Enough], attributes = stackalloc byte[Enough];
+            new Span<byte>(actions, Enough).Clear();
+            new Span<byte>(attributes, Enough).Clear();
+            Check(posix_spawn_file_actions_init(actions));
+            Check(posix_spawnattr_init(attributes));
+            try
+            {
+                if (_directory is not null)
+                {
+                    Check(posix_spawn_file_actions_addchdir_np(actions, _directory));
+                }
+
+                foreach (var (descriptor, number) in _given)
+                {
+                    Check(posix_spawn_file_actions_adddup2(actions, descriptor, number));
+                }
+
+                foreach (int number in _closed)
+                {
+                    Check(posix_spawn_file_actions_addclose(actions, number));
+                }
+
+                Check(posix_spawnattr_setflags(attributes, (short)(flags | (s_isMacOS && (_flags & HasSession) != 0 ? (_flags & ~HasSession) | SessionOnMacOS : _flags))));
+                Check(posix_spawnattr_setpgroup(attributes, _group));
+
+                // (sigset_t has 128 bytes at most, of which the first have the signals)
+                const int WordsOfSet = 16;
+                ulong* signals = stackalloc ulong[WordsOfSet];
+                new Span<ulong>(signals, WordsOfSet).Clear();
+                *signals = s_isMacOS ? MacOS.SignalsOf(_mask) : _mask;
+                Check(posix_spawnattr_setsigmask(attributes, signals));
+                *signals = s_isMacOS ? MacOS.SignalsOf(_defaults) : _defaults;
+                Check(posix_spawnattr_setsigdefault(attributes, signals));
+
+                int process, error;
+                lock (s_starting)
+                {
+                    error = posix_spawn(&process, path, actions, attributes, arguments, variables);
+                }
+
+                return error == 0 ? process : -(long)(ErrnoOf(error) ?? LinuxErrno.IO);
+            }
+            finally
+            {
+                _ = posix_spawn_file_actions_destroy(actions);
+                _ = posix_spawnattr_destroy(attributes);
+            }
         }
 
         private static void Check(int error)
@@ -181,60 +252,6 @@ internal static unsafe partial class HostKernel
             {
                 throw new OutOfMemoryException();
             }
-        }
-
-        /// <summary>Whether the program can begin in another directory than this process is in.</summary>
-        public static bool HasDirectory { get; } =
-            HasProcesses && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "posix_spawn_file_actions_addchdir_np", out _);
-
-        public void BeginIn(string directory) => Check(posix_spawn_file_actions_addchdir_np(_actions, directory));
-
-        /// <summary>Gives the program what a descriptor of this process is of, at a number.</summary>
-        public void Give(int descriptor, int number) => Check(posix_spawn_file_actions_adddup2(_actions, descriptor, number));
-
-        public void Close(int number) => Check(posix_spawn_file_actions_addclose(_actions, number));
-
-        /// <param name="group">The group of processes that it is in, or 0 for one of its own (<see cref="HasGroup"/>).</param>
-        /// <param name="mask">The signals that it does not take yet (<see cref="HasMask"/>), a bit for each.</param>
-        /// <param name="defaults">Those that it is not to ignore (<see cref="HasDefaults"/>), whatever this process does.</param>
-        public void Set(int flags, int group, ulong mask, ulong defaults)
-        {
-            const int SessionOnMacOS = 0x400;
-            short native = (short)(s_isMacOS && (flags & HasSession) != 0 ? (flags & ~HasSession) | SessionOnMacOS : flags);
-            Check(posix_spawnattr_setflags(_attributes, native));
-            Check(posix_spawnattr_setpgroup(_attributes, group));
-
-            // (sigset_t has 128 bytes at most, of which the first have the signals)
-            const int WordsOfSet = 16;
-            ulong* signals = stackalloc ulong[WordsOfSet];
-            new Span<ulong>(signals, WordsOfSet).Clear();
-            *signals = s_isMacOS ? MacOS.SignalsOf(mask) : mask;
-            Check(posix_spawnattr_setsigmask(_attributes, signals));
-            *signals = s_isMacOS ? MacOS.SignalsOf(defaults) : defaults;
-            Check(posix_spawnattr_setsigdefault(_attributes, signals));
-        }
-
-        /// <summary>Starts the program: the number of its process, or an error, after which there is none.</summary>
-        /// <param name="path">The program, by a path from the directory that it begins in.</param>
-        /// <param name="arguments">Its arguments, the last of which is null.</param>
-        /// <param name="variables">Its environment variables, in the same way.</param>
-        public long Start(byte* path, byte** arguments, byte** variables)
-        {
-            int process, error;
-            lock (s_starting)
-            {
-                error = posix_spawn(&process, path, _actions, _attributes, arguments, variables);
-            }
-
-            return error == 0 ? process : -(long)(ErrnoOf(error) ?? LinuxErrno.IO);
-        }
-
-        public void Dispose()
-        {
-            _ = posix_spawn_file_actions_destroy(_actions);
-            _ = posix_spawnattr_destroy(_attributes);
-            NativeMemory.Free(_actions);
-            NativeMemory.Free(_attributes);
         }
     }
 

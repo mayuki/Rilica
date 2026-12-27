@@ -520,4 +520,234 @@ public static class ProcessPrograms
         trapped 1 300
         descriptors 0 0
         """;
+
+    /// <summary>
+    /// Puts another program in its place (<c>execve</c>), in the way that its argument names. (For <c>children</c> the ones
+    /// after it are the command by which it is run again, with the argument <c>wait</c>.)
+    /// </summary>
+    public const string Replacements =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <pthread.h>
+        #include <signal.h>
+        #include <spawn.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <sys/stat.h>
+        #include <sys/wait.h>
+        #include <unistd.h>
+
+        extern char **environ;
+        static char *which;
+        static int is(const char *name) { return !strcmp(which, name); }
+        static void *writes(void *to) { for (;;) write(*(int *)to, "x", 1); return 0; }
+        static int make(const char *name, const char *text, int mode)
+        {
+            int file = open(name, O_RDWR | O_CREAT | O_TRUNC, mode);
+            write(file, text, strlen(text));
+            lseek(file, 0, SEEK_SET);
+            return file;
+        }
+
+        #define FAILS(call) (errno = 0, result = (call), error = errno, printf("%s: %d %d\n", #call, result, error))
+
+        int main(int argc, char **argv)
+        {
+            int result, error;
+            char number[20];
+            which = argv[1];
+            setvbuf(stdout, 0, _IONBF, 0);
+            sprintf(number, "%d", getpid());
+            if (is("arguments"))
+            {
+                printf("before\n");
+                execl("/bin/sh", "another name", "-c", "echo \"$0,$1,$2,$#\"; test $$ = $3 && echo the same process; exit 7", "zero", "a b", "", number, (char *)0);
+            }
+            else if (is("environment"))
+            {
+                char *arguments[] = { "env", 0 }, *variables[] = { "A=1", "B=ä and more", 0 };
+                execve("/usr/bin/env", arguments, variables);
+            }
+            else if (is("path"))
+            {
+                mkdir("bin", 0755);
+                close(make("bin/mine", "#!/bin/sh\necho \"$0\" \"$@\"\numask\n", 0755));
+                umask(027);
+                setenv("PATH", "/nowhere:bin:/usr/bin:/bin", 1);
+                execlp("mine", "unused", "x", (char *)0);
+            }
+            else if (is("directory"))
+            {
+                mkdir("inner", 0755);
+                close(make("inner/here", "#!/bin/sh\necho \"$0\"; pwd | sed 's,.*/,,'\n", 0755));
+                chdir("inner");
+                FAILS(execl("./bin/mine", "", (char *)0));
+                execl("./here", "", (char *)0);
+            }
+            else if (is("descriptors"))
+            {
+                int a = make("a", "of a\n", 0644), b = make("b", "of b\n", 0644), c = dup(a), of[2];
+                dup2(b, a);
+                dup2(c, b);
+                close(c);
+                pipe2(of, O_CLOEXEC);
+                dup2(of[0], 8);
+                write(of[1], "of the pipe\n", 12);
+                printf("%d %d %d\n", a, b, of[1]);
+                execlp("sh", "sh", "-c",
+                    "cat <&3; cat <&4; read line <&8; echo $line; read line; echo $line;"
+                    "for i in 5 6 7 8 9; do (: <&$i) 2>/dev/null && echo $i; done; exit 0", (char *)0);
+            }
+            else if (is("no input"))
+            {
+                close(0);
+                execlp("sh", "sh", "-c", "read line 2>/dev/null || echo nothing to read", (char *)0);
+            }
+            else if (is("signals"))
+            {
+                sigset_t set;
+                sigemptyset(&set);
+                sigaddset(&set, SIGUSR1);
+                sigprocmask(SIG_BLOCK, &set, 0);
+                signal(SIGUSR2, SIG_IGN);
+                execl("/bin/sh", "sh", "-c", "kill -USR1 $$; kill -USR2 $$; echo lives; kill -TERM $$; echo no", (char *)0);
+            }
+            else if (is("a closed pipe"))
+            {
+                execl("/bin/sh", "sh", "-c", "kill -PIPE $$; echo no", (char *)0);
+            }
+            else if (is("errors"))
+            {
+                char *none[] = { 0 }, *one[] = { "x", 0 };
+                struct stat here, there;
+                int kept = make("kept", "", 0644), other = make("other", "", 0644), before = dup(0);
+                close(before);
+                close(make("text", "no program\n", 0755));
+                close(make("plain", "#!/bin/sh\n", 0644));
+                mkdir("inner", 0755);
+                chdir("inner");
+                FAILS(execv("/no/such", one));
+                FAILS(execv("../text", one));
+                FAILS(execv("..", one));
+                FAILS(execv("../text/x", one));
+                FAILS(execv("", one));
+                FAILS(execvp("no-such-program", one));
+                FAILS(fexecve(99, one, none));
+                for (int i = 0; i < 50; i++) execv("../text", one);
+
+                /* All is as it was */
+                write(kept, "kept\n", 5);
+                write(other, "other\n", 6);
+                stat(".", &here);
+                stat("../inner", &there);
+                printf("%d", here.st_ino == there.st_ino);
+                printf(" %d\n", dup(0) - before);
+                printf("%d\n", system("cat ../kept ../other; exit 5"));
+                execlp("sh", "sh", "-c", "cat ../kept; echo over", (char *)0);
+            }
+            else if (is("opened"))
+            {
+                char *arguments[] = { "x", "one", 0 }, *variables[] = { 0 };
+                close(make("script", "#!/bin/sh\necho script $1\n", 0755));
+                FAILS(fexecve(open("script", O_RDONLY | O_CLOEXEC), arguments, variables));
+                fexecve(open("script", O_RDONLY), arguments, variables);
+            }
+            else if (is("threads"))
+            {
+                static int of[2];
+                pthread_t threads[4];
+                pipe2(of, O_CLOEXEC);
+                for (int i = 0; i < 4; i++) pthread_create(threads + i, 0, writes, of + 1);
+                read(of[0], number, 1);
+                for (int i = 0; i < 10; i++) execl("/no/such", "x", (char *)0);
+                execlp("echo", "echo", "alone", (char *)0);
+            }
+            else if (is("children"))
+            {
+                char *arguments[] = { "sh", "-c", "sleep 0.1; exit 3", 0 };
+                pid_t child;
+                posix_spawnp(&child, "sh", 0, 0, arguments, environ);
+                setenv("PROCESS", number, 1);
+                execvp(argv[2], argv + 2);
+            }
+            else if (is("wait"))
+            {
+                int status = 0;
+                printf("%d", getpid() == atoi(getenv("PROCESS")));
+                printf(" %d", wait(&status) > 0);
+                printf(" %x\n", status);
+                return 0;
+            }
+
+            printf("%s: %s\n", which, strerror(errno));
+            return 1;
+        }
+        """;
+
+    /// <summary>What each of <see cref="Replacements"/> writes, and its exit code, with a line of input (<c>typed</c>).</summary>
+    public const string OutputOfReplacements =
+        """
+        -- arguments
+        before
+        zero,a b,,3
+        the same process
+        = 7
+        -- environment
+        A=1
+        B=ä and more
+        = 0
+        -- path
+        bin/mine x
+        0027
+        = 0
+        -- directory
+        execl("./bin/mine", "", (char *)0): -1 2
+        ./here
+        inner
+        = 0
+        -- descriptors
+        3 4 6
+        of b
+        of a
+        of the pipe
+        typed
+        8
+        = 0
+        -- no input
+        nothing to read
+        = 0
+        -- signals
+        lives
+        = 143
+        -- a closed pipe
+        = 141
+        -- errors
+        execv("/no/such", one): -1 2
+        execv("../text", one): -1 8
+        execv("..", one): -1 13
+        execv("../text/x", one): -1 20
+        execv("", one): -1 2
+        execvp("no-such-program", one): -1 2
+        fexecve(99, one, none): -1 9
+        1 0
+        kept
+        other
+        1280
+        kept
+        over
+        = 0
+        -- opened
+        fexecve(open("script", O_RDONLY | O_CLOEXEC), arguments, variables): -1 2
+        script one
+        = 0
+        -- threads
+        alone
+        = 0
+        -- children
+        1 1 300
+        = 0
+        """;
 }

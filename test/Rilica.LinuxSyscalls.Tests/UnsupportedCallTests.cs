@@ -64,11 +64,11 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void AHeaderDeclaresNoMoreThanItDidWithoutItsMarks()
     {
-        // execvpe is no function of POSIX: a program that does not ask for it may have its own
+        // copy_file_range is no function of POSIX: a program that does not ask for it may have its own
         SkipWithoutSysroot();
-        var module = MuslSysroot.Compile("#include <unistd.h>\nint execvpe(int a, int b) { return a + b; }", "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-Werror", "-Wall");
+        var module = MuslSysroot.Compile("#include <unistd.h>\nint copy_file_range(int a, int b) { return a + b; }", "-std=c99", "-D_POSIX_C_SOURCE=200809L", "-Werror", "-Wall");
 
-        Assert.DoesNotContain(module.Functions.Single(static f => f.Name == "execvpe").Attributes.Keys, static key => key.StartsWith("dontcall", StringComparison.Ordinal));
+        Assert.DoesNotContain(module.Functions.Single(static f => f.Name == "copy_file_range").Attributes.Keys, static key => key.StartsWith("dontcall", StringComparison.Ordinal));
     }
 
     /// <summary>The list: each function with its header and whether a call of it is an error.</summary>
@@ -239,10 +239,6 @@ public sealed class UnsupportedCallTests : IDisposable
             if (file < 0 || directory < 0) return 1;
 
             FAILS(fork); FAILS(vfork); FAILS(_Fork); FAILS(daemon, 1, 1);
-            FAILS(execv, "/file", arguments); FAILS(execve, "/file", arguments, environ); FAILS(execvp, "/file", arguments);
-            FAILS(execvpe, "/file", arguments, environ); FAILS(execl, "/file", "file", (char *)NULL);
-            FAILS(execle, "/file", "file", (char *)NULL, environ); FAILS(execlp, "/file", "file", (char *)NULL); FAILS(fexecve, file, arguments, environ);
-
             errno = 0;
             say("pthread_create", pthread_create(&thread, NULL, of_thread, NULL) == EAGAIN);
             say("thrd_create", thrd_create(&other_thread, of_other_thread, NULL) == thrd_nomem);
