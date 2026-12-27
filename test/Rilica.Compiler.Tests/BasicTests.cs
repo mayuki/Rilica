@@ -115,6 +115,27 @@ public class BasicTests
         Assert.Equal(7L, program.Call<long>("call_b"));
     }
 
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.Triple32)]
+    [InlineData(Clang.TripleAArch64)]
+    public void AProgramSeesThatWhatItAsksForWeaklyIsNotThere(string triple)
+    {
+        // What a library would have is not taken for the question: nothing else of the program needs it
+        var options = new CompiledProgram.Options { Triple = triple };
+        options.Archives.Add([Clang.CompileToModule("int hook(int v) { return v + 1; } int setting = 5;", triple, [])]);
+        using var program = CompiledProgram.Build(
+            """
+            extern int hook(int) __attribute__((weak));
+            extern int setting __attribute__((weak));
+            int hooked(int v) { return hook ? hook(v) : -1; }
+            int set(void) { return &setting ? setting : -2; }
+            """,
+            options);
+        Assert.Equal(-1, program.Call<int>("hooked", 3));
+        Assert.Equal(-2, program.Call<int>("set"));
+    }
+
     [Fact]
     public void ChecksTheTypeOfACallThroughAPointer()
     {
