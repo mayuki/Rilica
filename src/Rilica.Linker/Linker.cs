@@ -1000,8 +1000,9 @@ public sealed class Linker
           {{Provide("etext", "_etext")}}
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
+          {{Provide("edata", "_edata")}}
           .tdata : { *(.tdata .tdata.*) *(.tbss .tbss.*) }
-          {{Provide("edata", "_edata", "__bss_start")}}
+          {{Provide("__bss_start")}}
           .bss : { *(.bss .bss.*) *(COMMON) }
           {{string.Join(' ', named.Select(static name => $"{name} : {{ *({name}) }}"))}}
           .other : { *(*) }
@@ -1015,9 +1016,13 @@ public sealed class Linker
         """,
         "<default layout>");
 
-    /// <summary>Assignments of the place in the layout to those of the names that the program refers to and does not define.</summary>
+    /// <summary>
+    /// Assignments of the place in the layout to those of the names that the program refers to as variables and does not
+    /// define. A function of such a name is one that is missing, as any other: an address of data is no function here.
+    /// </summary>
     private string Provide(params string[] names) => string.Join(' ', names
-        .Where(name => _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null)
+        .Where(name => _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null &&
+            _modules.Exists(module => module.Globals.Exists(variable => variable.Name == name)))
         .Select(static name => $"{name} = .;"));
 
     /// <summary>

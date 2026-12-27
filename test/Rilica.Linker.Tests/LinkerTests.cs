@@ -854,6 +854,7 @@ public class LinkerTests
             const char text[] = "constant";
             char *ends[] = { etext, _etext, edata, _edata, __bss_start, end, _end };
             _Thread_local int own = 3;
+            _Thread_local char buffer[16];
             char zeroed[100];
             __attribute__((section("other"))) int other = 4;
             """;
@@ -862,13 +863,17 @@ public class LinkerTests
         // Text has no address: its end is where the data begins, and what a program asks with it is whether something is data
         long text = Address(program, "etext"), data = Address(program, "edata"), last = Address(program, "end");
         Assert.Equal(text, Address(program, "_etext"));
-        Assert.Equal((data, data), (Address(program, "_edata"), Address(program, "__bss_start")));
+        Assert.Equal(data, Address(program, "_edata"));
         Assert.Equal(last, Address(program, "_end"));
         Assert.InRange(Address(program, "text"), text, data - 9);
         Assert.InRange(Address(program, "ends"), text, data - 56);
-        Assert.InRange(Address(program, "zeroed"), data, last - 100);
+        Assert.InRange(Address(program, "zeroed"), Address(program, "__bss_start"), last - 100);
         Assert.InRange(Address(program, "other"), data, last - 4);
         Assert.Equal(program.ScriptSymbols["__data_end"], last);
+
+        // A thread's own variables are not between the two, where machine code has none of them either: such a string changes
+        Assert.InRange(Address(program, "own"), data, Address(program, "__bss_start") - 4);
+        Assert.InRange(Address(program, "buffer"), data, Address(program, "__bss_start") - 16);
 
         // They are addresses as a variable's is
         long words = Address(program, "ends");
@@ -882,6 +887,12 @@ public class LinkerTests
         var program = Link(null, "extern int end; int *last = &end; extern char edata[]; char *data = edata;", "int end = 5; static int _end; int *own = &_end;");
         Assert.Equal(5, BinaryPrimitives.ReadInt32LittleEndian(Memory(program, Address(program, "end"), 4)));
         Assert.Equal(["edata"], program.ScriptSymbols.Keys.Intersect(["etext", "_etext", "edata", "_edata", "__bss_start", "end", "_end"]));
+
+        // A function of such a name that nobody defines is missing, and no address of data
+        program = Link(null, "extern int end(void); int run(void) { return end(); }");
+        Assert.False(program.ScriptSymbols.ContainsKey("end"));
+        Assert.Equal(["end"], program.Imports.Select(static import => import.Name));
+        Assert.Contains("end", Assert.Throws<LinkException>(() => Link(new LinkOptions { Exports = { "end" } }, "int end(void); int run(void) { return end(); }")).Message);
     }
 
     [Fact]

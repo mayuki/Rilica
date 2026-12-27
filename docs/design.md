@@ -159,10 +159,11 @@ below.)
   the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
 - **The ends of the program.** `etext`, `edata` and `end`, each also with a `_` before it, are what linkers of machine code
-  call the end of the text, of the data that is not zero (`__bss_start` is the same place) and of everything. They are there
-  where a program refers to one and defines it nowhere. mruby finds out by the first two whether a string is a constant of
-  the program, which it need not copy. Text has no address, so `etext` is where the constants begin. What a program puts in
-  sections of its own lies between `edata` and `end`; a linker of machine code has it before `edata`.
+  call the end of the text, of the data that is not zero and of everything, and `__bss_start` the start of the zeroed data.
+  They are there where a program refers to one as a variable and defines it nowhere. mruby finds out by the first two whether
+  a string is a constant of the program, which it need not copy. Text has no address, so `etext` is where the constants
+  begin. A thread's own variables lie behind `edata`, as they are not before it in machine code either. So does what a
+  program puts in sections of its own, which a linker of machine code has before `edata`.
 - **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
   that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
   which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
