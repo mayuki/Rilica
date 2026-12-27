@@ -333,6 +333,25 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void ChangesNoModeWhereALinkLeadsToNothing()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        using var program = Build(
+            """
+            long check(long of_directories)
+            {
+                if (make_directory("inner", 0755) || symlink("inner", "way") || symlink("round", "round")) return 1;
+                if (chmod("round", 0644) != -40) return 2;
+
+                // Windows has links to directories as something of their own, which lead to no file
+                if (rmdir("inner") || create("inner", 0, 0644)) return 3;
+                return chmod("way", 0600) == (of_directories ? -20 : 0) ? 0 : 4;
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check", OperatingSystem.IsWindows() ? 1L : 0));
+    }
+
+    [Fact]
     public void MakesNoLinkThatLeavesTheRoot()
     {
         Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");

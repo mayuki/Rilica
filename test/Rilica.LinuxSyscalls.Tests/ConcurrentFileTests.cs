@@ -11,9 +11,10 @@ namespace Rilica.LinuxSyscalls.Tests;
 /// </summary>
 public sealed partial class ConcurrentFileTests : IDisposable
 {
-    private const long Here = -100, DoNotReplace = 1, RemoveDirectory = 0x200, Exclusive = 0xc1;
-    private const long MakeDirectory = 34, Unlink = 35, MakeLink = 36, Truncate = 45, Access = 48, OpenAt = 56, Close = 57, ReadDirectory = 61, ParentProcess = 173,
-        RenameAt = 276;
+    private const long Here = -100, DoNotReplace = 1, RemoveDirectory = 0x200, Exclusive = 0xc1, OrMade = 0x41;
+    private const long NoEntry = -2, Exists = -17;
+    private const long MakeDirectory = 34, Unlink = 35, MakeLink = 36, Truncate = 45, Access = 48, OpenAt = 56, Close = 57, ReadDirectory = 61, SetMask = 166,
+        ParentProcess = 173, RenameAt = 276, ReadLink = 78;
 
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-concurrent-files-").FullName;
     private readonly LinuxSyscallHost _host = new();
@@ -88,7 +89,6 @@ public sealed partial class ConcurrentFileTests : IDisposable
     public void OneThreadMakesANameAndOneTakesItAway()
     {
         const int Threads = 4, Rounds = 200;
-        const long NoEntry = -2, Exists = -17;
         long name = Text("/name"), target = Text("nothing");
         long[] own = [.. Enumerable.Range(0, Threads).Select(i => Text($"/own-{i}"))];
         for (int i = 0; i < Threads; i++)
@@ -137,11 +137,166 @@ public sealed partial class ConcurrentFileTests : IDisposable
         }))];
         Array.ForEach(threads, static thread => thread.Join());
         Assert.Empty(wrong);
+    }
 
-        static long MakeFile(long name)
+    private static long MakeFile(long name, long flags = Exclusive)
+    {
+        long file = Call(OpenAt, Here, name, flags, 0x180);
+        return file < 0 ? file : Call(Close, file);
+    }
+
+    /// <summary>Has two threads do one thing each at the same time, again and again, and then one of them what puts all back.</summary>
+    /// <returns>What came of the two but what may, and how often.</returns>
+    private string[] Together(int rounds, Func<long> one, Func<long> other, Func<(long, long), bool> isRight, Action<(long, long)> back)
+    {
+        using var together = new Barrier(2);
+        var wrong = new List<string>();
+        long first = 0, second = 0;
+        Thread[] threads =
+        [
+            Start(() =>
+            {
+                for (int round = 0; round < rounds; round++)
+                {
+                    together.SignalAndWait();
+                    first = one();
+                    together.SignalAndWait();
+                    if (!isRight((first, second)))
+                    {
+                        wrong.Add($"{first} and {second}");
+                    }
+
+                    back((first, second));
+                    together.SignalAndWait();
+                }
+            }),
+            Start(() =>
+            {
+                for (int round = 0; round < rounds; round++)
+                {
+                    together.SignalAndWait();
+                    second = other();
+                    together.SignalAndWait();
+                    together.SignalAndWait();
+                }
+            }),
+        ];
+        Array.ForEach(threads, static thread => thread.Join());
+        return [.. wrong.CountBy(static each => each).Select(static each => $"{each.Value} times {each.Key}")];
+    }
+
+    [Fact]
+    public void ANameThatAnotherThreadMakesIsNotReplaced()
+    {
+        long own = Text("/own"), name = Text("/name");
+        File.WriteAllText(Path.Join(_directory, "own"), "");
+        Assert.Empty(Together(
+            1000, () => Call(RenameAt, Here, own, Here, name, DoNotReplace), () => MakeFile(name), static results => results is (0, Exists) or (Exists, 0),
+            results => Assert.Equal(0, results.Item1 == 0 ? Call(RenameAt, Here, name, Here, own) : Call(Unlink, Here, name))));
+    }
+
+    [Fact]
+    public void ADirectoryIsWhatIsThereForWhoMakesAFile()
+    {
+        long name = Text("/name");
+        Assert.Empty(Together(
+            1000, () => Call(MakeDirectory, Here, name, 0x1ed), () => MakeFile(name), static results => results is (0, Exists) or (Exists, 0),
+            results => Assert.Equal(0, Call(Unlink, Here, name, results.Item1 == 0 ? RemoveDirectory : 0))));
+    }
+
+    [Fact]
+    public void AFileIsMadeWhereAnotherThreadDeletesIt()
+    {
+        long name = Text("/name");
+        Start(() => MakeFile(name)).Join();
+        Assert.Empty(Together(
+            3000, () => MakeFile(name, OrMade), () => Call(Unlink, Here, name), static results => results is (0, 0), results => MakeFile(name, OrMade)));
+    }
+
+    [Fact]
+    public unsafe void ALinkThatIsReplacedIsThereAllTheTime()
+    {
+        try
         {
-            long file = Call(OpenAt, Here, name, Exclusive, 0x180);
-            return file < 0 ? file : Call(Close, file);
+            File.CreateSymbolicLink(Path.Join(_directory, "name"), "first");
+        }
+        catch (IOException) when (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("This user may not make symbolic links.");
+        }
+
+        long name = Text("/name"), next = Text("/next"), target = Text("other");
+        long buffer = Text(new string(' ', 100));
+        bool isOver = false;
+        long worst = 0;
+        var reads = Start(() =>
+        {
+            while (!Volatile.Read(ref isOver) && worst == 0)
+            {
+                worst = Math.Min(Call(ReadLink, Here, name, buffer, 100), 0);
+            }
+        });
+        long result = 0;
+        Start(() =>
+        {
+            for (int i = 0; i < 500 && result == 0; i++)
+            {
+                result = Call(MakeLink, target, Here, next) is not 0 and var error ? error : Call(RenameAt, Here, next, Here, name);
+            }
+        }).Join();
+        Volatile.Write(ref isOver, true);
+        reads.Join();
+        Assert.Equal((0, 0), (result, worst));
+    }
+
+    /// <summary>
+    /// What a thread makes while another says the program's mask for the first time has the mode that either the process's own mask
+    /// or the program's leaves, and not the one that it asked for.
+    /// </summary>
+    [Fact]
+    public void AMaskThatIsSaidMeanwhileLeavesNoModeWhole()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows has no modes.");
+            return;
+        }
+
+        const int Rounds = 1000;
+        const UnixFileMode Own = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var usual = File.GetUnixFileMode(Directory.CreateDirectory(Path.Join(_directory, "usual")).FullName);
+        using var together = new Barrier(2);
+        var hosts = new LinuxSyscallHost[Rounds];
+        for (int i = 0; i < Rounds; i++)
+        {
+            hosts[i] = new() { RootDirectory = _directory };
+        }
+
+        long[] names = [.. Enumerable.Range(0, Rounds).Select(i => Text($"/{i}"))];
+        Thread[] threads = [new(() => Run(i => Call(MakeDirectory, Here, names[i], 0x1ff))), new(() => Run(static i =>
+        {
+            Thread.SpinWait(i % 100 * 10);
+            Call(SetMask, 0x3f);
+        }))];
+        Array.ForEach(threads, static thread => thread.Start());
+        Array.ForEach(threads, static thread => thread.Join());
+        Array.ForEach(hosts, static host => host.Dispose());
+        string[] made = Directory.GetDirectories(_directory);
+        Assert.Equal(Rounds + 1, made.Length);
+        foreach (string directory in made)
+        {
+            var mode = File.GetUnixFileMode(directory);
+            Assert.True(mode == usual || mode == Own, $"{mode}");
+        }
+
+        void Run(Action<int> action)
+        {
+            for (int i = 0; i < Rounds; i++)
+            {
+                using var scope = hosts[i].Enter();
+                together.SignalAndWait();
+                action(i);
+            }
         }
     }
 

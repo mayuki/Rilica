@@ -165,6 +165,37 @@ internal static unsafe partial class HostKernel
         return answer == -(long)LinuxErrno.NotSupported ? -(long)LinuxErrno.NoDeviceOrAddress : Math.Min(answer, 0);
     }
 
+    /// <summary>Has .NET open a file, where <see cref="OpensFiles"/> says no: 0, or an error, some of which .NET throws.</summary>
+    public static long OpenByRuntime(string path, FileMode mode, FileAccess access, out SafeFileHandle file)
+    {
+        // (whoever deletes a file is soon done with it, but for one that waits for a processor just then)
+        const int Tries = 20, TriesAtOnce = 10, TriesInAnyCase = 3;
+        for (int i = 0; ; i++)
+        {
+            try
+            {
+                // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
+                // program then does with it)
+                file = File.OpenHandle(
+                    path, mode, mode is FileMode.Create or FileMode.CreateNew or FileMode.Truncate ? access | FileAccess.Write : access,
+                    FileShare.ReadWrite | FileShare.Delete);
+                return 0;
+            }
+            catch (UnauthorizedAccessException) when (mode is not (FileMode.Open or FileMode.Truncate) && Directory.Exists(path))
+            {
+                // Windows says no more of a directory, which was made since the caller has looked
+                file = new();
+                return -(long)(mode == FileMode.CreateNew ? LinuxErrno.Exists : LinuxErrno.IsDirectory);
+            }
+            catch (UnauthorizedAccessException) when (s_isWindows && (i < TriesInAnyCase || (i < Tries && Windows.IsGoing(path))))
+            {
+                // Windows says the same of a file that somebody is deleting, for which there is none on Linux by then. (That may be
+                // over, and another file be there, by the time that this looks)
+                Thread.Sleep(i < TriesAtOnce ? 0 : 1);
+            }
+        }
+    }
+
     /// <summary>
     /// Asks for a lock on a range of a file, or of the one that is in its way (<c>fcntl</c>). A command that waits does so
     /// here, and the descriptor is not closed before it is done.

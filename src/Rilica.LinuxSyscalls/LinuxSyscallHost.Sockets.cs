@@ -223,9 +223,10 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        if (HasCreationMask && !OperatingSystem.IsWindows())
+        int mode = ModeOfNew(0x1ff, out bool hasMask);
+        if (hasMask && !OperatingSystem.IsWindows())
         {
-            HostKernel.SetMode(hostPath, ModeOfNew(0x1ff));
+            HostKernel.SetMode(hostPath, mode);
         }
 
         // (with one zero at its end, however the program has given it)

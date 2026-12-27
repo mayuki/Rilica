@@ -56,12 +56,39 @@ internal static unsafe partial class HostKernel
         }
 
         // (the file that has the name may be open, which takes more than .NET asks for)
-        if (!s_isWindows || !Windows.Rename(from, to))
+        if (!TryRename(from, to))
         {
             File.Move(from, to, overwrite: true);
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The same on Windows, in one step: whoever looks finds either of the two by the name. False where the file system cannot
+    /// do this.
+    /// </summary>
+    public static bool TryRename(string from, string to) => s_isWindows && Windows.Rename(from, to);
+
+    /// <summary>Gives a file or a directory a name that nothing has: 0, or an error, also where something has just got it.</summary>
+    public static long RenameToNew(string from, string to)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Windows.RenameToNew(from, to);
+        }
+
+        const uint DoNotReplace = 1;
+        long result = Answer(OperatingSystem.IsMacOS() ? renamex_np(from, to, MacOS.DoNotReplace) : RuntimeInformation.ProcessArchitecture switch
+        {
+            // (renameat2, for which not every C library has a function)
+            Architecture.X64 => (int)syscall(316, CurrentDirectory, from, CurrentDirectory, to, DoNotReplace),
+            Architecture.Arm64 => (int)syscall(276, CurrentDirectory, from, CurrentDirectory, to, DoNotReplace),
+            _ => rename(from, to),
+        });
+
+        // (not every file system can do this, and the caller has looked that there is nothing)
+        return result is -(long)LinuxErrno.Invalid or -(long)LinuxErrno.NotImplemented or -(long)LinuxErrno.NotSupported ? Answer(rename(from, to)) : result;
     }
 
     /// <summary>
@@ -208,6 +235,7 @@ internal static unsafe partial class HostKernel
     private static partial class MacOS
     {
         public const int CurrentDirectory = -2, TheLinkItself = 0x20, FollowSymbolicLink = 0x40;
+        public const uint DoNotReplace = 4;
     }
 
     [LibraryImport("libc")]
@@ -215,6 +243,12 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int rename(string from, string to);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int renamex_np(string from, string to, uint flags);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial long syscall(long number, int directory, string path, int newDirectory, string newPath, uint flags);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int unlink(string path);

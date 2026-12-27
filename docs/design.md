@@ -2964,7 +2964,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   all programs that the process runs, and one of them is told that it did. Linux and macOS see to that themselves.
   Windows opens a file and renames or deletes what it has opened, so that two threads can both have done it: other
   processes there may still be told so. What does not change a name does not wait for it. On Windows it may find
-  nothing for a moment where a directory or a link is replaced, which takes more than one step there.
+  nothing for a moment where a directory takes the place of another, or something that of a link and the file system
+  cannot do that in one step.
 - **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
   host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
   open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows

@@ -19,8 +19,6 @@ public sealed partial class LinuxSyscallHost
 
     private const int NotSaid = -1;
 
-    private bool HasCreationMask => _creationMask != NotSaid;
-
     private long SetCreationMask(long mask)
     {
         const int Permissions = 0x1ff;
@@ -30,13 +28,21 @@ public sealed partial class LinuxSyscallHost
             return HostKernel.SetCreationMask((int)mask & Permissions);
         }
 
-        int before = HasCreationMask ? _creationMask : HostKernel.CreationMask;
-        _creationMask = (int)mask & Permissions;
-        return before;
+        int before = Interlocked.Exchange(ref _creationMask, (int)mask & Permissions);
+        return before == NotSaid ? HostKernel.CreationMask : before;
     }
 
     /// <summary>The mode for what the program makes with one, as far as the program's own mask has it.</summary>
-    private int ModeOfNew(long mode) => (int)mode & ModePermissions & ~Math.Max(_creationMask, 0);
+    /// <param name="hasMask">
+    /// Whether the program has one, and what it makes is to have all of this mode. Otherwise the process's own takes from it. It
+    /// is told here, as another thread may say one at any time: this mode, without one, is none that a file may have.
+    /// </param>
+    private int ModeOfNew(long mode, out bool hasMask)
+    {
+        int mask = _creationMask;
+        hasMask = mask != NotSaid;
+        return (int)mode & ModePermissions & ~(hasMask ? mask : 0);
+    }
 
     /// <summary>Whether a path is that of a symbolic link, wherever it leads and whether there is anything.</summary>
     private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath) && new FileInfo(hostPath).LinkTarget is not null;

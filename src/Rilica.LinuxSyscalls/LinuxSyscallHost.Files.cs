@@ -815,10 +815,11 @@ public sealed partial class LinuxSyscallHost
             (false, _, true) => FileMode.Truncate,
             (false, _, false) => FileMode.Open,
         };
+        int modeOfNew = ModeOfNew(permissions, out bool hasMask);
         file = new(
             hostPath, mode, read && write ? FileAccess.ReadWrite : write ? FileAccess.Write : FileAccess.Read,
             Appends: (flags & OpenAppend) != 0, IsNonBlocking: (flags & OpenNonBlocking) != 0, followsLink,
-            ModeOfNew(permissions), IsCompleted: create && !exists && HasCreationMask,
+            modeOfNew, IsCompleted: create && !exists && hasMask,
             Source: FindDescriptor(parts, out int source, out _) && Find(source) is { } open ? HandleOfTheSystem(open) : null);
         return 0;
     }
@@ -848,13 +849,9 @@ public sealed partial class LinuxSyscallHost
                 HostKernel.CompleteMode(handle, modeOfNew);
             }
         }
-        else
+        else if (HostKernel.OpenByRuntime(hostPath, mode, access, out handle) is < 0 and var error)
         {
-            // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
-            // program then does with it)
-            handle = File.OpenHandle(
-                hostPath, mode, mode is FileMode.Create or FileMode.CreateNew or FileMode.Truncate ? access | FileAccess.Write : access,
-                FileShare.ReadWrite | FileShare.Delete);
+            return error;
         }
 
         var file = new FileDescriptor(handle, access, hostPath);
@@ -1983,9 +1980,9 @@ public sealed partial class LinuxSyscallHost
             return Error(MissingEntry(hostPath));
         }
 
-        int mode = ModeOfNew(permissions);
+        int mode = ModeOfNew(permissions, out bool hasMask);
         long result = HostKernel.MakeDirectory(hostPath, mode);
-        if (result == 0 && HasCreationMask)
+        if (result == 0 && hasMask)
         {
             HostKernel.CompleteMode(hostPath, mode);
         }
@@ -2085,7 +2082,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         using var names = Use(from, to);
-        if ((flags & RenameNoReplace) != 0 && Path.Exists(to))
+        bool replaces = (flags & RenameNoReplace) == 0;
+        if (!replaces && Path.Exists(to))
         {
             return Error(LinuxErrno.Exists);
         }
@@ -2099,7 +2097,7 @@ public sealed partial class LinuxSyscallHost
 
         if (!OperatingSystem.IsWindows())
         {
-            return HostKernel.Rename(from, to);
+            return replaces ? HostKernel.Rename(from, to) : HostKernel.RenameToNew(from, to);
         }
 
         // What Linux and macOS know of links and directories themselves
@@ -2121,15 +2119,26 @@ public sealed partial class LinuxSyscallHost
 
         if (isDirectory)
         {
-            return Error((LinuxErrno)HostDirectory.Rename(from, to));
+            return Error((LinuxErrno)HostDirectory.Rename(from, to, replaces));
+        }
+
+        if (!replaces)
+        {
+            return HostKernel.RenameToNew(from, to);
         }
 
         if (IsLink(to))
         {
-            // Windows does not put a file in the place of a directory, which a link to one is to it. (The link may be the
-            // one that is renamed, by a name that the file system takes for the same)
+            // Not every Windows puts a file in the place of a directory, which a link to one is to it, and to take that away
+            // first leaves others without either for a moment. (The link may be the one that is renamed, by a name that the
+            // file system takes for the same)
             if (!WindowsFiles.AreSame(from, to))
             {
+                if (HostKernel.TryRename(from, to))
+                {
+                    return 0;
+                }
+
                 HostDirectory.Replace(to, () => HostKernel.Rename(from, to));
                 return 0;
             }
