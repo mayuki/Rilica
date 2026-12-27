@@ -275,11 +275,6 @@ internal sealed partial class FunctionLifter
         _registers.Begin(_entry, Registers.StackPointer, stack);
         _registers.Begin(_entry, Registers.StackPosition, stack);
         _registers.Begin(_entry, LinkRegister, s_wayBack);
-        if (_function.FunctionType.IsVarArg)
-        {
-            Missing("a function in machine code that takes any number of arguments");
-        }
-
         if (_result is null)
         {
             Missing($"a result of type {_function.FunctionType.Return} from machine code");

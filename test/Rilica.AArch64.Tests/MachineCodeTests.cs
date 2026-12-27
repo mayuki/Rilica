@@ -184,6 +184,55 @@ public sealed class MachineCodeTests
         Assert.Equal(32L, program.Call<long>("three", 10L));
     }
 
+    /// <summary>Its variable arguments are where others are, so it is a function of the types of each call.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionThatIsDeclaredWithAnyNumberOfArgumentsIsOfTheTypesOfItsCalls(AddressModel model) => Check(
+        """
+            .globl sum, never
+        sum:
+            // (the number of those after the first: whole numbers, with the ninth and the tenth on the stack)
+            cbz w0, 9f
+            stp x1, x2, [sp, #-64]!
+            stp x3, x4, [sp, #16]
+            stp x5, x6, [sp, #32]
+            str x7, [sp, #48]
+            ldr x8, [sp, #64]
+            str x8, [sp, #56]
+            mov x9, sp
+            mov x10, #0
+        1:  ldr x11, [x9], #8
+            add x10, x10, x11
+            subs w0, w0, #1
+            b.ne 1b
+            add sp, sp, #64
+            mov x0, x10
+            ret
+        9:  mov x0, #-1
+            ret
+        never:
+            ret
+        """,
+        """
+        long sum(int n, ...);
+        void never(void *, ...);
+        static __attribute__((noinline)) long by_type(int n, long a, long b)
+        {
+            long (*sums)(int, long, long, int, int) = (long (*)(int, long, long, int, int))(void *)sum;
+            return sums(n, a, b, 5, 6);
+        }
+
+        int check(void)
+        {
+            CHECK(sum(0) == -1 && sum(1, 7L) == 7 && sum(3, 1L, 2L, 3L) == 6);
+            CHECK(sum(8, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 100L) == 128);
+            CHECK(sum(2, 1L, 2L, 0.5) == 3);
+            CHECK(by_type(2, 30, 12) == 42);
+            return 0;
+        }
+        """,
+        model);
+
     // ---- Code ----
 
     [Fact]

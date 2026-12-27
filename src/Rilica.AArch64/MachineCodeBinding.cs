@@ -97,7 +97,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     {
         foreach (var module in ModulesOfC)
         {
-            var withoutPrototype = new Dictionary<Function, Function>(ReferenceEqualityComparer.Instance);
+            var ofItsCalls = new Dictionary<Function, Function>(ReferenceEqualityComparer.Instance);
             foreach (var function in module.Functions)
             {
                 if (EntryOf(function) is not { } entry)
@@ -105,26 +105,27 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
                     continue;
                 }
 
-                if (HasPrototype(function))
+                if (!function.FunctionType.IsVarArg)
                 {
                     _declared.Add(function, VersionOf(entry, function.FunctionType, [.. function.Arguments.Select(static argument => argument.Attributes)]));
                 }
                 else
                 {
-                    withoutPrototype.Add(function, entry);
+                    ofItsCalls.Add(function, entry);
                 }
             }
 
-            if (withoutPrototype.Count > 0)
+            if (ofItsCalls.Count > 0)
             {
-                FindTypesOfCalls(module, withoutPrototype);
+                FindTypesOfCalls(module, ofItsCalls);
             }
         }
     }
 
     /// <summary>
-    /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), which are those of its calls. Of
-    /// more than one, each has a declaration of its own.
+    /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), or with any number of arguments,
+    /// which are where they are of a function that takes just these. The types are those of the calls. Of more than one,
+    /// each has a declaration of its own.
     /// </summary>
     private void FindTypesOfCalls(Module module, Dictionary<Function, Function> entries)
     {
@@ -138,6 +139,11 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         foreach (var call in calls)
         {
             var function = (Function)call.Callee;
+            if (call.FunctionType is { IsVarArg: true, Return: var result })
+            {
+                call.FunctionType = new FunctionType { Return = result, Params = [.. call.Operands.Select(static argument => argument.Type)] };
+            }
+
             var version = VersionOf(entries[function], call.FunctionType, call.ArgumentAttributes);
             if (_declared.TryAdd(function, version) || _declared[function] == version)
             {
@@ -157,8 +163,8 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     }
 
     /// <summary>
-    /// Finds the functions of which C has the address and no type: a declaration without a prototype that is not called,
-    /// or one of a variable.
+    /// Finds the functions of which C has the address and no type: a declaration that does not say the arguments, and is
+    /// not called, or one of a variable.
     /// </summary>
     private void FindAddresses()
     {

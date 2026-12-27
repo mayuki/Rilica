@@ -180,7 +180,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
 
 - A function is translated to IR, once for **each type that C has for it**. The arguments are where AAPCS64 puts what the
   type says, and the result is taken from there; the function that C calls has C's type, and so nothing stands between a
-  caller and it. For a declaration without a prototype (`int f();`) the types are those of the calls.
+  caller and it. For a declaration without a prototype (`int f();`) or with any number of arguments (`int f(int, ...);`),
+  which are where others are, the types are those of the calls.
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
   is translated with each of them.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
