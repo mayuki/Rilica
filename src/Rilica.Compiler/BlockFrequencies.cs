@@ -7,13 +7,13 @@ namespace Rilica.Compiler;
 /// from its loops, its branches and the weights that the program gives them (<c>__builtin_expect</c>).
 /// </summary>
 /// <remarks>
-/// A branch goes each way half of the time, but for one that leaves a loop, which it does once in eight, and one to a place from where
+/// A branch goes each way half of the time, but for one that leaves a loop, which it does an eighth as often as it stays, and one to a place from where
 /// the program only ends. A <c>switch</c> goes to each of its cases as often as to another. LLVM's own estimate
 /// (<c>BranchProbabilityInfo.cpp</c>) is made of the same rules, with some more.
 /// </remarks>
 internal static class BlockFrequencies
 {
-    /// <summary>What a way out of a loop is to all ways of its branch.</summary>
+    /// <summary>How often a way out of a loop is taken, for once that a way that stays in it is.</summary>
     private const double Leaving = 1.0 / 8;
 
     /// <summary>How many times the ways around the loops are followed: no loop runs longer than that.</summary>

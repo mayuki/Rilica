@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using Rilica.Llvm;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -328,6 +329,68 @@ public class MethodPartTests
         for (int op = 0; op < 24; op++)
         {
             Assert.Equal((op, whole.Call("run", op)), (op, parted.Call("run", op)));
+        }
+    }
+
+    /// <summary>What a comparison of vectors gives is held as wide as what was compared: a part returns it as its own type is, like the function.</summary>
+    [Theory]
+    [InlineData(4, 32)]
+    [InlineData(2, 64)]
+    [InlineData(8, 16)]
+    [InlineData(16, 8)]
+    [InlineData(8, 32)]
+    [InlineData(4, 8)]
+    public void APartReturnsTruthValuesOfVectors(int count, int bits)
+    {
+        string type = $"<{count} x i{bits}>", truth = $"<{count} x i1>";
+        string cases = string.Concat(Enumerable.Range(0, 8).Select(k =>
+        {
+            string steps = string.Concat(Enumerable.Range(0, 12).Select(i =>
+                $"%m{k}.{i} = mul {type} %a{k}.{i}, %b\n%a{k}.{i + 1} = xor {type} %m{k}.{i}, %a\n"));
+            return $"c{k}:\n%a{k}.0 = add {type} %a, %b\n{steps}%r{k} = icmp {(k % 2 == 0 ? "slt" : "ugt")} {type} %a{k}.{k + 4}, %a{k}.12\nret {truth} %r{k}\n";
+        }));
+        string source = $$"""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            target triple = "aarch64-unknown-linux-musl"
+
+            define internal {{truth}} @f(i32 %op, {{type}} %a, {{type}} %b) noinline {
+            entry:
+              switch i32 %op, label %c0 [ {{string.Join(' ', Enumerable.Range(1, 7).Select(static k => $"i32 {k}, label %c{k}"))}} ]
+            {{cases}}
+            }
+
+            define i64 @run(i32 %op, i64 %x, i64 %y) {
+              %x0 = insertelement <2 x i64> poison, i64 %x, i32 0
+              %x1 = insertelement <2 x i64> %x0, i64 %y, i32 1
+              %y1 = mul <2 x i64> %x1, <i64 11400714819323198485, i64 -7046029254386353131>
+              %both = shufflevector <2 x i64> %x1, <2 x i64> %y1, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+              %two = bitcast <4 x i64> %both to <32 x i8>
+              %some = shufflevector <32 x i8> %two, <32 x i8> poison, <{{count * bits / 8}} x i32> <{{string.Join(", ", Enumerable.Range(0, count * bits / 8).Select(static i => $"i32 {i % 32}"))}}>
+              %other = shufflevector <32 x i8> %two, <32 x i8> poison, <{{count * bits / 8}} x i32> <{{string.Join(", ", Enumerable.Range(0, count * bits / 8).Select(static i => $"i32 {(i + 13) % 32}"))}}>
+              %a = bitcast <{{count * bits / 8}} x i8> %some to {{type}}
+              %b = bitcast <{{count * bits / 8}} x i8> %other to {{type}}
+              %r = call {{truth}} @f(i32 %op, {{type}} %a, {{type}} %b)
+              %bits = bitcast {{truth}} %r to i{{count}}
+              %all = zext i{{count}} %bits to i64
+              ret i64 %all
+            }
+            """;
+        CompiledProgram Build(int instructions) => CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(source), "truth.ll")], new CompiledProgram.Options
+        {
+            Compile = options =>
+            {
+                options.MethodLimits.Instructions = instructions;
+                options.MethodLimits.SmallestPart = 12;
+            },
+        });
+        using var whole = Build(20_000);
+        using var parted = Build(300);
+        Assert.True(Parts(parted) >= 4, $"{Parts(parted)} parts");
+        var random = new Random(count * bits);
+        for (int i = 0; i < 80; i++)
+        {
+            object[] arguments = [i % 8, random.NextInt64(), random.NextInt64()];
+            Assert.Equal((i, whole.Call("run", arguments)), (i, parted.Call("run", arguments)));
         }
     }
 
