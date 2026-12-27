@@ -135,8 +135,9 @@ Left out in any case, and told of:
 
 - objects for AArch64 among those of a program for WebAssembly, and any object for another processor
 - the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
-  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker puts together, for a start
-  in machine code; the start of a program here is its C library's, which calls the constructors itself.
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker
+  puts together, for a start in machine code; the start of a program here is its C library's, which calls the constructors
+  itself.
 
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
