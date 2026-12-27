@@ -873,10 +873,17 @@ whether any of 16 coefficients is large, which data decides. The two before the 
 fewer instructions than before, but one value of its inner loops that had a register is on the stack now: which one
 that is the JIT decides anew for each change of the code.
 
+**Products of a counter.** `image.turn` reads the points of a row and writes those of a column, and computed both places from
+its counter at each turn, one by a product. That is a variable now which goes up by the length of a line
+([design.md](design.md#values)). It runs 0.65 of the instructions on Arm64, 11 a turn for 9 of machine code; SQLite runs
+0.14% more, and the others as many as before. On the M4, measured as above, it takes 0.95 of the time (1.31 to 1.25 of native
+code's, JIT and Native AOT alike), and `image.resize`, 0.90 (1.27 to 1.14): as many instructions, but one of the 18 products
+of its turn is an addition. The mean of all 36 paths is 0.995 under the JIT and 0.998 as Native AOT. `webp.scale` takes 1.085
+as Native AOT and 1.001 under the JIT, by the same instructions as before: its loops lie 32 bytes further on.
+
 What is left there, by how much more it runs:
 
-- **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
-  assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
+- **Addresses.** The address of an array on the stack is computed at each access.
 - **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
 
 ### The compressors and SQLite
