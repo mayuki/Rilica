@@ -284,16 +284,16 @@ together may have there, whatever they touch.
 - **What a function takes for itself is no matter of this stack** (`FunctionLifter.Frame.cs`). Most functions move the
   stack pointer by numbers that are in the code, and nothing that they call looks for the stack. Such a function does not
   ask where the stack is and puts nothing back. What it stores in one place of the code and loads after that is the value
-  that was stored, so a register that it keeps for its caller is neither a store nor a load. (Not where an address in the
-  frame goes elsewhere, to a function or into a computation: anything may be stored by it.) What is left is a variable of
-  the function with host addresses. In the isolated model such a function stays on the program's stack as it was, since a
-  variable would lie there too.
-  On x64, a call of a function that keeps four registers and computes two steps takes about 0.5 ns with this, and 2.6 to
-  3.6 ns with the machine's stack.
-- What a function calls is translated before it, so it is known whether that looks for the stack: a function in assembly
-  that finds arguments there, one that is called through a pointer, or one of a circle of functions that call each other.
-  The caller is on the machine's stack then. So is a function that moves the stack pointer by what is in a register, to a
-  multiple of 64, say.
+  that was stored, so a register that it keeps for its caller is neither a store nor a load. What is left is a variable of
+  the function with host addresses. In the isolated model a function that needs one stays on the program's stack as it was,
+  since a variable would lie there too. On x64, a call of a function that keeps four registers and computes two steps takes
+  about 0.5 ns with this, and 2.6 to 3.6 ns with the machine's stack.
+- **A function stays on the machine's stack where somebody could tell the difference.** What it calls may look for the
+  stack: a function in assembly that finds arguments there, one that is called through a pointer, or one of a circle of
+  functions that call each other. (What a function calls is translated before it, so that is known.) It may move the stack
+  pointer by what is in a register, or to a multiple of 64, say. Or it does more with an address in its frame than load and
+  store at a place that the code names: it hands it on, returns it, stores it, compares it or adds an index to it.
+  Interpreters compare such addresses to see how deep their calls are, and those have to be of one stack.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB

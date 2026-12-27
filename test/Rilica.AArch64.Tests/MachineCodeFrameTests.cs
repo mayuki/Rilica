@@ -96,13 +96,7 @@ public sealed class MachineCodeFrameTests
     /// <summary>With host addresses, a function has a variable for what it needs in memory. A program with a memory of its own has its stack in that.</summary>
     [Theory]
 
-    // An address of it that something else gets,
-    [InlineData("stp x0, x1, [sp, #-32]!\nstr x30, [sp, #16]\nmov x0, sp\nbl sum\nldr x30, [sp, #16]\nadd sp, sp, #32\nret", 32, 0, 3)]
-
-    // a place in it that the code computes,
-    [InlineData("stp x0, x1, [sp, #-16]!\nand x1, x1, #8\nldr x0, [sp, x1]\nadd sp, sp, #16\nret", 16, 1, 2)]
-
-    // what is stored in one size and loaded in another (only what the code names is there then),
+    // What is stored in one size and loaded in another (only what the code names is there then),
     [InlineData("sub sp, sp, #512\nstr x0, [sp, #256]\nldr w0, [sp, #260]\nadd sp, sp, #512\nret", 8, 1, 1)]
 
     // or stored in two places of the code
@@ -119,6 +113,17 @@ public sealed class MachineCodeFrameTests
     [InlineData("mov x15, x30\nbl g\nldr x0, [sp], #16\nret x15\ng: str x1, [sp, #-16]!\nret")]
     [InlineData("mov x15, x30\nstp x0, x1, [sp, #-16]!\nblr x1\nldr x0, [sp], #16\nret x15")]
     [InlineData("mov x9, sp\nsub sp, sp, x1\nstr x0, [sp]\nldr x0, [sp]\nmov sp, x9\nret")]
+
+    // (an address says how deep the calls are, whoever has it: a function, the caller, memory, or the code itself)
+    [InlineData("stp x0, x1, [sp, #-32]!\nstr x30, [sp, #16]\nmov x0, sp\nbl sum\nldr x30, [sp, #16]\nadd sp, sp, #32\nret")]
+    [InlineData("sub sp, sp, #16\nmov x0, sp\nadd sp, sp, #16\nret")]
+    [InlineData("mov x15, x30\nbl g\nret x15\ng: sub sp, sp, #16\nmov x0, sp\nadd sp, sp, #16\nret")]
+    [InlineData("sub sp, sp, #16\nmov x9, sp\nstr x9, [x0]\nadd sp, sp, #16\nret")]
+    [InlineData("sub sp, sp, #16\ncmp sp, x1\ncset x0, lo\nadd sp, sp, #16\nret")]
+    [InlineData("sub sp, sp, #16\nmov x9, sp\nsub x0, x9, x0\nadd sp, sp, #16\nret")]
+
+    // (what the caller has there may be meant)
+    [InlineData("sub sp, sp, #16\nldr x0, [sp, x1]\nadd sp, sp, #16\nret")]
     [InlineData("mov x9, sp\nsub x10, x9, #64\nand sp, x10, #-64\nstr x0, [sp]\nldr x0, [sp]\nmov sp, x9\nret")]
     public void WhatIsSharedIsOnTheMachinesStack(string body)
     {
@@ -283,6 +288,58 @@ public sealed class MachineCodeFrameTests
             CHECK(pushed(1, 2) == many(1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 1));
             CHECK(above(0, 0, 0, 0, 0, 6, 7, 8, 20, 9) == 11 * 1 + 6);
             CHECK(unset(42) == 42);
+            return 0;
+        }
+        """,
+        model);
+
+    /// <summary>
+    /// Interpreters see so how deep the calls are: one function notes where the stack was, and another one, which takes as much
+    /// as it needs, compares where it is with that.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void HowDeepCallsAreShowsByTheAddressesOfFrames(AddressModel model) => Check(
+        """
+            .globl begins, deeper
+        begins:
+            stp x29, x30, [sp, #-32]!
+            mov x29, sp
+            sub x9, x29, #16, lsl #12
+            str x9, [x0]
+            bl next
+            ldp x29, x30, [sp], #32
+            ret
+        deeper:
+            // (where the limit is, how many calls are to come, and how much each takes: those that are not made any more)
+            stp x29, x30, [sp, #-32]!
+            mov x29, sp
+            ldr x9, [x0]
+            sub x10, x29, x2
+            cmp x10, x9
+            b.lo 1f
+            cbz x1, 1f
+            sub sp, sp, x2
+            sub x1, x1, #1
+            bl deeper
+            mov sp, x29
+            ldp x29, x30, [sp], #32
+            ret
+        1:  mov x0, x1
+            ldp x29, x30, [sp], #32
+            ret
+        """,
+        """
+        long begins(u64 *, long, long), deeper(u64 *, long, long);
+        long next(u64 *limit, long calls, long size) { return deeper(limit, calls, size); }
+        int check(void)
+        {
+            u64 limit;
+            CHECK(begins(&limit, 10, 992) == 0);
+
+            // (64 calls of 1 KB each)
+            long left = begins(&limit, 1000, 992);
+            CHECK(left > 1000 - 70 && left < 1000 - 58);
             return 0;
         }
         """,
