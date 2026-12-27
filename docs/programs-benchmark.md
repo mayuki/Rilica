@@ -881,6 +881,22 @@ code's, JIT and Native AOT alike), and `image.resize`, 0.90 (1.27 to 1.14): as m
 of its turn is an addition. The mean of all 36 paths is 0.995 under the JIT and 0.998 as Native AOT. `webp.scale` takes 1.085
 as Native AOT and 1.001 under the JIT, by the same instructions as before: its loops lie 32 bytes further on.
 
+**Values that one branch uses.** The optimizer computes ahead what is cheap, also what only one way behind a jump uses. That
+is computed on the way that uses it now ([design.md](design.md#values)). On Arm64 LZ4 runs 0.972 of the instructions and
+Zstandard 0.983. On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `zstd.compress.3` | 0.947 | 1.32 to 1.25 | 0.943 | 1.32 to 1.25 |
+| `zstd.compress.19` | 0.982 | 1.05 to 1.03 | 0.987 | 1.04 to 1.03 |
+| `lz4.compress.9` | 0.958 | 1.23 to 1.18 | 0.972 | 1.22 to 1.19 |
+| `lz4.compress` | 1.007 | 1.20 to 1.21 | 1.008 | 1.20 to 1.21 |
+| SQLite, the mean of 7 paths | 1.001 | 1.153 to 1.154 | 0.989 | 1.071 to 1.059 |
+| all 36 paths | 0.996 | 1.166 to 1.161 | 0.993 | 1.149 to 1.140 |
+
+`webp.scale` as Native AOT is where it was before the products of a counter, 1.18 times native code's time: its loops lie
+elsewhere again.
+
 What is left there, by how much more it runs:
 
 - **Addresses.** The address of an array on the stack is computed at each access.
