@@ -4,7 +4,7 @@ namespace Rilica.Compiler;
 
 /// <summary>
 /// Finds two or three operations on vectors that Arm64 has one instruction for, before a function is compiled: elements
-/// that are widened to be added or multiplied, products and shifted elements that are added to something, and shifted
+/// that are widened to be added, multiplied or shifted, products and shifted elements that are added to something, and shifted
 /// elements that are cut to half of their bits. LLVM's back end finds these; the JIT compiles each step by itself.
 /// </summary>
 /// <remarks>
@@ -58,6 +58,7 @@ internal sealed class FusedOperations : FunctionRewriting
         Add("addl", "VectorAddBothWidened");
         Add("subl", "VectorSubtractBothWidened");
         Add("mull", "VectorMultiplyWidened");
+        Add("shll", "VectorShiftLeftWidened");
         Add("mlal", "VectorMultiplyWidened{0}AndAdd", sameName: true);
         Add("mlsl", "VectorMultiplyWidened{0}AndSubtract", sameName: true);
         s_methods[VectorIdioms.Prefix + "umla"] = new("VectorMultiplyAndAdd");
@@ -177,7 +178,7 @@ internal sealed class FusedOperations : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Type is VectorType && (i.Op is Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.LShr or Opcode.AShr || i is CallInst))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Type is VectorType && (i.Op is Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.Shl or Opcode.LShr or Opcode.AShr || i is CallInst))))
         {
             var fused = new FusedOperations(function);
             fused.ReplaceEach(fused.Replace);
@@ -205,6 +206,7 @@ internal sealed class FusedOperations : FunctionRewriting
             { Op: Opcode.Sub, Operands: [var left, var right] } =>
                 HighWithValue(code, type, left, right, isAdded: false) ??
                 WithProduct(code, type, left, right, "mls") ?? BothWidened(code, type, instruction, "subl"),
+            { Op: Opcode.Shl, Operands: [var value, var by] } => WidenedAndShifted(code, type, instruction, value, by),
             { Op: Opcode.Mul } => ProductOf(code, instruction) is (var name, var factors) ? Call(code, name, type, factors) : null,
             CallInst or ShuffleVectorInst => WholeRound(code, type, instruction) ?? HighByConstant(code, type, instruction) ?? HighOfNoMoreThanFour(code, type, instruction) ?? ShiftedAndCut(code, type, instruction),
             _ => null,
@@ -292,6 +294,13 @@ internal sealed class FusedOperations : FunctionRewriting
     private (Widened One, Widened Two)? BothFrom(Instruction user) =>
         WidenedFrom(user.Operands[0], user) is { } one && WidenedFrom(user.Operands[1], user) is { } two && one.IsSigned == two.IsSigned && one.Part == two.Part
             ? (one, two)
+            : null;
+
+    /// <summary>Elements that are widened and shifted to the left, by less than they had bits.</summary>
+    private CallInst? WidenedAndShifted(List<Instruction> code, VectorType type, Instruction shift, Value value, Value by) =>
+        SizeOf(type) <= 16 && FunctionCompiler.SplatConstant(by) is > 0 and var places && places < (ulong)FunctionCompiler.ElementBits(type.Element) / 2 &&
+        WidenedFrom(value, shift) is { } widened
+            ? Call(code, widened.Named("shll"), type, Halves(code, widened, type), CountOf((int)places))
             : null;
 
     // ---- Products ----
