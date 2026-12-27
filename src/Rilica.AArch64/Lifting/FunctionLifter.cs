@@ -54,6 +54,12 @@ internal interface ILiftingContext
     /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
     void NoteTable(ElfSection section, long offset, bool isOfCall);
 
+    /// <summary>
+    /// Notes what a function that was translated hands to others in the block of registers: what it takes when it begins, what
+    /// it gives when it returns, and its calls.
+    /// </summary>
+    void NotePassed(Function function, IEnumerable<(int Register, Instruction Value)> taken, IEnumerable<(int Register, Instruction Store)> given, IEnumerable<CallWithRegisters> calls);
+
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
     void NoteLacking(string function, string features);
 }
@@ -205,7 +211,8 @@ internal sealed partial class FunctionLifter
             }
             else
             {
-                WaitingLoops.KeepLoads(function);
+                WaitingLoops.KeepLoads(function, lifter._block);
+                context.NotePassed(function, lifter.Taken(), lifter._given.Select(static given => (given.Register, given.Store)), lifter._calls);
                 return lifter.Summary();
             }
         }
@@ -784,51 +791,14 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private void CleanUp()
     {
-        var used = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<Instruction>();
-        foreach (var block in _function.Blocks)
+        foreach (var instruction in _function.Blocks.SelectMany(static block => block.Instructions))
         {
-            foreach (var instruction in block.Instructions)
+            for (int i = 0; i < instruction.Operands.Length; i++)
             {
-                for (int i = 0; i < instruction.Operands.Length; i++)
-                {
-                    instruction.Operands[i] = Known(instruction.Operands[i]);
-                }
-
-                if (_dropped.Contains(instruction))
-                {
-                    continue;
-                }
-
-                if (HasEffect(instruction) && used.Add(instruction))
-                {
-                    pending.Push(instruction);
-                }
+                instruction.Operands[i] = Known(instruction.Operands[i]);
             }
         }
 
-        while (pending.TryPop(out var user))
-        {
-            foreach (var operand in user.Operands)
-            {
-                if (operand is Instruction made && used.Add(made))
-                {
-                    pending.Push(made);
-                }
-            }
-        }
-
-        foreach (var block in _function.Blocks)
-        {
-            block.Instructions.RemoveAll(instruction => !used.Contains(instruction));
-        }
+        UnusedInstructions.Drop(_function, _dropped);
     }
-
-    /// <summary>
-    /// Whether an instruction does more than give a value. (A load does not: one whose value nobody uses need not be done.)
-    /// Entering the stack does: it has the function give back what others that it calls take, also where it takes none.
-    /// </summary>
-    private static bool HasEffect(Instruction instruction) =>
-        instruction.IsTerminator || instruction.Type.IsVoid || instruction is AtomicCmpXchgInst or AtomicRMWInst or LoadInst { Ordering: not AtomicOrdering.NotAtomic } ||
-        instruction is CallInst { Callee: not Function { IsBuiltin: true } or Function { Name: MachineCodeFunctions.EnterStack } };
 }

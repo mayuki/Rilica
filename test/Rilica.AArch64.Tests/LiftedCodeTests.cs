@@ -314,4 +314,116 @@ public sealed class LiftedCodeTests
         Assert.Equal(1, Count("br x9", "ret"));
         Assert.True(Count("blr x9", "ret x15") > 2);
     }
+
+    [Theory]
+    [InlineData("", 2, 1)]
+    [InlineData(".data\npointer: .quad helper", 3, 7)]
+    public void AFunctionGivesWhatItsCallersReadUnlessAPointerLeadsToIt(string pointer, int passed, int given)
+    {
+        // (of the two sums and the flags of one, the caller goes on with the first)
+        var functions = FunctionsOf(
+            $"""
+                mov x15, x30
+                bl helper
+                add x0, x9, #1
+                ret x15
+            helper:
+                add x9, x0, x1
+                adds x10, x0, x2
+                mov x11, x10
+                ret
+            {pointer}
+            """,
+            "long f(long, long, long)").Where(static f => !f.IsDeclaration).ToList();
+
+        Assert.Equal(passed, CountOf(functions.Single(static f => f.Name == "f"), Opcode.Store));
+        Assert.Equal(given, CountOf(functions.Single(static f => f.Name != "f" && CountOf(f, Opcode.Add) > 0), Opcode.Store));
+    }
+
+    [Fact]
+    public void WhatIsReadForNobodyIsNotPassedThroughOthers()
+    {
+        // (x10 and x11 are added up for nobody, by a function that a function calls)
+        var functions = FunctionsOf(
+            """
+                mov x15, x30
+                mov x9, x0
+                mov x10, x1
+                mov x11, x2
+                bl outer
+                mov x0, x9
+                ret x15
+            outer:
+                mov x16, x30
+                bl inner
+                ret x16
+            inner:
+                add x9, x9, #1
+                add x10, x10, x11
+                ret
+            """,
+            "long f(long, long, long)").Where(static f => !f.IsDeclaration).ToList();
+
+        // (x9 to each and back)
+        Assert.Equal([1, 1, 2], functions.Select(static f => CountOf(f, Opcode.Store)).Order());
+        Assert.Equal(1, functions.Sum(static f => CountOf(f, Opcode.Add)));
+    }
+
+    /// <param name="length">The instructions of the function that two others branch to.</param>
+    /// <param name="end">What it does before it returns.</param>
+    [Theory]
+    [InlineData(100, "nop", 2)]
+    [InlineData(300, "nop", 1)]
+
+    // (the stack of the function that branches here ends in it)
+    [InlineData(300, "mov sp, x14", 2)]
+
+    // (it goes on in the one that branches here)
+    [InlineData(300, "cbz x0, f", 2)]
+    public void ALongFunctionIsThereOnceForThoseThatBranchToIt(int length, string end, int copies)
+    {
+        var functions = FunctionsOf(
+            $"""
+                mov x14, sp
+                sub sp, sp, #32
+                add sp, sp, #32
+                mov x1, #1
+                b long
+            .size f, . - f
+            .type f, %function
+            .globl g
+            .type g, %function
+            g:
+                mov x14, sp
+                mov x1, #2
+                b long
+            .size g, . - g
+            .type long, %function
+            long:
+            .rept {length}
+                eor x0, x1, x0, ror #7
+            .endr
+                {end}
+                ret
+            .size long, . - long
+            """,
+            "long f(long); extern long g(long); void *other = (void *)g");
+
+        Assert.Equal(copies, functions.Count(static f => !f.IsDeclaration && CountOf(f, Opcode.Xor) >= 100));
+    }
+
+    [Theory]
+    [InlineData("ldr x0, [x0]\nret", true)]
+    [InlineData("ldr q0, [x0]\numov x0, v0.d[1]\nret", false)]
+
+    // (what the function that it calls gives it back is a load too, of the block of registers)
+    [InlineData("mov x15, x30\nbl other\nmov x0, x9\nret x15\nother: mov x9, #3\nret", false)]
+    public void ALoadThatALoopOfTheCallerMayWaitWithIsVolatile(string body, bool isVolatile)
+    {
+        var loads = InstructionsOf(Lift(body, "long f(long *)")).OfType<LoadInst>().ToList();
+
+        Assert.Equal(isVolatile, Assert.Single(loads).IsVolatile);
+    }
+
+    private static int CountOf(Function function, Opcode op) => InstructionsOf(function).Count(i => i.Op == op);
 }

@@ -37,6 +37,9 @@ internal sealed partial class FunctionLifter
     /// <summary>What was written into the block for a function that is called.</summary>
     private readonly List<(int Register, Value Value)> _passed = [];
 
+    /// <summary>The calls of other functions in machine code that are known, and what is passed with them.</summary>
+    private readonly List<CallWithRegisters> _calls = [];
+
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
     private UInt128 _changedByOthers, _changes;
 
@@ -112,22 +115,25 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    /// <summary>What those that call the function are to know, once all of it is translated.</summary>
-    private CallSummary Summary()
+    /// <summary>What the function reads of the registers that it is given, once it is known what it uses.</summary>
+    private IEnumerable<(int Register, Instruction Value)> Taken()
     {
         var kept = new HashSet<Instruction>(_function.Blocks[0].Instructions, ReferenceEqualityComparer.Instance);
-        var uses = UInt128.Zero;
         for (int register = 0; register < Registers.Count; register++)
         {
             if (register != Registers.StackPointer && _atEntry[register] is Instruction value && kept.Contains(value))
             {
-                uses |= UInt128.One << register;
+                yield return (register, value);
             }
         }
-
-        return new CallSummary(
-            uses, _changes, _stackUse != StackUse.None, _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])));
     }
+
+    /// <summary>What those that call the function are to know, once all of it is translated.</summary>
+    private CallSummary Summary() => new(
+        Taken().Aggregate(UInt128.Zero, static (uses, taken) => uses | (UInt128.One << taken.Register)),
+        _changes,
+        _stackUse != StackUse.None,
+        _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])));
 
     /// <summary>The block for those that this function calls.</summary>
     private Value Block() => _block ??= RegisterBlock.Allocate(_entry);
@@ -139,7 +145,7 @@ internal sealed partial class FunctionLifter
         switch (callee)
         {
             case Callee.OfMachineCode(var function, var summary):
-                CallWithRegisters(summary, block => _build.Call(function, function.FunctionType, [], [block]));
+                _calls.Add(CallWithRegisters(function, summary, block => _build.Call(function, function.FunctionType, [], [block])));
                 break;
 
             case Callee.OfC ofC:
@@ -176,7 +182,7 @@ internal sealed partial class FunctionLifter
     private void CallPointer(Value address)
     {
         var function = _context.PointerCall;
-        CallWithRegisters(CallSummary.Anything, block => _build.Call(function, function.FunctionType, [], [block, address]));
+        CallWithRegisters(function, CallSummary.Anything, block => _build.Call(function, function.FunctionType, [], [block, address]));
     }
 
     /// <summary>
@@ -194,12 +200,16 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    private void CallWithRegisters(CallSummary summary, Action<Value> call)
+    private CallWithRegisters CallWithRegisters(Function callee, CallSummary summary, Action<Value> call)
     {
         var block = Block();
+        var made = new CallWithRegisters(callee, [], []);
         foreach (int register in CallSummary.In(summary.Uses))
         {
-            Pass(block, register);
+            if (Pass(block, register) is { } store)
+            {
+                made.Passed.Add((register, store));
+            }
         }
 
         if (summary.UsesStack)
@@ -215,6 +225,7 @@ internal sealed partial class FunctionLifter
         {
             var before = _registers.Read(_build.Block, register);
             var value = RegisterBlock.Load(_build, block, register);
+            made.Read.Add((register, value));
             _beforeCall.Add(value, before);
             _registers.Write(_build.Block, register, value);
         }
@@ -223,17 +234,21 @@ internal sealed partial class FunctionLifter
         {
             ReadStackAgain();
         }
+
+        return made;
     }
 
     /// <summary>Writes a register for a function that is called, where it has something.</summary>
-    private void Pass(Value block, int register)
+    private Instruction? Pass(Value block, int register)
     {
         var value = _registers.Read(_build.Block, register);
-        if (value is not ConstantUndef)
+        if (value is ConstantUndef)
         {
-            RegisterBlock.Store(_build, block, register, value);
-            _passed.Add((register, value));
+            return null;
         }
+
+        _passed.Add((register, value));
+        return RegisterBlock.Store(_build, block, register, value);
     }
 
     private void CallC(Callee.OfC callee)

@@ -63,6 +63,8 @@ public sealed class MachineCodeObject
     /// <summary>The inline assembly that functions were made of, by their names.</summary>
     private IReadOnlyDictionary<string, string> _texts = new Dictionary<string, string>();
 
+    private SeparateFunctions? _separateFunctions;
+
     private MachineCodeObject(string name, MachineCode code)
     {
         Code = code;
@@ -76,6 +78,9 @@ public sealed class MachineCodeObject
 
     /// <summary>The functions without content that stand for the names of code, with where that is.</summary>
     internal IReadOnlyDictionary<Function, CodePlace> Entries => _entries;
+
+    /// <summary>The functions that a branch to them calls.</summary>
+    internal SeparateFunctions SeparateFunctions => _separateFunctions ??= new SeparateFunctions(this);
 
     /// <summary>The function by which the program is told of a signal that the processor would raise, as a declaration.</summary>
     internal Function? Fault { get; private set; }

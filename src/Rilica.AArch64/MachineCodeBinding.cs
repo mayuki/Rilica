@@ -40,6 +40,8 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     private readonly Dictionary<(Module Module, string Name), Function> _builtins = [];
     private readonly List<string> _problems = [];
 
+    private readonly PassedRegisters _passed = new();
+
     /// <summary>The functions that have instructions which the processor lacks, by what these need.</summary>
     private readonly SortedDictionary<string, SortedSet<string>> _lacking = new(StringComparer.Ordinal);
 
@@ -73,6 +75,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         }
 
         var definitions = ReplaceFunctions();
+        _passed.DropUnread(_objects.SelectMany(static source => source.Module.Functions), FunctionsWithAddresses());
         TellLacking();
         TellDistancesToCode();
         return new BoundMachineCode(

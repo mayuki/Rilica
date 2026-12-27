@@ -163,6 +163,124 @@ public sealed class MachineCodeCallTests
         "long run(long, long); void kept(void); int check(void) { kept(); CHECK(run(3, 4) == 7); CHECK(run(5, 6) == 11); return 0; }",
         model);
 
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ALongFunctionGoesOnForThoseThatBranchToIt(AddressModel model) => Check(
+        """
+            .macro function name
+                .globl \name
+                .type \name, %function
+            \name:
+            .endm
+            .macro end name
+                .size \name, . - \name
+            .endm
+            .macro long_part
+                .rept 300
+                    eor x0, x9, x0, ror #7
+                .endr
+            .endm
+
+        // With more than eight arguments, the last of which is on the stack, and registers that the two agree on
+        function by_branch
+            mov x9, #1
+            b long
+        end by_branch
+        function by_condition
+            mov x9, #2
+            cbnz x0, long
+            mov x0, #5
+            ret
+        end by_condition
+        function long
+            ldr x10, [sp]
+            long_part
+            add x0, x0, x10
+            ret
+        end long
+
+        // What a function keeps for its callers, and puts back before it goes on
+        function with_frame
+            stp x19, x20, [sp, #-32]!
+            str x30, [sp, #16]
+            mov x19, x0
+            bl by_condition_too
+            add x0, x0, x19
+            ldr x30, [sp, #16]
+            ldp x19, x20, [sp], #32
+            mov x9, #3
+            b long_and_out
+        end with_frame
+        function by_condition_too
+            add x0, x0, #7
+            ret
+        end by_condition_too
+        function long_and_out
+            stp x30, x19, [sp, #-16]!
+            mov x19, x0
+            long_part
+            bl of_c
+            add x0, x0, x19
+            ldp x30, x19, [sp], #16
+            ret
+        end long_and_out
+
+        // The frame of the one ends in the other
+        function begins
+            mov x14, sp
+            sub sp, sp, x0, lsl #4
+            str x0, [sp]
+            mov x9, #4
+            b ends
+        end begins
+        function ends
+            ldr x0, [sp]
+            long_part
+            mov sp, x14
+            ret
+        end ends
+
+        // Each goes on in the other, more often than a stack has room for
+        function there
+            subs x1, x1, #1
+            b.eq 1f
+            add x0, x0, #1
+            b back
+        1:  .rept 300
+                nop
+            .endr
+            ret
+        end there
+        function back
+            add x0, x0, #2
+            b there
+            .rept 300
+                nop
+            .endr
+        end back
+        """,
+        """
+        u64 by_branch(u64, u64, u64, u64, u64, u64, u64, u64, u64);
+        u64 by_condition(u64, u64, u64, u64, u64, u64, u64, u64, u64);
+        u64 with_frame(u64);
+        u64 begins(u64);
+        u64 there(u64, u64);
+        u64 of_c(u64 x) { return x * 3; }
+        static u64 mixed(u64 x, u64 by) { for (int i = 0; i < 300; i++) x = by ^ (x >> 7 | x << 57); return x; }
+        int check(void)
+        {
+            CHECK(by_branch(10, 0, 0, 0, 0, 0, 0, 0, 9) == mixed(10, 1) + 9);
+            CHECK(by_condition(10, 0, 0, 0, 0, 0, 0, 0, 9) == mixed(10, 2) + 9);
+            CHECK(by_condition(0, 0, 0, 0, 0, 0, 0, 0, 9) == 5);
+            CHECK(with_frame(100) == mixed(207, 3) * 3 + 207);
+            CHECK(begins(6) == mixed(6, 4));
+            CHECK(begins(6) == mixed(6, 4));
+            CHECK(there(1, 3000001) == 9000001);
+            return 0;
+        }
+        """,
+        model);
+
     [Fact]
     public void FunctionsOfOtherFilesAreCalledByName()
     {
