@@ -177,6 +177,9 @@ public class ChoiceTests
 
         // What is above the 40 bits of a number says nothing: the greatest and 1 are 0, and 5 is more than that but not less
         Assert.Equal((0, 9), (program.Call<int>("wide", 0xFF_FFFF_FFFFL, 5L), program.Call<int>("wide", 8L, 5L)));
+
+        // The least number of 40 bits is the greatest without a sign, and then less than 1 with it
+        Assert.Equal(0, program.Call<int>("wide", 0L, 0x80_0000_0000L));
     }
 
     /// <summary>Where a program computes both conditions of && or || and wants a number of it, that is one operation on the two and no jump.</summary>
@@ -215,6 +218,33 @@ public class ChoiceTests
         {
             Assert.DoesNotContain(MethodCode.Of(program, function), static code => code.FlowControl is FlowControl.Cond_Branch or FlowControl.Branch);
         }
+    }
+
+    /// <summary>
+    /// The second condition of || may be any number where the first holds: what a shift by all bits of a number leaves, or a
+    /// byte in memory that is no truth value. The result is 1 all the same.
+    /// </summary>
+    [Theory]
+    [InlineData("%s = lshr i32 %x, 32\n%b = trunc i32 %s to i1")]
+    [InlineData("%w = zext i32 %x to i64\n%s = lshr i64 %w, 64\n%b = trunc i64 %s to i1")]
+    [InlineData("%s = lshr i32 %x, 32\n%t = trunc i32 %s to i1\n%b = freeze i1 %t")]
+    [InlineData("%b = load i1, ptr @byte, align 1")]
+    public void WhatIsNotAskedForDoesNotShow(string second)
+    {
+        using var program = Build($$"""
+            @byte = global i8 0
+            define i32 @either(i32 %c, i32 %x) {
+              %n = trunc i32 %x to i8
+              store i8 %n, ptr @byte, align 1
+              %a = icmp ne i32 %c, 0
+              {{second}}
+              %o = select i1 %a, i1 true, i1 %b
+              %r = zext i1 %o to i32
+              ret i32 %r
+            }
+            """);
+        Assert.Equal((1, 1, 1), (program.Call<int>("either", 1, 2), program.Call<int>("either", 5, 255), program.Call<int>("either", 1, 0)));
+        Assert.Equal(0, program.Call<int>("either", 0, 0));
     }
 
     /// <summary>
