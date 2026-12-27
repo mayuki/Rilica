@@ -44,7 +44,9 @@ public abstract class FileRangeTests(AddressModel model) : IDisposable
                 if (allocate(fd, 0, -1, 10) != -EINVAL || allocate(fd, 0, 0, 0) != -EINVAL || allocate(fd, 0, 0, -1) != -EINVAL) return 4;
                 if (allocate(fd, 0, 0x7ffffffffffffff0, 0x100) != -EFBIG || allocate(fd, 0x4000, 0, 1) != -EOPNOTSUPP) return 5;
                 if (allocate(reading, 0, 0, 200) != -EBADF || allocate(open_at("/", 0), 0, 0, 200) != -EBADF || allocate(77, 0, 0, 200) != -EBADF) return 6;
-                return size_of(fd) == 101 ? 0 : 7;
+                int ends[2];
+                if (CALL(59, ends, 0, 0, 0, 0) || allocate(ends[0], 0, 0, 200) != -EBADF || allocate(ends[1], 0, 0, 200) != -ESPIPE) return 7;
+                return size_of(fd) == 101 ? 0 : 8;
             }
             """);
         Assert.Equal(0, program.Call<long>("check"));

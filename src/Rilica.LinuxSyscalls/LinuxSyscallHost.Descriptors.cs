@@ -70,7 +70,7 @@ public sealed partial class LinuxSyscallHost
     private long AllocatePair(HostDescriptor first, HostDescriptor second, long flags, long numbers)
     {
         // (the program's pointer comes first, so that nothing is left where it is a wrong one)
-        var written = _memory.GetSpan(numbers, 2 * sizeof(int));
+        var written = _memory.GetWritableSpan(numbers, 2 * sizeof(int));
         lock (_lock)
         {
             bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
@@ -111,7 +111,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        _ = _memory.GetSpan(ends, 2 * sizeof(int));
+        _ = _memory.GetWritableSpan(ends, 2 * sizeof(int));
         long result = SystemDescriptors.CreatePipe((flags & OpenNonBlocking) != 0, out var read, out var write);
         return result < 0 ? result : AllocatePair(read!, write!, flags, ends);
     }
@@ -127,7 +127,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         int size = (int)Math.Min(length, MaximumTransfer);
-        return Transfer(open.Underlying, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)], write);
+        return Transfer(open.Underlying, [new HostKernel.Buffer(_memory.PointerTo(address, size, writes: !write), (nuint)size)], write);
     }
 
     private unsafe long TransferVector(SystemDescriptor open, long vectors, long count, bool write)
@@ -139,7 +139,7 @@ public sealed partial class LinuxSyscallHost
 
         Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
         buffers = buffers[..(int)count];
-        ReadBuffers(vectors, buffers);
+        ReadBuffers(vectors, buffers, areWritten: !write);
         return Transfer(open.Underlying, buffers, write);
     }
 
@@ -150,8 +150,9 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        int size = (int)Math.Min(length, MaximumTransfer);
-        return Read(standard, [new HostKernel.Buffer(_memory.PointerTo(address, size), (nuint)size)]);
+        // (it may be the host that writes there, and not the system)
+        int size = _memory.CountAccessible(address, (int)Math.Min(length, MaximumTransfer), writes: true, mayBeNone: false);
+        return Read(standard, [new HostKernel.Buffer(_memory.PointerTo(address, size, writes: true), (nuint)size)]);
     }
 
     private long ReadVector(StreamDescriptor standard, long vectors, long count)
@@ -162,7 +163,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var buffers = new HostKernel.Buffer[count];
-        ReadBuffers(vectors, buffers);
+        ReadBuffers(vectors, buffers, areWritten: true);
         return Read(standard, buffers);
     }
 
@@ -281,7 +282,11 @@ public sealed partial class LinuxSyscallHost
     private const int MaximumBuffers = 1024;
 
     /// <summary>Reads a list of buffers (<c>struct iovec</c>): where they are for the system.</summary>
-    private unsafe void ReadBuffers(long vectors, Span<HostKernel.Buffer> buffers)
+    /// <param name="areWritten">
+    /// Whether what a descriptor has is written there: as much as there is before the first place that the program may not
+    /// write to. What such buffers are to give goes out as a whole or not at all, since it may be one message.
+    /// </param>
+    private unsafe void ReadBuffers(long vectors, Span<HostKernel.Buffer> buffers, bool areWritten)
     {
         long left = MaximumTransfer;
         for (int i = 0; i < buffers.Length; i++)
@@ -289,8 +294,9 @@ public sealed partial class LinuxSyscallHost
             long address = _memory.ReadInt64(vectors + i * 16L), length = _memory.ReadInt64(vectors + i * 16L + 8);
             ArgumentOutOfRangeException.ThrowIfNegative(length);
             int size = (int)Math.Min(length, left);
-            buffers[i] = new(_memory.PointerTo(address, size), (nuint)size);
-            left -= size;
+            int accessible = areWritten ? _memory.CountAccessible(address, size, writes: true, mayBeNone: left < MaximumTransfer) : size;
+            buffers[i] = new(_memory.PointerTo(address, accessible, areWritten), (nuint)accessible);
+            left = accessible < size ? 0 : left - size;
         }
     }
 
@@ -303,12 +309,12 @@ public sealed partial class LinuxSyscallHost
         {
             // FIONBIO, FIONREAD, TIOCOUTQ and SIOCATMARK
             case 0x5421 or 0x541b or 0x5411 or 0x8905:
-                return open.Underlying.Control((uint)request, _memory.PointerTo(argument, sizeof(int)));
+                return open.Underlying.Control((uint)request, _memory.PointerTo(argument, sizeof(int), writes: true));
 
             // Those of an interface of the network (struct ifreq), which any socket can be asked for: its name, flags,
             // addresses, MTU and number
             case 0x8910 or 0x8913 or 0x8915 or 0x8919 or 0x891b or 0x8921 or 0x8927 or 0x8933:
-                return HasNetwork ? open.Underlying.Control((uint)request, _memory.PointerTo(argument, 40)) : RefuseNetwork();
+                return HasNetwork ? open.Underlying.Control((uint)request, _memory.PointerTo(argument, 40, writes: true)) : RefuseNetwork();
 
             default:
                 return Error(LinuxErrno.NotTerminal);
@@ -348,7 +354,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var asked = MemoryMarshal.Cast<byte, HostKernel.PollEntry>(_memory.GetSpan(entries, (int)count * Unsafe.SizeOf<HostKernel.PollEntry>()));
+        var asked = MemoryMarshal.Cast<byte, HostKernel.PollEntry>(_memory.GetWritableSpan(entries, (int)count * Unsafe.SizeOf<HostKernel.PollEntry>()));
         return WaitForDescriptors(asked, wait, mask, maskSize);
     }
 
@@ -419,7 +425,7 @@ public sealed partial class LinuxSyscallHost
 
         return bits;
 
-        Span<byte> SetAt(long address) => address == 0 ? default : _memory.GetSpan(address, size);
+        Span<byte> SetAt(long address) => address == 0 ? default : _memory.GetWritableSpan(address, size);
 
         static bool Has(ReadOnlySpan<byte> set, int number) => !set.IsEmpty && (set[number >> 3] & (1 << (number & 7))) != 0;
 
@@ -604,7 +610,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var thread = CurrentSignals;
-        nint found = (nint)_memory.PointerTo(events, (int)maximum * EventSize);
+        nint found = (nint)_memory.PointerTo(events, (int)maximum * EventSize, writes: true);
         if (!TryBlockForCall(thread, mask, maskSize))
         {
             return Error(LinuxErrno.Invalid);

@@ -400,7 +400,7 @@ public sealed partial class LinuxSyscallHost
         _memory.WriteInt64(words + 8, call.Action.Handler);
         _memory.WriteInt64(words + 16, call.Result);
         _memory.WriteInt64(words + 24, call.Repeats ? 1 : 0);
-        call.Signal.Write(_memory.GetSpan(information, SignalInfo.Size));
+        call.Signal.Write(_memory.GetWritableSpan(information, SignalInfo.Size));
         _memory.WriteInt64(mask, (long)call.MaskAfter);
         lock (_signalLock)
         {
@@ -543,7 +543,7 @@ public sealed partial class LinuxSyscallHost
                             _signals--;
                             if (information != 0)
                             {
-                                taken.Write(_memory.GetSpan(information, SignalInfo.Size));
+                                taken.Write(_memory.GetWritableSpan(information, SignalInfo.Size));
                             }
 
                             return taken.Number;
@@ -605,7 +605,7 @@ public sealed partial class LinuxSyscallHost
         SignalAction? changed = action != 0 ? SignalAction.Read(_memory.GetSpan(action, SignalAction.Size), caller == CallsHandlers) : null;
         if (previous != 0)
         {
-            thread.Actions[number].Write(_memory.GetSpan(previous, SignalAction.Size));
+            thread.Actions[number].Write(_memory.GetWritableSpan(previous, SignalAction.Size));
         }
 
         if (changed is { } set)
@@ -687,7 +687,7 @@ public sealed partial class LinuxSyscallHost
         var thread = CurrentSignals;
         Span<byte> bytes = stackalloc byte[8];
         BinaryPrimitives.WriteUInt64LittleEndian(bytes, (thread.Pending.Set | thread.Group.Pending.Set) & thread.Mask);
-        bytes[..(int)maskSize].CopyTo(_memory.GetSpan(signals, (int)maskSize));
+        bytes[..(int)maskSize].CopyTo(_memory.GetWritableSpan(signals, (int)maskSize));
         return 0;
     }
 

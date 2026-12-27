@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -15,14 +16,136 @@ internal abstract class ProgramMemory : IDisposable
     public static long PageUp(long value) => (value + PageSize - 1) & -PageSize;
 
     /// <summary>
-    /// The bytes a pointer points at. One that points at no memory of the program's is a
-    /// <see cref="Runtime.TrapException"/>, as far as that can be told.
+    /// The pages with which the program may not do all, by address, and what it may: read (1) them or nothing (0). They are
+    /// the system's, for which that holds as it does for the program: what the host does there unasked ends the process.
     /// </summary>
-    public abstract Span<byte> GetSpan(long address, int length);
+    /// <remarks>
+    /// Never changed but replaced, since some calls look at the memory while another thread's call changes what there is of
+    /// it. Of those that the program has given back a part of, all stay in it that the system still has.
+    /// </remarks>
+    private volatile (long Start, long End, int Protection)[] _protected = [];
 
-    /// <summary>Where the bytes are for the system, which may write them while the host does something else.</summary>
+    /// <summary>The bytes a pointer points at. One that points at no memory of the program's is a <see cref="TrapException"/>, as far as that can be told.</summary>
+    protected abstract Span<byte> At(long address, int length);
+
+    /// <summary>
+    /// The bytes that a pointer points at, for the host to read. One that points at no memory that the program may read is a
+    /// <see cref="TrapException"/>, as far as that can be told.
+    /// </summary>
+    public ReadOnlySpan<byte> GetSpan(long address, int length)
+    {
+        var bytes = At(address, length);
+        CheckProtection(address, length, writes: false);
+        return bytes;
+    }
+
+    /// <summary>
+    /// The bytes that a pointer points at, for the host to write. One that points at no memory that the program may write is
+    /// a <see cref="TrapException"/>, as far as that can be told.
+    /// </summary>
+    public Span<byte> GetWritableSpan(long address, int length)
+    {
+        var bytes = At(address, length);
+        CheckProtection(address, length, writes: true);
+        return bytes;
+    }
+
+    /// <summary>
+    /// Where the bytes are for the system, which may write them while the host does something else. Linux itself says what
+    /// the program may not do with them, and does what it may before that.
+    /// </summary>
+    /// <param name="writes">Whether they are written.</param>
     /// <inheritdoc cref="GetSpan"/>
-    public unsafe void* PointerTo(long address, int length) => Unsafe.AsPointer(ref MemoryMarshal.GetReference(GetSpan(address, length)));
+    public unsafe void* PointerTo(long address, int length, bool writes)
+    {
+        var bytes = At(address, length);
+        if (!OperatingSystem.IsLinux())
+        {
+            CheckProtection(address, length, writes);
+        }
+
+        return Unsafe.AsPointer(ref MemoryMarshal.GetReference(bytes));
+    }
+
+    /// <summary>
+    /// How many of the bytes that a pointer points at the program may read, or write, from the first on: a call that reads
+    /// or writes as many as it can does so with those.
+    /// </summary>
+    /// <param name="mayBeNone">
+    /// Whether the call has done something before that, with which it ends then. If not, a pointer to nothing that the program
+    /// may access is a <see cref="TrapException"/>.
+    /// </param>
+    public int CountAccessible(long address, int length, bool writes, bool mayBeNone)
+    {
+        int count = (int)Math.Min(length, CountFrom(address));
+        if (FindProtected(address, address + count, writes) is { } start)
+        {
+            count = (int)(Math.Max(start, address) - address);
+        }
+
+        return count > 0 || length <= 0 || mayBeNone ? count : throw Refusal(address, length);
+    }
+
+    /// <summary>How many bytes the program may have from an address on, as far as that can be told.</summary>
+    protected abstract long CountFrom(long address);
+
+    private void CheckProtection(long address, int length, bool writes)
+    {
+        if (FindProtected(address, address + length, writes) is not null)
+        {
+            throw Refusal(address, length);
+        }
+    }
+
+    private static TrapException Refusal(long address, int length) =>
+        new($"an access of {length} bytes at 0x{address:x} is not one that the program may do itself");
+
+    /// <summary>Where the first pages between two addresses begin that the program may not read, or write; null where there are none.</summary>
+    private long? FindProtected(long start, long end, bool writes)
+    {
+        foreach (var pages in _protected)
+        {
+            if (pages.Start < end && pages.End > start && (writes || pages.Protection == 0))
+            {
+                return pages.Start;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Notes what the program may do with pages of the system's.</summary>
+    /// <param name="protection">Reading (1) and writing (2), or both, where the second is both.</param>
+    protected void SetProtection(long start, long end, int protection)
+    {
+        bool isProtected = (protection & 2) == 0;
+        var before = _protected;
+        if (!isProtected && !before.Any(pages => pages.Start < end && pages.End > start))
+        {
+            return;
+        }
+
+        var after = new List<(long Start, long End, int Protection)>(before.Length + 2);
+        foreach (var pages in before)
+        {
+            if (pages.Start < Math.Min(pages.End, start))
+            {
+                after.Add(pages with { End = Math.Min(pages.End, start) });
+            }
+
+            if (Math.Max(pages.Start, end) < pages.End)
+            {
+                after.Add(pages with { Start = Math.Max(pages.Start, end) });
+            }
+        }
+
+        if (isProtected)
+        {
+            after.Insert(after.FindIndex(pages => pages.Start >= end) is >= 0 and var next ? next : after.Count, (start, end, protection));
+        }
+
+        _protected = [.. after];
+    }
 
     /// <summary>
     /// Whether a file is not to be read into these bytes, or written from them, by the operating system itself: another
@@ -31,7 +154,30 @@ internal abstract class ProgramMemory : IDisposable
     public abstract bool MustBeCopied(long address, int length);
 
     /// <summary>Reads a string that a zero byte ends, as UTF-8, and no more than so many bytes of it.</summary>
-    public abstract string ReadCString(long address, int maximumLength);
+    public string ReadCString(long address, int maximumLength)
+    {
+        if (_protected.Length > 0)
+        {
+            // (page by page, since the one after the string's end may well be one that the program may not read)
+            for (long page = address, limit = address + maximumLength; page < limit;)
+            {
+                long next = Math.Min((page & -PageSize) + PageSize, limit);
+                int length = (int)Math.Min(next - page, CountFrom(page));
+                if (length <= 0 || GetSpan(page, length).Contains((byte)0))
+                {
+                    maximumLength = (int)(next - address);
+                    break;
+                }
+
+                page = next;
+            }
+        }
+
+        return ReadString(address, maximumLength);
+    }
+
+    /// <inheritdoc cref="ReadCString"/>
+    protected abstract string ReadString(long address, int maximumLength);
 
     /// <summary>Moves the break, and answers where it is: where it was, when it cannot be moved.</summary>
     public abstract long Break(long address);
@@ -88,7 +234,7 @@ internal abstract class ProgramMemory : IDisposable
 
     public long ReadInt64(long address) => MemoryMarshal.Read<long>(GetSpan(address, sizeof(long)));
 
-    public void WriteInt64(long address, long value) => MemoryMarshal.Write(GetSpan(address, sizeof(long)), in value);
+    public void WriteInt64(long address, long value) => MemoryMarshal.Write(GetWritableSpan(address, sizeof(long)), in value);
 
-    public void Write(long address, ReadOnlySpan<byte> bytes) => bytes.CopyTo(GetSpan(address, bytes.Length));
+    public void Write(long address, ReadOnlySpan<byte> bytes) => bytes.CopyTo(GetWritableSpan(address, bytes.Length));
 }

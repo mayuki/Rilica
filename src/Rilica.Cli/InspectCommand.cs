@@ -1,11 +1,13 @@
 using System.Diagnostics;
+using Rilica.AArch64;
 using Rilica.IR;
 
 namespace Rilica.Cli;
 
 /// <summary>
 /// Counts what a program's IR is made of: the kinds of instruction, the intrinsics, the inline assembly, the widths
-/// of integers, the sections. It is the census that says what a compiler of this IR has to compile.
+/// of integers, the sections. It is the census that says what a compiler of this IR has to compile. Of objects for
+/// AArch64 it counts the instructions of the machine code, by Arm's names of their encodings.
 /// </summary>
 internal static class InspectCommand
 {
@@ -25,6 +27,9 @@ internal static class InspectCommand
         var unsupported = new Counter();
         var aggregateValues = new Counter();
         var notes = new Counter();
+        var machineInstructions = new Counter();
+        var machineFeatures = new Counter();
+        long machineObjects = 0, machineFunctions = 0, machineInstructionCount = 0;
         long functions = 0, declarations = 0, instructions = 0, blocks = 0, variables = 0, largest = 0, mostBlocks = 0;
         string largestName = "", mostBlocksName = "";
 
@@ -198,9 +203,33 @@ internal static class InspectCommand
         output.WriteLine($"largest function: {largestName} ({largest} instructions); most blocks: {mostBlocksName} ({mostBlocks})");
         foreach (var input in inputs)
         {
-            foreach (string skipped in input.Skipped)
+            foreach (var member in input.LeftOut)
             {
-                output.WriteLine($"neither IR nor an object of assembly, left out: {skipped}");
+                output.WriteLine($"left out: {member.Name} is {member.What}");
+                if (member.Code is { } code)
+                {
+                    CountMachineCode(code);
+                }
+            }
+        }
+
+        if (machineObjects > 0)
+        {
+            output.WriteLine($"machine code: {machineObjects} objects, {machineFunctions} functions, {machineInstructionCount} instructions");
+        }
+
+        void CountMachineCode(MachineCode code)
+        {
+            machineObjects++;
+            machineFunctions += code.Functions.Count;
+            foreach (var (_, instruction) in code.Sections.SelectMany(static section => section.Instructions))
+            {
+                machineInstructionCount++;
+                machineInstructions.Add(instruction.Encoding == A64Encoding.None ? "(no instruction)" : instruction.Encoding.ToString());
+                if (instruction.Requirement != A64Requirement.None)
+                {
+                    machineFeatures.Add(instruction.Requirement.ToString());
+                }
             }
         }
 
@@ -214,6 +243,8 @@ internal static class InspectCommand
         Print(output, "Definitions by linkage", linkages);
         Print(output, "Notes", notes);
         Print(output, "Not supported", unsupported);
+        Print(output, "Instructions of machine code", machineInstructions);
+        Print(output, "Features that machine code needs", machineFeatures);
         output.WriteLine($"({timer.ElapsedMilliseconds} ms)");
         return 0;
     }

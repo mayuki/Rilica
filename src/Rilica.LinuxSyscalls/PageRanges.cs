@@ -27,6 +27,10 @@ internal static class PageRanges
         }
     }
 
+    /// <summary>Whether ranges have all that is between two addresses.</summary>
+    public static bool Cover(List<(long Start, long End)> ranges, long start, long end) =>
+        Within(ranges, start, end).Sum(static range => range.End - range.Start) >= end - start;
+
     /// <summary>The parts of ranges that are between two addresses.</summary>
     public static IEnumerable<(long Start, long End)> Within(List<(long Start, long End)> ranges, long start, long end)
     {

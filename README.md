@@ -282,6 +282,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
 | `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp) |
 | `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
+| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and decodes their instructions. They are not translated yet: a link leaves them out and says so |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
@@ -313,7 +314,8 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 
 ## License
 
-Rilica is under the [MIT License](LICENSE).
+Rilica is under the [MIT License](LICENSE). What it has of others is listed with its notices in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 An assembly that Rilica makes of a program is a translation of that program, and is under the program's license:
 a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kernel built for Rulidot's host

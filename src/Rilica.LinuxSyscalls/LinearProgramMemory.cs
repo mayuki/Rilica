@@ -11,6 +11,7 @@ namespace Rilica.LinuxSyscalls;
 internal sealed class LinearProgramMemory : ProgramMemory
 {
     private const long GrowthUnit = 65536;
+    private const int ReadWrite = 3;
 
     /// <summary>
     /// The room the break has to grow in. musl's allocator keeps its records there and asks for pages when there is
@@ -57,9 +58,11 @@ internal sealed class LinearProgramMemory : ProgramMemory
         _pagesStart = _pagesEnd = _breakStart + BreakRoom;
     }
 
-    public override Span<byte> GetSpan(long address, int length) => _memory.GetSpan(address, length);
+    protected override Span<byte> At(long address, int length) => _memory.GetSpan(address, length);
 
-    public override string ReadCString(long address, int maximumLength) => _memory.ReadCString(address, maximumLength);
+    protected override long CountFrom(long address) => address < 0 ? 0 : Math.Max(_memory.Size - address, 0);
+
+    protected override string ReadString(long address, int maximumLength) => _memory.ReadCString(address, maximumLength);
 
     /// <summary>Makes the memory at least as long as an address says; false where it cannot be.</summary>
     private bool GrowTo(long end)
@@ -209,6 +212,7 @@ internal sealed class LinearProgramMemory : ProgramMemory
         }
 
         _overlays.Insert(FirstAfter(start), new Overlay(start, end, (given, given + length), pages) { Segment = isSegment ? given : null });
+        SetProtection(given, given + length, protection);
         return given;
     }
 
@@ -225,7 +229,8 @@ internal sealed class LinearProgramMemory : ProgramMemory
             return false;
         }
 
-        Free(overlay.Start, overlay.End);
+        Free(overlay.Start, overlay.End, areZero: overlay.Pages is not null);
+        SetProtection(overlay.Start, overlay.End, ReadWrite);
         return true;
     }
 
@@ -293,12 +298,15 @@ internal sealed class LinearProgramMemory : ProgramMemory
     }
 
     /// <summary>Has the pages from one address to before another, which are the memory's own, be given out again.</summary>
-    private void Free(long start, long end)
+    /// <param name="areZero">Whether there is nothing in them: to write that would have the system find a place for each.</param>
+    private void Free(long start, long end, bool areZero = false)
     {
         if (start >= end)
         {
             return;
         }
+
+        var (zeroStart, zeroEnd) = areZero ? (start, end) : (start, start);
 
         int first = 0;
         while (first < _free.Count && _free[first].End < start)
@@ -317,7 +325,8 @@ internal sealed class LinearProgramMemory : ProgramMemory
         if (end == _pagesEnd)
         {
             // The last pages: a request of any length begins where they did
-            Zero(start, end);
+            Zero(start, zeroStart);
+            Zero(zeroEnd, end);
             _pagesEnd = start;
         }
         else
@@ -356,34 +365,46 @@ internal sealed class LinearProgramMemory : ProgramMemory
     {
         foreach (var range in Within(start, end))
         {
-            if (range.Overlay.Pages?.Protect(range.Start + _memory.Pointer, range.End + _memory.Pointer, protection) is < 0 and var error)
+            if (range.Overlay.Pages is { } pages)
             {
-                return (LinuxErrno)(-error);
+                if (pages.Protect(range.Start + _memory.Pointer, range.End + _memory.Pointer, protection) is < 0 and var error)
+                {
+                    return (LinuxErrno)(-error);
+                }
+
+                SetProtection(range.Start, range.End, protection);
             }
         }
 
-        return LinuxErrno.None;
+        return HasHoles(start, end) ? LinuxErrno.NoMemory : LinuxErrno.None;
+    }
+
+    /// <summary>Whether some of the pages between two addresses are not the program's.</summary>
+    private bool HasHoles(long start, long end)
+    {
+        for (int i = FirstAfter(start); i < _overlays.Count && _overlays[i].Start < end; i++)
+        {
+            var overlay = _overlays[i];
+            if (!PageRanges.Cover(overlay.Mapped, Math.Max(overlay.Start, start), Math.Min(overlay.End, end)))
+            {
+                return true;
+            }
+        }
+
+        return end > Math.Max(_pagesEnd, _pagesStart) || PageRanges.Within(_free, start, end).Any();
     }
 
     public override LinuxErrno Synchronize(long start, long end, int flags)
     {
-        long missing = 0;
-        for (int i = FirstAfter(start); i < _overlays.Count && _overlays[i].Start < end; i++)
-        {
-            missing += Math.Min(_overlays[i].End, end) - Math.Max(_overlays[i].Start, start);
-        }
-
         foreach (var range in Within(start, end))
         {
             if (range.Overlay.Pages?.Synchronize(range.Start + _memory.Pointer, range.End + _memory.Pointer, flags) is < 0 and var error)
             {
                 return (LinuxErrno)(-error);
             }
-
-            missing -= range.End - range.Start;
         }
 
-        return missing > 0 || end > Math.Max(_pagesEnd, _pagesStart) || PageRanges.Within(_free, start, end).Any() ? LinuxErrno.NoMemory : LinuxErrno.None;
+        return HasHoles(start, end) ? LinuxErrno.NoMemory : LinuxErrno.None;
     }
 
     /// <summary>The memory itself is its owner's, who has it without the pages of the system's then.</summary>
