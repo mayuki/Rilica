@@ -24,8 +24,10 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
  *
  * A system call answers SIGNAL when a signal has come whose handler is to be called first (src/signal/sigaction.c).
  * TAKE_SIGNAL tells which, END_SIGNAL that it has returned, and whether there is another. FAULT has one come for an
- * instruction of the program, and says whether there is a handler. The host answers so to who gives CALLS_HANDLERS as
- * the last argument of rt_sigaction. */
+ * instruction of the program, and says whether there is a handler. LOOK does nothing itself: it is a system call for the
+ * signals that have come. The host answers so to who gives CALLS_HANDLERS as the last argument but one of rt_sigaction.
+ * The last one is an int that it makes another number when one has come for a thread that may make no system call for
+ * long: LOOK answers for which number the thread has looked now. */
 #define RILICA_NOT_STARTED (-0x7fffffffffffffffL - 1)
 #define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
 #define RILICA_STACK_BOUNDS (-0x7fffffffffffffffL + 1)
@@ -34,6 +36,7 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
 #define RILICA_TAKE_SIGNAL (-0x7fffffffffffffffL + 4)
 #define RILICA_END_SIGNAL (-0x7fffffffffffffffL + 5)
 #define RILICA_FAULT (-0x7fffffffffffffffL + 6)
+#define RILICA_LOOK (-0x7fffffffffffffffL + 7)
 #define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
 #define RILICA_CALLS_HANDLERS 0x52494c53
 

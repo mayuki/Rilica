@@ -30,13 +30,19 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     /// <remarks>The host's lock is not held while one is used: such a call may wait for what another thread does.</remarks>
     /// <param name="name">What the program called a socket, which is one for all descriptors of it.</param>
-    private sealed class SystemDescriptor(HostDescriptor underlying, SocketName? name = null) : Descriptor
+    /// <param name="signals">What signals it is for, where the program reads those from it (<c>signalfd</c>).</param>
+    private sealed class SystemDescriptor(HostDescriptor underlying, SocketName? name = null, SignalQueue? signals = null) : Descriptor
     {
         public HostDescriptor Underlying { get; } = underlying;
         public SystemKind Kind => Underlying.Kind;
         public SocketName Name { get; } = name ?? new();
+        public SignalQueue? Signals => signals;
 
-        public override void Dispose() => Underlying.Close();
+        public override void Dispose()
+        {
+            Underlying.Close();
+            Signals?.Remove();
+        }
     }
 
     private SystemDescriptor? GetSystemDescriptor(long descriptor)
@@ -436,7 +442,7 @@ public sealed partial class LinuxSyscallHost
                 var open = Get(entry.Descriptor);
                 if (open is SystemDescriptor or StreamDescriptor { IsOfTheSystem: true })
                 {
-                    asked[count] = new() { Descriptor = (open as StreamDescriptor)?.Number ?? -1, Asked = entry.Asked };
+                    asked[count] = new() { Descriptor = (open as StreamDescriptor)?.Number ?? -1, Asked = (short)EventsOf(open, (uint)entry.Asked) };
                     used[count] = (open as SystemDescriptor)?.Underlying;
                     places[count++] = i;
                     continue;
@@ -534,9 +540,18 @@ public sealed partial class LinuxSyscallHost
             return watched is not (SystemDescriptor or StreamDescriptor { IsOfTheSystem: true }) ? Error(LinuxErrno.NotPermitted)
                 : open is not SystemDescriptor { Kind: SystemKind.Epoll } system ? Error(LinuxErrno.Invalid)
                 : system.Underlying.ChangeWatched(
-                    (int)operation, watched, (watched as SystemDescriptor)?.Underlying, (watched as StreamDescriptor)?.Number ?? -1, events, data);
+                    (int)operation,
+                    watched,
+                    (watched as SystemDescriptor)?.Underlying,
+                    (watched as StreamDescriptor)?.Number ?? -1,
+                    EventsOf(watched, events),
+                    data);
         }
     }
+
+    /// <summary>What can be waited for of what is asked: signals are only read, though the counter behind them takes more.</summary>
+    private static uint EventsOf(Descriptor open, uint asked) =>
+        open is SystemDescriptor { Signals: not null } ? asked & ~(uint)HostKernel.PollOutput : asked;
 
     private unsafe long WaitForEpoll(long epoll, long events, long maximum, long milliseconds, long mask, long maskSize)
     {

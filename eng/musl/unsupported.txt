@@ -29,7 +29,6 @@ warning: it always fails, since the host makes no pipe that has a name
 
 warning: it always fails, since the host does not make descriptors for these events
     sys/timerfd.h timerfd_create
-    sys/signalfd.h signalfd
     sys/inotify.h inotify_init inotify_init1
 
 warning: it always fails, since the host does not have the system call
