@@ -5812,6 +5812,140 @@ public enum A64Encoding : ushort
     FNMSUB_H_floatdp3,
 }
 
+/// <summary>
+/// The groups of encodings that have their fields in the same places, by Arm's names; not those of SVE and SME.
+/// </summary>
+public enum A64Group : byte
+{
+    /// <summary>That of a word that is no instruction, and of the instructions of SVE and SME.</summary>
+    None,
+    perm_undef,
+    dp_1src_imm,
+    extract,
+    pcreladdr,
+    addsub_imm,
+    addsub_immtags,
+    minmax_imm,
+    log_imm,
+    movewide,
+    bitfield,
+    condbranch,
+    miscbranch,
+    compbranch_regs2,
+    exception,
+    systeminstrswithreg,
+    hints,
+    barriers,
+    pstate,
+    systeminstrs,
+    systemmove,
+    syspairinstrs,
+    systemmovepr,
+    branch_reg,
+    tchange_reg,
+    tchange_imm,
+    branch_imm,
+    compbranch,
+    compbranch_regs,
+    compfault_imm,
+    compfault_regs,
+    testfault,
+    compbranch_imm,
+    testbranch,
+    extendedhints,
+    comswappr,
+    asisdlse,
+    asisdlsep,
+    asisdlso,
+    asisdlsop,
+    rcwcomswap,
+    rcwcomswappr,
+    memop_128,
+    comswappr_unpriv,
+    comswap_unpriv,
+    ldst_gcs,
+    ldsttags,
+    ldstexclp,
+    ldstexclr_unpriv,
+    ldstexclr,
+    ldstord,
+    comswap,
+    ldiappstilp,
+    ldapstl_writeback,
+    ldapstl_unscaled,
+    memset_go,
+    ldapstl_simd,
+    loadlit,
+    memcms,
+    memop_unpriv,
+    ldstnapair_offs,
+    ldstpair_post,
+    ldstpair_off,
+    ldstpair_pre,
+    ldst_unscaled,
+    ldst_immpost,
+    ldst_unpriv,
+    ldst_immpre,
+    memop,
+    ldst_regoff,
+    ldst_pac,
+    ldst_pos,
+    dp_2src,
+    dp_1src,
+    log_shift,
+    addsub_shift,
+    addsub_ext,
+    addsub_carry,
+    addsub_pt,
+    rmif,
+    setf,
+    condcmp_reg,
+    condcmp_imm,
+    condsel,
+    dp_3src,
+    cryptoaes,
+    cryptosha3,
+    cryptosha2,
+    asisdone,
+    asisdsamefp16,
+    asisdmiscfp16,
+    asisdsame2,
+    asisdmisc,
+    asisdpair,
+    asisddiff,
+    asisdsame,
+    asisdshf,
+    asisdelem,
+    asimdtbl,
+    asimdperm,
+    asimdext,
+    asimdins,
+    asimdsamefp16,
+    asimdmiscfp16,
+    asimdsame2,
+    asimdmisc,
+    asimdall,
+    asimddiff,
+    asimdsame,
+    asimdimm,
+    asimdshf,
+    asimdelem,
+    crypto3_imm2,
+    cryptosha512_3,
+    crypto4,
+    crypto3_imm6,
+    cryptosha512_2,
+    float2fix,
+    float2int,
+    floatdp1,
+    floatcmp,
+    floatimm,
+    floatccmp,
+    floatdp2,
+    floatsel,
+    floatdp3,
+}
+
 /// <summary>The features that instructions need, by Arm's names without <c>FEAT_</c>.</summary>
 public enum A64Feature : byte
 {
@@ -10631,6 +10765,136 @@ internal static partial class A64Table
         0x1FC08000, 0xFFE08000, 0, 194, 155, // FMSUB_H_floatdp3
         0x1FE00000, 0xFFE08000, 0, 194, 155, // FNMADD_H_floatdp3
         0x1FE08000, 0xFFE08000, 0, 194, 155, // FNMSUB_H_floatdp3
+    ];
+
+    /// <summary>The first encoding of each group, in their order.</summary>
+    private static ReadOnlySpan<ushort> FirstOfGroups =>
+    [
+        (ushort)A64Encoding.UDF_only_perm_undef, // perm_undef
+        (ushort)A64Encoding.AUTIASPPC_only_dp_1src_imm, // dp_1src_imm
+        (ushort)A64Encoding.EXTR_32_extract, // extract
+        (ushort)A64Encoding.ADR_only_pcreladdr, // pcreladdr
+        (ushort)A64Encoding.ADD_32_addsub_imm, // addsub_imm
+        (ushort)A64Encoding.ADDG_64_addsub_immtags, // addsub_immtags
+        (ushort)A64Encoding.SMAX_32_minmax_imm, // minmax_imm
+        (ushort)A64Encoding.AND_32_log_imm, // log_imm
+        (ushort)A64Encoding.MOVN_32_movewide, // movewide
+        (ushort)A64Encoding.SBFM_32M_bitfield, // bitfield
+        (ushort)A64Encoding.B_only_condbranch, // condbranch
+        (ushort)A64Encoding.RETAASPPC_only_miscbranch, // miscbranch
+        (ushort)A64Encoding.CBBGT_8_regs, // compbranch_regs2
+        (ushort)A64Encoding.SVC_EX_exception, // exception
+        (ushort)A64Encoding.WFET_only_systeminstrswithreg, // systeminstrswithreg
+        (ushort)A64Encoding.NOP_HI_hints, // hints
+        (ushort)A64Encoding.CLREX_BN_barriers, // barriers
+        (ushort)A64Encoding.MSR_SI_pstate, // pstate
+        (ushort)A64Encoding.SYS_CR_systeminstrs, // systeminstrs
+        (ushort)A64Encoding.MSR_SR_systemmove, // systemmove
+        (ushort)A64Encoding.SYSP_CR_syspairinstrs, // syspairinstrs
+        (ushort)A64Encoding.MSRR_SR_systemmovepr, // systemmovepr
+        (ushort)A64Encoding.BR_64_branch_reg, // branch_reg
+        (ushort)A64Encoding.TCHANGEB_tc_reg, // tchange_reg
+        (ushort)A64Encoding.TCHANGEB_tc_imm, // tchange_imm
+        (ushort)A64Encoding.B_only_branch_imm, // branch_imm
+        (ushort)A64Encoding.CBZ_32_compbranch, // compbranch
+        (ushort)A64Encoding.CBGT_32_regs, // compbranch_regs
+        (ushort)A64Encoding.CFLTGT_32_imm, // compfault_imm
+        (ushort)A64Encoding.CFLTGT_32_regs, // compfault_regs
+        (ushort)A64Encoding.TFLTZ, // testfault
+        (ushort)A64Encoding.CBGT_32_imm, // compbranch_imm
+        (ushort)A64Encoding.TBZ_only_testbranch, // testbranch
+        (ushort)A64Encoding.HINTE_extendedhint, // extendedhints
+        (ushort)A64Encoding.CASP_CP32_comswappr, // comswappr
+        (ushort)A64Encoding.ST4_asisdlse_R4, // asisdlse
+        (ushort)A64Encoding.ST4_asisdlsep_R4_r, // asisdlsep
+        (ushort)A64Encoding.ST1_asisdlso_B1_1b, // asisdlso
+        (ushort)A64Encoding.ST1_asisdlsop_BX1_r1b, // asisdlsop
+        (ushort)A64Encoding.RCWCAS_C64_rcwcomswap, // rcwcomswap
+        (ushort)A64Encoding.RCWCASP_C64_rcwcomswappr, // rcwcomswappr
+        (ushort)A64Encoding.LDCLRP_128_memop_128, // memop_128
+        (ushort)A64Encoding.CASPT_CP64_comswappr_unpriv, // comswappr_unpriv
+        (ushort)A64Encoding.CAST_C64_comswap_unpriv, // comswap_unpriv
+        (ushort)A64Encoding.GCSSTR_64_ldst_gcs, // ldst_gcs
+        (ushort)A64Encoding.STG_64Spost_ldsttags, // ldsttags
+        (ushort)A64Encoding.STXP_SP32_ldstexclp, // ldstexclp
+        (ushort)A64Encoding.STTXR_SR32_ldstexclr_unpriv, // ldstexclr_unpriv
+        (ushort)A64Encoding.STXRB_SR32_ldstexclr, // ldstexclr
+        (ushort)A64Encoding.STLLRB_SL32_ldstord, // ldstord
+        (ushort)A64Encoding.CASB_C32_comswap, // comswap
+        (ushort)A64Encoding.STILP_32SE_ldiappstilp, // ldiappstilp
+        (ushort)A64Encoding.STLR_32S_ldapstl_writeback, // ldapstl_writeback
+        (ushort)A64Encoding.STLURB_32_ldapstl_unscaled, // ldapstl_unscaled
+        (ushort)A64Encoding.SETGOP_memset_go, // memset_go
+        (ushort)A64Encoding.STLUR_B_ldapstl_simd, // ldapstl_simd
+        (ushort)A64Encoding.LDR_32_loadlit, // loadlit
+        (ushort)A64Encoding.CPYFP_CPY_memcms, // memcms
+        (ushort)A64Encoding.LDTADD_32_memop_unpriv, // memop_unpriv
+        (ushort)A64Encoding.STNP_32_ldstnapair_offs, // ldstnapair_offs
+        (ushort)A64Encoding.STP_32_ldstpair_post, // ldstpair_post
+        (ushort)A64Encoding.STP_32_ldstpair_off, // ldstpair_off
+        (ushort)A64Encoding.STP_32_ldstpair_pre, // ldstpair_pre
+        (ushort)A64Encoding.STURB_32_ldst_unscaled, // ldst_unscaled
+        (ushort)A64Encoding.STRB_32_ldst_immpost, // ldst_immpost
+        (ushort)A64Encoding.STTRB_32_ldst_unpriv, // ldst_unpriv
+        (ushort)A64Encoding.STRB_32_ldst_immpre, // ldst_immpre
+        (ushort)A64Encoding.LDADDB_32_memop, // memop
+        (ushort)A64Encoding.STRB_32B_ldst_regoff, // ldst_regoff
+        (ushort)A64Encoding.LDRAA_64_ldst_pac, // ldst_pac
+        (ushort)A64Encoding.STRB_32_ldst_pos, // ldst_pos
+        (ushort)A64Encoding.UDIV_32_dp_2src, // dp_2src
+        (ushort)A64Encoding.RBIT_32_dp_1src, // dp_1src
+        (ushort)A64Encoding.AND_32_log_shift, // log_shift
+        (ushort)A64Encoding.ADD_32_addsub_shift, // addsub_shift
+        (ushort)A64Encoding.ADD_32_addsub_ext, // addsub_ext
+        (ushort)A64Encoding.ADC_32_addsub_carry, // addsub_carry
+        (ushort)A64Encoding.ADDPT_64_addsub_pt, // addsub_pt
+        (ushort)A64Encoding.RMIF_only_rmif, // rmif
+        (ushort)A64Encoding.SETF8_only_setf, // setf
+        (ushort)A64Encoding.CCMN_32_condcmp_reg, // condcmp_reg
+        (ushort)A64Encoding.CCMN_32_condcmp_imm, // condcmp_imm
+        (ushort)A64Encoding.CSEL_32_condsel, // condsel
+        (ushort)A64Encoding.MADD_32A_dp_3src, // dp_3src
+        (ushort)A64Encoding.AESE_B_cryptoaes, // cryptoaes
+        (ushort)A64Encoding.SHA1C_QSV_cryptosha3, // cryptosha3
+        (ushort)A64Encoding.SHA1H_SS_cryptosha2, // cryptosha2
+        (ushort)A64Encoding.DUP_asisdone_only, // asisdone
+        (ushort)A64Encoding.FMULX_asisdsamefp16_only, // asisdsamefp16
+        (ushort)A64Encoding.FCVTNS_asisdmiscfp16_R, // asisdmiscfp16
+        (ushort)A64Encoding.SQRDMLAH_asisdsame2_only, // asisdsame2
+        (ushort)A64Encoding.SUQADD_asisdmisc_R, // asisdmisc
+        (ushort)A64Encoding.ADDP_asisdpair_only, // asisdpair
+        (ushort)A64Encoding.SQDMLAL_asisddiff_only, // asisddiff
+        (ushort)A64Encoding.SQADD_asisdsame_only, // asisdsame
+        (ushort)A64Encoding.SSHR_asisdshf_R, // asisdshf
+        (ushort)A64Encoding.SQDMLAL_asisdelem_L, // asisdelem
+        (ushort)A64Encoding.TBL_asimdtbl_L1_1, // asimdtbl
+        (ushort)A64Encoding.UZP1_asimdperm_only, // asimdperm
+        (ushort)A64Encoding.EXT_asimdext_only, // asimdext
+        (ushort)A64Encoding.DUP_asimdins_DV_v, // asimdins
+        (ushort)A64Encoding.FMAXNM_asimdsamefp16_only, // asimdsamefp16
+        (ushort)A64Encoding.FRINTN_asimdmiscfp16_R, // asimdmiscfp16
+        (ushort)A64Encoding.SDOT_asimdsame2_D, // asimdsame2
+        (ushort)A64Encoding.REV64_asimdmisc_R, // asimdmisc
+        (ushort)A64Encoding.SADDLV_asimdall_only, // asimdall
+        (ushort)A64Encoding.SADDL_asimddiff_L, // asimddiff
+        (ushort)A64Encoding.SHADD_asimdsame_only, // asimdsame
+        (ushort)A64Encoding.MOVI_asimdimm_L_sl, // asimdimm
+        (ushort)A64Encoding.SSHR_asimdshf_R, // asimdshf
+        (ushort)A64Encoding.SMLAL_asimdelem_L, // asimdelem
+        (ushort)A64Encoding.SM3TT1A_VVV4_crypto3_imm2, // crypto3_imm2
+        (ushort)A64Encoding.SHA512H_QQV_cryptosha512_3, // cryptosha512_3
+        (ushort)A64Encoding.EOR3_VVV16_crypto4, // crypto4
+        (ushort)A64Encoding.XAR_VVV2_crypto3_imm6, // crypto3_imm6
+        (ushort)A64Encoding.SHA512SU0_VV2_cryptosha512_2, // cryptosha512_2
+        (ushort)A64Encoding.SCVTF_S32_float2fix, // float2fix
+        (ushort)A64Encoding.FCVTNS_32S_float2int, // float2int
+        (ushort)A64Encoding.FMOV_S_floatdp1, // floatdp1
+        (ushort)A64Encoding.FCMP_S_floatcmp, // floatcmp
+        (ushort)A64Encoding.FMOV_S_floatimm, // floatimm
+        (ushort)A64Encoding.FCCMP_S_floatccmp, // floatccmp
+        (ushort)A64Encoding.FMUL_S_floatdp2, // floatdp2
+        (ushort)A64Encoding.FCSEL_S_floatsel, // floatsel
+        (ushort)A64Encoding.FMADD_S_floatdp3, // floatdp3
     ];
 
     /// <summary>Words with the fixed bits of an encoding that are not that instruction: which bits, and what they are.</summary>
