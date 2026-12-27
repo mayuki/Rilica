@@ -262,6 +262,9 @@ public sealed partial class LinuxSyscallHost
             default:
                 var sender = CurrentSignals;
                 Raise(signal, sender.Group, to, sender);
+
+                // (one that another thread takes may have ended the program, and then this one does no more either)
+                EndWithProgram();
                 return 0;
         }
     }

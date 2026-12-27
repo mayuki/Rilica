@@ -466,12 +466,26 @@ public sealed unsafe partial class LinuxSyscallHost
     /// </summary>
     private void EndProgram(int exitCode)
     {
-        if (_program is { } program && program.End(exitCode))
+        if (_program is not { } program || !program.End(exitCode))
         {
-            FlushStandardStreams();
-            Dispose();
-            HostProcess.End(exitCode);
+            return;
         }
+
+        // (a stream of the caller's may fail, which is for the caller to see: the thread that is here has nobody who would)
+        Exception? error = null;
+        try
+        {
+            using (this)
+            {
+                FlushStandardStreams();
+            }
+        }
+        catch (Exception exception)
+        {
+            error = exception;
+        }
+
+        HostProcess.End(exitCode, error);
     }
 
     /// <summary>

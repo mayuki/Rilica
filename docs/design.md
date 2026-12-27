@@ -1563,7 +1563,9 @@ each may use what another has on its stack: a thread that works on what `main` h
 no thread leaves its functions, and none ends: the one that ends the program, and each that makes a system call after
 that, stays where it is (`HostProcess.Stay`), and the process's first thread, which waits for this alone, goes on with
 the exit code (`HostProcess.End`). It returns it from `ProgramStart.Run`, whichever thread or signal has ended the
-program, so that a host of one's own can do something after it. C# between the functions, a callback that called one
+program, so that a host of one's own can do something after it; what goes wrong as a stream of that host's is flushed
+for the end is an exception there. (The threads, with the addresses of their stacks, are there for as long as the
+process is, also where such a host goes on for long.) C# between the functions, a callback that called one
 which calls `exit`, has no `finally` blocks run, as with `Environment.Exit`. What goes wrong in a thread ends the
 process there, with the stack trace of that thread.
 

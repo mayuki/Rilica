@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -204,7 +205,7 @@ internal static unsafe partial class HostProcess
     public static int Run(Func<int> program)
     {
         IsTheProgram = true;
-        s_exitCode = null;
+        (s_exitCode, s_error) = (null, null);
         FindClosedStreams();
         var thread = new Thread(() =>
         {
@@ -219,17 +220,22 @@ internal static unsafe partial class HostProcess
                 Monitor.Wait(s_end);
             }
 
+            s_error?.Throw();
             return s_exitCode.Value;
         }
     }
 
     /// <summary>Has <see cref="Run"/> return, whichever thread says so: the first one that does says with what.</summary>
-    public static void End(int exitCode)
+    /// <param name="error">What went wrong as the program was ended, which <see cref="Run"/> throws then.</param>
+    public static void End(int exitCode, Exception? error = null)
     {
         lock (s_end)
         {
-            s_exitCode ??= exitCode;
-            Monitor.PulseAll(s_end);
+            if (s_exitCode is null)
+            {
+                (s_exitCode, s_error) = (exitCode, error is null ? null : ExceptionDispatchInfo.Capture(error));
+                Monitor.PulseAll(s_end);
+            }
         }
     }
 
@@ -245,6 +251,7 @@ internal static unsafe partial class HostProcess
 
     private static readonly object s_end = new();
     private static int? s_exitCode;
+    private static ExceptionDispatchInfo? s_error;
 
     /// <summary>Whether the process is a program that <see cref="Run"/> runs, and not one that has a program of C in it.</summary>
     public static bool IsTheProgram { get; private set; }
