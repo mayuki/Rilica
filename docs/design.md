@@ -365,6 +365,8 @@ below.)
   An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
   What a member needs of those before it in the archives is taken before anything after it. The order decides where several
   members define a name weakly: the first that is taken has it, and it is the same one as with lld.
+  A variable that several files define without a value (`-fcommon`) has the largest size and the largest alignment of these
+  definitions. One with a value takes its place, whatever its size, but a weak one does not.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object
@@ -2784,6 +2786,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
   may not do everything and whose is all that there is: `chown` to that one works, and to another is refused
   (`EPERM`). The number of its process is 1. No program changes its user (`setuid` fails).
+- **The machine's name** (`gethostname`, `uname`) is the system's to such a program as well, and `rilica` to any other.
+  Nobody else knows a machine by that name, but servers look for the address of their own as they start; so the host
+  answers it itself, with 127.0.0.1 (`::1` where only IPv6 is asked for), also to a program without the network.
 - **The times of a file** (`utimensat`, and `utimes` and `touch` by it) are set as finely as the file system keeps them,
   100 nanoseconds on Windows.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
@@ -2858,10 +2863,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   as little as it can (`ConsoleEscapes`): with the first text that has the escape character, so that a program without such
   sequences leaves the console alone, and until it ends, by itself, by a .NET exception that nobody catches or by Ctrl+C.
   Whether it is still set is looked at with each text that has one, because the program of a pipe that ends first
-  (`a | b`) puts back what the other needs yet. A process that is killed, or
-  that .NET ends at once (`Environment.FailFast`, a fault in memory), leaves the console as it is then. In a process that is
+  (`a | b`) puts back what the other needs yet; a sequence that the other has written in two parts is shown as characters
+  where that comes in between. What another program has changed of the console meanwhile stays. A process that is killed, or
+  that .NET ends at once (`Environment.FailFast`, an access violation), leaves the console as it is then. In a process that is
   not the program's, a library's host or one that a caller makes, the console is the caller's, and nothing would tell when
-  to put it back: there the caller sets it. Consoles before Windows 10 do not know the setting, and show the characters.
+  to put it back: there the caller sets it. A host of one's own (`--main`) that keeps the process alive at Ctrl+C registers
+  its handler where `ProgramStart` gives it the host. One from before that is called when the console was put back
+  already, and sequences are characters from then on. Consoles before Windows 10 do not know the setting, and show the characters.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
