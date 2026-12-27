@@ -115,10 +115,15 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _descriptors =
         [
             null,
-            new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
+            OpenProcessFile(1) ?? new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
+            OpenProcessFile(2) ?? new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
-        SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected, HostKernel.HasTerminals ? new SafeFileHandle(0, ownsHandle: false) : null);
+        _descriptors[0] = OpenProcessFile(0);
+        if (_descriptors[0] is null)
+        {
+            SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected, HostKernel.HasTerminals ? new SafeFileHandle(0, ownsHandle: false) : null);
+        }
+
         if (HostProcess.ClosedStreams != 0)
         {
             CloseStreams(HostProcess.ClosedStreams);
@@ -140,6 +145,19 @@ public sealed partial class LinuxSyscallHost : IDisposable
             Log = static _ => { };
         }
     }
+
+    /// <summary>
+    /// A standard stream of the process's that is a file, which the program can then go to any place in, or null for one that
+    /// is anything else.
+    /// </summary>
+    private static Descriptor? OpenProcessFile(int number) => HostKernel.OpenStandardFile(number) is not { } file ? null
+        : ProcessFile(file, number == 0 ? StandardStreams.OpenInput() : StandardStreams.OpenOutput(number));
+
+    private static FileDescriptor ProcessFile(SafeFileHandle file, Stream stream) => new(file, HostKernel.GetAccess(file), hostPath: "", stream);
+
+    /// <summary>Has the program read or write a file as a standard stream of the process's own.</summary>
+    /// <param name="stream">What the host's caller finds in its place (<see cref="StandardInput"/> and the like).</param>
+    internal void SetProcessFile(int number, SafeFileHandle file, Stream stream) => _descriptors[number] = ProcessFile(file, stream);
 
     /// <summary>Has the program read a stream as the process's own standard input, which is waited for where it has nothing.</summary>
     /// <param name="handle">The system's descriptor of it, which the program reads then in place of the stream.</param>
@@ -275,7 +293,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     private Stream StandardStream(int descriptor) =>
-        (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The stream is closed.");
+        _descriptors[descriptor] switch
+        {
+            StreamDescriptor standard => standard.Stream,
+            FileDescriptor { StandardStream: { } stream } => stream,
+            _ => throw new InvalidOperationException("The stream is closed."),
+        };
 
     /// <summary>
     /// Runs the program's start (the exported <c>_start_c</c> of <c>crt1.o</c>) with this host as the thread's, and
@@ -331,7 +354,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             if (_descriptors[i] is StreamDescriptor { IsOfTheSystem: false, Stream: { CanWrite: true } stream })
             {
                 // (another thread may be in its last write yet)
-                lock (_lock)
+                lock (stream)
                 {
                     stream.Flush();
                 }
@@ -392,7 +415,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
-        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is not StreamDescriptor).Distinct())
+        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
         {
             descriptor?.Dispose();
         }
@@ -400,7 +423,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         // (the standard streams are the caller's to go on with)
         for (int i = 0; i < _descriptors.Count; i++)
         {
-            _descriptors[i] = _descriptors[i] as StreamDescriptor;
+            _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
         }
 
         SystemDescriptors.Dispose();
