@@ -40,17 +40,17 @@ public sealed class WatchedInputTests
         // (Windows would not answer until the read is over)
         using SemaphoreSlim isReading = new(0), comes = new(0);
         int asked = 0;
-        var input = new WatchedInputStream(new Waiting(isReading, comes), () => ++asked > 0);
-        Assert.True(input.HasInput);
+        var input = new WatchedInputStream(new Waiting(isReading, comes), () => ++asked > 0 ? InputState.Something : InputState.End);
+        Assert.Equal(InputState.Something, input.State);
 
         var read = Task.Run(() => input.Read(new byte[1]), TestContext.Current.CancellationToken);
         await isReading.WaitAsync(TestContext.Current.CancellationToken);
-        Assert.False(input.HasInput);
+        Assert.Equal(InputState.Nothing, input.State);
         Assert.Equal(1, asked);
 
         comes.Release();
         Assert.Equal(1, await read);
-        Assert.True(input.HasInput);
+        Assert.Equal(InputState.Something, input.State);
     }
 
     private sealed class Waiting(SemaphoreSlim isReading, SemaphoreSlim comes) : MemoryStream

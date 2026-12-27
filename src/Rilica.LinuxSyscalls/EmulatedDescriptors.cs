@@ -99,7 +99,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         /// Has an epoll tell once more of what it has told of (<c>EPOLLET</c>), if the system finds that it is so again:
         /// the program has used what there was.
         /// </summary>
-        protected void HasUsed(short what)
+        public void HasUsed(short what)
         {
             what = Expand(what);
             foreach (var watch in Watches)
@@ -183,7 +183,12 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         public override bool IsUsedHereAlone => false;
 
         // (as a file has, unless it is an input that knows better)
-        public override short Look() => (short)(HostKernel.PollOutput | (Input is { HasInput: false } ? 0 : HostKernel.PollInput));
+        public override short Look() => (short)(HostKernel.PollOutput | Input?.State switch
+        {
+            InputState.Nothing => 0,
+            InputState.End => HostKernel.PollHangUp,
+            _ => HostKernel.PollInput,
+        });
 
         public override bool TellsWhenAsked => Input is not null;
 
@@ -198,6 +203,14 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
     }
 
     private readonly StandardStream?[] _standardStreams = new StandardStream?[3];
+
+    public override void HasReadStandardInput()
+    {
+        lock (_lock)
+        {
+            _standardStreams[0]?.HasUsed(HostKernel.PollInput);
+        }
+    }
 
     private SystemSockets? Sockets => sockets;
 

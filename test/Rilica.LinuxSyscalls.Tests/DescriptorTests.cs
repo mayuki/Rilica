@@ -496,10 +496,12 @@ public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.
             """
             #include <errno.h>
             #include <fcntl.h>
+            #include <netinet/in.h>
             #include <poll.h>
             #include <sys/epoll.h>
             #include <sys/select.h>
             #include <sys/socket.h>
+            #include <sys/uio.h>
             #include <unistd.h>
             static char c;
             static int has(int milliseconds)
@@ -509,26 +511,38 @@ public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.
             }
             static int next(void) { return read(0, &c, 1) == 1 ? c : 0; }
             static void ask(void) { write(1, "?", 1); }
+            static int beside(int socket, int other)
+            {
+                /* A wait for it and a socket */
+                struct pollfd both[2] = { { socket, POLLIN, 0 }, { 0, POLLIN, 0 } };
+                if (poll(both, 2, 20)) return 1;
+                ask();
+                if (poll(both, 2, 10000) != 1 || both[0].revents || both[1].revents != POLLIN || next() != 'a' || next() != 'b') return 1;
+                if (write(other, "x", 1) != 1) return 1;
+                return poll(both, 2, -1) != 1 || both[0].revents != POLLIN || both[1].revents;
+            }
             int main(void)
             {
                 struct timeval none = { 0, 0 };
                 struct epoll_event event = { .events = EPOLLIN | EPOLLET, .data.fd = 7 }, got[2];
-                int pair[2], e = epoll_create1(0);
+                struct sockaddr_in at = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+                socklen_t length = sizeof at;
+                char many[8];
+                struct iovec three[3] = { { many, 0 }, { many, 2 }, { many + 2, 6 } };
+                int pair[2], one, other, e = epoll_create1(0);
                 fd_set set;
                 FD_ZERO(&set);
                 FD_SET(0, &set);
                 if (has(0) || has(30) || select(1, &set, 0, 0, &none)) return 1;
-                if (fcntl(0, F_SETFL, O_NONBLOCK) || read(0, &c, 1) != -1 || errno != EAGAIN || fcntl(0, F_SETFL, 0)) return 2;
+                if (fcntl(0, F_SETFL, O_NONBLOCK) || read(0, &c, 1) != -1 || errno != EAGAIN || read(0, &c, 0) || fcntl(0, F_SETFL, 0)) return 2;
 
-                /* One wait for it alone, and one beside a socket, which the system is asked for */
+                /* One wait for it alone, and one beside a socket: of the host's, and of the system's, which is asked for it */
                 ask();
                 if (!has(-1) || next() != 'a' || !has(0) || next() != 'b' || has(0)) return 3;
-                if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 4;
-                struct pollfd both[2] = { { pair[0], POLLIN, 0 }, { 0, POLLIN, 0 } };
-                ask();
-                if (poll(both, 2, 10000) != 1 || both[0].revents || both[1].revents != POLLIN || next() != 'a' || next() != 'b') return 5;
-                write(pair[1], "x", 1);
-                if (poll(both, 2, -1) != 1 || both[0].revents != POLLIN || both[1].revents) return 6;
+                if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) || beside(pair[0], pair[1])) return 4;
+                one = socket(AF_INET, SOCK_DGRAM, 0), other = socket(AF_INET, SOCK_DGRAM, 0);
+                if (bind(one, (struct sockaddr *)&at, sizeof at) || getsockname(one, (struct sockaddr *)&at, &length)) return 5;
+                if (connect(other, (struct sockaddr *)&at, sizeof at) || beside(one, other)) return 6;
 
                 /* Of what comes one is told once */
                 if (epoll_ctl(e, EPOLL_CTL_ADD, 0, &event) || epoll_wait(e, got, 2, 20)) return 7;
@@ -536,18 +550,67 @@ public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.
                 if (epoll_wait(e, got, 2, -1) != 1 || got[0].events != EPOLLIN || got[0].data.fd != 7 || epoll_wait(e, got, 2, 20)) return 8;
                 if (next() != 'a' || next() != 'b' || epoll_wait(e, got, 2, 20)) return 9;
 
-                /* The end is something to read as well */
+                /* And of what comes before the next wait */
+                ask();
+                if (epoll_wait(e, got, 2, -1) != 1 || next() != 'a' || next() != 'b') return 10;
+                ask();
+                while (!has(-1)) { }
+                if (epoll_wait(e, got, 2, 10000) != 1 || got[0].events != EPOLLIN || next() != 'a' || next() != 'b') return 11;
+
+                /* What there is is given at once, whether the program would wait or not, and no more is waited for */
+                ask();
+                if (readv(0, three, 3) != 2 || many[0] != 'a' || many[1] != 'b') return 12;
+                ask();
+                if (!has(-1) || fcntl(0, F_SETFL, O_NONBLOCK) || readv(0, three, 3) != 2) return 13;
+                if (readv(0, three, 3) != -1 || errno != EAGAIN || fcntl(0, F_SETFL, 0)) return 14;
+
+                /* The end is something else, and select takes it for something to read */
                 write(1, ".", 1);
-                return !has(-1) || read(0, &c, 1) != 0;
+                struct pollfd p = { 0, POLLIN, 0 };
+                if (poll(&p, 1, -1) != 1 || p.revents != POLLHUP) return 15;
+                FD_SET(0, &set);
+                return select(1, &set, 0, 0, &none) != 1 || read(0, &c, 1) != 0;
             }
             """, AddressModel.Isolated);
         var input = new LateInput();
+        program.Host.HasNetwork = true;
         program.Host.SystemDescriptors = Descriptors;
-        program.Host.SetProcessInput(new WatchedInputStream(input, () => input.HasInput), isTerminal: false);
+        program.Host.SetProcessInput(new WatchedInputStream(input, () => input.State), isTerminal: false);
         program.Host.StandardOutput = new Asked(what => _ = Task.Delay(30, TestContext.Current.CancellationToken).ContinueWith(
             _ => input.Give(what == '?' ? "ab"u8.ToArray() : []), TaskScheduler.Default));
 
         Assert.Equal(0, program.Run());
+    }
+
+    [Fact]
+    public async Task DoNotWaitForAnotherThreadThatReadsTheStandardInput()
+    {
+        Assert.SkipUnless(HasDescriptors, "The sockets are those of Linux.");
+        using var library = LinuxProgram.BuildLibrary(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <poll.h>
+            #include <unistd.h>
+            int start(void) { return 0; }
+            int read_byte(void) { char c = 0; return read(0, &c, 1) == 1 ? c : -errno; }
+            int has_byte(void) { struct pollfd p = { 0, POLLIN, 0 }; return poll(&p, 1, 0); }
+            int do_not_wait(void) { return fcntl(0, F_SETFL, O_NONBLOCK); }
+            """, AddressModel.Host, "start", "read_byte", "has_byte", "do_not_wait");
+        var input = new LateInput();
+        library.Host.SystemDescriptors = Descriptors;
+        library.Host.SetProcessInput(new WatchedInputStream(input, () => input.State), isTerminal: false);
+        library.Initialize();
+
+        var waiting = Task.Factory.StartNew(
+            () => library.Call<int>("read_byte"), TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        await input.IsRead.WaitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(0, library.Call<int>("do_not_wait"));
+        Assert.Equal(0, library.Call<int>("has_byte"));
+        Assert.Equal(-(int)LinuxErrno.Again, library.Call<int>("read_byte"));
+
+        input.Give("a"u8.ToArray());
+        Assert.Equal('a', await waiting);
     }
 
     /// <summary>An input that has nothing until it is given something: a read waits, and nothing for it is the end.</summary>
@@ -556,12 +619,23 @@ public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.
         private readonly BlockingCollection<byte[]> _given = [];
         private ReadOnlyMemory<byte> _left;
 
-        public bool HasInput => !_left.IsEmpty || _given.Count > 0;
+        private volatile bool _isOver;
 
-        public void Give(byte[] bytes) => _given.Add(bytes);
+        public InputState State => !_left.IsEmpty || _given.Count > (_isOver ? 1 : 0) ? InputState.Something
+            : _isOver ? InputState.End : InputState.Nothing;
+
+        /// <summary>Told of each read that begins.</summary>
+        public SemaphoreSlim IsRead { get; } = new(0);
+
+        public void Give(byte[] bytes)
+        {
+            _given.Add(bytes);
+            _isOver = bytes.Length == 0;
+        }
 
         public override int Read(Span<byte> buffer)
         {
+            IsRead.Release();
             _left = _left.IsEmpty ? _given.Take() : _left;
             int count = Math.Min(buffer.Length, _left.Length);
             _left.Span[..count].CopyTo(buffer);

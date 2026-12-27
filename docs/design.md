@@ -2554,10 +2554,13 @@ What is not as on Linux there:
   nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
 - **The standard input on Windows** is none of what `WSAPoll` knows, and nothing tells of what comes to it. The host
   looks at it itself (`WatchedInputStream`), every 10 ms while a program waits for it. A console has something to read
-  when Enter was typed, since it gives whole lines (`PeekConsoleInputW`); a pipe when it has bytes or is closed
-  (`PeekNamedPipe`); a file always. While one thread reads it there is nothing for the others: Windows would have them
-  wait for the end of that read to be told. A socket that is the standard input counts as always ready, and a read of it
-  can wait after all.
+  when Enter was typed, since it gives whole lines (`PeekConsoleInputW`); a pipe when it has bytes, and `POLLHUP` when it
+  is closed and all is read (`PeekNamedPipe`); a file always. While one thread of the program reads it there is nothing
+  for the others: Windows would have them wait for the end of that read to be told. So it does where other code of the
+  process reads the same pipe, which the host does not know of: a `poll` then waits, whatever its time, and with it all
+  that wait for descriptors. A socket that is the standard input counts as always ready, and a read of it can wait after
+  all. So can, rarely, that of a console: when Ctrl+Enter follows Enter, and just after the console was told to give
+  lines again and not each character. A message without a byte in a pipe is not seen until a byte comes.
 - **Windows before version 2004** (Windows Server 2019 is one) does not say that a connection was refused to who waits
   for it with `poll`: such a wait ends when its time does.
 

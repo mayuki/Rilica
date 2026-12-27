@@ -219,6 +219,7 @@ public sealed partial class ExecutableTests : IDisposable
             #include <poll.h>
             #include <stdio.h>
             #include <sys/select.h>
+            #include <sys/uio.h>
             #include <unistd.h>
             static char c;
             static int has(int milliseconds)
@@ -238,6 +239,13 @@ public sealed partial class ExecutableTests : IDisposable
                 if (fcntl(0, F_SETFL, O_NONBLOCK) || read(0, &c, 1) != -1 || errno != EAGAIN || fcntl(0, F_SETFL, 0)) return 2;
                 say("type");
                 if (!has(-1) || read(0, &c, 1) != 1 || c != 'a' || !has(0) || read(0, &c, 1) != 1 || c != 'b' || has(0)) return 3;
+                /* What has come is given at once, also where there is room for more */
+                char many[3];
+                struct iovec two[2] = { { many, 2 }, { many + 2, 1 } };
+                say("again");
+                if (readv(0, two, 2) != 2 || many[0] != 'a' || many[1] != 'b') return 4;
+                say("again");
+                if (!has(-1) || fcntl(0, F_SETFL, O_NONBLOCK) || readv(0, two, 2) != 2 || readv(0, two, 2) != -1 || errno != EAGAIN) return 5;
                 say("close");
                 return !has(-1) || read(0, &c, 1) != 0;
             }
@@ -249,9 +257,13 @@ public sealed partial class ExecutableTests : IDisposable
             // (it has ended where it says nothing, or waits for what nobody gives it)
             string? Said() => process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
             Assert.Equal("type", Said());
-            process.StandardInput.Write("ab");
-            process.StandardInput.Flush();
-            Assert.Equal("close", Said());
+            foreach (string next in (string[])["again", "again", "close"])
+            {
+                process.StandardInput.Write("ab");
+                process.StandardInput.Flush();
+                Assert.Equal(next, Said());
+            }
+
             process.StandardInput.Close();
             Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program is not told that its input is closed.");
             Assert.Equal(0, process.ExitCode);

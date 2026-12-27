@@ -16,13 +16,13 @@ internal static unsafe partial class StandardStreams
             if (IsConsole(handle))
             {
                 var console = new ConsoleStream(characters => ReadConsole(handle, characters), null);
-                return new WatchedInputStream(console, () => ConsoleHasInput(handle, console));
+                return new WatchedInputStream(console, () => LookAtConsole(handle, console));
             }
 
             // (a file never waits, nor does what is nothing at all)
             if (handle is not (0 or -1) && GetFileType(handle) == Pipe)
             {
-                return new WatchedInputStream(Console.OpenStandardInput(), () => PipeHasInput(handle));
+                return new WatchedInputStream(Console.OpenStandardInput(), () => LookAtPipe(handle));
             }
         }
 
@@ -80,32 +80,35 @@ internal static unsafe partial class StandardStreams
         }
     }
 
-    private static bool ConsoleHasInput(nint handle, ConsoleStream console)
+    /// <remarks>Where the console does not answer, a read tells why.</remarks>
+    private static InputState LookAtConsole(nint handle, ConsoleStream console)
     {
         const uint LineInput = 2;
         bool givesLines = !GetConsoleMode(handle, out uint mode) || (mode & LineInput) != 0;
 
         // (the rest of a line that was longer than what was asked for is not among the events any more)
-        if (console.HasTyped || (givesLines && console.IsInLine))
+        if (console.HasTyped || (givesLines && console.IsInLine) || !GetNumberOfConsoleInputEvents(handle, out int count))
         {
-            return true;
-        }
-
-        if (!GetNumberOfConsoleInputEvents(handle, out int count))
-        {
-            return false;
+            return InputState.Something;
         }
 
         // (asked for one even where there is none: Wine starts to read its terminal when it is first looked at)
         var events = new ConsoleInput.Event[Math.Max(count, 1)];
         fixed (ConsoleInput.Event* start = events)
         {
-            return PeekConsoleInputW(handle, start, count, out count) && ConsoleInput.IsEnough(events.AsSpan(0, count), givesLines);
+            return !PeekConsoleInputW(handle, start, events.Length, out count) || ConsoleInput.IsEnough(events.AsSpan(0, count), givesLines)
+                ? InputState.Something
+                : InputState.Nothing;
         }
     }
 
-    /// <summary>Whether a pipe has bytes or is closed, which a read tells at once. So it does where Windows cannot say (a socket).</summary>
-    private static bool PipeHasInput(nint handle) => !PeekNamedPipe(handle, null, 0, null, out int count, null) || count > 0;
+    /// <remarks>What is no pipe, and is only called one (a socket), counts as if it had something: Windows cannot say.</remarks>
+    private static InputState LookAtPipe(nint handle)
+    {
+        const int BrokenPipe = 109;
+        return PeekNamedPipe(handle, null, 0, null, out int count, null) ? count > 0 ? InputState.Something : InputState.Nothing
+            : Marshal.GetLastPInvokeError() == BrokenPipe ? InputState.End : InputState.Something;
+    }
 
     private static int WriteConsole(nint handle, ReadOnlySpan<char> characters)
     {
@@ -135,7 +138,7 @@ internal static unsafe partial class StandardStreams
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool PeekConsoleInputW(nint handle, ConsoleInput.Event* events, int count, out int read);
 
-    [LibraryImport("kernel32")]
+    [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool PeekNamedPipe(nint handle, void* buffer, int size, int* read, out int available, int* left);
 

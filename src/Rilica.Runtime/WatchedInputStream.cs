@@ -1,27 +1,40 @@
 namespace Rilica.Runtime;
 
+/// <summary>What there is for a read of an input.</summary>
+internal enum InputState
+{
+    /// <summary>Nothing yet: a read waits.</summary>
+    Nothing,
+
+    /// <summary>Something, or a read says at once what is wrong.</summary>
+    Something,
+
+    /// <summary>The end: who wrote it has closed it.</summary>
+    End,
+}
+
 /// <summary>
 /// The standard input of a process that can be asked whether a read of it would wait, on a system where nothing else says
 /// so of what it is: a console or a pipe of Windows, of which <c>WSAPoll</c> knows neither.
 /// </summary>
 /// <param name="input">What is read.</param>
-/// <param name="hasInput">Whether a read would give something, or the end, at once.</param>
-internal sealed class WatchedInputStream(Stream input, Func<bool> hasInput) : Stream
+/// <param name="look">What a read would find.</param>
+internal sealed class WatchedInputStream(Stream input, Func<InputState> look) : Stream
 {
     private readonly Lock _lock = new();
     private bool _isBeingRead;
 
     /// <summary>
-    /// Whether a read would not wait. While another thread reads, what comes is that one's, and there is nothing: Windows is
-    /// not asked then, which would have the question wait until the read of the same pipe is over.
+    /// What a read would find. While another thread reads, what comes is that one's, and there is nothing: Windows is not
+    /// asked then, which would have the question wait until the read of the same pipe is over.
     /// </summary>
-    public bool HasInput
+    public InputState State
     {
         get
         {
             lock (_lock)
             {
-                return !_isBeingRead && hasInput();
+                return _isBeingRead ? InputState.Nothing : look();
             }
         }
     }

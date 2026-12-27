@@ -109,6 +109,11 @@ internal abstract class HostDescriptors : IDisposable
     /// </summary>
     public Stream? StandardInput { get; set; }
 
+    /// <summary>Tells that the program has read that input, or tried to: what an epoll has told of it may come anew (<c>EPOLLET</c>).</summary>
+    public virtual void HasReadStandardInput()
+    {
+    }
+
     /// <summary>Gives back what was needed to wait. The descriptors that were made are closed by who has them.</summary>
     public virtual void Dispose()
     {
