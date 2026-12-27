@@ -31,6 +31,12 @@ public static class Compiler
 
         new ModuleCompiler(program, options, logger ?? NullLogger.Instance).Compile(output, symbols);
     }
+
+    /// <summary>
+    /// Whether the compiler knows a piece of inline assembly by its text. Of any other there is to be machine code when the
+    /// program is linked, or it is an error.
+    /// </summary>
+    public static bool IsCompiled(InlineAsm assembly) => InlineAssembly.TryParse(assembly) is not null;
 }
 
 /// <summary>A variable of the program's state that is no part of its memory: the stack pointer, <c>current</c>.</summary>
