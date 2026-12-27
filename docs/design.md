@@ -1205,14 +1205,15 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   of 32. LLVM's back ends do the same (`X86PartialReduction`), and from version 22 on clang says in the loop that the place is no
   matter, for a processor that has `udot` (`llvm.vector.partial.reduce.add`), which is compiled in the same way.
 - **What Arm64 has as one instruction and x64 has not** (`FusedOperations`, the last of the passes on vectors;
-  `Ops.VectorFusions.cs`, `Ops.VectorNeon.cs`). Most of what a program compiled with `arm_neon.h` runs more than the same
-  program in machine code were such steps: elements that are widened to be added, subtracted or multiplied (`uaddw`,
-  `usubl2`, `umull`), a product or shifted elements that are added to something (`mla`, `smlal`, `usra`), shifted elements
-  that are cut (`shrn`, `sqrshrun`), higher halves of products with a constant (`sqdmulh`), and what NEON has names for,
-  which the lowering keeps now where it took it apart before (`shadd`, `uabd`, `uaddlp`, `addp`, `urshr`, `tbl` of two
-  vectors). Each is a call of a helper that has the instruction for Arm64 and the same steps as before for any other
-  processor, so nothing changes for x64: there the products of bytes and of 16 bits with their sums stay as `VectorIdioms`
-  has found them. A constant that such a step widens is given in both widths, since the JIT does not compute it.
+  `Ops.VectorFusions.cs`, `Ops.VectorNeon.cs`). Most of what a program compiled with `arm_neon.h` runs more than the
+  same program in machine code were such steps: elements that are widened to be added, subtracted, multiplied or shifted
+  (`uaddw`, `usubl2`, `umull`, `ushll`), a product or shifted elements that are added to something (`mla`, `smlal`,
+  `usra`), shifted elements that are cut (`shrn`, `sqrshrun`), higher halves of products with a constant (`sqdmulh`),
+  and what NEON has names for, which the lowering keeps now where it took it apart before (`shadd`, `uabd`, `uaddlp`,
+  `addp`, `urshr`, `tbl` of two vectors). Each is a call of a helper that has the instruction for Arm64 and the same
+  steps as before for any other processor, so nothing changes for x64: there the products of bytes and of 16 bits with
+  their sums stay as `VectorIdioms` has found them. A constant that such a step widens is given in both widths, since
+  the JIT does not compute it.
   (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
@@ -1223,6 +1224,11 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   taken apart together, in steps that they share: what is left is read and stored in parts of 128 bits, whose elements
   go to other places, and then pairs and halves of two parts are joined (`ElementGroups`). Points that are read or written
   one at a time (`ld4` and `st4` of a lane, the pixels of a column) are numbers of 16 to 64 bits first (`PointLanes`).
+  Where points are read or stored whole and for nothing else, that is one step (`Ops.VectorLoadPoints`,
+  `Ops.VectorStorePoints`): Arm64 has `ld3`, `ld4`, `st3` and `st4`, for which the shuffles took three to four times as many
+  instructions, and any other processor does the same shuffles as before. `VectorGroups` finds these in loops that clang
+  has made vectors of, and the lowering uses them for the intrinsics of `arm_neon.h`, also for one point of three elements
+  (`st3` of a lane, `Ops.VectorStorePoint`).
 - **One element between a vector and memory** is moved without a register of numbers (`pinsrw`, `ld1` and `st1` of a
   lane) where nothing else takes it, and stays where it is loaded if a store follows. A number that is put into every
   element is not made a vector for that before.
@@ -1312,8 +1318,7 @@ What is known and not done:
 - **A load of every fourth byte** (a loop over pixels of four bytes) is taken apart by clang's vectorizer for
   WebAssembly into sixteen loads of a byte with their addresses out of a vector of indices, which is slower than
   the loop of scalars, on Wasmtime and on Node.js too ([programs-benchmark.md](programs-benchmark.md)).
-- **`ld3` and `st3`, `ld4` and `st4`** as the instructions of Arm64: the steps of `ElementGroups` are three to four times as
-  many instructions there. Neither are there `tbl` of three or four vectors and `addhn`.
+- **`tbl` of three or four vectors and `addhn`** as the instructions of Arm64, and `ld3` of a lane.
 - **An address that a loop steps** (`p += 3`) in place of one that is computed from the counter at each turn: LLVM's back
   end does that after the IR, and the JIT only where the counter is scaled by a constant and nothing else.
 

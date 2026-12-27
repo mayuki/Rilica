@@ -358,7 +358,8 @@ internal sealed partial class FunctionCompiler
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
-            ChecksumLoops.Words => Effects.Reads,
+            ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
+            VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
             FunctionLowering.OneTable => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,

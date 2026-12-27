@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -255,6 +256,68 @@ public static unsafe partial class Ops
             AdvSimd.SubtractWideningLower(Vector128.WidenLower(left), right.GetLower()),
             AdvSimd.SubtractWideningUpper(left, right))
         : Vector256.WidenLower(left.ToVector256Unsafe()) - Vector256.WidenLower(right.ToVector256Unsafe());
+
+    // ---- Elements that are widened and shifted to the left, by less than they had bits ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorShiftLeftWidened(Vector128<byte> value, [ConstantExpected(Min = 1, Max = (byte)7)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorShiftLeftWidened(Vector128<ushort> value, [ConstantExpected(Min = 1, Max = (byte)15)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ulong> VectorShiftLeftWidened(Vector128<uint> value, [ConstantExpected(Min = 1, Max = (byte)31)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorShiftLeftWidened(Vector128<sbyte> value, [ConstantExpected(Min = 1, Max = (byte)7)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorShiftLeftWidened(Vector128<short> value, [ConstantExpected(Min = 1, Max = (byte)15)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<long> VectorShiftLeftWidened(Vector128<int> value, [ConstantExpected(Min = 1, Max = (byte)31)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningLower(value.GetLower(), count)
+        : Vector128.WidenLower(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ushort> VectorShiftLeftWidenedUpper(Vector128<byte> value, [ConstantExpected(Min = 1, Max = (byte)7)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorShiftLeftWidenedUpper(Vector128<ushort> value, [ConstantExpected(Min = 1, Max = (byte)15)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<ulong> VectorShiftLeftWidenedUpper(Vector128<uint> value, [ConstantExpected(Min = 1, Max = (byte)31)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorShiftLeftWidenedUpper(Vector128<sbyte> value, [ConstantExpected(Min = 1, Max = (byte)7)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorShiftLeftWidenedUpper(Vector128<short> value, [ConstantExpected(Min = 1, Max = (byte)15)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<long> VectorShiftLeftWidenedUpper(Vector128<int> value, [ConstantExpected(Min = 1, Max = (byte)31)] byte count) =>
+        AdvSimd.IsSupported ? AdvSimd.ShiftLeftLogicalWideningUpper(value, count)
+        : VectorWidenUpper(value) << count;
 
     // ---- Products twice as wide ----
     // (a constant is given in both widths, since the JIT does not widen one by itself; those of 16 bits: Ops.VectorProducts.cs)
