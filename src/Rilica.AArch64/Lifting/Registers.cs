@@ -45,11 +45,17 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
     public const int StackPosition = 36;
 
     /// <summary>
+    /// What an exclusive load notes for the store that follows it (<c>FunctionLifter.Atomics.cs</c>): the address, and the
+    /// value that was there. No function has these from its caller, nor gives them to anyone.
+    /// </summary>
+    public const int ReservedAddress = 37, ReservedValue = 38;
+
+    /// <summary>
     /// The first of the 32 vector registers, which are of 128 bits. Each has one type here (<see cref="IRTypes.Whole"/>),
     /// whatever its elements are taken for: the vector that was computed is a step before it, which whoever reads the
     /// register goes back to (<see cref="InstructionBuilder.Reinterpret"/>).
     /// </summary>
-    public const int FirstVector = 37;
+    public const int FirstVector = 39;
 
     public const int VectorRegisters = 32;
 

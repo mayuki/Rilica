@@ -194,7 +194,7 @@ public sealed class AllocaInst : Instruction
 public sealed class LoadInst : Instruction
 {
     public required int Align { get; init; }
-    public bool IsVolatile { get; init; }
+    public bool IsVolatile { get; set; }
     public AtomicOrdering Ordering { get; init; }
 }
 

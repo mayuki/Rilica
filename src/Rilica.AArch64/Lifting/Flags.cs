@@ -107,6 +107,35 @@ internal sealed class TestFlags(Value value) : FlagSource
     }
 }
 
+/// <summary>
+/// The flags of a comparison of two numbers of floating point (<c>fcmp</c>): of two that are equal Z and C, of a smaller one N,
+/// of a greater one C, and C and V where one is no number.
+/// </summary>
+internal sealed class NumberFlags(Value left, Value right) : FlagSource
+{
+    public override Value? Evaluate(InstructionBuilder builder, uint condition)
+    {
+        FloatPredicate? predicate = condition switch
+        {
+            Equal => FloatPredicate.Oeq,
+            Equal + 1 => FloatPredicate.Une,
+            CarrySet => FloatPredicate.Uge,
+            CarrySet + 1 or Minus => FloatPredicate.Olt,
+            Minus + 1 => FloatPredicate.Uge,
+            OverflowSet => FloatPredicate.Uno,
+            OverflowSet + 1 => FloatPredicate.Ord,
+            Higher => FloatPredicate.Ugt,
+            Higher + 1 => FloatPredicate.Ole,
+            GreaterOrEqual => FloatPredicate.Oge,
+            GreaterOrEqual + 1 => FloatPredicate.Ult,
+            Greater => FloatPredicate.Ogt,
+            Greater + 1 => FloatPredicate.Ule,
+            _ => null,
+        };
+        return predicate is { } known ? builder.Compare(known, left, right) : null;
+    }
+}
+
 /// <summary>The flags of another source where a condition holds, and known ones where it does not (<c>ccmp</c>).</summary>
 internal sealed class ChosenFlags(Value condition, FlagSource source, uint otherwise) : FlagSource
 {
