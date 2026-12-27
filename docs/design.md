@@ -217,8 +217,9 @@ among them if its values show that.
   the machine code itself uses.
 - Where functions call each other in a circle, one of them is asked for its summary before it has one. It is taken to
   read and change everything then, which is always right: what a function does not change is in the block what it was.
-- **The way back** (`x30`) has a number that is a mark. A return goes to the caller, whatever register it is by, for
-  assembly that keeps the way back in another one (`mov x15, x30`, `ret x15`).
+- **The way back** (`x30`) has a number that is a mark. A return by `x30` goes to the caller, as what was loaded into it is
+  what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
+  error where the register may have anything else.
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
   (`x0` to `x18`, the flags) is lost after it. The type is that of its definition, or of a declaration in C if it is the
   host's. A name that nothing defines and no C declares is an error.
@@ -230,12 +231,14 @@ among them if its values show that.
   function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
   parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
   of that type for each shape, or with the registers for a function of machine code.
+  A function of assembly that C declares has the shape of its type there, so what it gives in other registers is lost.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
-of the function that C called. With host addresses it is 1 MiB for each thread, which is made when a function needs it
-(`Rilica.Runtime.MachineStack`), with pages before and behind it that nobody may touch.
+of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
+(`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
+touch. A page above the first position may be read, as the frame of a caller is there on a processor.
 
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last

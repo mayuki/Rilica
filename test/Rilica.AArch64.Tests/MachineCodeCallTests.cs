@@ -473,7 +473,7 @@ public sealed class MachineCodeCallTests
     {
         var error = Problems(
             """
-                .globl variadic, real, twice, data, inside, nowhere, table, coroutine, own, around, either
+                .globl variadic, real, twice, data, inside, nowhere, table, coroutine, own, around, either, kept, others
                 .macro framed target
                 stp x29, x30, [sp, #-16]!
                 bl \target
@@ -507,6 +507,15 @@ public sealed class MachineCodeCallTests
                 csel x30, x9, x30, eq
                 ret
             1:  ret x15
+            kept:
+                // (what is on the stack is not looked up)
+                adr x9, 1f
+                str x9, [sp, #-16]!
+                ldr x9, [sp], #16
+                ret x9
+            1:  ret
+            others:
+                ret x15
             by_itself:
                 cbz x0, by_itself
                 b nothing
@@ -518,8 +527,8 @@ public sealed class MachineCodeCallTests
             int setjmp(u64 *);
             int number;
             void nothing(void) { }
-            void variadic(void), real(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), inside(void), around(void), either(void *);
-            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); real(); twice(); data(); nowhere(); coroutine(b); own(b); inside(); around(); either(b); }
+            void variadic(void), real(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), inside(void), around(void), either(void *), kept(void), others(void);
+            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); real(); twice(); data(); nowhere(); coroutine(b); own(b); inside(); around(); either(b); kept(); others(); }
             """);
         Assert.Contains("a call from machine code of a function that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
         Assert.Contains("a call from machine code with numbers of floating point or vectors, which is not translated yet\n      in real (test.o, real+0x4: of sine)", error.Message);
@@ -528,7 +537,8 @@ public sealed class MachineCodeCallTests
         Assert.Contains("a switch of machine code to another stack\n      in coroutine (test.o, coroutine+0x4)", error.Message);
         Assert.Contains("a jump of machine code through a register that no table explains\n      in own (test.o, own+0x8: x9 is loaded from memory)", error.Message);
         Assert.Contains("a return of machine code to a place that is one of the function's own, or its caller's\n      in around (test.o, by_itself+0x4), either (test.o, either+0xc)", error.Message);
-        Assert.Equal(10, error.Problems.Count);
+        Assert.Contains("a return of machine code by a register of which it is not known that it has the way back\n      in either (test.o, either+0x10), kept (test.o, kept+0xc), others (test.o, others)", error.Message);
+        Assert.Equal(13, error.Problems.Count);
     }
 
     // ---- Signals ----
