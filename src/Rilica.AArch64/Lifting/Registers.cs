@@ -16,6 +16,11 @@ namespace Rilica.AArch64.Lifting;
 /// translated twice, and the second time the phis are not made that the first showed to join nothing.
 /// </para>
 /// <para>
+/// What was one value the first time need not be one the second time: where more is known of a register, a copy of it may
+/// be written in another way. So the second translation looks at what it took for the same (<see cref="Mistaken"/>), and
+/// where it is not, the function is translated once more with a phi there.
+/// </para>
+/// <para>
 /// The blocks are written in an order in which one of those before each comes before it (a reverse postorder). Nothing is
 /// asked by recursion: a function may have thousands of blocks in a row.
 /// </para>
@@ -32,6 +37,15 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
 
     private readonly Dictionary<(BasicBlock Block, int Register), Value> _atEnd = [];
     private readonly List<(int Register, PhiInst Phi)> _phis = [];
+
+    /// <summary>What was taken for the value of a register where the earlier translation says that there is one only.</summary>
+    private readonly List<(BasicBlock Block, int Register, Value Value)> _taken = [];
+
+    /// <summary>
+    /// The places of <c>joinsNothing</c> where different values lead after all, once <see cref="Finish"/> has looked: what was
+    /// translated with one of them is wrong.
+    /// </summary>
+    public HashSet<(int Block, int Register)> Mistaken { get; } = [];
 
     private static IntType TypeOf(int register) => register < Negative ? IRTypes.I64 : IRTypes.I1;
 
@@ -64,6 +78,10 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
         foreach (var one in passed)
         {
             _atEnd[(one, register)] = value;
+            if (predecessors[one].Length > 1 && !(value is PhiInst made && made.Parent == one))
+            {
+                _taken.Add((one, register, value));
+            }
         }
 
         return value;
@@ -77,11 +95,19 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
     /// <returns>The places where all have the same.</returns>
     public HashSet<(int Block, int Register)> Finish(Dictionary<Value, Value> replaced)
     {
-        // (the list grows while it is gone through: what a phi joins may be another)
-        for (int i = 0; i < _phis.Count; i++)
+        // (the lists grow while they are gone through: what a phi joins may be another)
+        for (int i = 0, taken = 0; i < _phis.Count || taken < _taken.Count;)
         {
-            var (register, phi) = _phis[i];
-            phi.Operands = [.. phi.IncomingBlocks.Select(block => Read(block, register))];
+            if (i < _phis.Count)
+            {
+                var (register, phi) = _phis[i++];
+                phi.Operands = [.. phi.IncomingBlocks.Select(block => Read(block, register))];
+            }
+            else
+            {
+                var (block, register, _) = _taken[taken++];
+                Array.ForEach(predecessors[block], before => Read(before, register));
+            }
         }
 
         // One that falls away may be all that made another different
@@ -95,6 +121,15 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
                     replaced.Add(phi, same);
                     changed = true;
                 }
+            }
+        }
+
+        // (what of them was read above is there: nothing is added to the lists here)
+        foreach (var (block, register, value) in _taken)
+        {
+            if (!Array.TrueForAll(predecessors[block], before => AreSame(Replaced(Read(before, register), replaced), Replaced(value, replaced))))
+            {
+                Mistaken.Add((block.Index, register));
             }
         }
 

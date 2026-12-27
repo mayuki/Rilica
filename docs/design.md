@@ -183,7 +183,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
   where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
-  said of it, not that it is a constant or half of an address. The second pass knows from the first which they are.
+  said of it, not that it is a constant or half of an address. The second pass knows from the first which they are, and
+  looks at the end whether it is so in what it wrote; if not, it is done once more with a phi there.
 - **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
   them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
   a carry that is added), and what nothing uses is not written.

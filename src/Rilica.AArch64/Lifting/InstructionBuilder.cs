@@ -61,10 +61,15 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
     private Instruction Append(Opcode op, IRType type, params Value[] operands) =>
         Append(new Instruction { Op = op, Type = type, Operands = operands });
 
+    /// <summary>
+    /// Whether the first of two operands that may change places belongs after the second: a number comes last, and an address
+    /// of the program's data after what the program computes.
+    /// </summary>
+    private static bool IsBeforeItsPlace(Value left, Value right) => left is IR.Constant && (left is ConstantInt || right is not IR.Constant);
+
     public Value Add(Value left, Value right)
     {
-        // (a number comes last, and an address of the program's data after what the program computes)
-        if (left is ConstantInt || (left is IR.Constant && right is not IR.Constant))
+        if (IsBeforeItsPlace(left, right))
         {
             (left, right) = (right, left);
         }
@@ -121,7 +126,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
 
     public Value And(Value left, Value right)
     {
-        if (left is IR.Constant && right is not IR.Constant)
+        if (IsBeforeItsPlace(left, right))
         {
             (left, right) = (right, left);
         }
@@ -146,7 +151,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
 
     public Value Or(Value left, Value right)
     {
-        if (left is IR.Constant && right is not IR.Constant)
+        if (IsBeforeItsPlace(left, right))
         {
             (left, right) = (right, left);
         }
@@ -159,7 +164,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
 
     public Value Xor(Value left, Value right)
     {
-        if (left is IR.Constant && right is not IR.Constant)
+        if (IsBeforeItsPlace(left, right))
         {
             (left, right) = (right, left);
         }
