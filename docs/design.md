@@ -2995,6 +2995,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
       Windows. If it is all of the argument, or of the value of an option, and does not leave the directory by a `..`,
       a program may also make other names of it: `sub\x-journal`, or `sub\new/x` once there is such a directory.
+    - One that leaves the directory by a `..` and was not there at the start is known by just its text, or a client could
+      have names beside it that nobody meant for them. So a program can make `..\out`, but finds no `..\out/x` in it
+      (`EINVAL`), and SQLite makes `..\newdb`, but not the `..\newdb-journal` that it needs to write. With a `/`
+      (`../out`) all of that is as on Linux.
     - That is so only as long as the program is in the directory that it was started in, and has not gone to any
       (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
       directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
