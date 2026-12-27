@@ -152,15 +152,23 @@ internal static unsafe partial class HostKernel
             }
             | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow);
 
-        int result;
+        // (where another thread deletes the file just then, macOS rarely says that there is none, though it is to make one)
+        const int Tries = 10;
+        int result, tries = 0;
+        long answer;
         do
         {
-            result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
+            do
+            {
+                result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
+            }
+            while (IsInterrupted(result) && SystemWait.GoesOn);
+
+            answer = Answer(result);
         }
-        while (IsInterrupted(result) && SystemWait.GoesOn);
+        while (s_isMacOS && answer == -(long)LinuxErrno.NoEntry && (flags & create) != 0 && ++tries < Tries && Directory.Exists(Path.GetDirectoryName(path)));
 
         // (a socket cannot be opened, which macOS says otherwise)
-        long answer = Answer(result);
         file = new SafeFileHandle(result, ownsHandle: true);
         return answer == -(long)LinuxErrno.NotSupported ? -(long)LinuxErrno.NoDeviceOrAddress : Math.Min(answer, 0);
     }
