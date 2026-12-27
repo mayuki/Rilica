@@ -35,7 +35,7 @@ public sealed partial class LinuxSyscallHost
     private int ModeOfNew(long mode) => (int)mode & ModePermissions & ~(_creationMask ?? 0);
 
     /// <summary>Whether a path is that of a symbolic link, wherever it leads and whether there is anything.</summary>
-    private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
+    private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
 
     private long ChangeMode(long directory, long path, long mode, long flags)
     {
@@ -61,7 +61,7 @@ public sealed partial class LinuxSyscallHost
 
     private long ChangeMode(string hostPath, long mode)
     {
-        if (IsOfTheProgramAlone(hostPath))
+        if (IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return Error(LinuxErrno.NotPermitted);
         }
@@ -109,7 +109,7 @@ public sealed partial class LinuxSyscallHost
             return HostKernel.SetOwner(hostPath, user, group, follows);
         }
 
-        long error = IsOfTheProgramAlone(hostPath) ? 0
+        long error = IsOfTheProgramAlone(hostPath) || IsDevice(hostPath) ? 0
             : HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, follows ? 0 : (int)AtSymbolicLinkNoFollow, out _)
             : Path.Exists(hostPath) ? 0 : Error(MissingEntry(hostPath));
         return error != 0 ? error : LeaveOwner(user, group);
@@ -171,7 +171,11 @@ public sealed partial class LinuxSyscallHost
         }
 
         bool follows = (flags & AtSymbolicLinkNoFollow) == 0 || (path != 0 && EndsAsDirectory(path));
-        return IsOfTheProgramAlone(hostPath) ? Error(LinuxErrno.NotPermitted) : HostKernel.SetTimes(hostPath, accessed, modified, follows);
+        return IsOfTheProgramAlone(hostPath) ? Error(LinuxErrno.NotPermitted)
+
+            // (as anybody may whose time that is on Linux, who may write it)
+            : IsDevice(hostPath) ? 0
+            : HostKernel.SetTimes(hostPath, accessed, modified, follows);
 
         bool TryReadTime(long address, out HostKernel.NewTime time)
         {
@@ -191,6 +195,7 @@ public sealed partial class LinuxSyscallHost
         var errno = Resolve(CurrentDirectoryDescriptor, path, out _, out string hostPath);
         return errno != LinuxErrno.None ? Error(errno)
             : IsDirectory(hostPath) ? Error(LinuxErrno.IsDirectory)
+            : IsDevice(hostPath) ? Error(LinuxErrno.Invalid)
             : HostKernel.Truncate(hostPath, length);
     }
 
@@ -237,7 +242,7 @@ public sealed partial class LinuxSyscallHost
         return errno != LinuxErrno.None ? Error(errno)
             : end != PathEnd.Name ? Error(Path.Exists(to) ? LinuxErrno.Exists : MissingEntry(to))
             : EndsAsDirectory(path) ? Error(LinuxErrno.NotPermitted)
-            : IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to) ? Error(LinuxErrno.NotPermitted)
+            : IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to) || IsDevice(from) || IsDevice(to) ? Error(LinuxErrno.NotPermitted)
             : HostKernel.Link(from, to, follows: (flags & AtSymbolicLinkFollow) != 0);
     }
 
@@ -256,13 +261,13 @@ public sealed partial class LinuxSyscallHost
             return Error(text.Length == 0 ? LinuxErrno.NoEntry : LinuxErrno.NameTooLong);
         }
 
-        var errno = ResolveName(directory, path, out _, out string hostPath, out var end);
+        var errno = ResolveName(directory, path, out string[] names, out string hostPath, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
         }
 
-        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath))
+        if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return Error(LinuxErrno.Exists);
         }
@@ -279,7 +284,8 @@ public sealed partial class LinuxSyscallHost
 
         if (OperatingSystem.IsWindows())
         {
-            if (text is ['/' or '\\', ..] or [_, ':', ..])
+            bool isDirectory;
+            if (text[0] == '/')
             {
                 errno = Follow([], text, out string[] parts);
                 if (errno != LinuxErrno.None)
@@ -287,12 +293,28 @@ public sealed partial class LinuxSyscallHost
                     return Error(errno);
                 }
 
-                text = HostPathOf(parts);
+                (text, isDirectory) = (HostPathOf(parts), IsDirectory(HostPathOf(parts)));
+                if (IsDevice(text))
+                {
+                    // (Windows would find nothing there)
+                    return Error(LinuxErrno.NotPermitted);
+                }
+
+                text = IsOfTheProgramAlone(text) ? text : WindowsPaths.OfOtherPrograms(text) ?? text;
+            }
+            else if (text.Split('/').Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name)))
+            {
+                // (it comes from anywhere, an archive for one, and Windows would read it as it writes paths)
+                return Error(LinuxErrno.Invalid);
+            }
+            else
+            {
+                isDirectory = Follow(names[..^1], text, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts));
             }
 
             // (Windows has two kinds of links, for files and for directories)
             text = text.Replace('/', '\\');
-            if (Directory.Exists(Path.Combine(Path.GetDirectoryName(hostPath)!, text)))
+            if (isDirectory)
             {
                 Directory.CreateSymbolicLink(hostPath, text);
                 return 0;

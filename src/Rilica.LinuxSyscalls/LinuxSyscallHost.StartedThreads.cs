@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -286,14 +288,15 @@ public sealed unsafe partial class LinuxSyscallHost
         /// each ends at its next system call, or where it looks for signals.
         /// </summary>
         /// <param name="error">What went wrong in a thread that is not the first one.</param>
-        public void End(int exitCode, Exception? error = null)
+        /// <returns>Whether it had not.</returns>
+        public bool End(int exitCode, Exception? error = null)
         {
             List<ProgramThread> threads;
             lock (_threads)
             {
                 if (_hasEnded)
                 {
-                    return;
+                    return false;
                 }
 
                 _exitCode = exitCode;
@@ -314,6 +317,8 @@ public sealed unsafe partial class LinuxSyscallHost
             {
                 thread.Signals.Waits.Request();
             }
+
+            return true;
         }
 
         /// <summary>
@@ -437,11 +442,6 @@ public sealed unsafe partial class LinuxSyscallHost
         catch (LinuxExitException exit) when (thread.Group != _threadsOfLibraries)
         {
             thread.Group.End(exit.ExitCode);
-            if (IsTheProcess)
-            {
-                // (the first thread may compute, or be where nothing wakes it)
-                EndProcess(exit.ExitCode);
-            }
         }
         catch (Exception exception) when (thread.Group != _threadsOfLibraries && !IsTheProcess)
         {
@@ -455,6 +455,59 @@ public sealed unsafe partial class LinuxSyscallHost
             EndSignalsOf(thread.Signals);
             EndUse();
         }
+    }
+
+    /// <summary>The threads of the program that is all of the process (<see cref="IsTheProcess"/>), once it runs.</summary>
+    private ThreadGroup? _program;
+
+    /// <summary>
+    /// Ends the program that is all of the process, unless it has ended: it may be one of its threads that says so or any
+    /// other, which goes on.
+    /// </summary>
+    private void EndProgram(int exitCode)
+    {
+        if (_program is not { } program || !program.End(exitCode))
+        {
+            return;
+        }
+
+        // (a stream of the caller's may fail, which is for the caller to see: the thread that is here has nobody who would)
+        Exception? error = null;
+        try
+        {
+            using (this)
+            {
+                FlushStandardStreams();
+            }
+        }
+        catch (Exception exception)
+        {
+            error = exception;
+        }
+
+        HostProcess.End(exitCode, error);
+    }
+
+    /// <summary>
+    /// Whether the thread is one of the program that is all of the process, and what is thrown ends that, or the thread
+    /// because the program has ended.
+    /// </summary>
+    internal bool EndsProcess(LinuxExitException exit) =>
+        _program is { } program && CurrentThread?.Group == program && (exit is not ThreadExitException || program.HasEnded);
+
+    /// <summary>
+    /// Ends the program that is all of the process, if it has not ended, and keeps the thread that asks where it is.
+    /// </summary>
+    /// <remarks>
+    /// Linux stops all threads of a process at once. One of .NET's cannot be stopped, and one that computes goes on until
+    /// the process has ended, which takes a while. It may use what is on the stacks of the others: a thread that left its
+    /// functions for the end, by an exception, would take that away.
+    /// </remarks>
+    internal long EndProcess(int exitCode)
+    {
+        EndProgram(exitCode);
+        HostProcess.Stay();
+        throw new UnreachableException();
     }
 
     /// <summary>Has a thread keep the memory of the programs: false once the host is disposed.</summary>

@@ -45,19 +45,19 @@ public sealed class NamedPipeTests : IDisposable
         {
             int error = errno, seen = count;
             timer(0, 0, 0);
-            if (fd >= 0) printf("%s %d after %d\n", name, fd, seen);
-            else printf("%s %s after %d\n", name, error == EINTR ? "EINTR" : strerror(error), seen);
+            if (fd >= 0) printf("%s %d after %d\n", name, fd, seen > 0);
+            else printf("%s %s after %d\n", name, error == EINTR ? "EINTR" : strerror(error), seen > 0);
         }
 
         int main(void)
         {
-            // A handler ends the wait, whichever end is opened
-            timer(0, 20000, 0);
+            // A handler ends the wait, whichever end is opened (one signal alone may come before the wait begins)
+            timer(0, 20000, 20000);
             show("read", open("/pipe", O_RDONLY));
-            timer(0, 20000, 0);
+            timer(0, 20000, 20000);
             show("write", open("/pipe", O_WRONLY));
             umask(022);
-            timer(0, 20000, 0);
+            timer(0, 20000, 20000);
             show("create", open("/pipe", O_WRONLY | O_CREAT, 0600));
 
             // With SA_RESTART it goes on, until there is somebody
@@ -163,7 +163,10 @@ public sealed class NamedPipeTests : IDisposable
             int file = open("/file", O_RDWR | O_CREAT, 0600);
             long written = write(file, "x", 1);
             printf("file %ld %d %d\n", written, close(file), ended);
-            pthread_kill(thread, SIGUSR1);
+            while (!ended) {
+                pthread_kill(thread, SIGUSR1);
+                usleep(1000);
+            }
             pthread_join(thread, &result);
             printf("%s\n", (long)result == EINTR ? "EINTR" : "another");
 

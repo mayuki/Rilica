@@ -879,6 +879,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] LoadLeaves(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         var values = new Value[leaves.Count];
         for (int i = 0; i < values.Length; i++)
@@ -891,10 +892,19 @@ internal sealed partial class FunctionLowering
 
     private void StoreLeaves(List<Instruction> code, Instruction at, IRType type, Value[] values, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         for (int i = 0; i < values.Length; i++)
         {
             Store(code, at, values[i], address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);
+        }
+    }
+
+    private void CheckInMemory(Instruction at, IRType type)
+    {
+        if (Aggregates.IsPacked(type))
+        {
+            _module.Report(_function, $"a load or a store of {type} is not supported", at.Line);
         }
     }
 
