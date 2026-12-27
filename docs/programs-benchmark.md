@@ -1145,6 +1145,17 @@ Times on the Xeon with .NET 11.0.1 (the least of three runs, and by `native`'s),
 | `opus.speech.encode` | 32.5 ms | 1.63 | 1.42 | 1.14 | 1.17 |
 | `opus.speech.decode` | 2.3 ms | 1.69 | 1.77 | 1.13 | 1.37 |
 
+On the M4 (.NET 11.0.0, nine runs), new divided by old (medians), and the least by `native`'s before and after; the JIT's against `native`
+is with .NET's own settings:
+
+| | `native` | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 7.43 ms | 0.887 | 1.53 to 1.44 | 0.872 | 1.33 to 1.18 |
+| `opus.music.decode` | 1.85 ms | 1.004 | 1.94 to 1.94 | 0.990 | 1.16 to 1.18 |
+| `opus.speech.encode` | 20.85 ms | 0.808 | 1.49 to 1.27 | 0.806 | 1.52 to 1.24 |
+| `opus.speech.decode` | 1.29 ms | 0.910 | 1.26 to 1.18 | 0.888 | 1.24 to 1.16 |
+| Geometric mean | | 0.900 | 1.54 to 1.43 | 0.887 | 1.31 to 1.19 |
+
 `musl` and Native AOT are with addresses of the host. For an x64 processor of any age, which is what Native AOT compiles for unless it is
 told, `opus.music.encode` takes 4.6 times native's time: `vfmaq_f32` of `arm_neon.h` rounds once, and without the instruction for that each
 is a call of the C library's `fmaf`. `-p:IlcInstructionSet=x86-64-v3` has it, and so has every Arm64 processor.
