@@ -428,6 +428,48 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             AnswersTo(["link/", "way/", "lost/", "way/."], withLinks: true));
     }
 
+    /// <summary>A link that another process puts in the place of a file just as that is opened is not followed either (<c>O_NOFOLLOW</c>).</summary>
+    [Fact]
+    public async Task DoesNotFollowALinkThatComesInTheLastMoment()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows is not asked to look at links as it opens a file.");
+        using var program = Build(
+            """
+            static long links, followed;
+            long check(long times)
+            {
+                char byte;
+                for (long i = 0; i < times; i++) {
+                    long fd = open_at("name", 0100000);
+                    if (fd == -40) { links++; continue; }
+                    if (fd < 0 || read_from(fd, &byte, 1) != 1 || close_it(fd)) return 1;
+                    followed += byte == 'x';
+                }
+                return 0;
+            }
+            long links_seen(void) { return links; }
+            long links_followed(void) { return followed; }
+            """);
+        File.WriteAllText(PathOf("name"), "file");
+        File.WriteAllText(PathOf("other"), "x");
+        using var isOver = new CancellationTokenSource();
+        var exchange = OwnThread.Run(() =>
+        {
+            while (!isOver.IsCancellationRequested)
+            {
+                File.CreateSymbolicLink(PathOf("next"), "other");
+                File.Move(PathOf("next"), PathOf("name"), overwrite: true);
+                File.WriteAllText(PathOf("next"), "file");
+                File.Move(PathOf("next"), PathOf("name"), overwrite: true);
+            }
+        });
+        long result = program.Call<long>("check", 50_000L);
+        await isOver.CancelAsync();
+        await exchange;
+        Assert.Equal((0, 0), (result, program.Call<long>("links_followed")));
+        Assert.InRange(program.Call<long>("links_seen"), 1, 49_999);
+    }
+
     /// <summary>
     /// What each call that takes a path answers to some, each asked with the same files there: 0 or the error's number.
     /// (What is expected is what Linux says.)

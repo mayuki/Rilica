@@ -152,6 +152,89 @@ public abstract class NameTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void AreOfTheKindThatWasAskedForAlsoWhereTheSystemTellsOthers()
+    {
+        // (.NET 10 does so with the machine's own name)
+        using var program = Build(
+            """
+            int main(void)
+            {
+                find("careless.example", AF_INET, 0);
+                find("careless.example", AF_INET6, 0);
+                find("careless.example", AF_INET, AI_CANONNAME);
+                find("careless.example", AF_UNSPEC, 0);
+                return 0;
+            }
+            """, out _);
+        Assert.Equal(
+            [
+                "careless.example: 192.0.2.7",
+                "careless.example: 2001:db8::7 2001:db8::8",
+                "careless.example: (careless.example) 192.0.2.7",
+                "careless.example: 2001:db8::7 192.0.2.7 2001:db8::8",
+            ],
+            Run(program));
+    }
+
+    private const string FindsItself =
+        """
+        #include <unistd.h>
+        int main(void)
+        {
+            char own[70];
+            printf("%d ", gethostname(own, sizeof own));
+            find(own, AF_UNSPEC, 0);
+            find(own, AF_INET6, 0);
+            return 0;
+        }
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HaveTheProgramsOwnAmongThem(bool hasNetwork)
+    {
+        // (as the /etc/hosts of most machines has: a server that starts looks for itself)
+        using var program = Build(FindsItself, out var names);
+        program.Host.HasNetwork = hasNetwork;
+        WriteFile("resolv.conf", "nameserver 192.0.2.1");
+        Assert.Equal(["0 rilica: 127.0.0.1", "rilica: ::1"], Run(program));
+        Assert.Empty(names.Asked);
+    }
+
+    [Theory]
+    [InlineData("both.example", "both.example: 2001:db8::7 192.0.2.7 2001:db8::8", "both.example: 2001:db8::7 2001:db8::8")]
+    [InlineData("rilica", "rilica: error -2", "rilica: error -2")]
+    public void AreTheProcessesWhereTheProgramHasItsSurroundings(string machine, params string[] found)
+    {
+        using var program = Build(FindsItself, out var names);
+        program.Host.TakeSurroundings();
+        program.Host.RootDirectory = _directory;
+        names.MachineIs = machine;
+        Assert.Equal(["0 " + found[0], found[1]], Run(program));
+        Assert.Equal([machine, machine], names.Asked);
+    }
+
+    [Fact]
+    public void AreCutWhereAProgramHasNoRoomForThem()
+    {
+        using var program = Build(
+            """
+            #include <sys/utsname.h>
+            int main(void)
+            {
+                struct utsname system;
+                int error = uname(&system);
+                printf("%d %zu %s\n", error, strlen(system.nodename), system.release);
+                return 0;
+            }
+            """, out var names);
+        program.Host.TakeSurroundings();
+        names.MachineIs = new string('n', 100);
+        Assert.Equal(["0 64 6.6.0"], Run(program));
+    }
+
+    [Fact]
     public void AreNotAskedForWhereTheTextSaysTheAddress()
     {
         using var program = Build(
@@ -377,12 +460,16 @@ public abstract class NameTests(AddressModel model) : IDisposable
     {
         public List<string> Asked { get; } = [];
 
+        public string MachineIs { get; set; } = "machine.example";
+
+        public override string MachineName => MachineIs;
+
         public override IPAddress[] FindAddresses(string name, AddressFamily family)
         {
             Asked.Add(name);
             IPAddress[] all = name switch
             {
-                "both.example" => [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("192.0.2.7"), IPAddress.Parse("2001:db8::8")],
+                "both.example" or "careless.example" => [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("192.0.2.7"), IPAddress.Parse("2001:db8::8")],
                 "near.example" => [IPAddress.Parse("fe80::1%7")],
                 "alias.example" => [IPAddress.Parse("192.0.2.9")],
                 "many.example" => [.. Enumerable.Range(0, 100).Select(static i => new IPAddress([192, 0, 2, (byte)i]))],
@@ -392,7 +479,7 @@ public abstract class NameTests(AddressModel model) : IDisposable
                 "odd.example" => throw new ArgumentException("This is no name."),
                 _ => throw new SocketException((int)SocketError.HostNotFound),
             };
-            return [.. all.Where(address => family == AddressFamily.Unspecified || address.AddressFamily == family)];
+            return [.. all.Where(address => name == "careless.example" || family == AddressFamily.Unspecified || address.AddressFamily == family)];
         }
 
         public override IPAddress[] FindAddresses(string name, AddressFamily family, out string canonicalName)

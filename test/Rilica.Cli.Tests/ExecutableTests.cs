@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.LinuxSyscalls;
 using Rilica.TestSupport;
@@ -278,58 +280,108 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(eights, Run().ExitCode);
     }
 
+    /// <summary>Starts a thread that asks for 8 MiB and waits, and tells how many MiB it has, or 0 if it is refused.</summary>
+    private const string ThreadOfEightMegabytes =
+        """
+        #include <pthread.h>
+        #include <semaphore.h>
+        #include <stdio.h>
+        #include <sys/mman.h>
+        #include <sys/resource.h>
+        #include <unistd.h>
+        static sem_t told;
+        static int size;
+        static void *tell(void *unused)
+        {
+            struct rlimit limit;
+            size = getrlimit(RLIMIT_STACK, &limit) ? 0 : limit.rlim_cur >> 20;
+            sem_post(&told);
+            for (;;) pause();
+        }
+        static int start(void)
+        {
+            pthread_attr_t attributes;
+            pthread_t thread;
+            sem_init(&told, 0, 0);
+            pthread_attr_init(&attributes);
+            pthread_attr_setstacksize(&attributes, 8 << 20);
+            if (pthread_create(&thread, &attributes, tell, 0)) return 0;
+            sem_wait(&told);
+            return size;
+        }
+
+        """;
+
     /// <summary>
-    /// Where the process may have no more addresses, a thread is given the stack that it asks for when there is no room for
-    /// the larger one that it has otherwise.
+    /// A larger stack takes no memory but addresses. Where a process may have only so many of them, a thread has the stack
+    /// that it asks for: with larger ones there would be fewer threads, and none left for .NET itself, which ends the process.
     /// </summary>
     [Fact]
-    public void HasThreadsWhereAddressesAreFew()
+    public void HasAsManyThreadsWhereAddressesAreLimited()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
         const string Source =
             """
-            #include <pthread.h>
-            #include <semaphore.h>
-            #include <stdio.h>
-            #include <sys/mman.h>
-            #include <sys/resource.h>
-            #include <unistd.h>
-            static sem_t told;
-            static long size;
-            static void *wait(void *unused)
+            int main(void)
             {
-                struct rlimit limit;
-                size = getrlimit(RLIMIT_STACK, &limit) ? 0 : limit.rlim_cur >> 20;
-                sem_post(&told);
-                for (;;) pause();
+                int threads = 0;
+                for (int size; threads < 200 && (size = start()) >= 7 && size < 100;) threads++;
+                printf("%d", threads);
+                return 3;
             }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, ThreadOfEightMegabytes + Source, "--executable"));
+
+        // (.NET's heap takes most of the addresses unless it is told not to)
+        const string Limited = "ulimit -v 16777216 && DOTNET_GCHeapHardLimit=0x10000000 exec \"$0\" \"$1\"";
+        Assert.Equal((3, "200", ""), RunCommand("/bin/sh", "", "-c", Limited, Dotnet, At("program.dll")));
+    }
+
+    /// <summary>
+    /// A thread that is refused with the larger stack has what it asks for. The limit comes here when the first thread is
+    /// there already, since threads have no larger stacks where there is one from the start.
+    /// </summary>
+    [Fact]
+    public void HasThreadsWhereLargerStacksAreRefused()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
+        const string Source =
+            """
             int main(void)
             {
                 // (what is kept is given back if no thread can be made at all, since what is left may be less than 8 MiB)
                 void *kept = mmap(0, 64 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                pthread_attr_t attributes;
-                pthread_t thread;
-                sem_init(&told, 0, 0);
-                pthread_attr_init(&attributes);
-                pthread_attr_setstacksize(&attributes, 8 << 20);
+                if (start() < 200) return 1;
+                puts("ready");
+                fflush(stdout);
+                getchar();
                 for (int i = 0; i < 1000; i++) {
-                    if (pthread_create(&thread, &attributes, wait, 0)) {
-                        if (!kept || munmap(kept, 64 << 20)) return 1;
+                    int size = start();
+                    if (size == 0) {
+                        if (!kept || munmap(kept, 64 << 20)) return 2;
                         kept = 0;
-                        continue;
-                    }
-                    sem_wait(&told);
-                    if (size < 200) {
-                        printf("%d", i > 0 && size >= 7 && size < 100);
-                        return 3;
+                    } else if (size < 200) {
+                        return size >= 7 && size < 100 ? 3 : 4;
                     }
                 }
-                return 2;
+                return 5;
             }
             """;
-        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
-        Assert.Equal((3, "1", ""), RunCommand("/bin/sh", "", "-c", "ulimit -v 16777216 && exec \"$0\" \"$1\"", Dotnet, At("program.dll")));
+        Assert.Equal(0, Compile(Library.Musl, ThreadOfEightMegabytes + Source, "--executable"));
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        Assert.Equal("ready", process.StandardOutput.ReadLine());
+        string used = File.ReadLines($"/proc/{process.Id}/status").First(line => line.StartsWith("VmSize:", StringComparison.Ordinal));
+        long limit = (long.Parse(used.Split(default(char[]), StringSplitOptions.RemoveEmptyEntries)[^2], CultureInfo.InvariantCulture) << 10) + (2L << 30);
+        Assert.Equal(0, SetLimit(process.Id, LimitOfAddresses, [limit, limit], 0));
+        process.StandardInput.WriteLine();
+        process.WaitForExit();
+        Assert.Equal(3, process.ExitCode);
     }
+
+    private const int LimitOfAddresses = 9;
+
+    [LibraryImport("libc", EntryPoint = "prlimit")]
+    private static partial int SetLimit(int process, int resource, ReadOnlySpan<long> limit, nint previous);
 
     [Fact]
     public void EndsAsAProgramThatAborts()

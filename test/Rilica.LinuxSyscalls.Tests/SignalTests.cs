@@ -252,7 +252,8 @@ public sealed class SignalTests : IDisposable
             return time.tv_sec * 1000 + time.tv_nsec / 1000000;
         }
 
-        #define SHOW(name, call) do { timer(20, 0); errno = 0; long begun = now(); long result = call; int seen = count; const char *text = end(result); printf("%s %s %d %s\n", name, text, seen, now() - begun < 1500 ? "soon" : "late"); } while (0)
+        // (the timer goes off again and again: a handler that ran before the call has not ended it)
+        #define SHOW(name, call) do { timer(20, 20); errno = 0; long begun = now(); long result = call; int seen = count > 0; const char *text = end(result); printf("%s %s %d %s\n", name, text, seen, now() - begun < 1500 ? "soon" : "late"); } while (0)
 
         static void waits(const char *name, int flags)
         {
@@ -409,6 +410,21 @@ public sealed class SignalTests : IDisposable
             setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { milliseconds / 1000, milliseconds % 1000 * 1000 } }, 0);
         }
 
+        // For a call that does not unblock the signal itself: a handler that ran before it has not ended it
+        static void every(int milliseconds)
+        {
+            setitimer(ITIMER_REAL, &(struct itimerval) { { 0, milliseconds * 1000 }, { 0, milliseconds * 1000 } }, 0);
+        }
+
+        static long ended(long result)
+        {
+            int error = errno;
+            after(0);
+            count = count > 0;
+            errno = error;
+            return result;
+        }
+
         static const char *end(long result)
         {
             static char text[32];
@@ -475,9 +491,9 @@ public sealed class SignalTests : IDisposable
             after(20);
             printf("%d", sigwaitinfo(&both, &info)); printf(" %d %d\n", info.si_signo, info.si_code == SI_KERNEL);
             sigprocmask(SIG_SETMASK, &other, 0);
-            after(20);
+            every(20);
             // (musl itself makes the call again)
-            tell("sigtimedwait", syscall(SYS_rt_sigtimedwait, &other, &info, &long_, 8L));
+            tell("sigtimedwait", ended(syscall(SYS_rt_sigtimedwait, &other, &info, &long_, 8L)));
             sigprocmask(SIG_SETMASK, &none, 0);
 
             // The timer's own time
@@ -496,7 +512,7 @@ public sealed class SignalTests : IDisposable
             int one = open("locked", O_RDWR | O_CREAT, 0600), two = open("locked", O_RDWR);
             flock(one, LOCK_EX);
             siginterrupt(SIGALRM, 1);
-            after(20); tell("flock", flock(two, LOCK_EX));
+            every(20); tell("flock", ended(flock(two, LOCK_EX)));
             printf("%d\n", flock(two, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
             unlink("locked");
 
@@ -1530,8 +1546,13 @@ public sealed class SignalTests : IDisposable
             sigaction(SIGALRM, &action, 0);
             other = set_of(SIGALRM, 0, 0);
             sigprocmask(SIG_UNBLOCK, &other, 0);
-            timer(20, 0);
-            say("interrupted", read(waits, room, 128));
+            long result;
+            do {
+                // (a handler that ran before the call has not ended it, but has sent what it reads)
+                timer(20, 0);
+                result = read(waits, room, 128);
+            } while (result == 128);
+            say("interrupted", result);
             say("then", read(waits, room, 128));
             action.sa_flags = SA_RESTART;
             sigaction(SIGALRM, &action, 0);
@@ -1932,6 +1953,70 @@ public sealed class SignalTests : IDisposable
         Assert.True(
             SpinWait.SpinUntil(() => CountedSyscallImports.CallsOf(program.Host, Look) >= 12, TimeSpan.FromSeconds(10)),
             $"{CountedSyscallImports.CallsOf(program.Host, Look)} of 12 threads have looked.");
+    }
+
+    /// <summary>
+    /// A timer that goes off once as a call begins to wait for it: the call must not find that nothing has come, and then
+    /// that nothing will. The program tries to wait at the very moment, which it learns from whether it came too late.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void ASignalThatComesAsAWaitBeginsIsNotMissed(AddressModel model)
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/signalfd.h>
+            #include <sys/time.h>
+            #include <time.h>
+            #include <unistd.h>
+
+            static volatile int handled;
+            static void handler(int signal) { handled++; }
+
+            static long now(void)
+            {
+                struct timespec time;
+                clock_gettime(CLOCK_MONOTONIC, &time);
+                return time.tv_sec * 1000000000L + time.tv_nsec;
+            }
+
+            int main(void)
+            {
+                sigset_t alarm, none, pending;
+                sigemptyset(&none);
+                sigemptyset(&alarm);
+                sigaddset(&alarm, SIGALRM);
+                signal(SIGALRM, handler);
+                sigprocmask(SIG_BLOCK, &alarm, 0);
+                int descriptor = signalfd(-1, &alarm, 0), missed[3] = { 0, 0, 0 };
+                long wait = 1000000, end = now() + 1000000000;
+                for (int i = 0; now() < end; i++) {
+                    struct signalfd_siginfo read_;
+                    siginfo_t accepted;
+                    long start = now();
+                    setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, 100 } }, 0);
+                    while (now() - start < wait) { }
+                    sigpending(&pending);
+                    wait += sigismember(&pending, SIGALRM) ? -2000 : 2000;
+                    int before = handled;
+                    switch (i % 3) {
+                        case 0: missed[0] += read(descriptor, &read_, sizeof read_) != sizeof read_; break;
+                        case 1: missed[1] += sigwaitinfo(&alarm, &accepted) != SIGALRM; break;
+                        case 2: sigsuspend(&none); missed[2] += handled == before; break;
+                    }
+                    // (one that was missed comes all the same)
+                    sigtimedwait(&alarm, &accepted, &(struct timespec) { 0, 0 });
+                }
+                printf("%d %d %d\n", missed[0], missed[1], missed[2]);
+                return 0;
+            }
+            """;
+        using var program = Build(Source, model);
+        Check(program, "0 0 0\n");
     }
 
     /// <summary>What the program does nothing about ends it, wherever it is by then, and what it blocks does so once it does no longer.</summary>
