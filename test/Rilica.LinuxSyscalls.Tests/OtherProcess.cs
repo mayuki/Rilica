@@ -31,6 +31,7 @@ internal sealed class OtherProcess : IDisposable
         #include <sys/types.h>
         #include <unistd.h>
         #ifdef __linux__
+        #include <sys/shm.h>
         #include <sys/sysmacros.h>
         #endif
 
@@ -66,6 +67,13 @@ internal sealed class OtherProcess : IDisposable
                     mapped = mmap(NULL, b, PROT_READ | PROT_WRITE, MAP_SHARED, fd, a);
                     printf("%d\n", mapped == MAP_FAILED ? -errno : 0);
                 }
+                #ifdef __linux__
+                else if (!strcmp(word, "attach"))
+                {
+                    mapped = shmat((int)a, NULL, 0);
+                    printf("%d\n", mapped == (void *)-1 ? -errno : 0);
+                }
+                #endif
                 else if (!strcmp(word, "put")) { mapped[a] = (char)b; printf("0\n"); }
                 else if (!strcmp(word, "get")) printf("%d\n", mapped[a]);
                 else if (!strcmp(word, "stat")) fstat(fd, &s), printf("%ld %ld %ld %ld\n", (long)major(s.st_dev), (long)minor(s.st_dev), (long)s.st_ino, (long)s.st_nlink);

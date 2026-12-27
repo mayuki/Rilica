@@ -5,7 +5,9 @@ The projects are in `src` and `test` under the repository root.
 	- .gitignore
 	- Rilica.slnx
 	- Directory.Build.props, Directory.Packages.props
+	- THIRD-PARTY-NOTICES.md: the notices of what Rilica has of others
 	- eng
+		- aarch64: the script that writes the table of the AArch64 instructions from Arm's description of them (`encodings.sh`), the program that it runs, and what that description leaves out (`encodings/omitted.txt`)
 		- bench: a micro-benchmark of a kernel's own work, for the guest, the script that runs it on Rulidot's host, and what counts the host's instructions for it; the script that runs Rulidot's own benchmark suite on Rulidot's kernel and on one of Rilica's in turns; and the script that times programs other than a kernel
 			- rulidot: what Rulidot needs changed for that, as patches
 			- programs: the drivers of the libraries that are timed as programs (zlib, Zstandard, LZ4, bzip2, SQLite), what they share, and the hosts that run them
@@ -22,6 +24,7 @@ The projects are in `src` and `test` under the repository root.
 		- Rilica.IR: the model of LLVM IR that everything else works on
 		- Rilica.Llvm: reads bitcode into that model (libLLVM)
 		- Rilica.Wasm: reads objects of WebAssembly (files of assembly, a library's member that is no bitcode)
+		- Rilica.AArch64: reads ELF objects for AArch64 and decodes their instructions
 		- Rilica.Linker: symbols, linker scripts, layout, the data image
 		- Rilica.Compiler: IR to CIL
 		- Rilica.Runtime: what the generated code calls and runs in
@@ -99,6 +102,10 @@ Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl,
 bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
 fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
 before such a change, and again after a change of `eng/musl`.
+
+`src/Rilica.AArch64/A64Encodings.g.cs` is written by `eng/aarch64/encodings.sh`: run it after a change of
+`eng/aarch64/encodings` and commit what it writes, never a change made by hand. It fetches Arm's description of the
+instructions (118 MB, to `artifacts/aarchmrs`) unless `RILICA_AARCHMRS` names its `Instructions.json`.
 
 The tests that publish a program (`ExecutableTests.Publish.cs`) have the .NET SDK fetch what it needs for a single file and
 for Native AOT from NuGet the first time, and fail without a network until it has done so (NU1301).

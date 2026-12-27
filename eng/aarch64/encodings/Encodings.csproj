@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Writes the table of src/Rilica.AArch64 (eng/aarch64/encodings.sh runs it) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rilica.AArch64.Encodings</RootNamespace>
+  </PropertyGroup>
+
+</Project>
