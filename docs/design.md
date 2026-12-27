@@ -259,7 +259,9 @@ it computes, and gives addresses of it away. So it is one piece of memory for al
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
 of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
 (`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
-touch. A page above the first position may be read, as the frame of a caller is there on a processor.
+touch. A page above the first position may be read, as the frame of a caller is there on a processor. Windows takes the
+whole 8 MiB as promised to the program: 100 threads that use it at once count as 800 MiB of the memory that all programs
+together may have there, whatever they touch.
 
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
