@@ -41,6 +41,21 @@ internal abstract class ProgramMemory : IDisposable
     public abstract long? Map(long length);
 
     /// <summary>
+    /// Gives the program pages that a process which it makes has in common with it, where the system has such, and answers
+    /// where they are, or an error's number as its negative. They are zero, or those of a segment of the system's.
+    /// </summary>
+    /// <param name="length">How many bytes, a multiple of <see cref="PageSize"/>.</param>
+    /// <param name="protection">Whether the program reads (1) and writes (2) them.</param>
+    /// <param name="segment">The number of the segment (<c>shmget</c>), or null for pages that have no other name.</param>
+    public abstract long MapShared(long length, int protection, int? segment = null);
+
+    /// <summary>Takes the pages of a segment back by where they begin: false where none do.</summary>
+    public abstract bool UnmapSegment(long address);
+
+    /// <summary>Whether other processes may have the page that an address is in as well: one of a file, or from <see cref="MapShared"/>.</summary>
+    public abstract bool IsShared(long address);
+
+    /// <summary>
     /// Gives the program pages that are a file's, and answers where they are, or an error's number as its negative. A
     /// memory that a file cannot be mapped into has none.
     /// </summary>
@@ -56,7 +71,7 @@ internal abstract class ProgramMemory : IDisposable
 
     /// <summary>
     /// Makes the pages from one address to before another what they were when they were given: zero, or what the file
-    /// has. Says what is wrong where some of them are not the program's.
+    /// has. Those that are shared stay as they are. Says what is wrong where some of them are not the program's.
     /// </summary>
     public abstract LinuxErrno Clear(long start, long end);
 

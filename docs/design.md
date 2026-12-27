@@ -114,6 +114,50 @@ held against the same native runs.
 For a port's assembly it is a bridge. The study's direction is C with built-ins in place of the assembly, and the
 same register globals serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
 
+## Machine code for AArch64 (`Rilica.AArch64`)
+
+Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their
+builds make ELF objects of it, beside the bitcode of the C. Those objects are read and their instructions are decoded;
+**they are not translated yet**. A link leaves them out as before, says of each how many functions it has, and a function
+that is only there is undefined. `rilica inspect` counts the instructions of such objects by the names of their encodings,
+and the features that they need, so that one can see what a translation of a library has to know.
+
+What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
+conditions are the assembler's work, which a build has done already.
+
+- **Reading an object** (`ElfObject`): its sections, symbols and relocations, with the names that the ELF supplement for
+  AArch64 has for them. A damaged file is an `ElfException` that says what is wrong. So are relocations in the forms
+  without an addend (`SHT_REL`) and in LLVM's compact one (`SHT_CREL`), which no build makes unless it is told to: an
+  object that was read without them would be another program.
+- **What is code** (`MachineCode`): constants and tables stand between instructions, and the assembler marks where each
+  begins (`$x`, `$d`). What comes before the first mark is code.
+- **An instruction** (`A64Instruction`) is a word, the encoding it has and the encoding's fields by Arm's names
+  (`add.Rn`). To ask for a field that the encoding does not have is an exception, since it is a mistake in what asks.
+
+**The table of the encodings is made from Arm's own.** `eng/aarch64/encodings.sh` writes `A64Encodings.g.cs` from Arm's
+machine readable description of the instruction set (AARCHMRS, whose open source edition is under the BSD license; its
+notice is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)). For each of the 4,485 encodings it has the bits that
+are fixed, the fields, and the features that a processor needs to have it. The description has 118 MB and is fetched by
+the script; what the script writes is in the repository, so a build needs neither it nor a network.
+
+That edition does not say what the instructions do, and so lacks what Arm says in those parts: which values of the fields
+are reserved, and which features only some values need (`scvtf` of half floats). `eng/aarch64/encodings/omitted.txt` has
+these, written by hand, for the instructions of the processor that programs are to find:
+
+| | |
+|---|---|
+| Always | Armv8.0 with FP and AdvSIMD, and CRC32, LSE, RDM, DotProd, I8MM, FP16 |
+| Where the host has it | AES, PMULL, SHA1, SHA256 |
+| Not | All else, SVE and SME among it: a program asks for these before it uses them |
+
+For the rest the decoder knows the encodings too, so that a message can name them, but may take a reserved word for an
+instruction. It makes no difference: the processor has neither.
+
+`Rilica.AArch64.Tests` holds the decoder against LLVM's disassembler, whose table is from elsewhere: 1,000 words of each
+encoding and two million of any kind have to be the same instruction for both, or none for both. The few kinds of words
+where LLVM is the one that is less strict are named in the test (`IsLessStrict`), as are loads and stores whose registers
+overlap, of which Arm leaves open what they do.
+
 ## The linker (`Rilica.Linker`)
 
 It does what a linker of objects does up to the point where that one would write code: nothing is relocated,
@@ -2330,9 +2374,28 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   system's, which gets back what it gave for a request when the program has unmapped all of it; what is unmapped of it
   before that is only noted, since Windows takes no part back and a page of the system may be larger than the 4 KiB the
   program is told. There is no break: it would be one for all the libraries of the host, and each one's C library would
-  take it for its own. musl's allocator maps pages where it is refused. In both there are private pages, and none at an
-  address the program names. `mprotect` of them says yes and changes nothing; `mremap` says that it has no memory, for
-  which musl copies.
+  take it for its own. musl's allocator maps pages where it is refused. In both there are pages of the program's alone and
+  shared ones, and none at an address the program names, nor huge ones (`MAP_HUGETLB`: `ENOMEM`, as from a system that
+  has none set aside). `mprotect` counts for a file's pages, and with addresses of the host for shared ones that are the
+  system's; for all others it says yes and changes nothing. `mremap` says that it has no memory, for which musl copies.
+- **Shared pages without a file** (`mmap` with `MAP_SHARED | MAP_ANONYMOUS`) are for a program and the processes that it
+  makes, and are the system's own such pages on Linux (x64 and Arm64) and on macOS with Apple silicon, so that a process
+  made of this one has them in common with it. A program with a memory of its own has them in it: the system puts them in
+  place of the memory's own pages (`MAP_FIXED`), and those are there again when the program has given back all that it asked
+  for at once. A page of the system's may be several of the program's (16 KiB on macOS), and is shared as a whole, so
+  such a range begins and ends with one. Windows makes no process of another, so there they are pages as any others, and
+  nobody else has them. What the program does not need for now (`MADV_DONTNEED`) stays in them, as on Linux, since
+  another process may read it yet. The host knows which addresses are shared (`ProgramMemory.IsShared`); a futex at one of
+  them is still for the threads of this process alone.
+- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that has
+  what is around its process (one that starts by itself, a library that does): any process that knows the key and may do so
+  has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end. PostgreSQL
+  relies on just that to find out whether another server still uses its directory. For any other program, which is to know
+  nothing of other processes, and on Windows and macOS (which has 4 MB of them in all as it is delivered) the host keeps
+  them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
+  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. Its
+  mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written to. In
+  neither can the program say where it is to be (`EINVAL`).
 - **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux, on Windows and
   on macOS with Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program
   writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
@@ -2341,8 +2404,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
   (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
   then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of
-  its own cannot have the pages of the system in it, and is refused (`ENODEV`), and so is any program on another
-  system than those three.
+  its own is refused (`ENODEV`), and so is any program on another system than those three.
 - **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
   of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
   page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
@@ -2630,8 +2692,9 @@ What is not as on Linux there:
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
   `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot. The compiler tells a call of what is not there
-  ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
+  of its own, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine code is
+  read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call
+  of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
   which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys

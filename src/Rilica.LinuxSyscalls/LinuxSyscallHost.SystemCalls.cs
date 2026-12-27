@@ -220,6 +220,14 @@ public sealed partial class LinuxSyscallHost
                 return ChangeMode(a, b, c, d);
 
             // Memory
+            case 194: // shmget
+                return Segments.Get((int)a, b, c);
+            case 195: // shmctl
+                return Segments.Control((int)a, (int)b, c);
+            case 196: // shmat
+                return AttachSegment(a, b, c);
+            case 197: // shmdt
+                return Segments.Detach(a);
             case 214: // brk
                 return _memory.Break(a);
             case 215: // munmap

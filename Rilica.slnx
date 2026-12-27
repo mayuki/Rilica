@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/eng/">
+    <Project Path="eng/aarch64/encodings/Encodings.csproj" />
     <Project Path="eng/bench/programs/musl-run/MuslRun.csproj" />
     <Project Path="eng/bench/programs/wasi-run/WasiRun.csproj" />
   </Folder>
@@ -7,6 +8,7 @@
     <Project Path="samples/KernelBoot/KernelBoot.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/Rilica.AArch64/Rilica.AArch64.csproj" />
     <Project Path="src/Rilica.Cli/Rilica.Cli.csproj" />
     <Project Path="src/Rilica.Compiler/Rilica.Compiler.csproj" />
     <Project Path="src/Rilica.IR/Rilica.IR.csproj" />
@@ -18,6 +20,7 @@
     <Project Path="src/Rilica.Wasm/Rilica.Wasm.csproj" />
   </Folder>
   <Folder Name="/test/">
+    <Project Path="test/Rilica.AArch64.Tests/Rilica.AArch64.Tests.csproj" />
     <Project Path="test/Rilica.Cli.Tests/Rilica.Cli.Tests.csproj" />
     <Project Path="test/Rilica.Compiler.Tests/Rilica.Compiler.Tests.csproj" />
     <Project Path="test/Rilica.Linker.Tests/Rilica.Linker.Tests.csproj" />

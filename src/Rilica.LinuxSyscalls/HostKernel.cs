@@ -312,7 +312,9 @@ internal static unsafe partial class HostKernel
             return Windows.DropPages(address, length);
         }
 
-        return Answer(madvise((void*)address, (nuint)length, DontNeed));
+        // (of shared pages the process gives up only its hold on them, so nothing is wrong with a part of a page of the system's)
+        long result = Answer(madvise((void*)address, (nuint)length, DontNeed));
+        return shared ? 0 : result;
     }
 
     private static long Answer(int result) =>
