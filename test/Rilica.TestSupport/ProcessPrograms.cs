@@ -190,6 +190,7 @@ public static class ProcessPrograms
 
         int main(void)
         {
+            signal(SIGHUP, SIG_DFL); /* (nohup has what it starts ignore it, which may be the tests) */
             begin();
             mkdir("inner", 0755);
 

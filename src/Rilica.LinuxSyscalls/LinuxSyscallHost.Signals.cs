@@ -669,6 +669,22 @@ public sealed partial class LinuxSyscallHost
 
     // ---- What a program says of its signals ----
 
+    /// <summary>
+    /// Has the program ignore what its process was started to ignore (<c>nohup</c>, or a shell's <c>&amp;</c>), which it
+    /// asks for before it sets a handler, and can end.
+    /// </summary>
+    internal void TakeIgnoredSignals()
+    {
+        ulong ignored = HostKernel.FindIgnored();
+        for (int signal = 1; signal <= SignalSet.Count; signal++)
+        {
+            if ((ignored & SignalSet.Of(signal)) != 0)
+            {
+                _signalActions[signal] = SignalAction.OfIgnored;
+            }
+        }
+    }
+
     /// <param name="caller">Whether the library calls handlers (<see cref="CallsHandlers"/>).</param>
     /// <param name="lookedAt">Where such a library looks whether a signal has come.</param>
     private long SetSignalAction(long signal, long action, long previous, long maskSize, long caller, long lookedAt)
