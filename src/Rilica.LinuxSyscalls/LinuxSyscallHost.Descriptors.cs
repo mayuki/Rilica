@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -136,6 +137,11 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
+        if (standard.Channel is { } channel)
+        {
+            return channel.Read(buffers, mayWait: !standard.IsNonBlocking);
+        }
+
         bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking;
         long total = 0;
 
@@ -154,6 +160,7 @@ public sealed partial class LinuxSyscallHost
         var wait = thread.Enter();
         try
         {
+            SystemWait.LookBeforeCall();
             foreach (var buffer in buffers)
             {
                 if (buffer.Length == 0)
@@ -166,7 +173,7 @@ public sealed partial class LinuxSyscallHost
                     return total == 0 ? Error(LinuxErrno.Again) : total;
                 }
 
-                long done = total == 0 && !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : Read(standard, buffer);
+                long done = Read(standard, buffer);
                 if (done < 0)
                 {
                     return total == 0 ? done : total;
@@ -224,7 +231,8 @@ public sealed partial class LinuxSyscallHost
     private long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
     {
         using var wait = CurrentSignals.Enter();
-        return !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : write ? open.Write(buffers) : open.Read(buffers);
+        SystemWait.LookBeforeCall();
+        return write ? open.Write(buffers) : open.Read(buffers);
     }
 
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>
@@ -428,29 +436,45 @@ public sealed partial class LinuxSyscallHost
         var used = new HostDescriptor?[entries.Length];
         int count = 0;
         long ready = 0;
-        lock (_lock)
+        for (int i = 0; i < entries.Length; i++)
         {
-            for (int i = 0; i < entries.Length; i++)
+            ref var entry = ref entries[i];
+            entry.Found = 0;
+            if (entry.Descriptor < 0)
             {
-                ref var entry = ref entries[i];
-                entry.Found = 0;
-                if (entry.Descriptor < 0)
-                {
-                    continue;
-                }
-
-                var open = Get(entry.Descriptor);
-                if (open is SystemDescriptor or StreamDescriptor { IsOfTheSystem: true })
-                {
-                    asked[count] = new() { Descriptor = (open as StreamDescriptor)?.Number ?? -1, Asked = (short)EventsOf(open, (uint)entry.Asked) };
-                    used[count] = (open as SystemDescriptor)?.Underlying;
-                    places[count++] = i;
-                    continue;
-                }
-
-                entry.Found = open is null ? HostKernel.PollInvalid : (short)(entry.Asked & AlwaysReady);
-                ready += entry.Found != 0 ? 1 : 0;
+                continue;
             }
+
+            var open = Find(entry.Descriptor);
+            if (CanBeWaitedFor(open))
+            {
+                // (without the host's lock: the stream of an application may do anything as it is asked)
+                if (IsAskedForInput((uint)entry.Asked))
+                {
+                    (open as StreamDescriptor)?.Channel?.Look();
+                }
+
+                long error = UnderlyingOf(open, out used[count], out int number);
+                if (error == Error(LinuxErrno.BadDescriptor))
+                {
+                    // (closed by another thread by now)
+                    entry.Found = HostKernel.PollInvalid;
+                    ready++;
+                    continue;
+                }
+
+                if (error < 0)
+                {
+                    return error;
+                }
+
+                asked[count] = new() { Descriptor = number, Asked = (short)EventsOf(open, (uint)entry.Asked) };
+                places[count++] = i;
+                continue;
+            }
+
+            entry.Found = open is null ? HostKernel.PollInvalid : (short)(entry.Asked & AlwaysReady);
+            ready += entry.Found != 0 ? 1 : 0;
         }
 
         if (count == 0 && ready > 0)
@@ -529,25 +553,52 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (with the lock, so that no other thread closes the descriptor meanwhile, whose number may be another's then)
+        Descriptor? watched;
+        HostDescriptor watching;
         lock (_lock)
         {
-            if (Get(epoll) is not { } open || Get(descriptor) is not { } watched)
+            watched = Get(descriptor);
+            if (Get(epoll) is not { } open || watched is null)
             {
                 return Error(LinuxErrno.BadDescriptor);
             }
 
             // (a file has nothing to wait for)
-            return watched is not (SystemDescriptor or StreamDescriptor { IsOfTheSystem: true }) ? Error(LinuxErrno.NotPermitted)
+            long result = !CanBeWaitedFor(watched) ? Error(LinuxErrno.NotPermitted)
                 : open is not SystemDescriptor { Kind: SystemKind.Epoll } system ? Error(LinuxErrno.Invalid)
-                : system.Underlying.ChangeWatched(
-                    (int)operation,
-                    watched,
-                    (watched as SystemDescriptor)?.Underlying,
-                    (watched as StreamDescriptor)?.Number ?? -1,
-                    EventsOf(watched, events),
-                    data);
+                : UnderlyingOf(watched, out var underlying, out int number) is < 0 and var error ? error
+                : system.Underlying.ChangeWatched((int)operation, watched, underlying, number, EventsOf(watched, events), data);
+            if (result < 0)
+            {
+                return result;
+            }
+
+            watching = ((SystemDescriptor)open).Underlying;
         }
+
+        if (watched is StreamDescriptor { Channel: { } channel } standard)
+        {
+            // (without the lock, as the stream may do anything)
+            channel.Watch(watching, standard, operation != Remove && IsAskedForInput(events));
+        }
+
+        return 0;
     }
+
+    /// <summary>Whether there is ever something to wait for: a file is always ready, and so is a stream that tells nothing of itself.</summary>
+    private static bool CanBeWaitedFor([NotNullWhen(true)] Descriptor? open) =>
+        open is SystemDescriptor or StreamDescriptor { IsOfTheSystem: true } or StreamDescriptor { Channel: not null };
+
+    /// <summary>What the system waits for in a descriptor's place: a descriptor of its own, or a number that it knows by itself (and else -1).</summary>
+    private static long UnderlyingOf(Descriptor? open, out HostDescriptor? underlying, out int number)
+    {
+        underlying = (open as SystemDescriptor)?.Underlying;
+        var standard = open as StreamDescriptor;
+        number = standard is { Channel: null } ? standard.Number : -1;
+        return standard?.Channel?.GetCounter(standard, out underlying) ?? 0;
+    }
+
+    private static bool IsAskedForInput(uint events) => (events & (HostKernel.PollInput | HostKernel.PollNormalInput)) != 0;
 
     /// <summary>What can be waited for of what is asked: signals are only read, though the counter behind them takes more.</summary>
     private static uint EventsOf(Descriptor open, uint asked) =>

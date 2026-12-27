@@ -1234,13 +1234,7 @@ internal sealed partial class FunctionCompiler
             }
             else
             {
-                type = type switch
-                {
-                    ArrayType array => array.Element,
-                    VectorType vector => vector.Element,
-                    _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
-                };
-                size = type.Size;
+                size = StepInto(ref type);
             }
 
             if (index is ConstantInt known)
@@ -1255,6 +1249,20 @@ internal sealed partial class FunctionCompiler
         }
 
         return (constant, hasVariable);
+    }
+
+    /// <summary>Goes from an array or a vector to its elements, as a getelementptr does, and answers how far these are from each other.</summary>
+    private static long StepInto(ref IRType type)
+    {
+        (type, long size) = type switch
+        {
+            ArrayType array => (array.Element, array.Element.Size),
+
+            // (they follow each other with nothing in between, where those of an array have places by their alignment)
+            VectorType vector => (vector.Element, vector.Element.StoreSize),
+            _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+        };
+        return size;
     }
 
     /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>
