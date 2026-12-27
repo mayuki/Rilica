@@ -26,6 +26,8 @@ public sealed partial class LinuxSyscallHost
         {
             case 25 when b is GetLock or SetLock or GetOpenFileLock or SetOpenFileLock: // fcntl
                 return LockRange(a, b, c);
+            case 94 when CurrentThread?.Group is { } group && group == _program: // exit_group
+                return EndProcess((int)(a & 0xff));
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -196,16 +197,54 @@ internal static unsafe partial class HostProcess
     /// Runs a program and returns its exit code. It has a thread of its own, because the first thread's stack is as large
     /// as the system or whoever started the process says, and on Windows smaller than C programs are written for.
     /// </summary>
+    /// <remarks>
+    /// That thread is there until the process ends, also once the program is over: natively all threads are stopped at once,
+    /// and one that still computes until then may read what another has on its stack.
+    /// </remarks>
     public static int Run(Func<int> program)
     {
         IsTheProgram = true;
+        s_exitCode = null;
         FindClosedStreams();
-        int exitCode = 0;
-        var thread = new Thread(() => exitCode = program(), StackSize);
+        var thread = new Thread(() =>
+        {
+            End(program());
+            Stay();
+        }, StackSize) { IsBackground = true };
         thread.Start();
-        thread.Join();
-        return exitCode;
+        lock (s_end)
+        {
+            while (s_exitCode is null)
+            {
+                Monitor.Wait(s_end);
+            }
+
+            return s_exitCode.Value;
+        }
     }
+
+    /// <summary>Has <see cref="Run"/> return, whichever thread says so: the first one that does says with what.</summary>
+    public static void End(int exitCode)
+    {
+        lock (s_end)
+        {
+            s_exitCode ??= exitCode;
+            Monitor.PulseAll(s_end);
+        }
+    }
+
+    /// <summary>Keeps a thread of a program that is over where it is, with its stack, until the process ends.</summary>
+    [DoesNotReturn]
+    public static void Stay()
+    {
+        while (true)
+        {
+            Thread.Sleep(Timeout.Infinite);
+        }
+    }
+
+    private static readonly object s_end = new();
+    private static int? s_exitCode;
 
     /// <summary>Whether the process is a program that <see cref="Run"/> runs, and not one that has a program of C in it.</summary>
     public static bool IsTheProgram { get; private set; }
