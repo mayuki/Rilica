@@ -18,7 +18,8 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <summary>
     /// How many times what a thread asks for it is given, and up to what size: one that recurses until its 8 MiB are full
     /// has as much here as the first thread of a program (<c>HostProcess</c>). Beyond that it is given what it asks for,
-    /// since a system with little memory may refuse a thread with a stack larger than that.
+    /// since a system with little memory may refuse a thread with a stack larger than that. Where the process may have only
+    /// so many addresses, a thread has what it asks for: larger stacks would leave none for .NET itself.
     /// </summary>
     private const int StackSizeFactor = 32, LargestEnlargedStackSize = 256 << 20;
 
@@ -340,15 +341,16 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <returns>The thread's number.</returns>
     private long StartThread(long method, long argument, long stackSize)
     {
-        long enlarged = Math.Max(stackSize, Math.Min(Math.Min(stackSize, int.MaxValue) * StackSizeFactor, LargestEnlargedStackSize));
+        int size = (int)Math.Clamp(stackSize, LeastStackSize, int.MaxValue);
+        int enlarged = HostKernel.HasLimitOfAddresses ? size : (int)Math.Max(size, Math.Min(Math.Min(stackSize, size) * StackSizeFactor, LargestEnlargedStackSize));
         long number = StartThreadWithStack(method, argument, enlarged);
 
-        // There may be a thread all the same where one with a larger stack is refused: the process has a limit of
-        // addresses (ulimit -v), or the system counts all that a stack may become (vm.overcommit_memory=2)
-        return number == Error(LinuxErrno.Again) && enlarged > stackSize ? StartThreadWithStack(method, argument, stackSize) : number;
+        // There may be a thread all the same where one with a larger stack is refused: the system counts all that a stack
+        // may become (vm.overcommit_memory=2), or a limit of addresses came later (prlimit)
+        return number == Error(LinuxErrno.Again) && enlarged > size ? StartThreadWithStack(method, argument, size) : number;
     }
 
-    private long StartThreadWithStack(long method, long argument, long stackSize)
+    private long StartThreadWithStack(long method, long argument, int stackSize)
     {
         if (!TakesHostAddresses)
         {
@@ -357,7 +359,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         var creator = CurrentThread;
         ProgramThread started = null!;
-        var thread = new Thread(() => RunThread(started, method, argument), (int)Math.Clamp(stackSize, LeastStackSize, int.MaxValue)) { IsBackground = true };
+        var thread = new Thread(() => RunThread(started, method, argument), stackSize) { IsBackground = true };
         started = new ProgramThread(creator?.Group ?? _threadsOfLibraries, NumberOf(thread.ManagedThreadId)) { Name = creator?.Name };
         started.Signals.Mask = CurrentSignals.Mask;
         if (!TryUse())
