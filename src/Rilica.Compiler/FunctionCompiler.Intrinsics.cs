@@ -827,22 +827,6 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>
-    /// The product of two words as two (<see cref="IntegersOfTwoWords"/>). .NET's method is an instruction or two of the processor:
-    /// it is called in place, since each method around it is one more for the JIT to inline.
-    /// </summary>
-    private void EmitProductOfWords(CallInst call, bool isSigned)
-    {
-        var word = isSigned ? SigType.Int64 : SigType.UInt64;
-        int[] slots = SlotsOf(call);
-        EmitValue(call.Operands[0]);
-        EmitValue(call.Operands[1]);
-        _il.LoadLocalAddress(slots[0]);
-        _il.EmitToken(
-            ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
-        _il.StoreLocal(slots[1]);
-    }
-
-    /// <summary>
     /// An operation whose result is a pair: the value, and whether it does not fit its type. Both are computed here
     /// into the two locals of the pair.
     /// </summary>
@@ -987,6 +971,22 @@ internal sealed partial class FunctionCompiler
         }
 
         _il.StoreLocal(overflow);
+    }
+
+    /// <summary>
+    /// The product of two words as two (<see cref="IntegersOfTwoWords"/>). .NET's method is an instruction or two of the processor:
+    /// it is called in place, since each method around it is one more for the JIT to inline.
+    /// </summary>
+    private void EmitProductOfWords(CallInst call, bool isSigned)
+    {
+        var word = isSigned ? SigType.Int64 : SigType.UInt64;
+        int[] slots = SlotsOf(call);
+        EmitValue(call.Operands[0]);
+        EmitValue(call.Operands[1]);
+        _il.LoadLocalAddress(slots[0]);
+        _il.EmitToken(
+            ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
+        _il.StoreLocal(slots[1]);
     }
 
     /// <summary>
