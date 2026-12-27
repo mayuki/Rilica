@@ -39,7 +39,9 @@ public sealed class WindowsPathTests : IDisposable
         int lead(const char *path, char *to)
         {
             struct stat s;
-            return fstatat(from, path, &s, AT_SYMLINK_NOFOLLOW) || readlinkat(from, path, to, 1000) != s.st_size ? -errno : 0;
+            if (fstatat(from, path, &s, AT_SYMLINK_NOFOLLOW)) return -errno;
+            long length = readlinkat(from, path, to, 1000);
+            return length < 0 ? -errno : length == s.st_size ? 0 : 1;
         }
         int kind(const char *path, char *to) { struct stat s; return stat(path, &s) ? -errno : S_ISDIR(s.st_mode) ? 1 : S_ISREG(s.st_mode) ? 2 : 3; }
         int list(const char *path, char *to)
