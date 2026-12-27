@@ -1943,13 +1943,7 @@ internal sealed partial class FunctionCompiler
             }
             else
             {
-                stepped = stepped switch
-                {
-                    ArrayType array => array.Element,
-                    VectorType vector => vector.Element,
-                    _ => throw new CompileException($"getelementptr steps into {stepped}, which has no elements"),
-                };
-                size = stepped.Size;
+                size = StepInto(ref stepped);
             }
 
             if (index is ConstantInt scalar)

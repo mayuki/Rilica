@@ -572,6 +572,69 @@ public abstract unsafe class WideIntegerTests(int widest)
         static BigInteger[] Numbers(byte[] bytes) => [.. bytes.Chunk(16).Select(static each => new BigInteger(each, isUnsigned: true))];
     }
 
+    /// <summary>Those of an array of the same are at multiples of their alignment, and leave bytes between them.</summary>
+    [Theory]
+    [InlineData(16, 8)]
+    [InlineData(24, 4)]
+    [InlineData(40, 7)]
+    [InlineData(48, 4)]
+    [InlineData(56, 3)]
+    [InlineData(96, 2)]
+    public void AreNextToEachOtherInAVector(int bits, int count)
+    {
+        string number = $"i{bits}", vector = $"<{count} x {number}>";
+        int size = bits / 8, last = count - 1, whole = (int)BitOperations.RoundUpToPowerOf2((uint)(size * count));
+        string Load(string name, string place) =>
+            $$"""
+              %{{name}}.v = load {{number}}, ptr {{place}}, align 1
+              %{{name}}.w = zext {{number}} %{{name}}.v to i128
+              store i128 %{{name}}.w, ptr %to, align 1
+
+            """;
+        using var program = Build(
+            $$"""
+            @known = global {{vector}} <{{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{number} {i + 5}"))}}>
+            @place = global ptr getelementptr inbounds ({{vector}}, ptr @known, i64 0, i64 {{last}})
+
+            define void @constant(ptr %to, ptr %p) {
+              %a = getelementptr {{vector}}, ptr %p, i64 0, i64 {{last}}
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @second(ptr %to, ptr %p) {
+              %a = getelementptr {{vector}}, ptr %p, i64 1, i64 1
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @variable(ptr %to, ptr %p, i64 %i) {
+              %a = getelementptr {{vector}}, ptr %p, i64 0, i64 %i
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @several(ptr %to, ptr %p, i64 %i) {
+              %some = insertelement <2 x i64> <i64 1, i64 1>, i64 %i, i32 1
+              %a = getelementptr {{vector}}, ptr %p, i64 0, <2 x i64> %some
+              %b = extractelement <2 x ptr> %a, i32 1
+            {{Load("x", "%b")}}  ret void
+            }
+
+            define void @global(ptr %to, ptr %p) {
+              %a = load ptr, ptr @place
+            {{Load("x", "%a")}}  ret void
+            }
+
+            """);
+        byte[] bytes = [.. Enumerable.Range(0, whole * 2).Select(static i => (byte)((i * 37) + 11))];
+        UInt128 At(int place) => (UInt128)new BigInteger(bytes.AsSpan(place, size), isUnsigned: true);
+        UInt128 Read(string name, params object[] more) => MemoryMarshal.Read<UInt128>(Made(program, name, 16, [bytes, .. more]));
+        Assert.Equal((At(last * size), At(whole + size)), (Read("constant"), Read("second")));
+        Assert.Equal((UInt128)(uint)(last + 5), Read("global"));
+        for (long i = 0; i < count; i++)
+        {
+            Assert.Equal((At((int)i * size), At((int)i * size)), (Read("variable", i), Read("several", i)));
+        }
+    }
+
     /// <summary>A value of a function like any other: passed, returned, chosen, carried around a loop, a constant, in a structure.</summary>
     [Fact]
     public void IsAValueLikeOthers()
