@@ -23,9 +23,9 @@ public class NeonTests
             {
                 Triple = Clang.TripleAArch64,
 
-                // (with halves as every processor has them and as an extension of the architecture has. clang has the C library's
+                // (with what extensions of the architecture have: halves, sums of products of bytes, sqrdmlah. clang has the C library's
                 // headers before its own for musl, where there are any)
-                ClangOptions = [level, "-march=armv8-a+fp16", "-nostdlibinc", "-ffreestanding"],
+                ClangOptions = [level, "-march=armv8.1-a+fp16+dotprod+i8mm", "-nostdlibinc", "-ffreestanding"],
                 Link = options => options.AddressModel = addresses,
                 Compile = options => options.WidestVector = widestVector,
             });
@@ -35,7 +35,7 @@ public class NeonTests
             ? Marshal.PtrToStringUTF8(program.Call<nint>("wrong"))!
             : program.Memory.ReadCString(program.Call<long>("wrong"));
         Assert.True(wrong.Length == 0, wrong);
-        Assert.True(count > 1100, $"only {count} functions");
+        Assert.True(count > 1150, $"only {count} functions");
     }
 
     /// <summary>The assembly that xxHash has beside its functions of <c>arm_neon.h</c>.</summary>

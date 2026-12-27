@@ -4,19 +4,43 @@
 
 long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f);
 
-/* The same for a thread that the library knows (src/thread/__set_thread_area.c) */
+/* The same for a thread that the library knows, with the handlers of signals called that there are (this and what follows:
+ * src/thread/__set_thread_area.c, src/signal/sigaction.c). What a processor's own system call is compiled to (svc) calls
+ * it as well, by its name and this type. */
 __attribute__((__visibility__("hidden"))) long __rilica_call_host(long n, long a, long b, long c, long d, long e, long f);
+
+/* What a call gives that was answered with SIGNAL. The place is __cp_begin where the thread can be cancelled at the call,
+ * and otherwise 0; it gives SIGNAL if the thread is to be. */
+__attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, long a, long b, long c, long d, long e, long f, const char *place);
+#define RILICA_CANCELLED 2
 
 /* What the library asks of the host that is no system call. NOT_STARTED does not come back: the library was not
  * started (0), or it was for one thread and another one calls it (1). THREAD_AREA is memory of so many bytes, all zero,
  * which the host takes back after the thread that asks for it has ended. STACK_BOUNDS writes where the thread's stack
  * begins and ends to two words, unless the program has its stack in a memory of its own: they stay as they are then.
  * START_THREAD has a new thread call a method (rilica.method.address) with an argument, on a stack of at least so many
- * bytes, and gives its number. */
+ * bytes, and gives its number. FIND_ADDRESSES and FIND_NAME look up the names of machines (src/network). START_PROGRAM
+ * starts another program (src/process/posix_spawn.c), and gives its process's.
+ *
+ * A system call answers SIGNAL when a signal has come whose handler is to be called first (src/signal/sigaction.c).
+ * TAKE_SIGNAL tells which, END_SIGNAL that it has returned, and whether there is another. FAULT has one come for an
+ * instruction of the program, and says whether there is a handler. LOOK does nothing itself: it is a system call for the
+ * signals that have come. The host answers so to who gives CALLS_HANDLERS as the last argument but one of rt_sigaction.
+ * The last one is an int that it makes another number when one has come for a thread that may make no system call for
+ * long: LOOK answers for which number the thread has looked now. */
 #define RILICA_NOT_STARTED (-0x7fffffffffffffffL - 1)
 #define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
 #define RILICA_STACK_BOUNDS (-0x7fffffffffffffffL + 1)
 #define RILICA_START_THREAD (-0x7fffffffffffffffL + 2)
+#define RILICA_SIGNAL (-0x7fffffffffffffffL + 3)
+#define RILICA_TAKE_SIGNAL (-0x7fffffffffffffffL + 4)
+#define RILICA_END_SIGNAL (-0x7fffffffffffffffL + 5)
+#define RILICA_FAULT (-0x7fffffffffffffffL + 6)
+#define RILICA_LOOK (-0x7fffffffffffffffL + 7)
+#define RILICA_FIND_ADDRESSES (-0x7fffffffffffffffL + 15)
+#define RILICA_FIND_NAME (-0x7fffffffffffffffL + 16)
+#define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
+#define RILICA_CALLS_HANDLERS 0x52494c53
 
 /* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,
  * and each of them has a thread pointer of its own */

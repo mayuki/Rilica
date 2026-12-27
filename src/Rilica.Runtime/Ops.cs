@@ -91,6 +91,24 @@ public static unsafe partial class Ops
     public static void StoreBytes(nint address, long value, int count) =>
         Unsafe.CopyBlockUnaligned((void*)address, &value, (uint)count);
 
+    /// <summary>
+    /// Loads an integer of 9 to 15 bytes, zero-extended: its first eight bytes and its last eight, which have some in common.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static UInt128 LoadBytes128(nint address, int count) => new(
+        Unsafe.ReadUnaligned<ulong>((byte*)address + count - 8) >> (8 * (16 - count)),
+        Unsafe.ReadUnaligned<ulong>((void*)address));
+
+    /// <summary>Stores the low bytes of an integer, 9 to 15 of them, in the same way.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StoreBytes128(nint address, UInt128 value, int count)
+    {
+        ulong low = (ulong)value, high = (ulong)(value >> 64);
+        int common = 8 * (16 - count);
+        Unsafe.WriteUnaligned((void*)address, low);
+        Unsafe.WriteUnaligned((byte*)address + count - 8, high << common | low >> (64 - common));
+    }
+
     // ---- 128-bit integers ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

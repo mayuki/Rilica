@@ -463,6 +463,106 @@ public static unsafe partial class Ops
         AdvSimd.IsSupported ? AdvSimd.ShiftRightArithmeticRoundedNarrowingSaturateUnsignedUpper(AdvSimd.ShiftRightArithmeticRoundedNarrowingSaturateUnsignedLower(first, count), second, count)
         : VectorNarrowToUnsigned(VectorShiftRightRounded(first, count), VectorShiftRightRounded(second, count));
 
+    // ---- Sums of four products of bytes, each group of four to the element in its place ----
+
+    // x64 has one of these with AVX-VNNI: a byte without a sign by one with. The others are that one with a factor moved by
+    // 128, and what the move added or took is taken back. Without it every second product is made and then the rest, so that
+    // the products of one element are together from the start
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorDotProductAndAdd(Vector128<int> sum, Vector128<sbyte> left, Vector128<sbyte> right) =>
+        Dp.IsSupported ? Dp.DotProduct(sum, left, right)
+        : AvxVnni.IsSupported
+            ? AvxVnni.MultiplyWideningAndAdd(sum, left.AsByte() ^ Vector128.Create((byte)0x80), right) -
+                AvxVnni.MultiplyWideningAndAdd(Vector128<int>.Zero, Vector128.Create((byte)0x80), right)
+        : Sse2.IsSupported
+            ? sum + Sse2.MultiplyAddAdjacent((left.AsInt16() << 8) >> 8, (right.AsInt16() << 8) >> 8) + Sse2.MultiplyAddAdjacent(left.AsInt16() >> 8, right.AsInt16() >> 8)
+        : sum + SumOfFour(VectorMultiplyWidened(left, right), VectorMultiplyWidenedUpper(left, right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<uint> VectorDotProductAndAdd(Vector128<uint> sum, Vector128<byte> left, Vector128<byte> right) =>
+        Dp.IsSupported ? Dp.DotProduct(sum, left, right)
+        : AvxVnni.IsSupported
+            ? (AvxVnni.MultiplyWideningAndAdd(sum.AsInt32(), left, (right ^ Vector128.Create((byte)0x80)).AsSByte()) -
+                AvxVnni.MultiplyWideningAndAdd(Vector128<int>.Zero, left, Vector128.Create(sbyte.MinValue))).AsUInt32()
+        : Sse2.IsSupported
+            ? sum + (Sse2.MultiplyAddAdjacent(left.AsInt16() & Vector128.Create((short)0xFF), right.AsInt16() & Vector128.Create((short)0xFF)) +
+                Sse2.MultiplyAddAdjacent(left.AsInt16() >>> 8, right.AsInt16() >>> 8)).AsUInt32()
+        : sum + VectorAddPairs(VectorAddPairsWidened(VectorMultiplyWidened(left, right)), VectorAddPairsWidened(VectorMultiplyWidenedUpper(left, right)));
+
+    /// <summary>The same of bytes without a sign on the left (which are given as the others are) and with one on the right.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMixedDotProductAndAdd(Vector128<int> sum, Vector128<sbyte> left, Vector128<sbyte> right) =>
+        Dp.IsSupported ? Dp.DotProduct(sum, left ^ Vector128.Create(sbyte.MinValue), right) - Dp.DotProduct(Vector128<int>.Zero, Vector128.Create(sbyte.MinValue), right)
+        : AvxVnni.IsSupported ? AvxVnni.MultiplyWideningAndAdd(sum, left.AsByte(), right)
+        : Sse2.IsSupported
+            ? sum + Sse2.MultiplyAddAdjacent(left.AsInt16() & Vector128.Create((short)0xFF), (right.AsInt16() << 8) >> 8) +
+                Sse2.MultiplyAddAdjacent(left.AsInt16() >>> 8, right.AsInt16() >> 8)
+        : sum + SumOfFour(
+            Vector128.WidenLower(left.AsByte()).AsInt16() * Vector128.WidenLower(right), Vector128.WidenUpper(left.AsByte()).AsInt16() * Vector128.WidenUpper(right));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> SumOfFour(Vector128<short> lower, Vector128<short> upper) =>
+        VectorAddPairs(VectorAddPairsWidened(lower).AsUInt32(), VectorAddPairsWidened(upper).AsUInt32()).AsInt32();
+
+    // ---- The higher halves of twice the products, rounded, added to others or taken from them before anything is cut off ----
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyRoundedHighAndAdd(Vector128<short> sum, Vector128<short> left, Vector128<short> right)
+    {
+        if (Rdm.IsSupported)
+        {
+            return Rdm.MultiplyRoundedDoublingAndAddSaturateHigh(sum, left, right);
+        }
+
+        var half = Vector128.Create(1 << 14);
+        return Vector128.NarrowWithSaturation(
+            ((Vector128.WidenLower(sum) << 15) + VectorMultiplyWidened(left, right) + half) >> 15,
+            ((Vector128.WidenUpper(sum) << 15) + VectorMultiplyWidenedUpper(left, right) + half) >> 15);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyRoundedHighAndAdd(Vector128<int> sum, Vector128<int> left, Vector128<int> right)
+    {
+        if (Rdm.IsSupported)
+        {
+            return Rdm.MultiplyRoundedDoublingAndAddSaturateHigh(sum, left, right);
+        }
+
+        var half = Vector128.Create(1L << 30);
+        return Vector128.NarrowWithSaturation(
+            ((Vector128.WidenLower(sum) << 31) + VectorMultiplyWidened(left, right) + half) >> 31,
+            ((Vector128.WidenUpper(sum) << 31) + VectorMultiplyWidenedUpper(left, right) + half) >> 31);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> VectorMultiplyRoundedHighAndSubtract(Vector128<short> sum, Vector128<short> left, Vector128<short> right)
+    {
+        if (Rdm.IsSupported)
+        {
+            return Rdm.MultiplyRoundedDoublingAndSubtractSaturateHigh(sum, left, right);
+        }
+
+        var half = Vector128.Create(1 << 14);
+        return Vector128.NarrowWithSaturation(
+            ((Vector128.WidenLower(sum) << 15) - VectorMultiplyWidened(left, right) + half) >> 15,
+            ((Vector128.WidenUpper(sum) << 15) - VectorMultiplyWidenedUpper(left, right) + half) >> 15);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> VectorMultiplyRoundedHighAndSubtract(Vector128<int> sum, Vector128<int> left, Vector128<int> right)
+    {
+        if (Rdm.IsSupported)
+        {
+            return Rdm.MultiplyRoundedDoublingAndSubtractSaturateHigh(sum, left, right);
+        }
+
+        var half = Vector128.Create(1L << 30);
+        return Vector128.NarrowWithSaturation(
+            ((Vector128.WidenLower(sum) << 31) - VectorMultiplyWidened(left, right) + half) >> 31,
+            ((Vector128.WidenUpper(sum) << 31) - VectorMultiplyWidenedUpper(left, right) + half) >> 31);
+    }
+
     // ---- Tables of two vectors ----
 
     /// <summary>The bytes of two vectors that others give the numbers of, and zero for a number that there is not.</summary>

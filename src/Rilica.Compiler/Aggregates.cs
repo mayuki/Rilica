@@ -36,10 +36,10 @@ internal sealed class Aggregates(int widestVector)
     public int MostElements(IRType element) => element switch
     {
         _ when CilTypes.LaneOf(element) is { } lane => widestVector / CilTypes.BitsOf(lane),
-        IntType { Bits: 128 } or FloatType { Bits: 128 } => 1,
+        FloatType { Bits: 128 } => 1,
 
         // (in memory, those that are no whole bytes follow each other within a byte)
-        IntType { Bits: > 128 } integer when integer.Bits % 8 == 0 => 1,
+        IntType { Bits: > 64 } integer when integer.Bits % 8 == 0 => 1,
 
         // (one that is not compiled, as wide or as narrow as it may be)
         _ => int.MaxValue,

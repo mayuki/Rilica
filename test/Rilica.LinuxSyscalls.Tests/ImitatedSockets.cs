@@ -121,9 +121,21 @@ internal sealed class MacOSLikeSockets : LinuxSockets
 
     public override long Poll(Span<HostKernel.PollEntry> entries, TimeSpan? time)
     {
-        foreach (ref var entry in entries)
+        // Of several entries with one descriptor the last that asks to read is answered, and the last that asks to write
+        var (read, written) = (new HashSet<int>(), new HashSet<int>());
+        for (int i = entries.Length - 1; i >= 0; i--)
         {
+            ref var entry = ref entries[i];
             entry.Asked = (short)((entry.Asked & ~PollEnd) | ((entry.Asked & PollEnd) != 0 ? HostKernel.PollHangUp : 0));
+            if ((entry.Asked & Reading) != 0 && !read.Add(entry.Descriptor))
+            {
+                entry.Asked &= ~Reading;
+            }
+
+            if ((entry.Asked & HostKernel.PollOutput) != 0 && !written.Add(entry.Descriptor))
+            {
+                entry.Asked &= ~HostKernel.PollOutput;
+            }
         }
 
         // Who asks for the end is woken by anything to read, and is told nothing then
@@ -133,11 +145,20 @@ internal sealed class MacOSLikeSockets : LinuxSockets
             static entry =>
             {
                 bool sendsNoMore = (entry.Asked & Reading) != 0 && (entry.Found & (PollEnd | HostKernel.PollHangUp)) != 0;
-                bool takesNoMore = (entry.Asked & HostKernel.PollOutput) != 0 && (entry.Found & HostKernel.PollHangUp) != 0;
+                bool takesNoMore = (entry.Asked & HostKernel.PollOutput) != 0
+                    && ((entry.Found & HostKernel.PollHangUp) != 0 || ((entry.Found & HostKernel.PollError) != 0 && IsPipe(entry.Descriptor)));
                 return (short)(
                     sendsNoMore || takesNoMore ? HostKernel.PollHangUp | (sendsNoMore ? entry.Asked & Reading : 0)
                     : entry.Found & entry.Asked);
             });
+    }
+
+    /// <summary>Whether it is a pipe, of which nobody reading any more is no error there.</summary>
+    private static bool IsPipe(int descriptor)
+    {
+        const int Kind = 0xf000, Pipe = 0x1000;
+        using var handle = new SafeFileHandle(descriptor, ownsHandle: false);
+        return HostKernel.GetStatus(handle, out var status) == 0 && (status.Mode & Kind) == Pipe;
     }
 
     public override short GetEnd(SafeHandle socket, short found, bool isShut, out LinuxErrno error) => GetEndByHalves(socket, found, out error);
@@ -146,7 +167,7 @@ internal sealed class MacOSLikeSockets : LinuxSockets
 /// <summary>Sockets that are waited for as Windows does it (<c>WSAPoll</c>).</summary>
 internal sealed class WindowsLikeSockets : LinuxSockets
 {
-    public override bool WaitsForStandardStreams => false;
+    public override bool WaitsForOthers => false;
 
     // The end of the other side is always told, whatever is asked for, and as an end alone
     public override long Poll(Span<HostKernel.PollEntry> entries, TimeSpan? time) => Poll(
