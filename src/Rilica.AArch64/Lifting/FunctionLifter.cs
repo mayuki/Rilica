@@ -495,6 +495,9 @@ internal sealed partial class FunctionLifter
             case A64Group.asimdmisc or A64Group.asisdmisc:
                 ComputeVectorOfOne(instruction);
                 break;
+            case A64Group.asimdsame2 or A64Group.asisdsame2:
+                ComputeWithSum(instruction);
+                break;
             case A64Group.asimddiff or A64Group.asisddiff:
                 ComputeOtherWidth(instruction);
                 break;

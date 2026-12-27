@@ -336,11 +336,11 @@ models.
   of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic,
   comparisons, the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their like), and the arithmetic of
   integers: sums and products, also with one element for all, those that stay in their range or round, shifts, wider and
-  narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`). Arguments and results of C in them are those
-  of floating point, vectors, and structures of up to four of a kind.
-- Not yet: the instructions for vectors that a processor may lack (sums of products of bytes as `sdot`, `sqrdmlah`, the
-  product of 128 bits and the others that are for encryption), floating point, atomic instructions, system calls, and the
-  lines of the source (`.debug_line`).
+  narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`), sums of products of bytes (`sdot`, `usdot`,
+  `smmla` and their like). Arguments and results of C in them are those of floating point, vectors, and structures of up to
+  four of a kind.
+- Not yet: the instructions for encryption (the product of 128 bits among them), floating point, atomic instructions,
+  system calls, and the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
@@ -357,7 +357,7 @@ Some of it is as it is because of what a program here is:
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), 2,638 for those of vectors (`VectorInstructions.cs`,
+`Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
 `VectorArithmeticInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
 translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no
 such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a run.
@@ -1951,13 +1951,20 @@ nearest always, and the bit that says that something was out of range (`FPSR.QC`
 
 These are all functions of the header that plain ARMv8-A has, those that move and convert vectors of half precision
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
-two are compiled, arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number) and
-the instructions for a CRC. The others are reported as not compiled: AES, SHA, dot products, the products of matrices,
-`vqrdmlah`, complex numbers, SVE. A library that asks at run time what the machine has
+these are compiled: arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number),
+sums of products of bytes (`+dotprod`: `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its like
+(`armv8.1-a`), and the instructions for a CRC. The others are reported as not compiled: AES, SHA, complex numbers,
+products of `bfloat16_t`, SVE. A library that asks at run time what the machine has
 (`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
 of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
 them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
+
+**Sums of four products of bytes** are the instruction on Arm64. x64 has one of them with AVX-VNNI (`vpdpbusd`: bytes
+without a sign by bytes with), of which the others are made by moving a factor by 128 and taking back what that adds.
+Without it they are two sums of two products of 16 bits (`pmaddwd`): of the even bytes, and of the odd ones. .NET has no
+method for the mixed one on Arm64, which is two of the others there, and the products of matrices are two sums of four on
+every processor.
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them
