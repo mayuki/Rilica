@@ -2065,7 +2065,7 @@ a function is compiled:
 
 - **The jump is by the index** where the program's table is constant (`BlockTables`): the `switch` has the blocks in the order of
   the table, and nothing is loaded. `gcc`'s and clang's `static const void *labels[]` is such a table, and one that the program
-  could change is read as before.
+  could change is read as before. An index outside the table is undefined in C, and a trap here as above: by its lower 32 bits.
 - **Each instruction jumps by itself** (`WaysToSwitches`). LLVM has one block with the jump and one that leads back to it from all
   instructions, and copies the first into the place of the second when it makes machine code. Here a block that does nothing
   but lead to one with a `switch` is left out, which is one jump and one assignment of all variables fewer.
