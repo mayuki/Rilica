@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using static Rilica.Runtime.WindowsFiles;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -8,10 +9,7 @@ internal static unsafe partial class HostKernel
     /// <summary>What of these calls Windows has in another form.</summary>
     private static partial class Windows
     {
-        /// <summary>Which file it is, whatever it is called.</summary>
-        private readonly record struct FileKey(ulong Volume, UInt128 Number);
-
-        private const int BasicInformation = 0, StandardInformation = 1, AttributeTagInformation = 9, IdInformation = 18, RenameInformation = 22;
+        private const int BasicInformation = 0, StandardInformation = 1, AttributeTagInformation = 9, RenameInformation = 22;
 
         // ---- What a file is ----
 
@@ -34,21 +32,6 @@ internal static unsafe partial class HostKernel
         private struct AttributeTag
         {
             public uint Attributes, Tag;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Id
-        {
-            public ulong Volume, Low, High;
-        }
-
-        /// <summary><c>BY_HANDLE_FILE_INFORMATION</c>.</summary>
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Information
-        {
-            public uint Attributes;
-            public fixed uint Times[6];
-            public uint Volume, SizeHigh, SizeLow, Links, NumberHigh, NumberLow;
         }
 
         public static long GetStatus(string path, int flags, out FileStatus status)
@@ -117,20 +100,6 @@ internal static unsafe partial class HostKernel
             }
         }
 
-        private static bool TryGetKey(SafeFileHandle file, out FileKey key)
-        {
-            if (GetFileInformation(file, IdInformation, out Id id, (uint)sizeof(Id)))
-            {
-                key = new(id.Volume, new UInt128(id.High, id.Low));
-                return true;
-            }
-
-            // (not every file system has numbers of 128 bits)
-            bool isKnown = GetFileInformationByHandle(file, out var information);
-            key = new(information.Volume, ((ulong)information.NumberHigh << 32) | information.NumberLow);
-            return isKnown;
-        }
-
         // ---- Names ----
 
         /// <summary>
@@ -166,11 +135,6 @@ internal static unsafe partial class HostKernel
                 }
             }
         }
-
-        /// <summary>A path that may be longer than the 260 characters which Windows takes otherwise.</summary>
-        private static string Extended(string path) =>
-            path.Length < 248 || path.StartsWith(WindowsPaths.Root, StringComparison.Ordinal) ? path :
-            path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC" + path[1..] : WindowsPaths.Root + path;
 
         // ---- Errors ----
 
@@ -227,10 +191,6 @@ internal static unsafe partial class HostKernel
         [LibraryImport("kernel32", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static partial bool SetFileInformation(SafeFileHandle file, int kind, void* information, uint size);
-
-        [LibraryImport("kernel32", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool GetFileInformationByHandle(SafeFileHandle file, out Information information);
 
         [LibraryImport("ntdll")]
         private static partial uint RtlNtStatusToDosError(int status);

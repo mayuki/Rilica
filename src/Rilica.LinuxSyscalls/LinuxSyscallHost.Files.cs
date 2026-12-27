@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -1458,45 +1459,27 @@ public sealed partial class LinuxSyscallHost
             return Error(MissingEntry(to));
         }
 
-        bool isOverLink = IsLink(to);
-        if (!isDirectory)
+        if (isDirectory)
         {
-            if (isOverLink)
+            return Error((LinuxErrno)HostDirectory.Rename(from, to));
+        }
+
+        if (IsLink(to))
+        {
+            // Windows does not put a file in the place of a directory, which a link to one is to it. (The link may be the
+            // one that is renamed, by a name that the file system takes for the same)
+            if (!WindowsFiles.AreSame(from, to))
             {
-                // (Windows does not put a file in the place of a directory, which a link to one is to it)
-                HostKernel.Delete(to);
+                HostDirectory.Replace(to, () => HostKernel.Rename(from, to));
+                return 0;
             }
-            else if (Directory.Exists(to))
-            {
-                return Error(LinuxErrno.IsDirectory);
-            }
-
-            return HostKernel.Rename(from, to);
         }
-
-        // A directory does not go into itself, and takes the place of an empty one and of nothing else
-        if (toParts.AsSpan().StartsWith(fromParts))
+        else if (Directory.Exists(to))
         {
-            return Error(LinuxErrno.Invalid);
+            return Error(LinuxErrno.IsDirectory);
         }
 
-        if (isOverLink || File.Exists(to))
-        {
-            return Error(LinuxErrno.NotDirectory);
-        }
-
-        if (Directory.Exists(to))
-        {
-            if (Directory.EnumerateFileSystemEntries(to).Any())
-            {
-                return Error(LinuxErrno.NotEmpty);
-            }
-
-            Directory.Delete(to);
-        }
-
-        Directory.Move(from, to);
-        return 0;
+        return HostKernel.Rename(from, to);
     }
 
     /// <summary>What a symbolic link leads to, as a path of the program's, or null for what is none.</summary>

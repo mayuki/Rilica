@@ -236,6 +236,103 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
     }
 
     [Fact]
+    public void KeepsADirectoryThatIsGivenItsOwnNameOrOneInIt()
+    {
+        using var program = Build(
+            """
+            static int is_directory(const char *path) { return !CALL(79, HERE, path, &s, 0x100, 0) && (s.mode & 0170000) == 0040000; }
+
+            long check(void)
+            {
+                if (make_directory("empty", 0755) || make_directory("full", 0755) || make_directory("full/inner", 0755)) return 1;
+                if (rename("empty", "empty") || rename("full", "full") || rename("full/inner", "full/../full/inner")) return 2;
+                if (rename("full", "full/inner") != -22 || rename("full", "full/new") != -22 || !is_directory("full/inner")) return 3;
+
+                // To many file systems these are the same names, and it is only written otherwise
+                int is_same = is_directory("FULL");
+                if (is_same && (rename("full", "FULL/inner") != -22 || rename("full", "FULL/new") != -22 || !is_directory("full/inner"))) return 4;
+                if (rename("empty", "EMPTY") || rename("full", "FULL") || rename("FULL/inner", "FULL/INNER")) return 5;
+                if (is_same && (rename("empty", "EMPTY") || rename("full/INNER", "FULL/INNER"))) return 6;
+
+                // It takes the place of an empty one, and of nothing else
+                if (make_directory("other", 0755) || rename("other", "FULL") != -39 || !is_directory("other")) return 7;
+                return rename("FULL", "other") || rename("other", "EMPTY");
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal(["EMPTY", "INNER"], Directory.EnumerateDirectories(_directory, "*", SearchOption.AllDirectories).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void KeepsAFileAndALinkThatAreGivenTheirOwnNamesWrittenOtherwise()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        using var program = Build(
+            """
+            long check(void)
+            {
+                if (create("file", 0, 0644) || make_directory("inner", 0755) || symlink("file", "to file") || symlink("inner", "to inner")) return 1;
+                if (rename("to file", "to file") || rename("to inner", "to inner") || rename("to inner", "inner") != -21) return 2;
+                if (rename("file", "FILE") || rename("to file", "TO FILE") || rename("to inner", "TO INNER")) return 3;
+                return !leads_to("TO FILE", "file") || !leads_to("TO INNER", "inner");
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal(["FILE", "TO FILE", "TO INNER", "inner"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void KeepsBothDirectoriesWhereOneCannotTakeThePlaceOfTheOther()
+    {
+        using var program = Build(
+            """
+            // (Windows gives no other name to a directory with a file in it that is open)
+            long check(void)
+            {
+                const char *empty = access("EMPTY", 0) ? "empty" : "EMPTY";
+                if (make_directory("used", 0755)) return 1;
+                long fd = open_at("used/file", 0102);
+                if (fd < 0) return 2;
+                if (rename("used", empty) == 0) return access("used", 0) != -2 || access("empty/file", 0);
+                return access("used/file", 0) || access("empty", 0) ? 3 : close_it(fd);
+            }
+            """);
+        var empty = Directory.CreateDirectory(PathOf("empty"));
+        if (OperatingSystem.IsWindows())
+        {
+            empty.Attributes |= FileAttributes.Hidden;
+        }
+
+        Assert.Equal(0, program.Call<long>("check"));
+
+        // What is still there is what it was, its name included, and nothing is left over
+        bool isRenamed = !Directory.Exists(PathOf("used"));
+        Assert.Equal(
+            isRenamed ? ["empty"] : ["empty", "used"],
+            Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order(),
+            isRenamed ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        Assert.True(!OperatingSystem.IsWindows() || isRenamed || new DirectoryInfo(PathOf("empty")).Attributes.HasFlag(FileAttributes.Hidden));
+    }
+
+    [Fact]
+    public void KeepsALinkWhereAFileCannotTakeItsPlace()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        using var program = Build(
+            """
+            // The way to the file is through the link whose name it is to have: Linux does that, and Windows need not
+            long check(void)
+            {
+                if (make_directory("inner", 0755) || create("inner/file", 0, 0644) || symlink("inner", "way")) return 1;
+                if (rename("way/file", "way") == 0) return access("inner/file", 0) != -2 || leads_to("way", "inner") || access("way", 0);
+                return access("inner/file", 0) || !leads_to("way", "inner") ? 2 : 0;
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal(["inner", "way"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
+    }
+
+    [Fact]
     public void MakesNoLinkThatLeavesTheRoot()
     {
         Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");

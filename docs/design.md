@@ -2077,6 +2077,8 @@ files: `crt1-command.o` is the start, `libc.a` the rest. What is left of the pro
   knows it by; wasi-libc finds a path's directory by the longest such name. A path is followed name by name and
   one that leaves its directory is refused (`ENOTCAPABLE`). A symbolic link of the host's file system is followed
   wherever it leads, and none is made: the host is no sandbox against a directory that has links out of it.
+  `path_rename` of a directory is what the other host has
+  [there](#the-host-of-linux-system-calls-rilicalinuxsyscalls).
 - **An error** of the host's own work (a file that is not there, a pointer outside the memory) is the number the
   program expects (`WasiErrno`). There are no sockets and no signals: those functions answer `ENOTSUP`.
 - **The end.** `proc_exit` is an exception (`WasiExitException`) that `WasiHost.Run` turns into the code it
@@ -2425,6 +2427,14 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
 - **To give a file the name of one that is open** (`rename`), as programs do that write a file anew, works on Windows
   too: whoever has the old file open keeps it. .NET's `File.Move` refuses it, so the host asks for it itself.
+- **To give a directory another name** (`rename`) puts it in the place of an empty one too, which .NET's `Directory.Move`
+  refuses. On Linux and macOS it is the system's call. On Windows the host gives the empty one a name of its
+  own first and takes it away when the other has its place (`HostDirectory`), and has to know before that it is not the very directory that is renamed, nor in it: `inner` and
+  `INNER` are mostly one, and so are a name and its short form, or two ways through a link. Names do not tell, so what is
+  compared is the number that the file system has for each (`GetFileInformationByHandleEx`), and names, in upper or lower
+  case, only where it has none. A directory that is given its own name written otherwise is then called that, whatever is
+  in it. Where Windows refuses the change, as it does while a file in the directory is open, the empty one gets its name
+  back. A link whose name another link or a file is given goes the same way.
 - **.NET's own lock on a file.** .NET takes one with `flock` on each file that it opens: a file that the program only
   has open would be locked by that for every program that uses `flock`, and one that another process has locked could
   not be opened. So the host opens files itself on Linux and macOS (`HostKernel.Open`). C# code that has a file open at

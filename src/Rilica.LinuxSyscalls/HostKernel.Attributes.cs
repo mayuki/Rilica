@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -66,7 +67,7 @@ internal static unsafe partial class HostKernel
     /// <summary>Takes away the name of a file or of a link, and not of what the link leads to.</summary>
     public static void Delete(string path)
     {
-        if (!s_isWindows || !Windows.Delete(path))
+        if (!s_isWindows || !WindowsFiles.Delete(path))
         {
             File.Delete(path);
         }

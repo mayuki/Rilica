@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Rilica.Runtime;
 
 namespace Rilica.Wasi;
 
@@ -837,24 +838,24 @@ public sealed partial class WasiHost
 
             if (Directory.Exists(from))
             {
-                // A directory takes the place of an empty one, and of nothing else
-                if (File.Exists(to))
+                // (the numbers are those of Linux and of macOS, where two of them differ)
+                return HostDirectory.Rename(from, to) switch
                 {
-                    return WasiErrno.NotDirectory;
-                }
-
-                if (Directory.Exists(to))
-                {
-                    if (Directory.EnumerateFileSystemEntries(to).Any())
-                    {
-                        return WasiErrno.NotEmpty;
-                    }
-
-                    Directory.Delete(to);
-                }
-
-                Directory.Move(from, to);
-                return WasiErrno.Success;
+                    0 => WasiErrno.Success,
+                    1 => WasiErrno.NotPermitted,
+                    2 => WasiErrno.NoEntry,
+                    13 => WasiErrno.Access,
+                    16 => WasiErrno.Busy,
+                    17 or 39 or 66 => WasiErrno.NotEmpty,
+                    18 => WasiErrno.OtherDevice,
+                    20 => WasiErrno.NotDirectory,
+                    21 => WasiErrno.IsDirectory,
+                    22 => WasiErrno.Invalid,
+                    28 => WasiErrno.NoSpace,
+                    30 => WasiErrno.ReadOnly,
+                    36 or 63 => WasiErrno.NameTooLong,
+                    _ => WasiErrno.IO,
+                };
             }
 
             if (!File.Exists(from))
