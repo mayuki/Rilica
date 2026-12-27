@@ -126,13 +126,16 @@ internal abstract class FunctionRewriting(Function function)
     };
 
     /// <summary>A call of an intrinsic on vectors, LLVM's or one that only the function compiler knows (<see cref="VectorIdioms"/>).</summary>
-    protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands)
+    protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands) => Call(code, name, type, type, operands);
+
+    /// <summary>The same with a result of another type than that of the vectors that it is for.</summary>
+    protected CallInst Call(List<Instruction> code, string name, VectorType type, IRType result, Value[] operands)
     {
         operands = Array.ConvertAll(operands, Now);
-        var signature = new FunctionType { Return = type, Params = Array.ConvertAll(operands, static operand => operand.Type) };
+        var signature = new FunctionType { Return = result, Params = Array.ConvertAll(operands, static operand => operand.Type) };
         return Append(code, new CallInst
         {
-            Type = type,
+            Type = result,
             Op = Opcode.Call,
             FunctionType = signature,
             Callee = new Function

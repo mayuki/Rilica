@@ -2099,6 +2099,76 @@ internal sealed partial class FunctionCompiler
         return true;
     }
 
+    private void EmitPoints(CallInst call, string name)
+    {
+        if (name == VectorIdioms.LoadPoints)
+        {
+            EmitLoadPoints(call);
+        }
+        else
+        {
+            EmitStorePoints(call, name == VectorIdioms.StorePoint);
+        }
+    }
+
+    /// <summary>Loads points into the locals of a structure's elements, a vector of bytes for each element of a point.</summary>
+    private void EmitLoadPoints(CallInst call)
+    {
+        // (a load is for what it gives alone)
+        if (!IsUsed(call))
+        {
+            return;
+        }
+
+        int[] slots = SlotsOf(call);
+        var vector = VSig(128, SigType.UInt8);
+        EmitAddress(call.Operands[0]);
+        foreach (int slot in slots.AsSpan(1))
+        {
+            _il.LoadLocalAddress(slot);
+        }
+
+        EmitPointsShape((VectorType)((StructType)call.Type).Elements[0], call.Operands[1]);
+        SigType[] parameters = [SigType.NativeInt, .. Enumerable.Repeat(SigType.ByRef(vector), slots.Length - 1), SigType.Int32, SigType.Boolean];
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorLoadPoints", vector, parameters), parameters.Length, 1);
+        _il.StoreLocal(slots[0]);
+    }
+
+    /// <summary>Stores points, or one from a place of the vectors, that have a vector for each of their elements.</summary>
+    private void EmitStorePoints(CallInst call, bool isOne)
+    {
+        Value[] vectors = call.Operands[..^(isOne ? 3 : 2)];
+        EmitAddress(call.Operands[vectors.Length]);
+        var size = call.Operands[vectors.Length + 1];
+        var lane = isOne ? CilTypes.IntegerOf(8 * (int)((ConstantInt)size).ZExtValue) : Lane.U8;
+        foreach (var part in vectors)
+        {
+            var type = CilTypes.Of(part.Type);
+            EmitVector(part, type);
+            EmitAs(128, CilTypes.LaneOf(type), false, lane, false);
+        }
+
+        var vector = VSig(128, Elem(lane));
+        SigType[] parameters = [SigType.NativeInt, .. Enumerable.Repeat(vector, vectors.Length), .. isOne ? (SigType[])[SigType.UInt8] : [SigType.Int32, SigType.Boolean]];
+        if (isOne)
+        {
+            _il.LoadConstant((int)((ConstantInt)call.Operands[^1]).ZExtValue);
+        }
+        else
+        {
+            EmitPointsShape((VectorType)vectors[0].Type, size);
+        }
+
+        _il.EmitToken(ILOpCode.Call, _module.Ops(isOne ? "VectorStorePoint" : "VectorStorePoints", SigType.Void, parameters), parameters.Length, 0);
+    }
+
+    /// <summary>Pushes how many bytes an element of points has, and whether their vectors have 64 bits.</summary>
+    private void EmitPointsShape(VectorType vector, Value size)
+    {
+        _il.LoadConstant((int)((ConstantInt)size).ZExtValue);
+        _il.LoadConstant(VectorBytes(vector) == 8 ? 1 : 0);
+    }
+
     /// <summary>Stores the vector on the stack through the host address under it: the bytes of its elements.</summary>
     private void EmitVectorStore(VectorType vector, bool isVolatile)
     {
