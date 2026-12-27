@@ -1653,6 +1653,117 @@ public sealed class SignalTests : IDisposable
 
         """;
 
+    /// <summary>Waits that are over by what is not enough, or by what another thread gets: they go on, and a signal ends them.</summary>
+    private const string Contended =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <poll.h>
+        #include <pthread.h>
+        #include <sched.h>
+        #include <signal.h>
+        #include <stdint.h>
+        #include <stdio.h>
+        #include <sys/eventfd.h>
+        #include <sys/socket.h>
+        #include <sys/time.h>
+        #include <sys/un.h>
+        #include <time.h>
+        #include <unistd.h>
+
+        static volatile int handled, turns, over;
+        static int counter, ends[2];
+
+        static void handler(int signal) { handled++; }
+        static void moment(void) { nanosleep(&(struct timespec) { 0, 30000000 }, 0); }
+
+        static void on(int signal, int flags)
+        {
+            struct sigaction action = { .sa_handler = handler, .sa_flags = flags };
+            sigaction(signal, &action, 0);
+        }
+
+        static void *reads_later(void *unused)
+        {
+            uint64_t value;
+            moment();
+            moment();
+            read(counter, &value, 8);
+            return 0;
+        }
+
+        static void *reads(void *unused)
+        {
+            char byte;
+            while (!over) if (read(ends[0], &byte, 1) == 1) turns++;
+            return 0;
+        }
+
+        int main(void)
+        {
+            // A counter with room for one
+            uint64_t value = UINT64_MAX - 2, two = 2, one = 1;
+            struct itimerval soon = { { 0, 0 }, { 0, 20000 } };
+            pthread_t threads[2];
+            counter = eventfd(0, 0);
+            write(counter, &value, 8);
+            struct pollfd entry = { counter, POLLOUT };
+            printf("%d", poll(&entry, 1, 0));
+
+            // and two to be written: a signal ends the wait,
+            on(SIGALRM, 0);
+            setitimer(ITIMER_REAL, &soon, 0);
+            long result = write(counter, &two, 8);
+            printf(" %ld %d %d\n", result, errno == EINTR, handled);
+
+            // or its handler is called, and it goes on until there is room
+            on(SIGALRM, SA_RESTART);
+            setitimer(ITIMER_REAL, &soon, 0);
+            pthread_create(threads, 0, reads_later, 0);
+            result = write(counter, &two, 8);
+            printf("%ld %d", result, handled);
+            pthread_join(threads[0], 0);
+            read(counter, &value, 8);
+            printf(" %d\n", (int)value);
+
+            // A socket whose receiver has no room for another message (Windows has no such sockets)
+            struct sockaddr_un address = { AF_UNIX, "receiver" };
+            int from = socket(AF_UNIX, SOCK_DGRAM, 0), to = socket(AF_UNIX, SOCK_DGRAM, 0);
+            result = from == -1 ? -1 : bind(to, (struct sockaddr *)&address, sizeof address);
+            on(SIGALRM, 0);
+            handled = 0;
+            setitimer(ITIMER_REAL, &soon, 0);
+            if (from == -1) while (!handled) { } else while ((result = sendto(from, ends, 8, 0, (struct sockaddr *)&address, sizeof address)) == 8) { }
+            printf("%ld %d\n", result, handled);
+
+            // A signal comes to one of two readers with a byte, which the other may get: its handler is called all the same
+            on(SIGUSR1, SA_RESTART);
+            on(SIGUSR2, 0);
+            socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+            for (int i = 0; i < 2; i++) pthread_create(&threads[i], 0, reads, 0);
+            int missed = 0;
+            for (int i = 0; i < 2000 && !missed; i++) {
+                int before = handled, turn = turns;
+                write(ends[1], "x", 1);
+                pthread_kill(threads[i & 1], SIGUSR1);
+                for (int n = 0; (handled == before || turns == turn) && !missed; n++) if (n < 1000) sched_yield(); else { usleep(1000); missed = n > 4000; }
+            }
+            printf("%d\n", missed);
+            over = 1;
+            write(ends[1], "xx", 2);
+            return 0;
+        }
+        """;
+
+    private const string ContendedOutput =
+        """
+        1 -1 1 1
+        8 2 2
+        -1 1
+        0
+
+        """;
+
     private const string Readers =
         """
         #define _GNU_SOURCE
@@ -1830,6 +1941,10 @@ public sealed class SignalTests : IDisposable
     [InlineData(Readers, ReadersOutput, AddressModel.Host)]
     [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnMacOS)]
     [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnWindows)]
+    [InlineData(Contended, ContendedOutput, AddressModel.Host)]
+    [InlineData(Contended, ContendedOutput, AddressModel.Host, Descriptors.OnLinux)]
+    [InlineData(Contended, ContendedOutput, AddressModel.Host, Descriptors.OnMacOS)]
+    [InlineData(Contended, ContendedOutput, AddressModel.Host, Descriptors.OnWindows)]
     [InlineData(Computes, ComputesOutput, AddressModel.Isolated)]
     [InlineData(Computes, ComputesOutput, AddressModel.Host)]
     [InlineData(Computers, ComputersOutput, AddressModel.Host)]

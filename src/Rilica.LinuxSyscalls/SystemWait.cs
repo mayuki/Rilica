@@ -20,6 +20,7 @@ internal abstract class SystemWait
     // what wakes it would come later, in a call that has nothing to do with this
     private int _state;
     private bool _wasWoken;
+    private bool _endsWithNextWait;
 
     /// <summary>The thread as the system knows it, and .NET's number of the one that this is of.</summary>
     private nint _thread;
@@ -79,6 +80,16 @@ internal abstract class SystemWait
     }
 
     /// <summary>
+    /// Whether the call that this thread is in is to end where it has to wait once more: a wait of it was to end
+    /// (<see cref="GoesOn"/>) and had come to something just then, which was not enough, or which another thread took.
+    /// </summary>
+    public static bool EndsWithNextWait
+    {
+        get => t_current is { _endsWithNextWait: true };
+        set => t_current?._endsWithNextWait = value;
+    }
+
+    /// <summary>
     /// Says how this thread is woken from now on where it does not wait in the system, or that it is as any other
     /// (null). After that it looks at <see cref="GoesOn"/> before it waits.
     /// </summary>
@@ -108,6 +119,7 @@ internal abstract class SystemWait
         }
 
         t_current = this;
+        _endsWithNextWait = false;
         Interlocked.Exchange(ref _state, Inside);
         return new(this);
     }
