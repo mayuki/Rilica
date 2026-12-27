@@ -173,13 +173,13 @@ internal static unsafe partial class HostKernel
             return Windows.Lock(file, command, ref range);
         }
 
-        // (a signal is not the program's, which has none: it is .NET's, or its user's)
+        // (a signal need not be one for the program: it may be .NET's, or its user's)
         int result;
         do
         {
             result = fcntl(file, command, ref range);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return result == -1 ? -Marshal.GetLastPInvokeError() : result;
     }
@@ -199,7 +199,7 @@ internal static unsafe partial class HostKernel
         {
             result = flock(file, operation);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return Answer(result);
     }

@@ -119,7 +119,7 @@ internal static unsafe partial class HostKernel
             {
                 result = fcntl(file, number, 0, 0, 0, 0, 0, 0, ref asked);
             }
-            while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             if (result != -1)
             {

@@ -180,15 +180,20 @@ public sealed partial class LinuxSyscallHost
 
         bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking;
         long total = 0;
-        if (mayWait)
+
+        // (threads that wait for the system's own descriptor do so there, each for itself)
+        bool isAlone = !mayWait || standard.Handle is null;
+        if (isAlone && mayWait)
         {
             Monitor.Enter(standard);
         }
-        else if (!Monitor.TryEnter(standard))
+        else if (isAlone && !Monitor.TryEnter(standard))
         {
             return Error(LinuxErrno.Again);
         }
 
+        var thread = CurrentSignals;
+        var wait = thread.Enter();
         try
         {
             foreach (var buffer in buffers)
@@ -203,7 +208,12 @@ public sealed partial class LinuxSyscallHost
                     return total == 0 ? Error(LinuxErrno.Again) : total;
                 }
 
-                int done = standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+                long done = total == 0 && !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : Read(standard, buffer);
+                if (done < 0)
+                {
+                    return total == 0 ? done : total;
+                }
+
                 total += done;
                 if (done < (int)buffer.Length)
                 {
@@ -218,7 +228,12 @@ public sealed partial class LinuxSyscallHost
         }
         finally
         {
-            Monitor.Exit(standard);
+            wait.Dispose();
+            if (isAlone)
+            {
+                Monitor.Exit(standard);
+            }
+
             if (standard.IsOfTheSystem)
             {
                 SystemDescriptors.HasReadStandardInput();
@@ -226,8 +241,33 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    private static long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write) =>
-        write ? open.Write(buffers) : open.Read(buffers);
+    private unsafe long Read(StreamDescriptor standard, HostKernel.Buffer buffer)
+    {
+        if (standard.Handle is { } handle)
+        {
+            return HostKernel.Read(handle, [buffer]);
+        }
+
+        // Nothing brings a thread back that reads a stream. One that has handlers to call reads when there is something
+        if (standard.IsOfTheSystem && _hasHandlers)
+        {
+            var entry = new HostKernel.PollEntry { Descriptor = standard.Number, Asked = HostKernel.PollInput };
+            long result = SystemDescriptors.Poll(new Span<HostKernel.PollEntry>(ref entry), [null], null);
+            if (result < 0)
+            {
+                return result;
+            }
+        }
+
+        return standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+    }
+
+    /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>
+    private long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
+    {
+        using var wait = CurrentSignals.Enter();
+        return !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : write ? open.Write(buffers) : open.Read(buffers);
+    }
 
     private static unsafe long WriteTo(HostDescriptor open, ReadOnlySpan<byte> bytes)
     {
@@ -295,7 +335,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The longest that the system is asked to wait: a time that is longer has no end.</summary>
     private static readonly Int128 s_longestWait = (Int128)int.MaxValue * NanosecondsPerSecond;
 
-    private long Poll(long entries, long count, long time)
+    private long Poll(long entries, long count, long time, long mask, long maskSize)
     {
         if (count is < 0 or > MaximumDescriptors)
         {
@@ -309,14 +349,14 @@ public sealed partial class LinuxSyscallHost
         }
 
         var asked = MemoryMarshal.Cast<byte, HostKernel.PollEntry>(_memory.GetSpan(entries, (int)count * Unsafe.SizeOf<HostKernel.PollEntry>()));
-        return WaitForDescriptors(asked, wait);
+        return WaitForDescriptors(asked, wait, mask, maskSize);
     }
 
     /// <summary>
     /// The three sets of <c>select</c>, a bit for each descriptor, as entries of <c>poll</c>: what each stands for is as
     /// Linux has it.
     /// </summary>
-    private long Select(long count, long readable, long writable, long exceptional, long time)
+    private long Select(long count, long readable, long writable, long exceptional, long time, long signals)
     {
         const short Input = HostKernel.PollInput | HostKernel.PollNormalInput | HostKernel.PollBandInput;
         const short Output = HostKernel.PollOutput | HostKernel.PollNormalOutput | HostKernel.PollBandOutput;
@@ -351,7 +391,8 @@ public sealed partial class LinuxSyscallHost
         }
 
         var found = CollectionsMarshal.AsSpan(entries);
-        long result = WaitForDescriptors(found, wait);
+        var (mask, maskSize) = signals == 0 ? (0, 0) : (_memory.ReadInt64(signals), _memory.ReadInt64(signals + 8));
+        long result = WaitForDescriptors(found, wait, mask, maskSize);
         if (result < 0)
         {
             return result;
@@ -399,22 +440,31 @@ public sealed partial class LinuxSyscallHost
     /// directory never has to wait.
     /// </summary>
     /// <param name="time">How many nanoseconds, or null for a wait without an end.</param>
-    private long WaitForDescriptors(Span<HostKernel.PollEntry> entries, Int128? time)
+    /// <param name="mask">Where the signals are that the thread blocks meanwhile, or 0.</param>
+    private long WaitForDescriptors(Span<HostKernel.PollEntry> entries, Int128? time, long mask, long maskSize)
     {
-        if (entries.IsEmpty)
+        var thread = CurrentSignals;
+        if (!TryBlockForCall(thread, mask, maskSize))
         {
-            if (time is not { } pause)
-            {
-                // What a C library's pause is: only a signal ends it, and there are none. So the last thread is told that
-                // it does not work, and any other waits for the end of the program, or for one that cancels it
-                return CurrentThread is { HasOthers: true } thread && !thread.Waits.Sleep(TimeSpan.MaxValue)
-                    ? Error(LinuxErrno.Interrupted)
-                    : Error(LinuxErrno.NotImplemented);
-            }
-
-            return WaitFor(pause) ? 0 : Error(LinuxErrno.Interrupted);
+            return Error(LinuxErrno.Invalid);
         }
 
+        try
+        {
+            // (a C library's pause is one for nothing and without an end)
+            return !entries.IsEmpty ? WaitForDescriptors(thread, entries, time)
+                : time is not { } pause ? WaitForSignal(thread)
+                : (HasSignals && TakeHandler(thread, endsWait: true)) || !WaitFor(pause, out _) ? Error(LinuxErrno.Interrupted)
+                : 0;
+        }
+        finally
+        {
+            EndCall(thread);
+        }
+    }
+
+    private long WaitForDescriptors(ThreadSignals thread, Span<HostKernel.PollEntry> entries, Int128? time)
+    {
         // Those that there is something to wait for of, and where each is among the program's
         var asked = new HostKernel.PollEntry[entries.Length];
         var places = new int[entries.Length];
@@ -451,7 +501,11 @@ public sealed partial class LinuxSyscallHost
             return ready;
         }
 
-        long result = SystemDescriptors.Poll(asked.AsSpan(0, count), used.AsSpan(0, count), ready > 0 ? TimeSpan.Zero : TimeOf(time));
+        long result = WaitInSystem(
+            thread,
+            ready > 0 ? TimeSpan.Zero : TimeOf(time),
+            (Descriptors: SystemDescriptors, Asked: asked, Used: used, Count: count),
+            static (state, time) => state.Descriptors.Poll(state.Asked.AsSpan(0, state.Count), state.Used.AsSpan(0, state.Count), time));
         for (int i = 0; result >= 0 && i < count; i++)
         {
             entries[places[i]].Found = asked[i].Found;
@@ -461,6 +515,29 @@ public sealed partial class LinuxSyscallHost
 
         static TimeSpan? TimeOf(Int128? nanoseconds) =>
             nanoseconds is { } wait && wait < s_longestWait ? TimeSpan.FromTicks((long)((wait + 99) / 100)) : null;
+    }
+
+    /// <summary>
+    /// Has the system wait for one of several things. No handler has such a wait go on. One that is to be called before
+    /// it begins ends it too, but what is there already is told all the same.
+    /// </summary>
+    private long WaitInSystem<T>(ThreadSignals thread, TimeSpan? time, T state, Func<T, TimeSpan?, long> wait)
+    {
+        using var scope = thread.Enter();
+        if (time != TimeSpan.Zero && (HasSignals || thread.Waits.IsRequested))
+        {
+            if (wait(state, TimeSpan.Zero) is var result and not 0)
+            {
+                return result;
+            }
+
+            if (TakeHandler(thread, endsWait: true) || !SystemWait.GoesOn)
+            {
+                return Error(LinuxErrno.Interrupted);
+            }
+        }
+
+        return wait(state, time);
     }
 
     /// <summary>Whether something can be read of a standard stream of the process's.</summary>
@@ -510,7 +587,7 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    private unsafe long WaitForEpoll(long epoll, long events, long maximum, long milliseconds)
+    private unsafe long WaitForEpoll(long epoll, long events, long maximum, long milliseconds, long mask, long maskSize)
     {
         const int EventSize = 16;
         if (GetSystemDescriptor(epoll) is not { Kind: SystemKind.Epoll } open)
@@ -521,8 +598,29 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        return maximum is <= 0 or > int.MaxValue / EventSize
-            ? Error(LinuxErrno.Invalid)
-            : open.Underlying.WaitForEvents((byte*)_memory.PointerTo(events, (int)maximum * EventSize), (int)maximum, (int)milliseconds);
+        if (maximum is <= 0 or > int.MaxValue / EventSize)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        var thread = CurrentSignals;
+        nint found = (nint)_memory.PointerTo(events, (int)maximum * EventSize);
+        if (!TryBlockForCall(thread, mask, maskSize))
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        try
+        {
+            return WaitInSystem(
+                thread,
+                (int)milliseconds < 0 ? null : TimeSpan.FromMilliseconds((int)milliseconds),
+                (Epoll: open.Underlying, Found: found, Maximum: (int)maximum),
+                static (state, time) => state.Epoll.WaitForEvents((byte*)state.Found, state.Maximum, time is { } limit ? (int)limit.TotalMilliseconds : -1));
+        }
+        finally
+        {
+            EndCall(thread);
+        }
     }
 }
