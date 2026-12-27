@@ -45,8 +45,7 @@ warning: it always fails, since a program has no timers but the one of setitimer
     time.h timer_create
 
 warning: it always fails, since the host does not tell or change what a process may use
-    sys/resource.h getrusage getpriority setpriority
-    sys/times.h times
+    sys/resource.h getpriority setpriority
     sys/sysinfo.h sysinfo
     sys/mman.h mlock mlockall
     sched.h sched_setaffinity sched_getcpu

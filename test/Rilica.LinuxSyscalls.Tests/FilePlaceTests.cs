@@ -61,6 +61,7 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
             {
                 // What has a place of its own, and the length of the file, leave it where it is
                 if (CALL(67, 0, buffer, 1, 2, 0) != 1 || buffer[0] != '2' || CALL(68, 0, "Z", 1, 1, 0) != 1) return 1;
+                if (CALL(223, 0, 2, 0, 1, 0)) return 3; // (posix_fadvise)
                 return CALL(46, 0, 4, 0, 0, 0) || CALL(46, 0, 12, 0, 0, 0) ? 2 : 0;
             }
             """);

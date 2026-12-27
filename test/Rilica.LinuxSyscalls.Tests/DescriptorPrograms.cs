@@ -158,6 +158,7 @@ internal static class DescriptorPrograms
                 FAILS(lseek(s, 0, SEEK_CUR), ESPIPE);
                 FAILS(pread(s, buffer, 1, 0), ESPIPE);
                 FAILS(ftruncate(s, 0), EINVAL);
+                CHECK(posix_fadvise(s, 0, 0, POSIX_FADV_WILLNEED) == 0 && posix_fadvise(s, 0, 0, 9) == EINVAL);
                 FAILS(fsync(s), EINVAL);
                 FAILS(getpeername(s, (struct sockaddr *)&other, &length), ENOTCONN);
                 FAILS(socket(AF_INET, 77, 0), EINVAL);
@@ -481,6 +482,7 @@ internal static class DescriptorPrograms
                 FAILS(write(p[0], "x", 1), EBADF);
                 FAILS(read(p[1], block, 1), EBADF);
                 FAILS(lseek(p[0], 0, SEEK_CUR), ESPIPE);
+                CHECK(posix_fadvise(p[0], 0, 0, POSIX_FADV_SEQUENTIAL) == ESPIPE);
 
                 /* The end of what is written comes with the last descriptor of that end */
                 int d = dup(p[1]);

@@ -289,6 +289,8 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.NoMemory);
             case 222: // mmap
                 return Map(b, c, d, e, f);
+            case 223: // fadvise64
+                return AdviseOnFile(a, c, d);
             case 226: // mprotect
                 return Protect(a, b, c);
             case 227: // msync
@@ -307,6 +309,8 @@ public sealed partial class LinuxSyscallHost
                 return ThreadId;
             case 173: // getppid
                 return 0;
+            case 153: // times
+                return GetTimes(a);
             case 158: // getgroups
                 return GetGroups(a, b);
             case 174: // getuid
@@ -323,6 +327,8 @@ public sealed partial class LinuxSyscallHost
                 return a == SetName ? SetThreadName(b) : GetThreadName(b);
             case 160: // uname
                 return GetSystemName(a);
+            case 165: // getrusage
+                return GetUsage(a, b);
             case 261: // prlimit64
                 return Limits(a, b, c, d);
 

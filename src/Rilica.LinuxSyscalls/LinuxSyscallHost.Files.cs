@@ -821,6 +821,17 @@ public sealed partial class LinuxSyscallHost
         return sent;
     }
 
+    /// <summary>
+    /// What a program says of how it will read a file (<c>posix_fadvise</c>). It changes nothing but the time that takes,
+    /// and the system reads ahead without being told.
+    /// </summary>
+    private long AdviseOnFile(long descriptor, long length, long advice) => Get(descriptor) switch
+    {
+        null => Error(LinuxErrno.BadDescriptor),
+        StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe } => Error(LinuxErrno.NotSeekable),
+        _ => length < 0 || advice is < 0 or > 5 ? Error(LinuxErrno.Invalid) : 0,
+    };
+
     private long Seek(long descriptor, long offset, long whence)
     {
         switch (Get(descriptor))
