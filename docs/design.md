@@ -294,6 +294,10 @@ together may have there, whatever they touch.
   pointer by what is in a register, or to a multiple of 64, say. Or it does more with an address in its frame than load and
   store at a place that the code names: it hands it on, returns it, stores it, compares it or adds an index to it.
   Interpreters compare such addresses to see how deep their calls are, and those have to be of one stack.
+  **A limit:** what such a program measures leaves out the functions between that are not on the machine's stack. With host
+  addresses that are those of C, and those in assembly whose frame is a variable or nothing. Where one function in assembly
+  calls another by way of C, and only that is between them, both have the same stack pointer, which on a processor they never
+  have. No two frames overlap by this.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
