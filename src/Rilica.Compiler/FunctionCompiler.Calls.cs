@@ -68,6 +68,18 @@ internal sealed partial class FunctionCompiler
                     break;
                 }
 
+                // The library's look for signals (SignalLooks): nothing as long as its variable is 0
+                if (_module.SignalLook is var (look, number) && look == function)
+                {
+                    var nothing = _il.DefineLabel();
+                    EmitAddress(number);
+                    EmitLoadFromAddress(number.ValueType, number.ValueType.Align, isVolatile: true);
+                    _il.Branch(ILOpCode.Brfalse, nothing);
+                    EmitDirectCall(call, target);
+                    _il.MarkLabel(nothing);
+                    break;
+                }
+
                 EmitDirectCall(call, target);
                 break;
             }

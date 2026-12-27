@@ -3405,9 +3405,12 @@ before each read of a volatile or atomic variable, whatever its type (`SignalLoo
 its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
 library's, whose address the host got with the first handler and to which it gives another number whenever a signal
 has come that another thread than the one that sent it may take. Only then it makes a system call, one that does
-nothing. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the JIT
-to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
-There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+nothing. Without `sigaction` in the program nothing is put anywhere. With it, that variable is looked at in place, a
+load and a jump that is not taken, and the function is called only where it is another number than 0: PostgreSQL's
+queries take the time that they took without. (The function is small enough for the JIT to put it in line, but in a
+large function the JIT does that only until its budget is spent. Lua reads such a variable at each call of a function
+and each return, and an eighth of what `fib` ran were these calls.) There is no look in every loop: it would cost the
+short ones, and only a program that is wrong by C's rules needs it.
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has

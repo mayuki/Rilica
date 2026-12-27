@@ -1,3 +1,4 @@
+using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -68,6 +69,60 @@ public class SignalLookTests
             Assert.Equal(looks, LooksOf(program, "run"));
             Assert.Equal(0, LooksOf(program, "__rilica_look_for_signals"));
             Assert.Equal(looks + (read.Contains("@stop") ? 0 : 5), program.Call<int>("run", 5));
+        }
+    }
+
+    /// <summary>
+    /// The library's function as it is does nothing as long as its variable is 0. That is seen where the variable of the program is
+    /// read, and only another number is a call.
+    /// </summary>
+    [Theory]
+    [InlineData("eq", "label %done, label %some")]
+    [InlineData("ne", "label %some, label %done")]
+    public void OnlyWhereASignalHasComeIsItACall(string predicate, string targets)
+    {
+        foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
+        {
+            using var program = Build(model, $$"""
+                @come = internal global i32 0, align 4
+
+                define void @__rilica_look_for_signals() {
+                  %n = load volatile i32, ptr @come, align 4
+                  %is = icmp {{predicate}} i32 %n, 0
+                  br i1 %is, {{targets}}
+                some:
+                  %l = load i32, ptr @looked, align 4
+                  %m = add i32 %l, %n
+                  store i32 %m, ptr @looked, align 4
+                  br label %done
+                done:
+                  ret void
+                }
+
+                define void @raise(i32 %number) {
+                  store i32 %number, ptr @come, align 4
+                  ret void
+                }
+
+                define i32 @run(i32 %x) {
+                  %r = load volatile i32, ptr @stop, align 4
+                  %n = load i32, ptr @looked, align 4
+                  %s = add i32 %n, %x
+                  %t = add i32 %s, %r
+                  ret i32 %t
+                }
+                """);
+            Assert.Equal(1, LooksOf(program, "run"));
+            var code = MethodCode.Of(program, "run").ToList();
+            Assert.Equal(2, code.Count(static op => op == OpCodes.Volatile));
+            Assert.True(code.FindIndex(static op => op == OpCodes.Brfalse || op == OpCodes.Brfalse_S) is > 0 and var jump && jump < code.IndexOf(OpCodes.Call));
+
+            Assert.Equal(5, program.Call<int>("run", 5));
+            program.Call("raise", 100);
+            Assert.Equal(105, program.Call<int>("run", 5));
+            Assert.Equal(205, program.Call<int>("run", 5));
+            program.Call("raise", 0);
+            Assert.Equal(205, program.Call<int>("run", 5));
         }
     }
 
