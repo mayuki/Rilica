@@ -21,6 +21,8 @@ internal sealed partial class FunctionLifter
     /// <summary>What a table may have at most: more is no table.</summary>
     private const int MostElements = 1 << 14;
 
+    private const string ReturnOrJump = "a return of machine code to a place that is one of the function's own, or its caller's";
+
     /// <summary>The jumps, with what the register has.</summary>
     private readonly List<(CodePlace Place, Value Value)> _jumps = [];
 
@@ -105,10 +107,11 @@ internal sealed partial class FunctionLifter
             (_build.Block, _place) = (at, place);
             var ways = FindDestinations(value);
             var found = ways?.SelectMany(static way => way.Places).Select(static way => way.Place).ToHashSet();
-            if (found is null || !found.SetEquals(code.Targets.Select(static target => target.Start)))
+            bool isReturn = ways?.Exists(static way => IsWayBack(way.Value)) is true;
+            if (isReturn || found is null || !found.SetEquals(code.Targets.Select(static target => target.Start)))
             {
                 // (the branches are there, so the code has to have them)
-                Missing("a jump of machine code by a table that is chosen in a way which is not understood");
+                Missing(isReturn ? ReturnOrJump : "a jump of machine code by a table that is chosen in a way which is not understood");
                 _build.Switch(InstructionBuilder.Constant(IRTypes.I64, -1), code.Targets.Select((target, i) => ((long)i, _blockOf[target])), TrapBlock());
                 continue;
             }
@@ -284,7 +287,7 @@ internal sealed partial class FunctionLifter
             seen.Clear();
             if (MayBeCode(value))
             {
-                problems.TryAdd(place, "a return of machine code to a place that is one of the function's own, or its caller's");
+                problems.TryAdd(place, ReturnOrJump);
             }
         }
 
