@@ -21,6 +21,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
 | QuickJS | 2024-01-13 | its interpreter over programs of JavaScript: calls, loops of integers, a sort that calls back, strings and regular expressions, typed arrays, objects of a class |
+| Opus | 1.5.2 | two seconds of stereo sound encoded and decoded, as music (a transform and numbers of floating point) and as speech (predictions, and integers that stop at the ends of their type) |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -40,7 +41,7 @@ function of the library is called many times in a pass, and a runtime with tiers
 the warm-up. Their input is the tar file of Zstandard's release followed by wasi-libc's archive of objects:
 11.8 MB of C, text and code. The slowest levels are given the first megabytes of it (zlib 9 and bzip2 four,
 Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numbers and touches no file. The image of
-`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise.
+`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise. So is the sound of `opus`: two voices that glide, and noise.
 
 The libraries are not in the repository. The script fetches each as its release and checks the archive's SHA-256,
 and what it fetched and what clang made of it stays in `artifacts/bench/programs`.
@@ -1138,6 +1139,47 @@ on Arm64 of `native`'s and with the JIT; time on the M4 of nine runs, on the Xeo
 
 To leave in registers what the loop only carries along was tried too: 0.795 and 0.648 on the M4, and 1.015 on the Xeon with the JIT, whose
 processor has fewer registers.
+
+### Sound
+
+Opus was the first program here with many sums that stop at the ends of their type and with sums of floating point in order, and
+each of those was a call of the runtime's. They are computed in place now, as are divisions of vectors
+([design.md](design.md#values), and [there](design.md#vectors) for vectors). Instructions on Arm64 of `native`'s, in the program's own functions, with addresses of the host and the JIT:
+
+| | Before | Now |
+|---|---:|---:|
+| `opus.music.encode` | 1.60 | 1.35 |
+| `opus.music.decode` | 1.54 | 1.43 |
+| `opus.speech.encode` | 1.80 | 1.37 |
+| `opus.speech.decode` | 1.75 | 1.36 |
+
+Times on the Xeon with .NET 11.0.1 (the least of three runs, and by `native`'s), where `musl` takes 0.88, 1.00, 0.85 and 0.94 of what it did:
+
+| | `native` | WASI | `node` | `musl` | Native AOT, x86-64-v3 |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 12.1 ms | 1.32 | 1.25 | 1.03 | 1.06 |
+| `opus.music.decode` | 3.4 ms | 1.29 | 1.27 | 1.06 | 1.23 |
+| `opus.speech.encode` | 32.5 ms | 1.63 | 1.42 | 1.14 | 1.17 |
+| `opus.speech.decode` | 2.3 ms | 1.69 | 1.77 | 1.13 | 1.37 |
+
+On the M4 (.NET 11.0.0, nine runs), new divided by old (medians), and the least by `native`'s before and after; the JIT's against `native`
+is with .NET's own settings:
+
+| | `native` | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 7.43 ms | 0.887 | 1.53 to 1.44 | 0.872 | 1.33 to 1.18 |
+| `opus.music.decode` | 1.85 ms | 1.004 | 1.94 to 1.94 | 0.990 | 1.16 to 1.18 |
+| `opus.speech.encode` | 20.85 ms | 0.808 | 1.49 to 1.27 | 0.806 | 1.52 to 1.24 |
+| `opus.speech.decode` | 1.29 ms | 0.910 | 1.26 to 1.18 | 0.888 | 1.24 to 1.16 |
+| Geometric mean | | 0.900 | 1.54 to 1.43 | 0.887 | 1.31 to 1.19 |
+
+`musl` and Native AOT are with addresses of the host. For an x64 processor of any age, which is what Native AOT compiles for unless it is
+told, `opus.music.encode` takes 4.6 times native's time: `vfmaq_f32` of `arm_neon.h` rounds once, and without the instruction for that each
+is a call of the C library's `fmaf`. `-p:IlcInstructionSet=x86-64-v3` has it, and so has every Arm64 processor.
+
+The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
+two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with
+`-ffp-contract=off`, without which clang makes one operation of a product and a sum where the processor has it.
 
 ### Where a large function is divided
 

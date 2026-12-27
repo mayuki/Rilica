@@ -170,8 +170,9 @@ internal sealed partial class FunctionCompiler
         {
             PhiInst or AllocaInst or AtomicRMWInst or AtomicCmpXchgInst => false,
 
-            // A call through a pointer branches on what it finds in the table: it is kept apart from an expression
-            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call) && !IsChosenByJump(call),
+            // A call through a pointer branches on what it finds in the table: it is kept apart from an expression, as is what
+            // Arm64 has an instruction for
+            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call) && !IsChosenByJump(call) && !IsOnArm(call),
             _ => !IsChosenByJump(instruction),
         };
     }
@@ -232,6 +233,10 @@ internal sealed partial class FunctionCompiler
 
                     case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsMemoryComparison: true } or Function { IsForMachineCode: true }:
                         return true;
+
+                    // (the code takes the operands of the instruction or what the other steps give, and only that is computed for it alone)
+                    case Function when IsOnArm(call):
+                        return operand == call.Operands.Length - 1;
 
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
