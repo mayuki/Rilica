@@ -70,6 +70,9 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
+        public SafeFileHandle? Handle { get; init; }
+
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
         public bool IsNonBlocking { get; set; }
 
