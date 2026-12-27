@@ -31,10 +31,11 @@ public sealed class LinkOptions
     public LinkerScript? Script { get; set; }
 
     /// <summary>
-    /// The default layout's first address. The memory below it stays unused, so that a null pointer with a small
-    /// offset does not point at the program's data.
+    /// The default layout's first address; null: 64 KiB. The memory below it stays unused, so that a null pointer with a
+    /// small offset does not point at the program's data. With addresses of the host null is no place in the program's
+    /// data, and the default is 0: what is at the start of the data has no offset to be added.
     /// </summary>
-    public long DefaultBase { get; set; } = 0x10000;
+    public long? DefaultBase { get; set; }
 
     /// <summary>
     /// The size of the stack the default layout reserves before the data; null: 1 MiB. A program with addresses of the
@@ -229,6 +230,13 @@ public sealed class Linker
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
+        if (_options.AddressModel == AddressModel.Host)
+        {
+            // (a program that asks where its zeroed variables begin finds all of them there)
+            bool asksForZeroed = new[] { "edata", "_edata", "__bss_start" }.Any(IsAskedFor);
+            chunks = NearVariables.PutFirst(chunks, _modules, takesZeroed: !asksForZeroed);
+        }
+
         var boundedSections = BoundedSections();
         var script = _options.Script ?? DefaultScript(boundedSections.Where(name => chunks.Exists(chunk => chunk.Section == name)));
         var addresses = new Dictionary<GlobalVariable, long>();
@@ -991,7 +999,7 @@ public sealed class Linker
         $$"""
         SECTIONS
         {
-          . = {{_options.DefaultBase}};
+          . = {{_options.DefaultBase ?? (_options.AddressModel == AddressModel.Host ? 0 : 0x10000)}};
           __stack_low = .;
           . = . + {{StackSize()}};
           . = ALIGN(16);
@@ -999,6 +1007,7 @@ public sealed class Linker
           {{_options.StackPointerSymbol}} = .;
           __dso_handle = .;
           {{Provide("etext", "_etext")}}
+          {{(_options.AddressModel == AddressModel.Host ? $"{NearVariables.Section} : {{ *({NearVariables.Section}.*) }}" : "")}}
           .rodata : { *(.rodata .rodata.*) }
           .data : { *(.data .data.*) }
           {{Provide("edata", "_edata")}}
@@ -1021,10 +1030,12 @@ public sealed class Linker
     /// Assignments of the place in the layout to those of the names that the program refers to as variables and does not
     /// define. A function of such a name is one that is missing, as any other: an address of data is no function here.
     /// </summary>
-    private string Provide(params string[] names) => string.Join(' ', names
-        .Where(name => _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null &&
-            _modules.Exists(module => module.Globals.Exists(variable => variable.Name == name && !variable.IsLocal)))
-        .Select(static name => $"{name} = .;"));
+    private string Provide(params string[] names) => string.Join(' ', names.Where(IsAskedFor).Select(static name => $"{name} = .;"));
+
+    /// <summary>Whether the program refers to a variable of the name and does not define it.</summary>
+    private bool IsAskedFor(string name) =>
+        _symbols.TryGetValue(name, out var symbol) && symbol.Definition is null &&
+        _modules.Exists(module => module.Globals.Exists(variable => variable.Name == name && !variable.IsLocal));
 
     /// <summary>
     /// The names of the sections whose start or end the program refers to by <c>__start_NAME</c> or <c>__stop_NAME</c>

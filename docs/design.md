@@ -158,6 +158,18 @@ below.)
   constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
   the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
   `__dso_handle`, the address by which C++ names the program when it registers a destructor).
+- **What is used most is first in the data of a program with addresses of the host** (`NearVariables`). Such a program has
+  the place of its data in a local and adds a variable's offset to it. An x64 instruction has any offset in it. One of
+  Arm64 has 4 KiB for an access of a byte and 32 KiB for one of 8 bytes, and an address is one instruction within 4 KiB; up
+  to 64 KiB it is one instruction more, and further two, each time, since the JIT does not keep such numbers in registers.
+  So nothing is left unused at the start of this data, as it is in a memory of the program's own, where null would point
+  there: the first variable has the offset 0, which costs nothing at all. And the variables of up to 4 KiB that code uses
+  by their names come before the others, constants, data and zeroed data among each other, in the order of their uses for
+  each byte of their size. A use in a loop counts eight times one outside of it, by the order of the blocks alone, and an
+  access eight times an argument, which is mostly a message's text. A linker of machine code has small data in one place
+  for the same reason (`.sdata`). Zeroed variables stay where they were if the program asks for `edata` or `__bss_start`,
+  and what the program names a section for stays there. With a memory of the program's own the stack is before the data, so that
+  all of it is far, and the order is that of the link.
 - **The ends of the program.** `etext`, `edata` and `end`, each also with a `_` before it, are what linkers of machine code
   call the end of the text, of the data that is not zero and of everything, and `__bss_start` the start of the zeroed data.
   They are there where a program refers to one as a variable and defines it nowhere. mruby finds out by the first two whether
