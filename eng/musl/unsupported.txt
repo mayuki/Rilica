@@ -4,9 +4,9 @@
 # A line that begins with `warning:` or `error:` says what a call of the functions after it is, and why. The indented
 # lines after it each name a header and functions that it declares. An error is what the library does not define (or
 # defines by what it does not); a warning what it defines and the host (Rilica.LinuxSyscalls) does not serve, so that
-# the function fails, mostly with ENOSYS. What works in part is not here (getaddrinfo finds a number's address, mmap
-# gives memory, setitimer has the one timer that most programs use). When the host learns a system call, its functions
-# go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
+# the function fails, mostly with ENOSYS. What works in part is not here (res_query finds a server where a file names one,
+# mmap gives memory, setitimer has the one timer that most programs use). When the host learns a system call, its
+# functions go from here: a test (UnsupportedCallTests) calls each of them and says which one works.
 #
 # `[one thread]` before the reason is for the compiler (ModuleCompiler.CheckCalls), which leaves the warning out for a
 # program that can have several threads.

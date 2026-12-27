@@ -324,10 +324,12 @@ public sealed partial class LinuxSyscallHost
             return LinuxErrno.None;
         }
 
-        // (.NET says of a link that leads nowhere that there is a file)
-        bool isThere = HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
-        return isThere ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
+        return IsThere(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
     }
+
+    /// <summary>Whether there is a file, also at the end of a link. (.NET says so of a link that leads nowhere.)</summary>
+    private static bool IsThere(string hostPath) =>
+        HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
 
     /// <summary>
     /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the

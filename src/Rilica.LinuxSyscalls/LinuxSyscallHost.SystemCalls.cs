@@ -76,6 +76,10 @@ public sealed partial class LinuxSyscallHost
                 return GetStackBounds(a);
             case NewThread:
                 return StartThread(a, b, c);
+            case AddressesOfName:
+                return FindAddresses(a, b, c, d, e);
+            case NameOfAddress:
+                return FindName(a, b, c, d, e);
         }
 
         if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)

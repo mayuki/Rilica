@@ -48,7 +48,9 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <para>
 /// Sockets, pipes, counters (<c>eventfd</c>), and what waits for them (<c>poll</c>, <c>select</c>, <c>epoll</c>) are the
 /// operating system's on Linux (x64 and Arm64). On Windows and on macOS (Arm64) the host makes them of the system's
-/// sockets, with some limits (docs/design.md). The network is a program's where <see cref="HasNetwork"/> says so.
+/// sockets, with some limits (docs/design.md). The network is a program's where <see cref="HasNetwork"/> says so, and with
+/// it the names of machines: those that the system finds, unless the program's own files name the servers to ask
+/// (<c>/etc/resolv.conf</c>).
 /// </para>
 /// <para>
 /// A path is kept under <see cref="RootDirectory"/> by its text alone (<c>..</c> does not leave it). A symbolic link
