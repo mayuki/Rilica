@@ -82,7 +82,10 @@ internal sealed partial class FunctionLifter
     /// <param name="JoinsNothing">The places where all that lead there have the same in a register (<see cref="Registers"/>).</param>
     /// <param name="Stack">What the function does with the machine's stack; null for the first, which is to show it.</param>
     /// <param name="Problems">What is not translated and shows only when all of the function is looked at.</param>
-    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, string> Problems);
+    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, string> Problems)
+    {
+        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, string>());
+    }
 
     private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, Findings findings)
     {
@@ -119,38 +122,45 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>Translates the function at a place.</summary>
-    /// <param name="function">The function without content, which gets it.</param>
+    /// <param name="function">The function, which gets the content.</param>
     /// <returns>What those that call it are to know, for one that takes the registers.</returns>
     public static CallSummary Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
         var jumps = new Dictionary<CodePlace, List<CodePlace>>();
+        var graph = CodeGraph.Of(source, entry, jumps);
+        var findings = Findings.None;
         while (true)
         {
-            var graph = CodeGraph.Of(source, entry, jumps);
-            var nothing = new Findings(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, string>());
-            var trial = new FunctionLifter(context, source, graph, EmptyCopyOf(function), nothing);
-            var findings = trial.Run();
-            if (trial.FindJumps(jumps))
+            function.Blocks.Clear();
+            var lifter = new FunctionLifter(context, source, graph, function, findings);
+            var found = lifter.Run();
+            if (lifter.FindJumps(jumps))
             {
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps), Findings.None);
                 continue;
             }
 
-            // (Registers says why twice)
-            var last = new FunctionLifter(context, source, graph, function, findings);
-            last.Run();
-            return last.Summary();
+            // (Registers says why twice, and why it may be more often)
+            var mistaken = lifter._registers.Mistaken;
+            if (ReferenceEquals(findings, Findings.None))
+            {
+                findings = found;
+            }
+            else if (mistaken.Count > 0 || found.Stack > findings.Stack || !found.Problems.Keys.All(findings.Problems.ContainsKey))
+            {
+                // (it ends: each time less is taken for granted)
+                findings = new Findings(
+                    findings.JoinsNothing.Except(mistaken).ToHashSet(),
+                    found.Stack > findings.Stack ? found.Stack : findings.Stack,
+                    findings.Problems.UnionBy(found.Problems, static problem => problem.Key).ToDictionary());
+            }
+            else
+            {
+                return lifter.Summary();
+            }
         }
     }
-
-    private static Function EmptyCopyOf(Function function) => new()
-    {
-        Type = function.Type,
-        Name = function.Name,
-        FunctionType = function.FunctionType,
-        TakesRegisters = function.TakesRegisters,
-        Arguments = [.. function.Arguments.Select(static argument => new Argument { Type = argument.Type, Index = argument.Index, Attributes = argument.Attributes })],
-    };
 
     private Findings Run()
     {

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using LLVMSharp.Interop;
 using Rilica.IR;
 
@@ -59,8 +60,8 @@ internal sealed unsafe partial class AssemblyOutliner
         }
 
         var outliner = new AssemblyOutliner(module, converter, options, diagnostics);
-        outliner.FindPieces();
         outliner.FindModuleAssembly();
+        outliner.FindPieces();
         return outliner._pieces.Count > 0 || outliner._moduleAssembly is not null ? outliner : null;
     }
 
@@ -190,11 +191,17 @@ internal sealed unsafe partial class AssemblyOutliner
     /// <summary>
     /// What makes two pieces the same: the text with its constraints (which count the labels too) and types, the operands that
     /// stay in it, and the features that the assembler is to know. LLVM has each value once in a context, so that its address says which it is:
-    /// not the name of a variable, but the variable and the place in it.
+    /// not the name of a variable, but the variable and the place in it. One that has something in another section is the same
+    /// as none: it is a variable of each place that has the assembly.
     /// </summary>
-    private static string KeyOf(LLVMValueRef function, LLVMValueRef call)
+    private string KeyOf(LLVMValueRef function, LLVMValueRef call)
     {
         var key = new StringBuilder();
+        if (MayDefineData(CalledValue(call).InlineAsmString))
+        {
+            key.Append(_pieces.Count).Append(". ");
+        }
+
         key.Append(CalledValue(call).Handle);
         foreach (string name in s_processorAttributes)
         {
@@ -213,6 +220,16 @@ internal sealed unsafe partial class AssemblyOutliner
 
         return key.ToString();
     }
+
+    /// <summary>
+    /// Whether a piece may put something in another section. (Where the module's assembly defines macros, any may: what they
+    /// do is not looked at.)
+    /// </summary>
+    private bool MayDefineData(string text) =>
+        SectionDirective.IsMatch(text) || _moduleAssembly?.Contains(".macro", StringComparison.OrdinalIgnoreCase) is true;
+
+    [GeneratedRegex(@"\.(pushsection|section|subsection|data|bss)\b")]
+    private static partial Regex SectionDirective { get; }
 
     private static readonly string[] s_processorAttributes = ["target-cpu", "target-features"];
 

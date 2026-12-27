@@ -47,6 +47,9 @@ internal sealed partial class FunctionCompiler
         var excludedReads = new int[count];
         var excludedWrites = new int[count];
 
+        // The values that are placed where nothing computes them
+        var leftOut = new bool[count];
+
         int position = 0;
         foreach (var block in _function.Blocks)
         {
@@ -86,8 +89,21 @@ internal sealed partial class FunctionCompiler
 
                 for (int operand = 0; operand < user.Operands.Length; operand++)
                 {
-                    if (OperandOf(user, operand) is not Instruction value || value.Parent != block || _uses[value.Id] != 1 ||
-                        !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
+                    if (OperandOf(user, operand) is not Instruction value || _uses[value.Id] != 1)
+                    {
+                        continue;
+                    }
+
+                    // What only computes a value goes with what would have used it. A call does not, nor a volatile load:
+                    // it stays where it is, with what it is computed from, and nothing uses it
+                    bool isLeftOut = leftOut[user.Id] || LeavesOut(user, operand);
+                    if (isLeftOut && (EffectsOf(value) & Effects.Writes) != 0)
+                    {
+                        _uses[value.Id] = 0;
+                        continue;
+                    }
+
+                    if (value.Parent != block || !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
                     {
                         continue;
                     }
@@ -106,6 +122,7 @@ internal sealed partial class FunctionCompiler
                         continue;
                     }
 
+                    leftOut[value.Id] = isLeftOut;
                     _inlined[value.Id] = true;
                     _evaluatedAt[value.Id] = start + root;
                     excludedReads[value.Id] = aboveReads;
@@ -144,10 +161,22 @@ internal sealed partial class FunctionCompiler
             PhiInst or AllocaInst or AtomicRMWInst or AtomicCmpXchgInst => false,
 
             // A call through a pointer branches on what it finds in the table: it is kept apart from an expression
-            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call),
-            _ => true,
+            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call) && !IsChosenByJump(call),
+            _ => !IsChosenByJump(instruction),
         };
     }
+
+    /// <summary>
+    /// Whether an instruction gives one of two values with a jump over the assignment of the second. It is not computed in
+    /// place: what is on the stack at a jump the JIT puts into a local of its own before it, and takes from there after it.
+    /// </summary>
+    private static bool IsChosenByJump(Instruction instruction) => instruction switch
+    {
+        { Op: Opcode.Select, Type: not (VectorType or StructType) } => CilTypes.Of(instruction.Type) != CilType.I128 && instruction.Type is not IntType { Bits: 1 },
+        CallInst { IntrinsicName: { } name, Type: IntType { Bits: > 16 } } =>
+            BaseName(name) is "umin" or "umax" or "smin" or "smax" && CilTypes.Of(instruction.Type) != CilType.I128,
+        _ => false,
+    };
 
     /// <summary>
     /// True when the code of an instruction evaluates an operand exactly once, and nothing of the instruction's own
@@ -211,6 +240,41 @@ internal sealed partial class FunctionCompiler
             default:
                 return false;
         }
+    }
+
+    /// <summary>
+    /// True for an operand that the code of an instruction does not compute: any, where there is no code of the instruction
+    /// (<see cref="IsDead"/>), and one that makes no difference to what the instruction does.
+    /// </summary>
+    private bool LeavesOut(Instruction user, int operand) => IsDead(user) || user switch
+    {
+        BranchInst { IsConditional: true } branch => !BranchesOnCondition(branch),
+        GetElementPtrInst gep => IsIndexOfNoSize(gep, operand),
+        CallInst { IntrinsicName: { } name } => operand > 0 && BaseName(name) == "expect",
+        _ => false,
+    };
+
+    /// <summary>Whether the elements that an index of a getelementptr counts have no size (an empty struct of C): each is where the first is.</summary>
+    private static bool IsIndexOfNoSize(GetElementPtrInst gep, int operand)
+    {
+        if (operand == 0)
+        {
+            return false;
+        }
+
+        var type = gep.SourceElementType;
+        for (int i = 2; i <= operand; i++)
+        {
+            type = type switch
+            {
+                StructType structure => structure.Elements[FieldOf(gep.Operands[i])],
+                ArrayType array => array.Element,
+                VectorType vector => vector.Element,
+                _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+            };
+        }
+
+        return type.Size == 0;
     }
 
     private Effects EffectsOf(Instruction instruction)
@@ -304,9 +368,13 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>True for an instruction that nothing uses and that changes nothing: it is not emitted.</summary>
+    /// <remarks>
+    /// An atomic load is not one, though what it reads is not needed: what is read after it is as new as what it read, which
+    /// a program may count on where it read the same word before without an order.
+    /// </remarks>
     private bool IsDead(Instruction instruction) =>
         !IsUsed(instruction) && !instruction.Type.IsVoid && instruction is not (CallInst or AtomicRMWInst or AtomicCmpXchgInst or PhiInst or AllocaInst) &&
-        instruction is not LoadInst { IsVolatile: true };
+        (EffectsOf(instruction) & Effects.Writes) == 0;
 
     // ---- Locals shared by lifetime ----
 

@@ -71,7 +71,7 @@ public sealed partial class LinuxSyscallHost
 
     private long MakeSocketPair(long family, long type, long protocol, long ends)
     {
-        _ = _memory.GetSpan(ends, 2 * sizeof(int));
+        _ = _memory.GetWritableSpan(ends, 2 * sizeof(int));
         long result = SystemDescriptors.OpenSocketPair((int)family, (int)type, (int)protocol, out var first, out var second);
         return result < 0 ? result : AllocatePair(first!, second!, type, ends);
     }
@@ -179,11 +179,11 @@ public sealed partial class LinuxSyscallHost
                 ? WritePath(hostPath[(root.Length - 1)..].Replace(Path.DirectorySeparatorChar, '/'), address) : PathAt;
         }
 
-        var length = _memory.GetSpan(lengthAt, sizeof(int));
+        var length = _memory.GetWritableSpan(lengthAt, sizeof(int));
         int room = BinaryPrimitives.ReadInt32LittleEndian(length);
         ArgumentOutOfRangeException.ThrowIfNegative(room);
         int written = Math.Min(Math.Min(room, size), address.Length);
-        address[..written].CopyTo(_memory.GetSpan(to, written));
+        address[..written].CopyTo(_memory.GetWritableSpan(to, written));
         BinaryPrimitives.WriteInt32LittleEndian(length, size);
     }
 
@@ -316,7 +316,7 @@ public sealed partial class LinuxSyscallHost
 
         if (!ofPeer && socket.Name.Bound is { } name)
         {
-            var length = _memory.GetSpan(lengthAt, sizeof(int));
+            var length = _memory.GetWritableSpan(lengthAt, sizeof(int));
             int room = BinaryPrimitives.ReadInt32LittleEndian(length);
             ArgumentOutOfRangeException.ThrowIfNegative(room);
             _memory.Write(address, name.AsSpan(0, Math.Min(room, name.Length)));
@@ -374,7 +374,7 @@ public sealed partial class LinuxSyscallHost
             : (int)length < 0 ? Error(LinuxErrno.Invalid)
             : !IsKnownOption((int)level, (int)name) ? Error(LinuxErrno.NoSuchOption)
             : NamesTheSocket((int)level, (int)name) && !HasNetwork ? RefuseNetwork()
-            : socket.Underlying.SetOption((int)level, (int)name, _memory.PointerTo(value, (int)length), (int)length);
+            : socket.Underlying.SetOption((int)level, (int)name, _memory.PointerTo(value, (int)length, writes: false), (int)length);
     }
 
     /// <summary>The most bytes that the value of an option is known to have.</summary>
@@ -412,7 +412,7 @@ public sealed partial class LinuxSyscallHost
         if (result >= 0)
         {
             _memory.Write(value, room[..Math.Min(length, room.Length)]);
-            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetSpan(lengthAt, sizeof(int)), length);
+            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetWritableSpan(lengthAt, sizeof(int)), length);
         }
 
         return result;
@@ -429,7 +429,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         int size = (int)Math.Clamp(length, 0, MaximumTransfer);
-        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size), (nuint)size);
+        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size, writes: false), (nuint)size);
         var message = new HostKernel.Message { Buffers = &part, BufferCount = 1 };
         return Send(socket, ref message, address, address == 0 ? 0 : (int)addressLength, flags);
     }
@@ -467,7 +467,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         int size = (int)Math.Clamp(length, 0, MaximumTransfer);
-        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size), (nuint)size);
+        var part = new HostKernel.Buffer(_memory.PointerTo(buffer, size, writes: true), (nuint)size);
         byte* name = stackalloc byte[MaximumAddress];
         var message = new HostKernel.Message
         {
@@ -534,7 +534,7 @@ public sealed partial class LinuxSyscallHost
                 return i > 0 ? i : result;
             }
 
-            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetSpan(messages + i * (long)Size + LengthAt, sizeof(int)), (int)result);
+            BinaryPrimitives.WriteInt32LittleEndian(_memory.GetWritableSpan(messages + i * (long)Size + LengthAt, sizeof(int)), (int)result);
             if (wait is { } limit && (Int128)_time.GetElapsedTime(started).Ticks * 100 >= limit)
             {
                 return i + 1;
@@ -570,8 +570,8 @@ public sealed partial class LinuxSyscallHost
 
         Span<HostKernel.Buffer> buffers = count <= 16 ? stackalloc HostKernel.Buffer[16] : new HostKernel.Buffer[count];
         buffers = buffers[..(int)count];
-        ReadBuffers(vectors, buffers);
-        byte* beside = controlLength == 0 ? null : (byte*)_memory.PointerTo(control, (int)controlLength);
+        ReadBuffers(vectors, buffers, areWritten: !send);
+        byte* beside = controlLength == 0 ? null : (byte*)_memory.PointerTo(control, (int)controlLength, writes: !send);
         fixed (HostKernel.Buffer* first = buffers)
         {
             var message = new HostKernel.Message { Buffers = first, BufferCount = (nuint)count, Control = beside, ControlLength = (nuint)controlLength };
@@ -601,8 +601,9 @@ public sealed partial class LinuxSyscallHost
                 message.Flags |= ControlTruncated;
             }
 
-            BinaryPrimitives.WriteInt64LittleEndian(header[MessageControlLength..], (long)message.ControlLength);
-            BinaryPrimitives.WriteInt32LittleEndian(header[MessageFlags..], message.Flags);
+            var answer = _memory.GetWritableSpan(at, MessageSize);
+            BinaryPrimitives.WriteInt64LittleEndian(answer[MessageControlLength..], (long)message.ControlLength);
+            BinaryPrimitives.WriteInt32LittleEndian(answer[MessageFlags..], message.Flags);
             WriteAddress(new Span<byte>(address, MaximumAddress), message.NameLength, name, at + MessageNameLength);
             return result;
         }

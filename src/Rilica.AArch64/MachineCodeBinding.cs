@@ -43,6 +43,9 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     /// <summary>The functions that have instructions which the processor lacks, by what these need.</summary>
     private readonly SortedDictionary<string, SortedSet<string>> _lacking = new(StringComparer.Ordinal);
 
+    /// <summary>The places in data of distances to code, by the object: they are zero here.</summary>
+    private readonly SortedDictionary<string, List<string>> _distancesToCode = new(StringComparer.Ordinal);
+
     public BoundMachineCode Run()
     {
         foreach (var source in _objects)
@@ -71,6 +74,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
 
         var definitions = ReplaceFunctions();
         TellLacking();
+        TellDistancesToCode();
         return new BoundMachineCode(
             definitions,
             _declared.Where(pair => pair.Value.Function != definitions[(Function)pair.Key.Resolved!]).ToDictionary(static pair => pair.Key, static pair => pair.Value.Function));
@@ -174,13 +178,22 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     {
         foreach (string name in request.Exports)
         {
-            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is { } entry && !HasType(entry))
+            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is not { } entry ||
+                (_named.TryGetValue(entry, out var named) && named.Type is not null))
+            {
+                continue;
+            }
+
+            if (_versions.TryGetValue(_entries[entry], out var versions) && versions.Find(static version => version.Type is not null) is { } ofOtherName)
+            {
+                // (C knows the same place by another name)
+                _named[entry] = ofOtherName;
+            }
+            else
             {
                 _problems.Add($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does");
             }
         }
-
-        bool HasType(Function entry) => _versions.TryGetValue(_entries[entry], out var versions) && versions.Exists(static version => version.Type is not null);
     }
 
     // ---- Versions ----
@@ -481,10 +494,16 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         }
 
         var type = IRTypes.OfBits(bits);
-        if (reference.IsCode && (isDistance || _tables.Contains((section, (long)relocation.Offset))))
+        bool isOfJump = _tables.Contains((section, (long)relocation.Offset));
+        if (reference.IsCode && (isDistance || isOfJump))
         {
-            // Code has no place in memory from which a distance could be. Only tables of jumps have such, and these are read
-            // from the object. (An address in one would be that of a function, which nobody calls)
+            // Code has no place in memory from which a distance could be. The elements of a table of jumps are read from the
+            // object. (An address in one would be that of a function, which nobody calls)
+            if (!isOfJump)
+            {
+                NoteDistanceToCode(source, $"{section.Name}+0x{relocation.Offset:x}");
+            }
+
             return IRTypes.Constant(type, 0);
         }
 
@@ -509,6 +528,16 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         return bits == 64 ? number : new ConstantExpr { Type = type, Op = Opcode.Trunc, Operands = [number] };
     }
 
+    private void NoteDistanceToCode(MachineCodeObject source, string place)
+    {
+        if (!_distancesToCode.TryGetValue(source.Module.Name, out var places))
+        {
+            _distancesToCode.Add(source.Module.Name, places = []);
+        }
+
+        places.Add(place);
+    }
+
     private static bool IsFunction(GlobalValue value) => EndOfAliases(value) is Function;
 
     /// <summary>What a value is another name of, if it is one.</summary>
@@ -531,6 +560,16 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             request.Logger.LogWarning(
                 "{Count} function(s) in machine code need {Requirement}, which the processor that the program finds does not have: the program ends if it comes to such an instruction ({Functions}{More})",
                 functions.Count, requirement, string.Join(", ", functions.Take(FunctionsNamed)), functions.Count > FunctionsNamed ? ", ..." : "");
+        }
+    }
+
+    private void TellDistancesToCode()
+    {
+        foreach (var (name, places) in _distancesToCode)
+        {
+            request.Logger.LogWarning(
+                "{Object}: {Count} distance(s) in its data are to code, which has no place in memory: the program finds zero there ({Places}{More})",
+                name, places.Count, string.Join(", ", places.Take(FunctionsNamed)), places.Count > FunctionsNamed ? ", ..." : "");
         }
     }
 }

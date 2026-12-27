@@ -216,6 +216,26 @@ public sealed class InlineAssemblyTests
         Assert.Equal(3, module.Functions.SelectMany(static f => f.Blocks).SelectMany(static b => b.Instructions).Count(i => i is CallInst { Callee: Function callee } && callee.Name == function.Name));
     }
 
+    [Theory]
+    [InlineData("", ".pushsection .data.sites, \\\"aw\\\"", ".popsection")]
+    [InlineData("", ".data", ".text")]
+    [InlineData("__asm__(\".macro in_data\\n .data\\n .endm\");", "in_data", ".previous")]
+    public void AVariableInAPieceIsOneForEachPlace(string head, string before, string after)
+    {
+        using var program = Build([ReadC(
+            $$"""
+            {{head}}
+            #define SITE ({ int *p; __asm__ volatile("{{before}}\n .p2align 2\n1: .word 0\n {{after}}\n adrp %0, 1b\n add %0, %0, :lo12:1b" : "=r"(p)); ++*p; })
+            __attribute__((noinline)) int one(void) { return SITE; }
+            __attribute__((noinline)) int other(void) { return SITE; }
+            int check(void) {
+                CHECK(one() == 1 && one() == 2 && other() == 1 && one() == 3 && other() == 2);
+                return 0;
+            }
+            """)]);
+        Assert.Equal(0, program.Call<int>("check"));
+    }
+
     [Fact]
     public void PiecesOfOneTextAreOthersForOtherTypesInMemory()
     {
@@ -296,10 +316,19 @@ public sealed class InlineAssemblyTests
         __attribute__((naked)) u64 twice(u64 v) { __asm__("add x0, x0, x0\n\tret"); }
         __attribute__((naked, noinline)) static u64 own(u64 v) { __asm__("add x0, x0, %0" : : "i"(8)); __asm__("ret"); }
         u64 (*volatile pointer)(u64) = own;
+
+        // Assembly may name one that comes later, or came before
+        u64 later(u64);
+        static void *of_later(void) { void *at; __asm__("adrp %0, %1\n\tadd %0, %0, :lo12:%1" : "=r"(at) : "S"(later)); return at; }
+        __attribute__((naked)) u64 later(u64 v) { __asm__("add x0, x0, #3\n\tret"); }
+        static void *of_twice(void) { void *at; __asm__("adrp %0, %1\n\tadd %0, %0, :lo12:%1" : "=r"(at) : "S"(twice)); return at; }
+
         int check(void) {
             CHECK(twice(21) == 42);
             CHECK(own(1) == 9);
             CHECK(pointer(2) == 10);
+            CHECK(of_later() == (void *)later && later(4) == 7);
+            CHECK(of_twice() == (void *)twice);
             return 0;
         }
         """,

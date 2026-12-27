@@ -91,13 +91,24 @@ internal sealed partial class FunctionLifter
         ReferenceEquals(one.Value, other.Value) && (!one.IsCode || one.Code == other.Code);
 
     /// <summary>
+    /// Whether two places of the same symbol are in one page wherever the symbol is, which its alignment tells: they are if
+    /// they are in one of the pieces of that size.
+    /// </summary>
+    private static bool AreInOnePage(Reference one, Reference other)
+    {
+        long size = Math.Min((one.Value as GlobalValue)?.Resolved is GlobalVariable { Align: var align } ? align : 1, PageMask + 1);
+        return one.Offset == other.Offset || (one.Offset & -size) == (other.Offset & -size);
+    }
+
+    /// <summary>
     /// Adds the bits of an address below its page. To the start of that page they give the address, also where the start
-    /// was asked for with another distance from the symbol: a program does so where it knows that the page is the same.
+    /// was asked for with another distance from the symbol, if the page is the same.
     /// </summary>
     private Value AddLowPart(Value start, ElfRelocation relocation)
     {
         var number = NumberOf(relocation);
-        return _source.ReferenceOf(relocation) is { } reference && _parts.TryGetValue(start, out var part) && part.Quarters == 0 && AreOfOne(part.Of, reference)
+        return _source.ReferenceOf(relocation) is { } reference && _parts.TryGetValue(start, out var part) && part.Quarters == 0 &&
+            AreOfOne(part.Of, reference) && AreInOnePage(part.Of, reference)
             ? number
             : _build.Add(start, _build.And(number, InstructionBuilder.Constant(IRTypes.I64, PageMask)));
     }

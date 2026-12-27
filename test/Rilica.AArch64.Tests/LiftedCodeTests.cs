@@ -94,6 +94,73 @@ public sealed class LiftedCodeTests
         Assert.Equal(2, InstructionsOf(function).Count(static i => i.Op == Opcode.Phi));
     }
 
+    /// <summary>
+    /// The start of a page is that of other places of the variable too, where its alignment says that they are in one page.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 8, 12, true)]
+    [InlineData(4, 8, 16, false)]
+    [InlineData(4, 4, -4, false)]
+    [InlineData(12, 0, 4095, true)]
+    [InlineData(13, 0, 4096, false)]
+    [InlineData(3, 24, 24, true)]
+    public void AnAddressMayBeOfThePageOfAnother(int alignment, int ofPage, int low, bool isKnown)
+    {
+        var function = Lift($"""
+            adrp x9, aligned+{ofPage}
+            ldrb w0, [x9, :lo12:aligned+{low}]
+            ret
+            .section .data.aligned, "aw"
+            .p2align {alignment}
+        aligned: .zero 8192
+        """, "unsigned char f(void)");
+
+        Assert.Equal(isKnown, Assert.Single(InstructionsOf(function), static i => i.Op == Opcode.Load).Operands[0] is not Instruction);
+    }
+
+    [Fact]
+    public void ACopyOfAnAddressIsTheAddress()
+    {
+        var function = Lift("""
+            adrp x10, table
+            add x10, x10, :lo12:table
+            tbz w1, #0, 1f
+            mov x9, x2
+        1:  tbz w1, #0, 2f
+            mov x8, x10
+            b 3f
+        2:  mov x8, x10
+        3:  ldr x0, [x8]
+            ret
+        """, "long f(int, int, long)");
+
+        Assert.IsNotType<Instruction>(Assert.Single(InstructionsOf(function), static i => i.Op == Opcode.Load).Operands[0], exactMatch: false);
+        Assert.DoesNotContain(InstructionsOf(function), static i => i.Op is Opcode.Phi or Opcode.Or);
+    }
+
+    /// <summary>
+    /// What a first translation finds to be the same may be different things in the second, which knows more and writes it in
+    /// another way.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 1, true)]
+    [InlineData(1, 2, false)]
+    public void WhatIsTakenToBeTheSameIsLookedAtAgain(int one, int other, bool isSame)
+    {
+        const int register = 5;
+        var function = new Function { Type = IRTypes.Pointer, FunctionType = new FunctionType { Return = IRTypes.Void, Params = [] } };
+        BasicBlock[] blocks = [.. Enumerable.Range(0, 5).Select(_ => function.AddBlock(new BasicBlock { Type = IRTypes.Label }))];
+        var (entry, left, right, together, last) = (blocks[0], blocks[1], blocks[2], blocks[3], blocks[4]);
+        var registers = new Registers(
+            new() { [entry] = [], [left] = [entry], [right] = [entry], [together] = [left, right], [last] = [together] }, new HashSet<(int, int)> { (together.Index, register) });
+        registers.Write(left, register, InstructionBuilder.Constant(IRTypes.I64, one));
+        registers.Write(right, register, InstructionBuilder.Constant(IRTypes.I64, other));
+
+        Assert.Equal((UInt128)one, Assert.IsType<ConstantInt>(registers.Read(last, register)).Value);
+        registers.Finish([]);
+        Assert.Equal(isSame ? [] : [(together.Index, register)], registers.Mistaken);
+    }
+
     [Theory]
     [InlineData(0x1200_0000, 1302)]
     [InlineData(0x9200_0000, 5334)]
