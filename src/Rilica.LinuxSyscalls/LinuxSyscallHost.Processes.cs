@@ -506,8 +506,12 @@ public sealed partial class LinuxSyscallHost
                 result = HostKernel.Open(HostPathOf(directory.Parts), FileMode.Open, FileAccess.Read, append: false, nonBlocking: false, followsLink: true, 0, out opened);
                 break;
 
-            case StreamDescriptor:
-                LogOnce($"the descriptor {number} is a {nameof(Stream)} that the host was given, which another program cannot have: it reads and writes nothing there");
+            case StreamDescriptor given:
+                if (given.Stream != Stream.Null)
+                {
+                    LogOnce($"the descriptor {number} is a {nameof(Stream)} that the host was given, which another program cannot have: it reads and writes nothing there");
+                }
+
                 result = HostKernel.Open("/dev/null", FileMode.Open, FileAccess.ReadWrite, append: false, nonBlocking: false, followsLink: true, 0, out opened);
                 break;
 
