@@ -744,7 +744,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
-    /// <summary>The limits of the process: none, and none can be set but that on descriptors.</summary>
+    /// <summary>
+    /// The limits of the process: none but that of the stack, and none can be set but that on descriptors. A program that
+    /// recurses asks for that of the stack to know how far the addresses of its variables may come from where it began. With
+    /// addresses of the host that is the stack of the thread that asks. In a memory of its own it is what the linker gave
+    /// it, which the host does not know: it is told what an executable has, and Linux gives a process.
+    /// </summary>
     private long Limits(long process, long resource, long changed, long previous)
     {
         if (process != 0 && process != _processId)
@@ -757,8 +762,13 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        const long Descriptors = 7;
-        var (limit, highest) = resource == Descriptors ? (_descriptorLimit, _highestDescriptorLimit) : (ulong.MaxValue, ulong.MaxValue);
+        const long Stack = 3, Descriptors = 7;
+        var (limit, highest) = resource switch
+        {
+            Stack => (TakesHostAddresses && HostKernel.GetStackBounds() is var (low, high) ? (ulong)(high - low) : 8 << 20, ulong.MaxValue),
+            Descriptors => (_descriptorLimit, _highestDescriptorLimit),
+            _ => (ulong.MaxValue, ulong.MaxValue),
+        };
         if (changed != 0)
         {
             ulong newLimit = (ulong)_memory.ReadInt64(changed), newHighest = (ulong)_memory.ReadInt64(changed + 8);

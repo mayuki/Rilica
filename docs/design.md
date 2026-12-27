@@ -447,9 +447,14 @@ dotnet program.dll ARGUMENTS
 - **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](#addresses-of-the-host))
   unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
   program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
-- **The stack** is 8 MiB, which Linux gives a process and C programs are written for: the program runs on a thread of its
-  own, since the first one has what the system says, which on Windows is less; and in a memory of its own the linker gives
-  it as much (`--stack-size`), for 1 MiB otherwise.
+- **The stack** is as deep as the 8 MiB that Linux gives a process, which C programs are written for. In a memory of
+  its own the linker gives the program as much (`--stack-size`), for 1 MiB otherwise. Its methods run on a thread of
+  its own, since the first one has what the system says, which on Windows is less, and that thread has 256 MiB: a
+  frame of .NET's is larger than a C compiler's, and with a memory of its own the program's variables are not even in
+  it. PostgreSQL's executor, which calls itself through seven functions, takes 12 times as much of it as natively, and
+  15 times what it takes of the 8 MiB in a memory of its own. What is not used of it takes no memory. A program that
+  asks how much it has (`getrlimit` with `RLIMIT_STACK`) is told so with addresses of the host, since it measures by
+  them, and 8 MiB in a memory of its own, whatever `--stack-size` says.
 - **Another host.** `--main TYPE,ASSEMBLY` names the type whose `Run` is called instead. It has the parameters above and
   can leave the work to `ProgramStart`, which takes what is to be changed as one more argument:
 
@@ -1225,10 +1230,14 @@ in musl's files here are the compiler's:
   each of them time (`qsort` 10 to 20% more), since the way for another type is then one that the JIT has to keep
   registers for, and not a throw.
 
-**The stack** has at least 8 MiB, or what the program asks for if that is more. musl gives a thread 128 KiB, and
-programs ask for as little as 16, by what machine code needs; the frames of methods are larger, above all before the
-JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
-program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
+**The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
+if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
+frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
+Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
+once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
+and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
+those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
+itself (`pthread_attr_setstack`) is not used, but for its size.
 
 **With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
 first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
