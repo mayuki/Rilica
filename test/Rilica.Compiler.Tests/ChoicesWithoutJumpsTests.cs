@@ -1,0 +1,272 @@
+using System.Reflection.Emit;
+using System.Text;
+using Rilica.Linker;
+using Rilica.Llvm;
+using Rilica.TestSupport;
+
+namespace Rilica.Compiler.Tests;
+
+/// <summary>
+/// Choices in loops that are computed without a jump (<c>ChoicesWithoutJumps</c>): that they are, that the others stay, and that
+/// each gives what the IR says for numbers at the ends of their ranges.
+/// </summary>
+public unsafe class ChoicesWithoutJumpsTests
+{
+    private static readonly int[] s_numbers = [0, 1, 2, 5, 100, 127, 128, 255, 256, 32767, 32768, 65535, 65536, int.MaxValue - 1, int.MaxValue, int.MinValue, int.MinValue + 1, -65536, -32768, -100, -2, -1];
+
+    private static readonly string[] s_predicates = ["ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge", "eq", "ne"];
+
+    private static CompiledProgram Build(string functions, AddressModel model = AddressModel.Host) => CompiledProgram.Build(
+        [ModuleLoader.Load(Encoding.UTF8.GetBytes("""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+
+            """ + functions), "choices.ll")],
+        new CompiledProgram.Options { Link = options => (options.ExportAllFunctions, options.AddressModel) = (true, model) });
+
+    /// <summary>A function that goes over pairs of numbers, computes a value of each pair, and writes that to a third array.</summary>
+    /// <param name="turn">What a turn computes of <c>%a</c> and <c>%b</c>, with <c>%x</c> and <c>%y</c> that do not change: <c>%v</c>.</param>
+    private static string Loop(string turn, string type = "i64", string number = "i32") => $$"""
+        declare i32 @llvm.abs.i32(i32, i1)
+        declare i64 @llvm.abs.i64(i64, i1)
+        declare i32 @llvm.umin.i32(i32, i32)
+        define void @run(ptr %as, ptr %bs, ptr %to, i64 %n, i64 %xi, i64 %yi) {
+        entry:
+          %x = inttoptr i64 %xi to ptr
+          %y = inttoptr i64 %yi to ptr
+          br label %loop
+        loop:
+          %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+          %pa = getelementptr {{number}}, ptr %as, i64 %i
+          %pb = getelementptr {{number}}, ptr %bs, i64 %i
+          %pv = getelementptr i64, ptr %to, i64 %i
+          %a = load {{number}}, ptr %pa
+          %b = load {{number}}, ptr %pb
+        {{turn}}
+          store {{type}} %v, ptr %pv
+          %j = add i64 %i, 1
+          %again = icmp ult i64 %j, %n
+          br i1 %again, label %loop, label %done
+        done:
+          ret void
+        }
+        """;
+
+    private static long[] Run<T>(CompiledProgram program, T[] left, T[] right, long x = 0, long y = 0) where T : unmanaged
+    {
+        var result = new long[left.Length];
+        fixed (T* a = left, b = right)
+        fixed (long* to = result)
+        {
+            program.Call("run", (nint)a, (nint)b, (nint)to, (long)left.Length, x, y);
+        }
+
+        return result;
+    }
+
+    /// <summary>How many jumps a function has beside the one of its loop.</summary>
+    private static int Jumps(CompiledProgram program) => MethodCode.Of(program, "run").Count(static code => code.FlowControl is FlowControl.Cond_Branch) - 1;
+
+    private static (int[] Left, int[] Right) Pairs() =>
+        ([.. s_numbers.SelectMany(static a => s_numbers.Select(_ => a))], [.. s_numbers.SelectMany(static _ => s_numbers)]);
+
+    private static bool Holds(string predicate, long left, long right, int bits)
+    {
+        (long, ulong) Of(long number) => bits switch
+        {
+            8 => ((sbyte)number, (byte)number),
+            16 => ((short)number, (ushort)number),
+            32 => ((int)number, (uint)number),
+            _ => (number, (ulong)number),
+        };
+        var ((a, ua), (b, ub)) = (Of(left), Of(right));
+        return predicate switch
+        {
+            "ult" => ua < ub, "ule" => ua <= ub, "ugt" => ua > ub, "uge" => ua >= ub,
+            "slt" => a < b, "sle" => a <= b, "sgt" => a > b, "sge" => a >= b,
+            "eq" => a == b, _ => a != b,
+        };
+    }
+
+    public static TheoryData<string, int> Conditions
+    {
+        get
+        {
+            var data = new TheoryData<string, int>();
+            foreach (string predicate in s_predicates)
+            {
+                foreach (int bits in (int[])[8, 16, 32, 64])
+                {
+                    data.Add(predicate, bits);
+                }
+            }
+
+            return data;
+        }
+    }
+
+    /// <summary>A number or 0, 0 or a number, and one of two constants, of 64 and of 32 bits.</summary>
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    public void NumbersAreChosenByAnyCondition(string predicate, int bits)
+    {
+        string narrow = bits switch { 32 => "%l = add i32 %a, 0\n%r = add i32 %b, 0", 64 => "%l = sext i32 %a to i64\n%r = sext i32 %b to i64", _ => $"%l = trunc i32 %a to i{bits}\n%r = trunc i32 %b to i{bits}" };
+        (string Choice, Func<bool, int, long> Value)[] kinds =
+        [
+            ("%w = sext i32 %b to i64\n%v = select i1 %c, i64 %w, i64 0", static (holds, b) => holds ? b : 0),
+            ("%w = sext i32 %b to i64\n%v = select i1 %c, i64 0, i64 %w", static (holds, b) => holds ? 0 : b),
+            ("%v = select i1 %c, i64 -7, i64 9000000000", static (holds, _) => holds ? -7 : 9000000000),
+            ("%s = select i1 %c, i32 %b, i32 0\n%v = sext i32 %s to i64", static (holds, b) => holds ? b : 0),
+            ("%s = select i1 %c, i32 0, i32 %b\n%v = zext i32 %s to i64", static (holds, b) => holds ? 0 : (uint)b),
+            ("%s = select i1 %c, i32 2147483647, i32 -5\n%v = sext i32 %s to i64", static (holds, _) => holds ? int.MaxValue : -5),
+        ];
+        var (left, right) = Pairs();
+        foreach (var (choice, value) in kinds)
+        {
+            using var program = Build(Loop($"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n{choice}"));
+            Assert.Equal(0, Jumps(program));
+            Assert.Equal(left.Zip(right, (a, b) => value(Holds(predicate, a, b, bits), b)), Run(program, left, right));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Conditions))]
+    public void PointersAreChosenByNumbers(string predicate, int bits)
+    {
+        string narrow = bits switch { 32 => "%l = add i32 %a, 0\n%r = add i32 %b, 0", 64 => "%l = sext i32 %a to i64\n%r = sext i32 %b to i64", _ => $"%l = trunc i32 %a to i{bits}\n%r = trunc i32 %b to i{bits}" };
+        var (left, right) = Pairs();
+        (long x, long y) = (0x7000_0000_1234, 0x10);
+
+        // Both do not change; one does; there is none
+        (string Choice, Func<bool, int, long> Value)[] kinds =
+        [
+            ("%v = select i1 %c, ptr %x, ptr %y", (holds, _) => holds ? x : y),
+            ("%w = getelementptr i8, ptr %x, i32 %b\n%v = select i1 %c, ptr %w, ptr %y", (holds, b) => holds ? x + b : y),
+            ("%w = getelementptr i8, ptr %x, i32 %b\n%v = select i1 %c, ptr %y, ptr %w", (holds, b) => holds ? y : x + b),
+            ("%v = select i1 %c, ptr null, ptr %y", (holds, _) => holds ? 0 : y),
+        ];
+        bool isOfNumbers = bits <= 32 && predicate is not ("eq" or "ne");
+        foreach (var (choice, value) in kinds)
+        {
+            using var program = Build(Loop($"{narrow}\n%c = icmp {predicate} i{bits} %l, %r\n{choice}", "ptr"));
+            Assert.Equal(isOfNumbers, Jumps(program) == 0);
+            Assert.Equal(left.Zip(right, (a, b) => value(Holds(predicate, a, b, bits), b)), Run(program, left, right, x, y));
+        }
+    }
+
+    [Theory]
+    [InlineData("slt", 0)]
+    [InlineData("sgt", -1)]
+    public void ASignChooses(string predicate, int than)
+    {
+        long[] numbers = [0, 1, -1, 2, -2, long.MaxValue, long.MinValue, long.MinValue + 1, int.MinValue, int.MaxValue, 1L << 31, 1L << 32, -(1L << 32)];
+        using var pointers = Build(Loop($"%c = icmp {predicate} i64 %a, {than}\n%v = select i1 %c, ptr %x, ptr %y", "ptr", "i64"));
+        using var integers = Build(Loop($"%c = icmp {predicate} i64 %a, {than}\n%s = select i1 %c, i32 77, i32 0\n%v = sext i32 %s to i64", "i64", "i64"));
+        using var narrow = Build(Loop($"%l = trunc i64 %a to i32\n%c = icmp {predicate} i32 %l, {than}\n%v = select i1 %c, i64 %b, i64 0", "i64", "i64"));
+        Assert.Equal((0, 0, 0), (Jumps(pointers), Jumps(integers), Jumps(narrow)));
+        Assert.Equal(numbers.Select(a => Holds(predicate, a, than, 64) ? 1L << 40 : 3), Run(pointers, numbers, numbers, 1L << 40, 3));
+        Assert.Equal(numbers.Select(a => Holds(predicate, a, than, 64) ? 77L : 0), Run(integers, numbers, numbers));
+        Assert.Equal(numbers.Select(a => Holds(predicate, a, than, 32) ? a : 0), Run(narrow, numbers, numbers));
+    }
+
+    [Fact]
+    public void TheAmountOfANumberIsComputedWithoutAJump()
+    {
+        long[] numbers = [0, 1, -1, 7, -7, long.MaxValue, long.MinValue, long.MinValue + 1, int.MinValue, int.MaxValue, 1L << 31, -(1L << 31), -(1L << 40)];
+        using var wide = Build(Loop("%v = call i64 @llvm.abs.i64(i64 %a, i1 false)", "i64", "i64"));
+        using var narrow = Build(Loop("%s = call i32 @llvm.abs.i32(i32 %a, i1 false)\n%v = zext i32 %s to i64"));
+        Assert.Equal((0, 0), (Jumps(wide), Jumps(narrow)));
+        Assert.Equal(numbers.Select(static a => a < 0 ? unchecked(-a) : a), Run(wide, numbers, numbers));
+        Assert.Equal(s_numbers.Select(static a => (long)(uint)(a < 0 ? unchecked(-a) : a)), Run(narrow, s_numbers, s_numbers));
+    }
+
+    /// <summary>What two pointers are apart is computed before the loop that changes neither, and once for all choices between them.</summary>
+    [Fact]
+    public void WhatPointersAreApartIsComputedBeforeTheLoop()
+    {
+        using var program = Build(Loop("""
+            %c = icmp ult i32 %a, 100
+            %p = select i1 %c, ptr %x, ptr %y
+            %d = icmp ult i32 %b, 100
+            %q = select i1 %d, ptr %x, ptr %y
+            %pi = ptrtoint ptr %p to i64
+            %qi = ptrtoint ptr %q to i64
+            %v = xor i64 %pi, %qi
+            """));
+        var (left, right) = Pairs();
+        Assert.Equal(0, Jumps(program));
+        Assert.Equal(left.Zip(right, static (a, b) => ((uint)a < 100 ? 40L : 7) ^ ((uint)b < 100 ? 40L : 7)), Run(program, left, right, 40, 7));
+
+        // (one before the loop, and one of a comparison for each choice)
+        Assert.Equal(3, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Sub));
+    }
+
+    [Theory]
+    [InlineData("%v0 = select i1 %c, i32 %a, i32 %b\n%v = zext i32 %v0 to i64")]
+    [InlineData("%v0 = call i32 @llvm.umin.i32(i32 %a, i32 65535)\n%v = zext i32 %v0 to i64")]
+    [InlineData("%p = getelementptr i8, ptr %x, i32 %b\n%q = getelementptr i8, ptr %y, i32 %a\n%w = select i1 %c, ptr %p, ptr %q\n%v = ptrtoint ptr %w to i64")]
+    public void OthersKeepTheirJump(string choice)
+    {
+        using var program = Build(Loop($"%c = icmp ult i32 %a, %b\n{choice}"));
+        Assert.Equal(1, Jumps(program));
+    }
+
+    /// <summary>Outside of loops the JIT makes no jump of a choice, and with a memory of the program's own nothing is changed.</summary>
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public void AChoiceThatIsMadeOnceStays(AddressModel model)
+    {
+        using var program = Build("""
+            define i64 @run(i32 %a, i32 %b, i64 %w) {
+              %c = icmp ult i32 %a, %b
+              %v = select i1 %c, i64 %w, i64 0
+              ret i64 %v
+            }
+            """, model);
+        Assert.Contains(MethodCode.Of(program, "run"), static code => code.FlowControl == FlowControl.Cond_Branch);
+        Assert.Equal((5, 0), (program.Call<long>("run", 1, 2, 5L), program.Call<long>("run", 2, 1, 5L)));
+    }
+
+    [Fact]
+    public void AFunctionThatWasChosenIsCalled()
+    {
+        using var program = Build("""
+            define i32 @one() {
+              ret i32 1
+            }
+            define i32 @seven() {
+              ret i32 7
+            }
+            define i32 @nine() {
+              ret i32 9
+            }
+            define i32 @both(ptr %f, ptr %g, i32 %n) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i32 [ 0, %entry ], [ %j, %loop ]
+              %s = phi i32 [ 0, %entry ], [ %t, %loop ]
+              %c = icmp ult i32 %i, 3
+              %h = select i1 %c, ptr %f, ptr %g
+              %r = call i32 %h()
+              %t = add i32 %s, %r
+              %j = add i32 %i, 1
+              %again = icmp ult i32 %j, %n
+              br i1 %again, label %loop, label %done
+            done:
+              ret i32 %t
+            }
+            define i32 @run(i32 %n) {
+              %r = call i32 @both(ptr @one, ptr @seven, i32 %n)
+              %s = call i32 @both(ptr @one, ptr @nine, i32 %n)
+              %t = add i32 %r, %s
+              ret i32 %t
+            }
+            """);
+        Assert.Equal(17 + 21, program.Call<int>("run", 5));
+
+        // (the two that check what the pointer names, and the one of the loop)
+        Assert.Equal(3, MethodCode.Of(program, "both").Count(static code => code.FlowControl == FlowControl.Cond_Branch));
+    }
+}

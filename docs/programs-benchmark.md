@@ -899,10 +899,74 @@ Zstandard 0.983. On the M4, measured as above:
 `webp.scale` as Native AOT is where it was before the products of a counter, 1.18 times native code's time: its loops lie
 elsewhere again.
 
-What is left there, by how much more it runs:
+**`memcmp`.** musl's compares byte by byte, and is the runtime's comparison now
+([design.md](design.md#musl-for-linux-on-aarch64-engmusl)). On the M4 a call for two runs that are the same takes (ns, the
+median of three runs, with a `memcmp` that `native` calls in the system's library):
 
-- **Addresses.** The address of an array on the stack is computed at each access.
-- **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
+| bytes | musl's C | now | `native` |
+|---|---:|---:|---:|
+| 4 | 1.36 | 1.68 | 1.57 |
+| 8 | 2.26 | 1.64 | 1.57 |
+| 16 | 4.65 | 1.88 | 1.12 |
+| 32 | 8.35 | 2.28 | 1.12 |
+| 64 | 15.6 | 4.3 | 2.0 |
+| 256 | 68.3 | 7.6 | 4.8 |
+| 4,096 | 984 | 76 | 74 |
+
+No program of the benchmark compares runs like the longer of these often. SQLite's sorts compare names that differ in their
+first three bytes, where a loop over bytes is the least: `sqlite.index` and `sqlite.group` take 1.017 and 1.009 of the time,
+`sqlite.lookup` 0.991, and the other four 0.994 to 1.002.
+
+**Variables near the start of the data.** An address in the program's data was two instructions more than the JIT needs for
+one that is within 4 KiB of its start. The variables that loops use are there now
+([design.md](design.md#the-linker-rilicalinker)). On Arm64 `zstd.compress.19` runs 0.956 of the instructions,
+`zstd.compress.3` 0.981, libwebp 0.990, zlib 0.993, and bzip2 and SQLite 0.994. On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `zstd.decompress` | 0.914 | 1.23 to 1.12 | 0.928 | 1.24 to 1.15 |
+| `zlib.crc32` | 0.919 | 6.03 to 5.54 | 0.919 | 6.03 to 5.54 |
+| `webp.lossy.encode` | 0.989 | 1.18 to 1.17 | 0.995 | 1.15 to 1.14 |
+| `zstd.compress.19` | 0.993 | 1.04 to 1.03 | 0.994 | 1.03 to 1.02 |
+| `sqlite.group` | 1.001 | 1.11 to 1.11 | 1.013 | 1.03 to 1.04 |
+| all 36 paths | 0.994 | 1.163 to 1.156 | 0.995 | 1.141 to 1.135 |
+
+Fewer of these instructions are less time than of others: a processor makes such a number beside the rest.
+
+**Choices in loops.** The JIT makes a jump of each choice between two values that is in a loop, which data decides in the
+compressors, so that a processor predicts many of them wrongly. Some are computed without a jump now
+([design.md](design.md#where-values-are-held), A choice in a loop). On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.edges` | 0.928 | 0.69 to 0.64 | 0.938 | 0.68 to 0.64 |
+| `zstd.compress.1` | 0.957 | 1.19 to 1.13 | 0.953 | 1.19 to 1.13 |
+| `zstd.compress.9` | 0.959 | 1.31 to 1.26 | 0.954 | 1.32 to 1.25 |
+| `lz4.compress` | 0.961 | 1.22 to 1.17 | 0.968 | 1.21 to 1.17 |
+| `zstd.compress.3` | 0.969 | 1.25 to 1.21 | 0.977 | 1.24 to 1.21 |
+| `lz4.compress.9` | 0.970 | 1.19 to 1.15 | 0.981 | 1.18 to 1.16 |
+| `webp.lossy.encode` | 0.984 | 1.17 to 1.15 | 0.995 | 1.14 to 1.13 |
+| `sqlite.scan` | 1.002 | 1.23 to 1.23 | 1.013 | 1.06 to 1.07 |
+| all 36 paths | 0.994 | 1.155 to 1.148 | 0.994 | 1.134 to 1.127 |
+
+`sqlite.scan` and `sqlite.lookup` (1.012) take longer as Native AOT and not with the JIT. Why has not been looked for.
+
+**Points of three and four elements.** Pixels that are read or written as a whole are one instruction of Arm64's now, `ld3`,
+`ld4`, `st3` or `st4`, and so is a vector that is widened and shifted ([design.md](design.md#vectors)). On the M4,
+measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.ycc` | 0.922 | 0.96 to 0.88 | 0.924 | 0.96 to 0.88 |
+| `webp.lossy.decode` | 0.937 | 1.19 to 1.12 | 0.942 | 1.18 to 1.11 |
+| `image.blur` | 1.001 | 1.13 to 1.13 | 0.977 | 1.15 to 1.13 |
+| `webp.lossless.encode` | 0.999 | 1.14 to 1.14 | 1.017 | 1.12 to 1.14 |
+| `zstd.decompress` | 1.022 | 1.13 to 1.16 | 1.000 | 1.13 to 1.13 |
+| all 36 paths | 0.997 | 1.148 to 1.144 | 0.995 | 1.127 to 1.122 |
+
+The last two paths before the mean are slower only in one of the two ways to compile them. Why has not been looked for.
+
+What is left there: the address of an array on the stack is computed at each access.
 
 ### The compressors and SQLite
 
