@@ -312,4 +312,41 @@ public unsafe class ValuesAtUsesTests
         Assert.Equal(12, program.Call<int>("called", 10, 0L));
         Assert.Equal(14, program.Call<int>("called", 10, 1L));
     }
+
+    /// <summary>Comparisons of comparisons, each of which takes the one before twice: they are not copied, or the code would double at each.</summary>
+    [Fact]
+    public void AComparisonOfComparisonsIsMadeOnce()
+    {
+        const int Length = 200;
+        var ir = new StringBuilder("""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+
+            define i1 @chain(i64 %a, i64 %b, i64 %c) {
+              %t0 = icmp ult i64 %a, %b
+              %other = icmp ult i64 %b, %c
+
+            """);
+        for (int i = 1; i <= Length; i++)
+        {
+            ir.AppendLine($"  %s{i} = icmp {(i % 3 == 0 ? "ult" : "eq")} i1 %t{i - 1}, %other");
+            ir.AppendLine($"  %t{i} = icmp ne i1 %s{i}, %t{i - 1}");
+        }
+
+        ir.AppendLine($"  ret i1 %t{Length}\n}}");
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes(ir.ToString()), "chain.ll")], new CompiledProgram.Options { Link = static options => options.AddressModel = AddressModel.Host });
+        foreach (var (a, b, c) in (ReadOnlySpan<(long, long, long)>)[(1, 2, 3), (2, 1, 3), (1, 3, 2), (3, 2, 1)])
+        {
+            bool value = a < b, other = b < c;
+            for (int i = 1; i <= Length; i++)
+            {
+                value ^= i % 3 == 0 ? !value && other : value == other;
+            }
+
+            Assert.Equal(value, (program.Call<int>("chain", a, b, c) & 1) != 0);
+        }
+
+        Assert.InRange(MethodCode.Of(program, "chain").Length, Length, 20 * Length);
+    }
 }

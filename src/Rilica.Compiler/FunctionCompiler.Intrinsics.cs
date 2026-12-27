@@ -42,6 +42,12 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (BaseName(name) is VectorIdioms.LoadPoints or VectorIdioms.StorePoints or VectorIdioms.StorePoint)
+        {
+            EmitPoints(call, BaseName(name));
+            return;
+        }
+
         if (IsVectorCall(call))
         {
             EmitVectorIntrinsic(call);

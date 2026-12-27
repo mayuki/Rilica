@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -316,7 +317,7 @@ public static unsafe partial class Ops
     private const ulong LongestRun = 1UL << 32;
 
     private static Exception RunTooLong(long count) =>
-        new TrapException($"a copy or a fill of {(ulong)count} bytes: more than any memory has behind an address");
+        new TrapException($"a copy, a fill or a comparison of {(ulong)count} bytes: more than any memory has behind an address");
 
     /// <summary>
     /// The length above which a block's first byte is written before the block is cleared or copied to. The runtime
@@ -402,6 +403,122 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void FillBlock(nint destination, int value, long count) =>
         NativeMemory.Fill((void*)destination, (nuint)count, (byte)value);
+
+    /// <summary>
+    /// Compares two runs of bytes as C's <c>memcmp</c> does: by the first that differs, as numbers without a sign. All of both
+    /// may be read, whichever differs.
+    /// </summary>
+    public static int MemoryCompare(nint left, nint right, long count)
+    {
+        if ((ulong)count > LongestRun)
+        {
+            throw RunTooLong(count);
+        }
+
+        return CompareBlocks(left, right, count);
+    }
+
+    /// <summary>Compares bytes at addresses of the host (<see cref="CopyBlock"/>).</summary>
+    /// <remarks>
+    /// The first byte is compared in the caller: where a program compares what is mostly different (a name with those of a list),
+    /// it is in that.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int CompareBlocks(nint left, nint right, long count)
+    {
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        int first = *(byte*)left - *(byte*)right;
+        return first != 0 ? first : CompareAll(left, right, count);
+    }
+
+    /// <summary>Compares a byte or more.</summary>
+    /// <remarks>
+    /// Most runs are short: a sort's keys, a name that is looked up. How long they are and where they differ is then as good as
+    /// random to a processor, and a jump that it predicts wrongly takes longer than all of the comparison. So there is none on
+    /// either below 16 bytes, but those that tell three kinds of length apart.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int CompareAll(nint left, nint right, long count)
+    {
+        if ((ulong)count >= (ulong)Vector128<byte>.Count)
+        {
+            return CompareVectors(left, right, count);
+        }
+
+        if (count >= sizeof(uint))
+        {
+            // The first four bytes and the last four, and between them the four after the first and the four before the last
+            // where there are eight or more
+            nint second = (nint)((count & sizeof(ulong)) >> 1), last = (nint)count - sizeof(uint), third = last - second;
+            return (Order(Eight(left, 0, second), Eight(right, 0, second)) * 2) + Order(Eight(left, third, last), Eight(right, third, last));
+        }
+
+        return Three(left, (nint)count) - Three(right, (nint)count);
+
+        // One, two or three bytes as a number that is greater where the first that differs is: some are in it twice
+        static int Three(nint from, nint count) => (*(byte*)from << 16) | (((byte*)from)[count >> 1] << 8) | ((byte*)from)[count - 1];
+
+        static ulong Eight(nint from, nint first, nint second) =>
+            Unsafe.ReadUnaligned<uint>((void*)(from + first)) | ((ulong)Unsafe.ReadUnaligned<uint>((void*)(from + second)) << 32);
+    }
+
+    /// <summary>Compares 16 bytes or more.</summary>
+    private static int CompareVectors(nint left, nint right, long count)
+    {
+        // (.NET's own is faster from there on, which compares longer vectors)
+        const int Many = 64;
+        if (count >= Many)
+        {
+            return CompareSpans(left, right, count);
+        }
+
+        nint at = 0, last = (nint)count - Vector128<byte>.Count;
+        while (Vector128.Load((byte*)left + at) == Vector128.Load((byte*)right + at))
+        {
+            if (at == last)
+            {
+                return 0;
+            }
+
+            // (the last 16 may be some of those before)
+            at = Math.Min(at + Vector128<byte>.Count, last);
+        }
+
+        return (Order(Eight(left + at), Eight(right + at)) * 2) + Order(Eight(left + at + sizeof(ulong)), Eight(right + at + sizeof(ulong)));
+
+        static ulong Eight(nint from) => Unsafe.ReadUnaligned<ulong>((void*)from);
+    }
+
+    private static int CompareSpans(nint left, nint right, long count)
+    {
+        for (; count > int.MaxValue; left += int.MaxValue, right += int.MaxValue, count -= int.MaxValue)
+        {
+            if (Compare(left, right, int.MaxValue) is not 0 and var first)
+            {
+                return first;
+            }
+        }
+
+        return Compare(left, right, (int)count);
+
+        static int Compare(nint left, nint right, int count) =>
+            new ReadOnlySpan<byte>((void*)left, count).SequenceCompareTo(new ReadOnlySpan<byte>((void*)right, count));
+    }
+
+    /// <summary>
+    /// -1, 0 or 1, as the first of eight bytes that differ says: as numbers with that in the highest place they compare so. Two
+    /// of these are one without a jump, twice the first and the second.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Order(ulong left, ulong right)
+    {
+        (left, right) = (BinaryPrimitives.ReverseEndianness(left), BinaryPrimitives.ReverseEndianness(right));
+        return (left > right ? 1 : 0) - (left < right ? 1 : 0);
+    }
 
     // ---- The initial memory of a memory that several instances of a program run on ----
 
@@ -575,7 +692,7 @@ public static unsafe partial class Ops
     /// <summary>The value found is returned; the exchange was made when it equals <paramref name="expected"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int AtomicCompareExchange32(nint address, int expected, int replacement) =>
-        Interlocked.CompareExchange(ref *(int*)address, replacement, expected);
+        Interlocked.CompareExchange(ref *(int*)address, replacement, Comparand(expected));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long AtomicCompareExchange64(nint address, long expected, long replacement) =>
@@ -611,9 +728,23 @@ public static unsafe partial class Ops
     {
         1 => Interlocked.CompareExchange(ref *(byte*)address, (byte)replacement, (byte)expected),
         2 => Interlocked.CompareExchange(ref *(ushort*)address, (ushort)replacement, (ushort)expected),
-        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, (int)expected),
+        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, Comparand(expected)),
         _ => Interlocked.CompareExchange(ref *(long*)address, replacement, expected),
     };
+
+    /// <summary>
+    /// The lower 32 bits of a value, to be compared by an exchange, with zeros above them in its register. An
+    /// <see cref="int"/> may have anything there. x64's instruction leaves that register alone where the values are
+    /// equal, and it is what was found then; but the JIT (of .NET 10.0.16 and 11.0.1) takes it for written and leaves
+    /// out a zero extension that follows. Arm64's instruction always writes it.
+    /// </summary>
+    /// <remarks>
+    /// (It is asked for the architecture, a constant for the JIT: <c>X86Base.X64.IsSupported</c> is false where a setting
+    /// takes the methods for single instructions away.)
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Comparand(long expected) =>
+        RuntimeInformation.ProcessArchitecture == Architecture.X64 ? (int)((ulong)(expected << 32) >> 32) : (int)expected;
 
     /// <summary>The numbers of <see cref="AtomicReadModifyWrite"/>'s operations.</summary>
     public const int RmwExchange = 0, RmwAdd = 1, RmwSubtract = 2, RmwAnd = 3, RmwNand = 4, RmwOr = 5, RmwXor = 6,
