@@ -2,10 +2,16 @@ using Rilica.IR;
 
 namespace Rilica.AArch64.Lifting;
 
-/// <summary>A scalar of an argument or of a result, and the registers that it is in.</summary>
+/// <summary>A scalar of an argument or of a result, and where it is.</summary>
 /// <param name="Path">Where it is in the value that the IR has, from the outermost element in; empty for one that is a scalar itself.</param>
-/// <param name="Register">A general register, or a vector register. A number of 128 bits is in the general one and the next.</param>
-internal readonly record struct PassedScalar(int[] Path, IRType Type, bool IsInVector, int Register);
+/// <param name="Register">
+/// A general register, or a vector register; -1 for one on the stack. A number of 128 bits is in the general one and the next.
+/// </param>
+/// <param name="StackOffset">The bytes from the stack pointer that a function is called with, for one on the stack.</param>
+internal readonly record struct PassedScalar(int[] Path, IRType Type, bool IsInVector, int Register, long StackOffset = 0)
+{
+    public bool IsOnStack => Register < 0;
+}
 
 /// <summary>
 /// Where functions of C take their arguments and leave their results (AAPCS64, the "Procedure Call Standard for the Arm
@@ -20,12 +26,26 @@ internal static class CallingConvention
     /// <summary>The register with the address of a structure that is the function's result.</summary>
     private const int StructResultRegister = 8;
 
-    /// <summary>Finds the registers of each argument.</summary>
+    /// <summary>The bytes of the stack that an argument takes a multiple of.</summary>
+    public const int StackSlot = 8;
+
+    /// <summary>What the stack pointer is a multiple of where functions call each other.</summary>
+    public const int StackAlign = 16;
+
+    /// <summary>
+    /// The registers whose values a function of C need not keep for its caller: a program finds in them, and in the flags,
+    /// whatever was left there.
+    /// </summary>
+    public const int LostRegisters = 19;
+
+    /// <summary>Finds the place of each argument.</summary>
     /// <param name="attributes">What is said of the parameters, or nothing of the last ones.</param>
+    /// <param name="stackSize">The bytes of the stack that arguments are in.</param>
     /// <param name="problem">What is not supported, or null.</param>
-    public static List<PassedScalar>[] Arguments(FunctionType type, ReadOnlySpan<ParameterAttributes> attributes, out string? problem)
+    public static List<PassedScalar>[] Arguments(FunctionType type, ReadOnlySpan<ParameterAttributes> attributes, out long stackSize, out string? problem)
     {
         problem = null;
+        stackSize = 0;
         var result = new List<PassedScalar>[type.Params.Length];
         int general = 0, vectors = 0;
         for (int i = 0; i < result.Length; i++)
@@ -45,7 +65,7 @@ internal static class CallingConvention
                 continue;
             }
 
-            // All of one argument is in registers, or none of it is, and then nothing that follows is either
+            // All of one argument is in registers, or none of it is, and then nothing of its kind that follows is either
             bool isInVector = IsVector(leaves[0].Type), isPair = leaves[0].Type is IntType { Bits: 128 };
             ref int next = ref isInVector ? ref vectors : ref general;
             if (isPair)
@@ -57,7 +77,7 @@ internal static class CallingConvention
             if (next + (leaves.Count * each) > ArgumentRegisters)
             {
                 next = ArgumentRegisters;
-                problem ??= "arguments of machine code on the stack";
+                AddOnStack(result[i], leaves, isInVector, ref stackSize);
                 continue;
             }
 
@@ -70,6 +90,19 @@ internal static class CallingConvention
 
         return result;
     }
+
+    /// <summary>Puts an argument on the stack: as it is in memory, from a multiple of 8 bytes on, or of 16 if it is aligned to that.</summary>
+    private static void AddOnStack(List<PassedScalar> scalars, List<(int[] Path, IRType Type)> leaves, bool isInVector, ref long stackSize)
+    {
+        stackSize = AlignUp(stackSize, Math.Clamp(leaves[0].Type.Align, StackSlot, StackAlign));
+        foreach (var (path, leaf) in leaves)
+        {
+            scalars.Add(new PassedScalar(path, leaf, isInVector, Register: -1, stackSize));
+            stackSize += leaf.Size;
+        }
+    }
+
+    public static long AlignUp(long value, int align) => (value + align - 1) & -align;
 
     /// <summary>Finds the registers of the result; null for a type that no function of C returns.</summary>
     public static List<PassedScalar>? Result(IRType type)
@@ -118,5 +151,112 @@ internal static class CallingConvention
                     return false;
             }
         }
+    }
+
+    // ---- Values ----
+
+    /// <summary>
+    /// What registers have of a scalar that C passes. What is above a narrow number a function in assembly is not to rely
+    /// on. Here it is zero, or the sign where the type says that the caller extended it.
+    /// </summary>
+    public static IEnumerable<(int Register, Value Value)> ToRegisters(InstructionBuilder build, PassedScalar scalar, Value value, bool isSigned)
+    {
+        if (scalar.Type is IntType { Bits: 128 })
+        {
+            yield return (scalar.Register, build.Truncate(value, IRTypes.I64));
+            yield return (scalar.Register + 1, build.Truncate(build.Shift(Opcode.LShr, value, 64), IRTypes.I64));
+            yield break;
+        }
+
+        yield return (scalar.Register, NumberOf(build, scalar.Type, value, isSigned));
+    }
+
+    /// <summary>A scalar of up to 64 bits that is no number of floating point as a register has it.</summary>
+    public static Value NumberOf(InstructionBuilder build, IRType type, Value value, bool isSigned)
+    {
+        if (type is PointerType)
+        {
+            value = build.NumberOf(value);
+        }
+        else if (isSigned && type.IntegerBits < 32)
+        {
+            value = build.SignExtend(value, IRTypes.I32);
+        }
+
+        return build.ZeroExtend(value, IRTypes.I64);
+    }
+
+    /// <summary>The scalar that registers have.</summary>
+    public static Value FromRegisters(InstructionBuilder build, PassedScalar scalar, Func<int, Value> read)
+    {
+        var number = read(scalar.Register);
+        return scalar.Type switch
+        {
+            IntType { Bits: 128 } => build.Or(
+                build.ZeroExtend(number, IRTypes.I128),
+                build.Shift(Opcode.Shl, build.ZeroExtend(read(scalar.Register + 1), IRTypes.I128), 64)),
+            IntType narrow => build.Truncate(number, narrow),
+            _ => build.PointerTo(number, 0),
+        };
+    }
+
+    /// <summary>The general registers that a function takes arguments from.</summary>
+    public static IEnumerable<int> RegistersOf(FunctionType type, ParameterAttributes[] attributes) =>
+        Arguments(type, attributes, out _, out _)
+            .SelectMany(static scalars => scalars)
+            .Where(static scalar => scalar is { IsInVector: false, IsOnStack: false })
+            .SelectMany(RegistersOf);
+
+    /// <summary>The registers that one scalar is in.</summary>
+    public static IEnumerable<int> RegistersOf(PassedScalar scalar) =>
+        Enumerable.Range(scalar.Register, scalar.Type is IntType { Bits: 128 } ? 2 : 1);
+
+    /// <summary>Calls a function of C with what registers and the stack have, and gives back what it returns in registers.</summary>
+    /// <param name="read">What a general register has.</param>
+    /// <param name="stack">The stack pointer.</param>
+    public static List<(int Register, Value Value)> Call(
+        InstructionBuilder build, Value callee, FunctionType type, ParameterAttributes[] attributes, Func<int, Value> read, Func<Value> stack)
+    {
+        var places = Arguments(type, attributes, out _, out _);
+        var arguments = new Value[places.Length];
+        for (int i = 0; i < arguments.Length; i++)
+        {
+            Value argument = InstructionBuilder.Undefined(type.Params[i]);
+            foreach (var scalar in places[i])
+            {
+                var value = scalar.IsOnStack ? build.Load(scalar.Type, build.PointerTo(stack(), scalar.StackOffset)) : FromRegisters(build, scalar, read);
+                argument = build.InsertLeaf(argument, value, scalar.Path);
+            }
+
+            arguments[i] = argument;
+        }
+
+        var returned = build.Call(callee, type, attributes, arguments);
+        var results = new List<(int, Value)>();
+        foreach (var scalar in Result(type.Return)!)
+        {
+            results.AddRange(ToRegisters(build, scalar, build.ExtractLeaf(returned, scalar.Path, scalar.Type), isSigned: false));
+        }
+
+        return results;
+    }
+
+    /// <summary>What there is of a function's type for which machine code cannot call it yet, or null.</summary>
+    public static string? ProblemOf(FunctionType type, ParameterAttributes[] attributes)
+    {
+        if (type.IsVarArg)
+        {
+            return "a call from machine code of a function that takes any number of arguments";
+        }
+
+        var places = Arguments(type, attributes, out _, out string? problem);
+        if (problem is not null || Result(type.Return) is not { } result)
+        {
+            return problem ?? $"a result of type {type.Return} for machine code";
+        }
+
+        return places.Append(result).SelectMany(static scalars => scalars).Any(static scalar => scalar is { IsInVector: true, IsOnStack: false })
+            ? "a call from machine code with numbers of floating point or vectors, which is not translated yet"
+            : null;
     }
 }

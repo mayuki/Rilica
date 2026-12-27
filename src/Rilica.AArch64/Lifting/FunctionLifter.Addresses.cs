@@ -41,7 +41,11 @@ internal sealed partial class FunctionLifter
             case { Value: ConstantNull, Offset: var number }:
                 return InstructionBuilder.Constant(IRTypes.I64, number);
             case { } address:
-                return IRTypes.Number(IRTypes.Place(_context.AddressOf(_source, address), address.Offset));
+            {
+                var start = _context.AddressOf(_source, address);
+                _references[start] = address with { Offset = 0 };
+                return IRTypes.Number(IRTypes.Place(start, address.Offset));
+            }
         }
     }
 

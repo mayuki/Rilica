@@ -27,15 +27,39 @@ namespace Rilica.AArch64.Lifting;
 /// </param>
 internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessors, IReadOnlySet<(int Block, int Register)> joinsNothing)
 {
-    /// <summary>The numbers of what is kept besides the general registers, which have their own (0 to 30).</summary>
-    public const int Negative = 32, Zero = 33, Carry = 34, Overflow = 35, Count = 36;
+    /// <summary>The numbers of the general registers with a name: the one with the way back, and the stack pointer.</summary>
+    public const int LinkRegister = 30, StackPointer = 31;
+
+    /// <summary>The numbers of the flags, which are of one bit.</summary>
+    public const int Negative = 32, Zero = 33, Carry = 34, Overflow = 35;
+
+    /// <summary>
+    /// What no processor has a register for: the position of the machine's stack as others find it, which is that of the
+    /// stack pointer only where this function has said so.
+    /// </summary>
+    public const int StackPosition = 36;
+
+    public const int Count = 37;
 
     private readonly Dictionary<(BasicBlock Block, int Register), Value> _atEnd = [];
     private readonly List<(int Register, PhiInst Phi)> _phis = [];
 
-    private static IntType TypeOf(int register) => register < Negative ? IRTypes.I64 : IRTypes.I1;
+    /// <summary>The registers that are written anywhere, a bit for each.</summary>
+    public ulong Written { get; private set; }
 
-    public void Write(BasicBlock block, int register, Value value) => _atEnd[(block, register)] = value;
+    public static IntType TypeOf(int register) => register is >= Negative and <= Overflow ? IRTypes.I1 : IRTypes.I64;
+
+    public void Write(BasicBlock block, int register, Value value)
+    {
+        _atEnd[(block, register)] = value;
+        Written |= 1UL << register;
+    }
+
+    /// <summary>What a register has where the function begins, which is no writing of it.</summary>
+    public void Begin(BasicBlock entry, int register, Value value) => _atEnd[(entry, register)] = value;
+
+    /// <summary>Tells of a block that is not one of the machine code's, and of the one that leads to it.</summary>
+    public void Add(BasicBlock block, BasicBlock before) => predecessors.Add(block, [before]);
 
     /// <summary>What a register has at the end of what is written of a block.</summary>
     public Value Read(BasicBlock block, int register)
@@ -84,6 +108,8 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
             phi.Operands = [.. phi.IncomingBlocks.Select(block => Read(block, register))];
         }
 
+        FindCycles(replaced);
+
         // One that falls away may be all that made another different
         for (bool changed = true; changed;)
         {
@@ -112,6 +138,54 @@ internal sealed class Registers(Dictionary<BasicBlock, BasicBlock[]> predecessor
         }
 
         return joinNothing;
+    }
+
+    /// <summary>
+    /// Finds the phis that join one value with each other: where jumps by a table lead from each of several places to all
+    /// of them, each has the others among what it joins, and none falls away by itself. So here all are taken to have
+    /// nothing but what comes to them from outside, until two values do.
+    /// </summary>
+    private void FindCycles(Dictionary<Value, Value> replaced)
+    {
+        var found = new Dictionary<Value, Value>(ReferenceEqualityComparer.Instance);
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            foreach (var (_, phi) in _phis)
+            {
+                var known = found.GetValueOrDefault(phi);
+                if (ReferenceEquals(known, phi))
+                {
+                    continue;
+                }
+
+                var only = known;
+                foreach (var operand in phi.Operands)
+                {
+                    // (one of which nothing is known yet says nothing)
+                    var value = operand is PhiInst ? found.GetValueOrDefault(operand) : operand;
+                    if (value is not null && !ReferenceEquals(value, phi) && (only ??= value) != value && !AreSame(only, value))
+                    {
+                        only = phi;
+                        break;
+                    }
+                }
+
+                if (only is not null && !ReferenceEquals(only, known))
+                {
+                    found[phi] = only;
+                    changed = true;
+                }
+            }
+        }
+
+        foreach (var (phi, value) in found)
+        {
+            if (!ReferenceEquals(phi, value))
+            {
+                replaced.Add(phi, value);
+            }
+        }
     }
 
     private static Value? OnlyValueOf(PhiInst phi, Dictionary<Value, Value> replaced)

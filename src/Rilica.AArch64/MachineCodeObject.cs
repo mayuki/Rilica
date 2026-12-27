@@ -71,6 +71,9 @@ public sealed class MachineCodeObject
     /// <summary>The functions without content that stand for the names of code, with where that is.</summary>
     internal IReadOnlyDictionary<Function, CodePlace> Entries => _entries;
 
+    /// <summary>The function by which the program is told of a signal that the processor would raise, as a declaration.</summary>
+    internal Function? Fault { get; private set; }
+
     /// <summary>What the object as a whole has that is not supported.</summary>
     internal IReadOnlyList<string> Problems => _problems;
 
@@ -82,6 +85,7 @@ public sealed class MachineCodeObject
         result.CheckSections();
         result.DeclareSections();
         result.DeclareSymbols();
+        result.DeclareFault();
         return result.Module;
     }
 
@@ -108,6 +112,7 @@ public sealed class MachineCodeObject
         result.CheckSections();
         result.DeclareSections();
         result.DeclareSymbols();
+        result.DeclareFault();
         module.AssemblyPart = result.Module;
     }
 
@@ -226,7 +231,7 @@ public sealed class MachineCodeObject
             Linkage = Linkage.Private,
             Align = (int)Math.Min(align, 1 << 16),
             Section = inSection,
-            IsConstant = (section.Flags & ElfSectionFlags.Write) == 0,
+            IsConstant = !MayChange(section),
 
             // What is relocated in it is put there when the program is linked
             Initializer = section.Type == ElfSectionType.NoBits ? new ConstantZero { Type = type } : new ConstantBytes { Type = type, Data = data.ToArray() },
@@ -283,6 +288,27 @@ public sealed class MachineCodeObject
                 Module.Add(value);
                 _symbols.Add(symbol, value);
             }
+        }
+    }
+
+    /// <summary>
+    /// Declares what the code may need that no name in it says: a program with a C library tells its handler of an illegal
+    /// instruction by it. It is a weak name, which takes nothing into a program.
+    /// </summary>
+    private void DeclareFault()
+    {
+        const string name = "__rilica_fault";
+        Fault = Module.Functions.Find(static function => function.Name == name);
+        if (Fault is null)
+        {
+            Module.Add(Fault = new Function
+            {
+                Type = IRTypes.Pointer,
+                Name = name,
+                FunctionType = new FunctionType { Return = IRTypes.Void, Params = [IRTypes.I32, IRTypes.I32] },
+                Linkage = Linkage.ExternalWeak,
+                IsNoReturn = true,
+            });
         }
     }
 
@@ -409,11 +435,12 @@ public sealed class MachineCodeObject
     /// Where an instruction leads or points that has a distance in it: a place in this object's code, or else what a
     /// relocation names (null for what is no part of the program).
     /// </summary>
-    internal (CodePlace? Place, Reference? Other) DestinationOf(CodePlace at, A64Instruction instruction)
-    {
-        var reference = RelocationAt(at) is { } relocation ? ReferenceOf(relocation) : ReferenceFrom(at, instruction.Distance);
-        return reference is { IsCode: true } inCode ? (inCode.Code, null) : (null, reference);
-    }
+    internal Reference? ReferenceOf(CodePlace at, A64Instruction instruction) =>
+        RelocationAt(at) is { } relocation ? ReferenceOf(relocation) : ReferenceFrom(at, instruction.Distance);
+
+    /// <summary>The place in this object's code where an instruction leads that has a distance in it, or null.</summary>
+    internal CodePlace? PlaceOf(CodePlace at, A64Instruction instruction) =>
+        ReferenceOf(at, instruction) is { IsCode: true } reference ? reference.Code : null;
 
     /// <summary>What is at a distance from an instruction, as one without a relocation says it.</summary>
     internal Reference? ReferenceFrom(CodePlace place, long distance) => PlaceIn(place.Section, place.Offset + distance);
@@ -462,6 +489,87 @@ public sealed class MachineCodeObject
         Span<byte> bytes = stackalloc byte[sizeof(ulong)];
         section.Data.Span.Slice((int)at, (int)size).CopyTo(bytes);
         return (BinaryPrimitives.ReadUInt64LittleEndian(bytes), null);
+    }
+
+    // ---- Tables ----
+
+    internal bool IsCode(ElfSection section) => _code.ContainsKey(section);
+
+    /// <summary>An address as a distance from the start of a section that nothing writes, or else from what it is of.</summary>
+    internal (object In, ulong Offset) AddressOf(Reference reference) =>
+        reference.IsCode ? (reference.Code.Section, (ulong)reference.Code.Offset)
+        : reference.Value is GlobalVariable variable && _constants.TryGetValue(variable, out var from) ? (from.Section, (ulong)(from.Start + reference.Offset))
+        : (reference.Value, (ulong)reference.Offset);
+
+    /// <summary>
+    /// What an element has of a table that nothing writes: a number, or an address, or the distance to one from something
+    /// else, each as a distance from the start of a section or of what has a name. Null where that is not known.
+    /// </summary>
+    internal (object? In, object? Less, ulong Number)? ElementAt(ElfSection section, long offset, int size)
+    {
+        if (MayChange(section) || offset < 0 || offset + size > section.Data.Length ||
+            (_code.TryGetValue(section, out var code) && code.IsCodeAt((ulong)offset)))
+        {
+            return null;
+        }
+
+        foreach (var relocation in RelocationsIn(section, (int)offset, (int)offset + size))
+        {
+            if (relocation.Offset != (ulong)offset || SizeOf(relocation.Type) != size || ReferenceOf(relocation) is not { } reference)
+            {
+                return null;
+            }
+
+            var (within, distance) = AddressOf(reference);
+            return relocation.Type switch
+            {
+                ElfRelocationType.ABS64 => (within, null, distance),
+                ElfRelocationType.PREL64 or ElfRelocationType.PREL32 when ReferenceEquals(within, section) =>
+                    (null, null, unchecked(distance - (ulong)offset) & (ulong.MaxValue >> (64 - (size * 8)))),
+                ElfRelocationType.PREL64 or ElfRelocationType.PREL32 => (within, section, unchecked(distance - (ulong)offset)),
+                _ => null,
+            };
+        }
+
+        Span<byte> bytes = stackalloc byte[sizeof(ulong)];
+        section.Data.Span.Slice((int)offset, size).CopyTo(bytes);
+        return (null, null, BinaryPrimitives.ReadUInt64LittleEndian(bytes));
+    }
+
+    /// <summary>
+    /// Whether a program may write into a section. (One with addresses that are the same once they are known can be written
+    /// only for these to be put in: <c>.data.rel.ro</c>.)
+    /// </summary>
+    private static bool MayChange(ElfSection section) =>
+        (section.Flags & ElfSectionFlags.Write) != 0 && section.Name != ".data.rel.ro" && !section.Name.StartsWith(".data.rel.ro.", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Where a table ends, and whether that is known: from the size of the symbol that it is of. Without one it ends at the
+    /// next symbol at the latest.
+    /// </summary>
+    internal (long End, bool IsKnown) EndOfTable(ElfSection section, long offset)
+    {
+        long end = section.Data.Length;
+        long? known = null;
+        foreach (var symbol in Code.Object.Symbols)
+        {
+            if (symbol.Section != section || symbol.Place != ElfSymbolPlace.Section || symbol.Type == ElfSymbolType.Section || symbol.Name is "" or ['$', ..])
+            {
+                continue;
+            }
+
+            long start = (long)symbol.Value, last = start + (long)symbol.Size;
+            if (start <= offset && offset < last)
+            {
+                known = Math.Min(last, known ?? section.Data.Length);
+            }
+            else if (start > offset)
+            {
+                end = Math.Min(start, end);
+            }
+        }
+
+        return (known ?? end, known is not null);
     }
 
     /// <summary>The relocations that change bytes from one offset of a section up to another.</summary>

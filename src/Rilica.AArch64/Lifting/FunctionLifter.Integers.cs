@@ -10,7 +10,7 @@ internal sealed partial class FunctionLifter
     private void AddImmediate(A64Instruction instruction)
     {
         bool is64Bit = instruction.sf != 0;
-        var left = ReadOrStack(instruction.Rn, is64Bit) ?? InstructionBuilder.Undefined(TypeOf(instruction));
+        var left = ReadOrStack(instruction.Rn, is64Bit);
         if (TakeRelocation(ElfRelocationType.ADD_ABS_LO12_NC) is { } relocation && is64Bit)
         {
             WriteOrStack(instruction.Rd, AddLowPart(left, relocation));
@@ -29,7 +29,7 @@ internal sealed partial class FunctionLifter
     private void AddExtended(A64Instruction instruction)
     {
         bool is64Bit = instruction.sf != 0;
-        var left = ReadOrStack(instruction.Rn, is64Bit) ?? InstructionBuilder.Undefined(TypeOf(instruction));
+        var left = ReadOrStack(instruction.Rn, is64Bit);
         Add(instruction, left, Extended(instruction.Rm, instruction.option, (int)instruction.imm3, TypeOf(instruction)), mayBeStack: true);
     }
 

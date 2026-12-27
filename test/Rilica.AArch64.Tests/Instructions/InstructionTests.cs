@@ -7,14 +7,18 @@ namespace Rilica.AArch64.Tests.Instructions;
 /// <summary>Instructions do in a program that Rilica makes what they do on a processor.</summary>
 public sealed class InstructionTests
 {
-    private static readonly Dictionary<string, IReadOnlyList<string>> s_pieces = new() { ["integers"] = IntegerInstructions.All };
+    private static readonly Dictionary<string, InstructionGroup> s_groups = new()
+    {
+        ["integers"] = new InstructionGroup(IntegerInstructions.All),
+        ["calls"] = new InstructionGroup(CallInstructions.All, CallInstructions.Assembly, CallInstructions.C),
+    };
 
-    public static TheoryData<string> Groups() => [.. s_pieces.Keys];
+    public static TheoryData<string> Groups() => [.. s_groups.Keys];
 
     public static TheoryData<string, AddressModel> GroupsAndModels()
     {
         var data = new TheoryData<string, AddressModel>();
-        foreach (string group in s_pieces.Keys)
+        foreach (string group in s_groups.Keys)
         {
             data.Add(group, AddressModel.Isolated);
             data.Add(group, AddressModel.Host);
@@ -27,8 +31,8 @@ public sealed class InstructionTests
     [MemberData(nameof(GroupsAndModels))]
     public void DoWhatTheyDoOnAProcessor(string group, AddressModel model)
     {
-        var pieces = s_pieces[group];
-        using var program = CompiledProgram.Build(InstructionProgram.Modules(pieces), new CompiledProgram.Options
+        var pieces = s_groups[group].Pieces;
+        using var program = CompiledProgram.Build(InstructionProgram.Modules(s_groups[group]), new CompiledProgram.Options
         {
             Link = options =>
             {
@@ -52,8 +56,8 @@ public sealed class InstructionTests
     public void WhatIsRecordedIsWhatAProcessorDoes(string group)
     {
         Assert.SkipUnless(InstructionProgram.CanRunNatively, "Nothing here runs programs for AArch64 (qemu-aarch64-static and aarch64-linux-gnu-gcc, or such a host with clang).");
-        var pieces = s_pieces[group];
-        string[] record = Record(pieces, InstructionProgram.RunNatively(pieces));
+        var pieces = s_groups[group].Pieces;
+        string[] record = Record(pieces, InstructionProgram.RunNatively(s_groups[group]));
         if (Environment.GetEnvironmentVariable("RILICA_RECORD") is { Length: > 0 } directory)
         {
             File.WriteAllLines(Path.Combine(directory, group + ".expected"), record);

@@ -1,0 +1,315 @@
+using Rilica.Linker;
+using static Rilica.AArch64.Tests.MachineCodeProgram;
+
+namespace Rilica.AArch64.Tests;
+
+/// <summary>The stack of functions in assembly: what C puts there for them, and what they do with it.</summary>
+public sealed class MachineCodeStackTests
+{
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ArgumentsThatHaveNoRegisterAreOnTheStack(AddressModel model) => Check(
+        """
+            .globl narrow, wide, whole, reals, both, written, popped, pieces, counted, after_a_call
+        narrow:
+            // Each has eight bytes, whatever its type is
+            ldrsb w9, [sp]
+            ldrh w10, [sp, #8]
+            ldr w11, [sp, #16]
+            ldr x12, [sp, #24]
+            ldrb w13, [sp, #32]
+            add x0, x7, w9, sxtw
+            add x0, x0, x10
+            add x0, x0, w11, sxtw
+            ldr w12, [x12]
+            add x0, x0, x12
+            add x0, x0, x13
+            ret
+        wide:
+            // (from a multiple of 16 bytes on)
+            ldr x9, [sp]
+            ldp x10, x11, [sp, #16]
+            ldr x12, [sp, #32]
+            sub x0, x11, x10
+            add x0, x0, x9
+            add x0, x0, x12
+            ret
+        whole:
+            // A structure is on the stack as a whole, though a register is left, and nothing follows it into that one
+            ldp x9, x10, [sp]
+            ldr x11, [sp, #16]
+            add x0, x9, x10, lsl #1
+            add x0, x0, x11, lsl #2
+            ret
+        reals:
+            ldr x0, [sp]
+            ldr w1, [sp, #8]
+            ldr w2, [sp, #16]
+            ldr w3, [sp, #20]
+            add x1, x1, x2
+            add x1, x1, x3
+            ret
+        both:
+            // (what the function itself has there is below)
+            stp x7, x6, [sp, #-32]!
+            str x5, [sp, #16]
+            ldp x9, x10, [sp, #32]
+            ldp x11, x12, [sp], #16
+            ldr x13, [sp], #16
+            ldr x14, [sp, #8]
+            cmp x14, x10
+            cset x0, eq
+            add x0, x0, x9
+            add x0, x0, x11
+            add x0, x0, x12
+            add x0, x0, x13
+            ret
+        written:
+            // The place is the function's own to write
+            ldr x9, [sp]
+            add x9, x9, #1
+            str x9, [sp]
+            ldr x0, [sp]
+            ret
+        popped:
+            mov x9, #0
+            ldr x0, [sp, x9]
+            ldr x10, [sp, x9, lsl #3]
+            add x0, x0, x10
+            ret
+        pieces:
+            ldrb w9, [sp, #1]
+            ldrsh x10, [sp, #14]
+            ldr w11, [sp, #4]
+            add x0, x9, x10
+            add x0, x0, x11
+            ret
+        counted:
+            // (what it finds there it wrote itself, but for the first time)
+            mov x0, #0
+        1:  ldr x9, [sp]
+            cbz x9, 2f
+            add x0, x0, x9
+            sub x9, x9, #1
+            str x9, [sp]
+            b 1b
+        2:  ret
+        after_a_call:
+            stp x29, x30, [sp, #-16]!
+            bl other_registers
+            ldp x9, x10, [sp, #16]
+            add x0, x9, x10
+            ldp x29, x30, [sp], #16
+            ret
+        other_registers:
+            mov x0, #1
+            mov x1, #2
+            mov x2, #3
+            mov x9, #4
+            ret
+        """,
+        """
+        long pieces(int, int, int, int, int, int, int, int, u64, u64);
+        long counted(int, int, int, int, int, int, int, int, long);
+        long after_a_call(long, long, long, long, long, long, long, long, long, long);
+        long narrow(int, int, int, int, int, int, int, long, signed char, unsigned short, int, const int *, _Bool);
+        long wide(int, int, int, int, int, int, int, int, long, __int128, long);
+        struct two { long a, b; };
+        long whole(int, int, int, int, int, int, int, struct two, long);
+        struct few { float a, b; };
+        struct two reals(double, double, double, double, double, double, double, double, double, float, struct few);
+        long both(long, long, long, long, long, long, long, long, long, long);
+        long written(int, int, int, int, int, int, int, int, long);
+        long popped(int, int, int, int, int, int, int, int, long);
+
+        int check(void)
+        {
+            int number = 7000;
+            CHECK(narrow(0, 0, 0, 0, 0, 0, 0, 1, -2, 65535, -300, &number, 1) == 1 - 2 + 65535 - 300 + 7000 + 1);
+            CHECK(wide(1, 2, 3, 4, 5, 6, 7, 8, 100, ((__int128)5000 << 64) + 2000, 9) == 3109);
+            CHECK(whole(1, 2, 3, 4, 5, 6, 7, (struct two){ 10, 20 }, 30) == 170);
+            union { double d; u64 u; } wide = { .d = 0.1 };
+            union { float f; u32 u; } one = { .f = 0.2f }, two = { .f = 0.3f }, three = { .f = 0.4f };
+            struct two result = reals(1, 2, 3, 4, 5, 6, 7, 8, wide.d, one.f, (struct few){ two.f, three.f });
+            CHECK(result.a == wide.u && result.b == (long)one.u + two.u + three.u);
+            CHECK(both(1, 2, 3, 4, 5, 60, 700, 8000, 90000, 5) == 1 + 60 + 700 + 8000 + 90000);
+            CHECK(written(1, 2, 3, 4, 5, 6, 7, 8, 41) == 42);
+            CHECK(popped(1, 2, 3, 4, 5, 6, 7, 8, 21) == 42);
+            CHECK(pieces(1, 2, 3, 4, 5, 6, 7, 8, 0x0000100000000200, 0xfffb000000000000) == 2 - 5 + 0x1000);
+            CHECK(counted(1, 2, 3, 4, 5, 6, 7, 8, 10) == 55);
+            CHECK(after_a_call(1, 2, 3, 4, 5, 6, 7, 8, 9000, 100) == 9100);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void WhatIsOnTheStackIsInOneMemoryWithTheRest(AddressModel model) => Check(
+        """
+            .globl sum_of_squares, aligned, filled, deep, position_on_stack, position_kept
+        sum_of_squares:
+            // void *room[n]
+            stp x29, x30, [sp, #-32]!
+            stp x19, x20, [sp, #16]
+            mov x29, sp
+            sub sp, sp, x0, lsl #4
+            mov x19, x0
+            mov x1, sp
+        1:  cbz x0, 2f
+            mul x9, x0, x0
+            stp x9, xzr, [x1], #16
+            sub x0, x0, #1
+            b 1b
+        2:  cbz x19, 3f
+            ldr x9, [sp], #16
+            add x0, x0, x9
+            sub x19, x19, #1
+            b 2b
+        3:  mov sp, x29
+            ldp x19, x20, [sp, #16]
+            ldp x29, x30, [sp], #32
+            ret
+        aligned:
+            stp x29, x30, [sp, #-16]!
+            mov x29, sp
+            sub x9, sp, #256
+            and sp, x9, #0xffffffffffffff00
+            mov x9, sp
+            and x0, x9, #0xff
+            mov sp, x29
+            ldp x29, x30, [sp], #16
+            ret
+        filled:
+            // C writes and reads what is on this stack
+            stp x29, x30, [sp, #-16]!
+            sub sp, sp, #64
+            mov x0, sp
+            mov x1, #64
+            bl fill
+            mov x0, sp
+            mov x1, #64
+            bl total
+            add sp, sp, #64
+            ldp x29, x30, [sp], #16
+            ret
+        deep:
+            cbz x0, 1f
+            stp x0, x30, [sp, #-16]!
+            sub x0, x0, #1
+            bl deep
+            ldp x9, x30, [sp], #16
+            add x0, x0, x9
+        1:  ret
+        position_on_stack:
+            // Where the stack was, found on the stack itself
+            mov x9, sp
+            sub sp, sp, x0, lsl #4
+            stp x9, x30, [sp, #-16]!
+            mov x0, #3
+            bl deep
+            ldp x9, x30, [sp], #16
+            mov sp, x9
+            ret
+        position_kept:
+            // In a register that the function called may change, for all that is known of it
+            mov x15, x30
+            sub sp, sp, #64
+            add x5, sp, #32
+            adr x6, leaves_it
+            cbnz x0, 1f
+            adr x6, deep
+        1:  blr x6
+            add sp, x5, #32
+            ret x15
+        leaves_it:
+            add x0, x0, #1
+            ret
+        """,
+        """
+        long sum_of_squares(long), aligned(void), filled(void), deep(long), position_on_stack(long), position_kept(long);
+        void fill(unsigned char *at, long n) { for (long i = 0; i < n; i++) at[i] = (unsigned char)(i * 3); }
+        long total(const unsigned char *at, long n) { volatile long sum = 0; for (long i = 0; i < n; i++) sum += at[i]; return sum; }
+
+        int check(void)
+        {
+            CHECK(sum_of_squares(0) == 0 && sum_of_squares(100) == 338350);
+            CHECK(aligned() == 0);
+            CHECK(filled() == 64 * 63 / 2 * 3);
+            CHECK(deep(1000) == 500500);
+            for (int i = 0; i < 100000; i++) CHECK(sum_of_squares(3) == 14 && deep(5) == 15 && position_on_stack(100) == 6 && position_kept(4) == 5);
+            return 0;
+        }
+        """,
+        model);
+
+    [Fact]
+    public void FunctionsHaveAStackOfTheirOwnOnEachThread()
+    {
+        using var program = Build(
+            """
+                .globl kept
+            kept:
+                stp x29, x30, [sp, #-16]!
+                str x0, [sp, #-16]!
+                bl wait
+                ldr x0, [sp], #16
+                ldp x29, x30, [sp], #16
+                ret
+            """,
+            ["""
+            _Atomic int waiting;
+            long kept(long);
+            void wait(void) { waiting++; while (waiting < 4) __asm__ volatile("yield"); }
+            long run(long x) { return kept(x); }
+            """],
+            AddressModel.Host);
+        var results = new long[4];
+        Thread[] threads = [.. Enumerable.Range(0, 4).Select(i => new Thread(() => results[i] = program.Call<long>("run", (i + 1) * 1000L)))];
+        Array.ForEach(threads, static thread => thread.Start());
+        Array.ForEach(threads, static thread => thread.Join());
+        Assert.Equal([1000, 2000, 3000, 4000], results);
+    }
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionThatIsLeftByAJumpOfCsLeavesTheStackAsItWas(AddressModel model) => Check(
+        """
+            .globl leaves, leaves_by, depth
+        leaves_by:
+            // (which does nothing with the stack itself)
+            mov x15, x30
+            bl leaves
+            ret x15
+        leaves:
+            stp x29, x30, [sp, #-16]!
+            sub sp, sp, #4080
+            bl jump
+            add sp, sp, #4080
+            ldp x29, x30, [sp], #16
+            ret
+        depth:
+            mov x9, sp
+            str x9, [x0]
+            ret
+        """,
+        """
+        typedef u64 jmp_buf[32];
+        int setjmp(jmp_buf);
+        _Noreturn void longjmp(jmp_buf, int);
+        void leaves(void), leaves_by(void), depth(u64 *);
+        static jmp_buf back;
+        void jump(void) { longjmp(back, 1); }
+
+        int check(void)
+        {
+            u64 before, after;
+            depth(&before);
+            for (volatile int i = 0; i < 1000; i++) { if (setjmp(back)) continue; if (i % 2) leaves(); else leaves_by(); }
+            depth(&after);
+            CHECK(before == after);
+            return 0;
+        }
+        """,
+        model);
+}

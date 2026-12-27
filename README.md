@@ -220,8 +220,8 @@ warning; `--unsupported-calls error` makes such calls errors, and `ignore` says 
 
 Files of assembly (`.S`), which clang makes ELF objects of, are left out of the link, and it says so. With
 `--machine-code lift` they are linked like the rest, and the functions of them that the program calls are translated. That
-works for functions that compute with integers, use no stack and call nothing (most of GMP's, musl's `memcpy`, Arm's
-`strcmp`); for any other the compiler says what it lacks
+works for functions that compute with integers (GMP's, OpenSSL's large numbers and elliptic curves, Arm's `strcmp`); for
+any other the compiler says what it lacks
 ([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)). A library that has C for the same functions is
 better built without its assembly until then. Assembly in C (`asm`, `asm goto`) needs no option and is translated in the
 same way, with the same limits: that of mbedTLS's large numbers and of PHP's arithmetic is within them.
