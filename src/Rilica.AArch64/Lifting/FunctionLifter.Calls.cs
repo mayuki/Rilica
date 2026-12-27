@@ -46,6 +46,15 @@ internal sealed partial class FunctionLifter
     /// <summary>Returns and branches to other functions, with the way back that they go by, and whether that is in its own register.</summary>
     private readonly List<(CodePlace Place, Value WayBack, bool IsOwn)> _waysBack = [];
 
+    /// <summary>
+    /// The branches to functions that <see cref="SeparateFunctions"/> has, with what decides whether such a one is a call and a
+    /// return: whether the function is known by itself, and the registers that it would not find as they are.
+    /// </summary>
+    private readonly List<(CodePlace Target, bool IsKnown, Value WayBack, Value? Stack, Value ReservedAddress)> _leftFor = [];
+
+    /// <summary>The stack pointer where the function begins, of one that has one.</summary>
+    private Value? _stackAtEntry;
+
     private static bool IsWayBack(Value value) => value is ConstantInt { Bits: 64 } number && number.Value == s_wayBack.Value;
 
     // ---- The registers of a function that takes them ----
@@ -63,7 +72,7 @@ internal sealed partial class FunctionLifter
             _registers.Begin(_entry, register, _atEntry[register] = RegisterBlock.Load(_build, _block, register));
         }
 
-        var position = _atEntry[Registers.StackPointer] = ReadPosition(MachineCodeFunctions.Stack);
+        var position = _stackAtEntry = _atEntry[Registers.StackPointer] = ReadPosition(MachineCodeFunctions.Stack);
         _registers.Begin(_entry, LinkRegister, s_wayBack);
         _registers.Begin(_entry, Registers.StackPointer, position);
         _registers.Begin(_entry, Registers.StackPosition, position);
@@ -133,7 +142,8 @@ internal sealed partial class FunctionLifter
         Taken().Aggregate(UInt128.Zero, static (uses, taken) => uses | (UInt128.One << taken.Register)),
         _changes,
         _stackUse != StackUse.None,
-        _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])));
+        _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])),
+        _isComplete);
 
     /// <summary>The block for those that this function calls.</summary>
     private Value Block() => _block ??= RegisterBlock.Allocate(_entry);
@@ -322,16 +332,70 @@ internal sealed partial class FunctionLifter
     private void LeaveFor(A64Instruction instruction, CodeBlock block)
     {
         var callee = _context.CalleeOf(_source, _source.ReferenceOf(_place, instruction));
-        if (block.Next is null)
+        if (block.Next is not null)
         {
-            LeaveFor(callee);
-            return;
+            var leaving = _function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+            _registers.Add(leaving, _build.Block);
+            _build.Branch(ConditionOf(instruction), leaving, _blockOf[block.Next]);
+            _build.Block = leaving;
         }
 
-        var leaving = _function.AddBlock(new BasicBlock { Type = IRTypes.Label });
-        _registers.Add(leaving, _build.Block);
-        _build.Branch(ConditionOf(instruction), leaving, _blockOf[block.Next]);
-        _build.Block = leaving;
+        if (_source.PlaceOf(_place, instruction) is { } target)
+        {
+            _leftFor.Add((
+                target,
+                callee is Callee.OfMachineCode { Summary.IsComplete: true },
+                Read64(LinkRegister),
+                HasStack ? _registers.Read(_build.Block, Registers.StackPointer) : null,
+                _registers.Read(_build.Block, Registers.ReservedAddress)));
+        }
+
         LeaveFor(callee);
+    }
+
+    /// <summary>
+    /// Adds the functions to the parts of this one that it branches to in a way which is no call and return. Returns whether
+    /// there are more than before.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is one where the function that is branched to finds the stack as this one did, with the way back in its register and
+    /// no exclusive load that waits for its store. Else it is the rest of this function rather than one of its own.
+    /// </para>
+    /// <para>
+    /// One that is being translated at the moment has led here: with calls the two could be within each other without an end,
+    /// where the machine code has a loop. One that is not complete may be so as a part of what it goes on for: it takes the
+    /// stack pointer or the way back out of another register, say.
+    /// </para>
+    /// </remarks>
+    private bool FindParts(HashSet<CodePlace> parts)
+    {
+        bool isMore = false;
+        var known = new Dictionary<Value, bool>(ReferenceEqualityComparer.Instance);
+        foreach (var (target, isKnown, wayBack, stack, reserved) in _leftFor)
+        {
+            if (!isKnown || !IsTrueOfAll(wayBack, IsSavedWayBack) || (stack is not null && !ReferenceEquals(Known(stack), _stackAtEntry)) || !IsTrueOfAll(reserved, IsNoReservation))
+            {
+                isMore |= parts.Add(target);
+            }
+        }
+
+        return isMore;
+
+        bool IsSavedWayBack(Value value) => IsWayBack(value) || (value is LoadInst { Operands: [var place] } && IsOfStack(place, known));
+    }
+
+    /// <summary>Whether something is so of all that a value may be, where ways or a choice join several.</summary>
+    private bool IsTrueOfAll(Value value, Predicate<Value> isTrue)
+    {
+        var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        return IsTrueOf(value);
+
+        bool IsTrueOf(Value one) => !seen.Add(one = Known(one)) || one switch
+        {
+            PhiInst phi => Array.TrueForAll(phi.Operands, IsTrueOf),
+            Instruction { Op: Opcode.Select, Operands: [_, var some, var other] } => IsTrueOf(some) && IsTrueOf(other),
+            _ => isTrue(one),
+        };
     }
 }

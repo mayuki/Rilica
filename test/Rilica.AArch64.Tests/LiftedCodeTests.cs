@@ -370,17 +370,30 @@ public sealed class LiftedCodeTests
     }
 
     /// <param name="length">The instructions of the function that two others branch to.</param>
-    /// <param name="end">What it does before it returns.</param>
+    /// <param name="start">What the first of these does before.</param>
+    /// <param name="end">What the long one does at its end.</param>
     [Theory]
-    [InlineData(100, "nop", 2)]
-    [InlineData(300, "nop", 1)]
+    [InlineData(100, "nop", "ret", 2)]
+    [InlineData(300, "nop", "ret", 1)]
+    [InlineData(300, "stp x30, x19, [sp, #-16]!\nldp x30, x19, [sp], #16", "ret", 1)]
+    [InlineData(300, "1: ldxr x2, [x0]\nstxr w3, x2, [x0]\ncbnz w3, 1b", "ret", 1)]
 
-    // (the stack of the function that branches here ends in it)
-    [InlineData(300, "mov sp, x14", 2)]
+    // (it goes on in one that branches here, which is a loop of its own then)
+    [InlineData(300, "nop", "cbz x0, f\nret", 1)]
 
-    // (it goes on in the one that branches here)
-    [InlineData(300, "cbz x0, f", 2)]
-    public void ALongFunctionIsThereOnceForThoseThatBranchToIt(int length, string end, int copies)
+    // It is the rest of one that branches here: the frame of that ends in it, on every way or on some,
+    [InlineData(300, "nop", "mov sp, x14\nret", 2)]
+    [InlineData(300, "nop", "cbz x0, 1f\nmov sp, x14\n1: ret", 2)]
+    [InlineData(300, "sub sp, sp, #16", "ret", 2)]
+
+    // it returns by another register, or has something else in the one for that,
+    [InlineData(300, "mov x15, x30", "ret x15", 2)]
+    [InlineData(300, "mov x30, #42", "ret", 2)]
+
+    // or stores what the other has loaded
+    [InlineData(300, "ldxr x2, [x0]", "ret", 2)]
+    [InlineData(300, "ldxr x2, [x0]", "stxr w3, x2, [x0]\nret", 2)]
+    public void ALongFunctionIsThereOnceForThoseThatBranchToIt(int length, string start, string end, int copies)
     {
         var functions = FunctionsOf(
             $"""
@@ -388,6 +401,7 @@ public sealed class LiftedCodeTests
                 sub sp, sp, #32
                 add sp, sp, #32
                 mov x1, #1
+                {start}
                 b long
             .size f, . - f
             .type f, %function
@@ -404,7 +418,6 @@ public sealed class LiftedCodeTests
                 eor x0, x1, x0, ror #7
             .endr
                 {end}
-                ret
             .size long, . - long
             """,
             "long f(long); extern long g(long); void *other = (void *)g");
@@ -414,7 +427,8 @@ public sealed class LiftedCodeTests
 
     [Theory]
     [InlineData("ldr x0, [x0]\nret", true)]
-    [InlineData("ldr q0, [x0]\numov x0, v0.d[1]\nret", false)]
+    [InlineData("ldr q0, [x0]\numov x0, v0.d[1]\nret", true)]
+    [InlineData("ldr d0, [x0]\nfmov x0, d0\nret", true)]
 
     // (what the function that it calls gives it back is a load too, of the block of registers)
     [InlineData("mov x15, x30\nbl other\nmov x0, x9\nret x15\nother: mov x9, #3\nret", false)]

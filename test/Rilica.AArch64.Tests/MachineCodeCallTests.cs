@@ -258,13 +258,71 @@ public sealed class MachineCodeCallTests
                 nop
             .endr
         end back
+
+        // The same by way of a jump
+        function around
+            b jumping
+        1:  add x0, x0, #3
+            b jumping
+        end around
+        function jumping
+            subs x1, x1, #1
+            b.eq 1f
+            adr x9, around + 4
+            br x9
+        1:  mov x9, #8
+            long_part
+            ret
+        end jumping
+
+        // Where a function goes on in the same of the stack and of the registers with something else in them
+        function other_way_back
+            mov x15, x30
+            mov x30, #42
+            mov x9, #5
+            b uses_all
+        end other_way_back
+        function uses_all
+            long_part
+            add x0, x0, x30
+            ret x15
+        end uses_all
+        function some_stack
+            mov x14, sp
+            mov x9, #6
+            b stack_on_some_ways
+        end some_stack
+        function stack_on_some_ways
+            long_part
+            tbz x0, #0, 1f
+            str x0, [sp, #-32]!
+            ldr x0, [sp]
+            mov sp, x14
+        1:  ret
+        end stack_on_some_ways
+        function takes
+            ldxr x10, [x1]
+            mov x9, #7
+            cbz x10, 1f
+            b stores
+        1:  clrex
+            mov x0, #0
+            ret
+        end takes
+        function stores
+            add x10, x10, x0
+            stxr w11, x10, [x1]
+            cbnz w11, takes
+            long_part
+            ret
+        end stores
         """,
         """
         u64 by_branch(u64, u64, u64, u64, u64, u64, u64, u64, u64);
         u64 by_condition(u64, u64, u64, u64, u64, u64, u64, u64, u64);
         u64 with_frame(u64);
         u64 begins(u64);
-        u64 there(u64, u64);
+        u64 there(u64, u64), around(u64, u64), other_way_back(u64), some_stack(u64), takes(u64, u64 *);
         u64 of_c(u64 x) { return x * 3; }
         static u64 mixed(u64 x, u64 by) { for (int i = 0; i < 300; i++) x = by ^ (x >> 7 | x << 57); return x; }
         int check(void)
@@ -276,6 +334,13 @@ public sealed class MachineCodeCallTests
             CHECK(begins(6) == mixed(6, 4));
             CHECK(begins(6) == mixed(6, 4));
             CHECK(there(1, 3000001) == 9000001);
+            CHECK(around(1, 3000001) == mixed(9000001, 8));
+            CHECK(other_way_back(8) == mixed(8, 5) + 42);
+            for (int i = 0; i < 1000; i++) CHECK(some_stack(i) == mixed(i, 6));
+            u64 place = 30;
+            CHECK(takes(12, &place) == mixed(12, 7) && place == 42);
+            place = 0;
+            CHECK(takes(12, &place) == 0 && place == 0);
             return 0;
         }
         """,

@@ -17,8 +17,7 @@ namespace Rilica.AArch64.Lifting;
 /// The loop may be one of the caller too, with a function in it that is a load and little else, which the JIT puts in place of
 /// the call. Such a function is taken for the inside of a loop as a whole. One with many loads (it compares two strings, say)
 /// is not, and on Arm64 there is a barrier after a volatile load whose address may be odd. So a loop of a caller around a
-/// function that finds the place through more than three others does not see what is stored there. Nor are vectors waited for,
-/// of which a processor may load each half by itself.
+/// function that finds the place through more than three others does not see what is stored there.
 /// </para>
 /// </remarks>
 internal static class WaitingLoops
@@ -43,7 +42,7 @@ internal static class WaitingLoops
 
         if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks], block) is { Count: <= Few } loads)
         {
-            loads.FindAll(static load => load.Type is not VectorType).ForEach(static load => load.IsVolatile = true);
+            loads.ForEach(static load => load.IsVolatile = true);
         }
     }
 

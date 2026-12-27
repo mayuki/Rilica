@@ -63,8 +63,10 @@ internal sealed class CodeGraph
     /// (<see cref="FunctionLifter"/>), which may show more code, and more such jumps.
     /// </param>
     /// <param name="calls">The same of the calls whose functions are in registers. Such a call ends a block.</param>
+    /// <param name="parts">The long functions that are part of this one where it branches to them.</param>
     public static CodeGraph Of(
-        MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls)
+        MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls,
+        IReadOnlySet<CodePlace> parts)
     {
         // Where instructions begin that something branches to, and where the runs of them end
         var starts = new HashSet<CodePlace> { entry };
@@ -81,7 +83,7 @@ internal sealed class CodeGraph
                 }
 
                 var flow = FlowOf(source, at, instruction);
-                if (flow.Target is { } to && to != entry && source.SeparateFunctions.BeginAt(to))
+                if (flow.Target is { } to && to != entry && source.SeparateFunctions.BeginAt(to) && !parts.Contains(to))
                 {
                     flow = flow with { Target = null };
                 }

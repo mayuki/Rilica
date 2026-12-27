@@ -99,6 +99,9 @@ internal sealed partial class FunctionLifter
     /// <summary>What the start of a page is of, or a number of 64 bits of which a part is there (<c>FunctionLifter.Addresses.cs</c>).</summary>
     private readonly Dictionary<Value, PartOfAddress> _parts = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>Whether nothing in the function is what is not translated.</summary>
+    private bool _isComplete = true;
+
     // Of the instruction that is translated: where it is, and its relocation until that has been taken into account
     private CodePlace _place;
     private ElfRelocation? _relocation;
@@ -172,8 +175,8 @@ internal sealed partial class FunctionLifter
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
         Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
-        var callsOfAny = new HashSet<CodePlace>();
-        var graph = CodeGraph.Of(source, entry, jumps, calls);
+        HashSet<CodePlace> callsOfAny = [], parts = [];
+        var graph = CodeGraph.Of(source, entry, jumps, calls, parts);
         var findings = Findings.None;
         while (true)
         {
@@ -191,7 +194,7 @@ internal sealed partial class FunctionLifter
 
             if (isMistaken || lifter.FindJumps(jumps) | lifter.FindCallees(calls, callsOfAny))
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls), Findings.None);
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
                 continue;
             }
 
@@ -208,6 +211,10 @@ internal sealed partial class FunctionLifter
                     findings.JoinsNothing.Except(mistaken).ToHashSet(),
                     found.Stack > findings.Stack ? found.Stack : findings.Stack,
                     findings.Problems.UnionBy(found.Problems, static problem => problem.Key).ToDictionary());
+            }
+            else if (lifter.FindParts(parts))
+            {
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
             }
             else
             {
@@ -363,6 +370,7 @@ internal sealed partial class FunctionLifter
     /// <param name="note">What there is to say of this one.</param>
     private void Missing(string description, string? note = null)
     {
+        _isComplete = false;
         if (_context.MissingTraps)
         {
             _build.Call("llvm.trap", IRTypes.Void);

@@ -186,9 +186,11 @@ declarations of the C that calls it say. And not later, because the compiler rea
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
   is translated with each of them. But a function of 200 instructions or more that others branch to
   (`SeparateFunctions`) stays one, and the branch is a call and a return: OpenSSL's `bn_mul_mont` leads to four such
-  functions, and with all of them in one method the JIT keeps little in registers. It is not so where a way leads back,
-  which would be calls within each other without an end, nor where the function ends the stack frame of the one that
-  branches to it.
+  functions, and with all of them in one method the JIT keeps little in registers. Whether that is the same shows once both
+  are translated (`FunctionLifter.FindParts`). It is not, and the long one is part of the other, where a way leads back,
+  which would be calls within each other without an end; where the other has left something on the stack, or something
+  else than the way back in `x30`, or an exclusive load without its store; and where the long one needs what only the other
+  knows, such as where its frame began.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
   where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
@@ -456,8 +458,6 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
   volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
   more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
-  Loads of vectors are left out there: nobody waits for one, and a volatile load is a place where a program with signals looks
-  for them.
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
   C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.
