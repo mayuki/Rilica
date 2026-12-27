@@ -52,7 +52,7 @@ internal sealed partial class FunctionLifter
         _block = _function.Arguments[0];
         for (int register = 0; register < Registers.Count; register++)
         {
-            if (register is LinkRegister or Registers.StackPointer or Registers.StackPosition)
+            if (register is LinkRegister or Registers.StackPointer or Registers.StackPosition or Registers.ReservedAddress or Registers.ReservedValue)
             {
                 continue;
             }
@@ -64,12 +64,14 @@ internal sealed partial class FunctionLifter
         _registers.Begin(_entry, LinkRegister, s_wayBack);
         _registers.Begin(_entry, Registers.StackPointer, position);
         _registers.Begin(_entry, Registers.StackPosition, position);
+        BeginWithoutReservation();
     }
 
     /// <summary>Writes the registers at the returns, once it is known which of them anything writes at all.</summary>
     private void GiveRegisters()
     {
-        var others = (UInt128.One << LinkRegister) | (UInt128.One << Registers.StackPointer) | (UInt128.One << Registers.StackPosition);
+        var others = (UInt128.One << LinkRegister) | (UInt128.One << Registers.StackPointer) | (UInt128.One << Registers.StackPosition) |
+            (UInt128.One << Registers.ReservedAddress) | (UInt128.One << Registers.ReservedValue);
         var written = _registers.Written & ~others;
         foreach (var block in _returns)
         {

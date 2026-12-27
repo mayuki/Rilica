@@ -355,9 +355,11 @@ models.
 
 ### What is translated of it
 
-- **General registers**: loads and stores (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
-  products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
-  the relocations of addresses, literals and branches.
+- **General registers**: loads and stores, arithmetic, logic, fields of bits, products and quotients, conditions, branches,
+  calls, jumps by a table, the stack, barriers, the CRC32 instructions, and the relocations of addresses, literals and
+  branches.
+- **Atomic instructions**: loads and stores with an order, exclusive ones, and those that change a number in memory in one
+  step (`cas`, `swp`, `ldadd` and their like), of 1 to 8 bytes ([below](#other-threads-and-the-system-in-machine-code)).
 - **Vector registers**: loads and stores of all kinds (`ldr`, `ldp`, `ld1` to `ld4` and `st1` to `st4` of whole registers and
   of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic,
   comparisons, the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their like), and the arithmetic of
@@ -368,10 +370,10 @@ models.
 - **Floating point** of 16, 32 and 64 bits, one number or a vector ([below](#floating-point-in-machine-code)).
 - **Instructions for ciphers**: the rounds of AES, SHA-1 and SHA-256, and the products of GCM
   ([below](#the-processor-that-a-program-finds)).
-- **Registers of the system**: the flags, the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which are
-  those of `Stopwatch`, and `fpcr` and `fpsr`, which have nothing.
-- Not yet: atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
-  the lines of the source (`.debug_line`).
+- **System calls** (`svc`), and **registers of the system**: the flags, the thread pointer, the count of the time with its
+  frequency (`cntvct_el0`, `cntfrq_el0`), which are those of `Stopwatch`, `fpcr` and `fpsr`, which have nothing, and those
+  that say what the processor is and has.
+- Not yet: the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
@@ -388,11 +390,11 @@ Some of it is as it is because of what a program here is:
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
-`VectorArithmeticInstructions.cs`), 1,119 for those of floating point (`FloatingPointInstructions.cs`), 46 for those of
-ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs translated
-and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no such
-processor is at hand (qemu's user mode on Linux, or a host that is one and has the instructions) it compares with the record
-of such a run.
+`VectorArithmeticInstructions.cs`), 1,121 for those of floating point (`FloatingPointInstructions.cs`), 386 for atomic ones
+(`AtomicInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and jump
+(`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be, and
+compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one and has
+the instructions) it compares with the record of such a run.
 
 ### Floating point in machine code
 
@@ -417,14 +419,41 @@ code.
   bits with digits behind the point (`scvtf h0, x0, #12`) it goes by a double, and one of more than 53 digits is first
   made one that has zeros at its end and is rounded to the same half.
 - **How numbers are rounded** cannot be set. `mrs` of `fpcr` gives 0: to the nearest, no flush of small numbers to zero, NaNs
-  as they are. `msr` of 0, or of what was read there, does nothing, and any other is not translated: a library that
-  has small numbers flushed to zero for speed has to be built without that.
+  as they are. `msr` of 0, or of what was read there, does nothing, and another constant is not translated: a library that
+  has small numbers flushed to zero for speed has to be built without that. What is no constant (it was kept on the stack, to
+  be put back) is looked at when it is set, and ends the program where it is not 0.
 
 OpenBLAS (its kernels for Neoverse N1) passes its tests of the C interface, and FFmpeg's functions for sound and its
 transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits, and
 products of matrices take 1.1 to 1.3 times as long. Each of those functions has all sizes of blocks unrolled, some 2,400
 instructions, and is [several methods](#a-function-as-several-methods): as one it is more than the JIT optimizes, and took 4 to
 9 times as long.
+
+### Other threads and the system in machine code
+
+- **An exclusive load** (`ldxr`, `FunctionLifter.Atomics.cs`) is a load that notes the address and the value, and the exclusive
+  store after it is a compare and exchange with that value. What is noted is like two registers more, so the two can be in
+  different blocks. It differs from a processor in one thing: where another thread changed the number and changed it back in
+  between, the store is done, which a processor refuses. An algorithm that relies on that (a list from which elements are
+  taken with nothing but `ldxr` and `stxr`) can go wrong. A store to another address than that of the load is not done, and
+  one with no load before it in its function is an error. `clrex` clears what the function has noted, and not what its caller
+  has.
+- **Orders** are not told apart: `ldar` and `stlr` are sequentially consistent, and what changes a number in one step
+  (`Interlocked`) orders all that is before and after it.
+- **Pairs of 16 bytes** (`ldxp x0, x1`, `casp x0, x1`) are not translated, since .NET has nothing that changes 16 bytes in
+  one step. Pairs of 8 bytes are one number.
+- **A loop that waits** for another thread may do so with a plain load. The JIT does a load once, before the loop, if nothing in
+  the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
+  volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
+  more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
+- **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
+  C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
+  `x5`. The other registers stay as they were.
+- **The thread pointer** (`tpidr_el0`) is what `__builtin_thread_pointer` gives. It can be read and not set.
+- **`dc zva`** makes 64 bytes zero, as `dczid_el0` says. The operations on caches do nothing: they are for code that a program
+  writes, and it cannot write any here.
+- Registers and operations that need a feature which the processor lacks (`dit`, `rndr`, `dc cvap`) are illegal instructions
+  like others of such a feature (`A64Processor`). The counter of cycles is one too, since Linux does not let programs read it.
 
 ### The processor that a program finds
 
@@ -439,9 +468,11 @@ it for a process, and the auxiliary vector and the machine code both ask there.
 - **The instructions for ciphers** are there if the host's processor has some for the same: AES and the products of GCM on
   Arm64 and on nearly all of x64 (AES-NI, `pclmulqdq`), SHA-1 and SHA-256 on Arm64 only, as .NET has no method for x64's.
   Without them the library's other code is the faster one: SHA-256 step by step takes longer than OpenSSL's in vectors.
-- **What is slow or not translated yet** is not told of. Arithmetic with halves (FP16) is the processor's, but each vector of
-  them is made one of floats and back: code that asks has another way, which is that with fewer such conversions. Atomic
-  instructions are not translated yet.
+- **What is slow** is not told of. Arithmetic with halves (FP16) is the processor's, but each vector of them is made one of
+  floats and back: code that asks has another way, which is that with fewer such conversions.
+- **The registers of the processor** (`id_aa64isar0_el1` and those beside it) say the same as the auxiliary vector
+  (`MachineCpu.Identity`), as they do on Linux, which answers for the processor when a program reads them. `midr_el1` has no
+  maker (0), so that nobody takes it for one whose instructions are known to be slow or fast.
 - **The setting** `Rilica.MachineCpu` of the process adds and takes away: `+crypto`, `+aes`, `+sha2` and the same with `-`,
   several with commas, of which the last one counts. `rilica compile --executable --machine-cpu=+sha2` writes it into the
   program's `runtimeconfig.json`, and as `MachineCpu` it is a property of `eng/executable`. For a library it is a

@@ -138,8 +138,19 @@ public sealed class InlineAssemblyTests
             return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 100000 * *p;
         }
 
+        static double many_of_floating_point(double v, long *whole) {
+            double a, b, c, d, e, f, g, h, i, j;
+            float k;
+            __asm__("fmov %d0, #1.0\n\tfadd %d1, %d0, %d12\n\tfadd %d2, %d1, %d12\n\tfadd %d3, %d2, %d12\n\tfadd %d4, %d3, %d12\n\tfadd %d5, %d4, %d12\n\t"
+                    "fadd %d6, %d5, %d12\n\tfadd %d7, %d6, %d12\n\tfadd %d8, %d7, %d12\n\tfadd %d9, %d8, %d12\n\tfcvt %s10, %d9\n\tfcvtzs %11, %d9"
+                : "=&w"(a), "=&w"(b), "=&w"(c), "=&w"(d), "=&w"(e), "=&w"(f), "=&w"(g), "=&w"(h), "=&w"(i), "=&w"(j), "=&w"(k), "=r"(*whole) : "w"(v));
+            return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + 1000 * k;
+        }
+
         int check(void)
         {
+            long whole;
+            CHECK(many_of_floating_point(0.5, &whole) == 5720 && whole == 5);
             double more;
             CHECK(many((const unsigned char[]){ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, &more) == 1000285 && more == 9.5);
             CHECK(root(2.25) == 1.5);
@@ -566,15 +577,15 @@ public sealed class InlineAssemblyTests
     {
         var error = Assert.Throws<CompileException>(() => Build([ReadC(
             """
-            u64 taken(u64 *p) { u64 v; __asm__("ldxr %0, [%1]" : "=r"(v) : "r"(p)); return v; }
+            u64 taken(u64 *p) { u64 v; __asm__("ldxp %0, xzr, [%1]" : "=r"(v) : "r"(p)); return v; }
             u64 switched(u64 v) { __asm__("mov x9, sp\n\tmov sp, %0\n\tmov sp, x9" : "+r"(v) : : "x9"); return v; }
-            u64 which(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, midr_el1" : "=r"(v)); return v; }
+            u64 which(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, currentel" : "=r"(v)); return v; }
             """)]));
-        Assert.Contains(error.Problems, static p => p.Function.StartsWith("taken.asm0.") && p.Message.Contains("ldxr"));
+        Assert.Contains(error.Problems, static p => p.Function.StartsWith("taken.asm0.") && p.Message.Contains("16 bytes") && p.Note == "ldxp");
         Assert.Contains(error.Problems, static p => p.Function.StartsWith("switched.asm1.") && p.Message == "a switch of machine code to another stack");
         Assert.Contains(
-            "machine code that is not translated yet: mrs of the register midr_el1\n      in which.asm2.", error.Message);
-        Assert.Contains("(test.c, the assembly \"isb mrs $0, midr_el1\")", error.Message);
+            "machine code that is not translated yet: mrs of the register S3_0_C4_C2_2\n      in which.asm2.", error.Message);
+        Assert.Contains("(test.c, the assembly \"isb mrs $0, currentel\")", error.Message);
     }
 
     [Fact]

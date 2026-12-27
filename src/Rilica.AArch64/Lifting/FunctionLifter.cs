@@ -41,6 +41,16 @@ internal interface ILiftingContext
     /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
     Function? Fault { get; }
 
+    /// <summary>The function that does a system call: with its number and six arguments.</summary>
+    Function SystemCall { get; }
+
+    /// <summary>
+    /// The function that does an exclusive store of a number of bits where it does not show when the code is translated whether
+    /// the load before it was from the same address: it takes the address, that of the load, the value of the load, and the one
+    /// to be stored, and gives whether it was not stored.
+    /// </summary>
+    Function StoreWhereReserved(int bits);
+
     /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
     void NoteTable(ElfSection section, long offset, bool isOfCall);
 
@@ -195,6 +205,7 @@ internal sealed partial class FunctionLifter
             }
             else
             {
+                WaitingLoops.KeepLoads(function);
                 return lifter.Summary();
             }
         }
@@ -282,6 +293,7 @@ internal sealed partial class FunctionLifter
         }
 
         _registers.Begin(_entry, LinkRegister, s_wayBack);
+        BeginWithoutReservation();
         if (_result is null && CallingConvention.ResultInMemory(_function.FunctionType.Return) is { } scalars)
         {
             var type = _function.FunctionType.Return;
@@ -552,6 +564,24 @@ internal sealed partial class FunctionLifter
             case A64Group.ldstpair_off or A64Group.ldstpair_pre or A64Group.ldstpair_post or A64Group.ldstnapair_offs:
                 TransferPair(instruction);
                 break;
+            case A64Group.ldstord:
+                TransferInOrder(instruction);
+                break;
+            case A64Group.ldstexclr:
+                TransferExclusively(instruction);
+                break;
+            case A64Group.ldstexclp:
+                TransferPairExclusively(instruction);
+                break;
+            case A64Group.comswap:
+                CompareAndSwap(instruction);
+                break;
+            case A64Group.comswappr:
+                CompareAndSwapPair(instruction);
+                break;
+            case A64Group.memop:
+                ChangeInMemory(instruction);
+                break;
             case A64Group.asisdlse or A64Group.asisdlsep:
                 TransferStructures(instruction);
                 break;
@@ -655,6 +685,9 @@ internal sealed partial class FunctionLifter
                 break;
             case A64Group.systemmove:
                 MoveSystemRegister(instruction);
+                break;
+            case A64Group.systeminstrs:
+                OperateSystem(instruction);
                 break;
             default:
                 Missing(instruction);
@@ -796,6 +829,6 @@ internal sealed partial class FunctionLifter
     /// Entering the stack does: it has the function give back what others that it calls take, also where it takes none.
     /// </summary>
     private static bool HasEffect(Instruction instruction) =>
-        instruction.IsTerminator || instruction.Type.IsVoid ||
+        instruction.IsTerminator || instruction.Type.IsVoid || instruction is AtomicCmpXchgInst or AtomicRMWInst or LoadInst { Ordering: not AtomicOrdering.NotAtomic } ||
         instruction is CallInst { Callee: not Function { IsBuiltin: true } or Function { Name: MachineCodeFunctions.EnterStack } };
 }
