@@ -55,7 +55,17 @@ internal sealed partial class FunctionLowering
         s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
 
     /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
-    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code) => ComputeNeon(call, name, MapAll(call.Operands), code);
+    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
+    {
+        // Neither clang nor an optimizer writes these, and LLVM has no code for them. What follows takes each operand for one
+        // vector of the runtime, which wider ones may not be
+        if (Array.Exists(call.Operands, static operand => operand.Type is VectorType { Size: > 16 }))
+        {
+            throw new CompileException($"the intrinsic '{name}' of vectors that have more than 128 bits is not supported");
+        }
+
+        return ComputeNeon(call, name, MapAll(call.Operands), code);
+    }
 
     private Value[] ComputeNeon(CallInst call, string name, Value[] operands, List<Instruction> code)
     {

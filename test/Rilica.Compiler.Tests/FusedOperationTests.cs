@@ -337,6 +337,17 @@ public abstract unsafe class FusedOperationTests(int widest)
         }
     }
 
+    /// <summary>No instruction takes so much, and LLVM has no code for it either. It is no other result, and no message that says something else.</summary>
+    [Theory]
+    [InlineData("sshl")]
+    [InlineData("uhadd")]
+    [InlineData("smax")]
+    public void AnIntrinsicOfVectorsThatAreTooWideIsRefused(string operation) =>
+        Assert.Contains(
+            $"'llvm.aarch64.neon.{operation}.v8i32' of vectors that have more than 128 bits",
+            Assert.Throws<CompileException>(() => Run(8, 32, 8, 32, 32, $"%r = call <8 x i32> @llvm.aarch64.neon.{operation}.v8i32(<8 x i32> %a, <8 x i32> %b)", static (_, _, _, _) => 0, false)).Message,
+            StringComparison.Ordinal);
+
     /// <summary>Elements that are shifted, cut to half of their bits and put behind each other, by all shifts that there are.</summary>
     [Theory]
     [InlineData(16)]

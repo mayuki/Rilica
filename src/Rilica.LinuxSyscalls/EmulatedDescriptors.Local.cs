@@ -160,14 +160,12 @@ internal sealed unsafe partial class EmulatedDescriptors
                     }
                 }
 
-                var errno = Owner.WaitFor(this, HostKernel.PollOutput, null);
+                // (there may be room for some, and not for this until somebody reads)
+                var errno = Owner.WaitFor(this, HostKernel.PollOutput, null, () => added <= Maximum - _value);
                 if (errno != LinuxErrno.None)
                 {
                     return -(long)errno;
                 }
-
-                // (there may be room for some and not for this, until somebody reads)
-                Thread.Sleep(1);
             }
         }
     }
