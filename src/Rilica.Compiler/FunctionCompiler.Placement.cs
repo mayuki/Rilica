@@ -1,4 +1,4 @@
-using System.Collections;
+using System.Runtime.InteropServices;
 using Rilica.IR;
 
 namespace Rilica.Compiler;
@@ -38,6 +38,12 @@ internal sealed partial class FunctionCompiler
 
     // ---- Values that stay on the stack ----
 
+    /// <summary>
+    /// How many values deep one is computed within others. Each is about 1 KB more on the compiler's own stack, which ten
+    /// thousand numbers added one after the other used up. The programs of the benchmark have fifty at most (bzip2).
+    /// </summary>
+    private const int MaxDepth = 100;
+
     private void PlaceOnStack()
     {
         int count = _uses.Length;
@@ -49,6 +55,9 @@ internal sealed partial class FunctionCompiler
 
         // The values that are placed where nothing computes them
         var leftOut = new bool[count];
+
+        // How many others each value is computed within
+        var depth = new int[count];
 
         int position = 0;
         foreach (var block in _function.Blocks)
@@ -103,7 +112,7 @@ internal sealed partial class FunctionCompiler
                         continue;
                     }
 
-                    if (value.Parent != block || !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
+                    if (value.Parent != block || depth[user.Id] == MaxDepth || !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
                     {
                         continue;
                     }
@@ -123,6 +132,7 @@ internal sealed partial class FunctionCompiler
                     }
 
                     leftOut[value.Id] = isLeftOut;
+                    depth[value.Id] = depth[user.Id] + 1;
                     _inlined[value.Id] = true;
                     _evaluatedAt[value.Id] = start + root;
                     excludedReads[value.Id] = aboveReads;
@@ -226,7 +236,7 @@ internal sealed partial class FunctionCompiler
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            or FunctionLowering.OneTable
+                            or FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined
                             || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
                             || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
 
@@ -360,7 +370,7 @@ internal sealed partial class FunctionCompiler
             ChecksumLoops.Turns => Effects.None,
             ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
             VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
-            FunctionLowering.OneTable => Effects.None,
+            FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,
@@ -443,14 +453,11 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        // Where each block reads values of other blocks, and what each defines
+        // Which blocks read a value of another
+        var readIn = new List<int>?[values];
         var blockStart = new int[blocks];
         var blockEnd = new int[blocks];
-        var successors = new List<int>[blocks];
-        var used = new BitArray[blocks];
-        var defined = new BitArray[blocks];
-        var liveIn = new BitArray[blocks];
-        var liveOut = new BitArray[blocks];
+        var successors = new int[blocks][];
         for (int b = 0; b < blocks; b++)
         {
             var block = _function.Blocks[b];
@@ -459,10 +466,6 @@ internal sealed partial class FunctionCompiler
             blockStart[b] = ReadAt(_position[block.Instructions[0].Id]) - 1;
             blockEnd[b] = ReadAt(_position[block.Terminator.Id]) + 1;
             successors[b] = [.. Successors(block.Terminator).Select(static s => s.Index).Distinct()];
-            used[b] = new BitArray(values);
-            defined[b] = new BitArray(values);
-            liveIn[b] = new BitArray(values);
-            liveOut[b] = new BitArray(values);
         }
 
         void Use(Value operand, int block, int at)
@@ -474,7 +477,7 @@ internal sealed partial class FunctionCompiler
                 Read(v, block, at);
                 if (source.Parent.Index != block)
                 {
-                    used[block][v] = true;
+                    (readIn[v] ??= []).Add(block);
                 }
                 else if (source is PhiInst)
                 {
@@ -489,11 +492,6 @@ internal sealed partial class FunctionCompiler
             int b = block.Index;
             foreach (var instruction in block.Instructions)
             {
-                if (number[instruction.Id] >= 0)
-                {
-                    defined[b][number[instruction.Id]] = true;
-                }
-
                 if (instruction is PhiInst phi)
                 {
                     // A phi is written at the end of each predecessor, where its value for that edge is read
@@ -518,7 +516,7 @@ internal sealed partial class FunctionCompiler
                             // Read at the end of the predecessor: a value of another block is carried there
                             if (source.Parent.Index != predecessor)
                             {
-                                used[predecessor][v] = true;
+                                (readIn[v] ??= []).Add(predecessor);
                             }
                             else if (source is PhiInst)
                             {
@@ -543,49 +541,21 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        // Liveness over the blocks: what is read in a block or carried through it is carried into it
-        bool changed = true;
-        var scratch = new BitArray(values);
-        while (changed)
+        // What is read in a block or carried through it is carried into it
+        var live = new Liveness(successors, [.. tracked.Select(static instruction => instruction.Parent.Index)], readIn);
+        for (int v = 0; v < values; v++)
         {
-            changed = false;
-            for (int b = blocks - 1; b >= 0; b--)
+            if (live.Range[v] is { Last: >= 0 } range)
             {
-                var output = liveOut[b];
-                foreach (int successor in successors[b])
-                {
-                    output.Or(liveIn[successor]);
-                }
-
-                // in = used ∪ (out − defined)
-                scratch.SetAll(false);
-                scratch.Or(output);
-                scratch.And(Not(defined[b], values));
-                scratch.Or(used[b]);
-                if (!Same(scratch, liveIn[b]))
-                {
-                    liveIn[b].SetAll(false);
-                    liveIn[b].Or(scratch);
-                    changed = true;
-                }
+                start[v] = Math.Min(start[v], blockStart[range.First]);
+                end[v] = Math.Max(end[v], blockStart[range.Last]);
             }
-        }
 
-        for (int b = 0; b < blocks; b++)
-        {
-            for (int v = 0; v < values; v++)
+            // (a block that nothing leads to may read what none hands on)
+            if (live.Ends[v] is { Last: >= 0 } ends)
             {
-                if (liveIn[b][v])
-                {
-                    start[v] = Math.Min(start[v], blockStart[b]);
-                    end[v] = Math.Max(end[v], blockStart[b]);
-                }
-
-                if (liveOut[b][v])
-                {
-                    start[v] = Math.Min(start[v], blockEnd[b]);
-                    end[v] = Math.Max(end[v], blockEnd[b]);
-                }
+                start[v] = Math.Min(start[v], blockEnd[ends.First]);
+                end[v] = Math.Max(end[v], blockEnd[ends.Last]);
             }
         }
 
@@ -606,13 +576,12 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        BitArray? kept = HasJumps ? liveIn[0] : null;
-        if (kept is not null)
+        if (HasJumps)
         {
-            KeepForJumps(kept, start, end);
+            KeepForJumps(live.Into(0), start, end);
         }
 
-        int[] united = UnitePhis(tracked, number, written, lastRead, liveIn, liveOut, kept);
+        int[] united = UnitePhis(tracked, number, written, lastRead, live);
         for (int v = 0; v < values; v++)
         {
             start[united[v]] = Math.Min(start[united[v]], start[v]);
@@ -620,7 +589,10 @@ internal sealed partial class FunctionCompiler
         }
 
         // One pass over them by where their stretches begin; a local is free again after its value's last use
-        var order = Enumerable.Range(0, values).Where(v => united[v] == v).OrderBy(v => start[v]).ThenBy(v => v).ToArray();
+        // (The values of an interpreter's loop have locals of their own, and the first ones: those that lie near in the frame)
+        var (changing, atRest) = FindValuesOfInterpreters(tracked, united, live);
+        var order = Enumerable.Range(0, values).Where(v => united[v] == v)
+            .OrderByDescending(v => changing.Contains(v) || atRest.Contains(v)).ThenBy(v => start[v]).ThenBy(v => v).ToArray();
         var slotsOf = new int[values][];
         int others = _locals.Count;
         Assign(shares: true);
@@ -662,7 +634,7 @@ internal sealed partial class FunctionCompiler
                 }
 
                 slotsOf[v] = slots;
-                if (shares)
+                if (shares && !changing.Contains(v) && !atRest.Contains(v))
                 {
                     active.Enqueue(v, end[v]);
                 }
@@ -674,12 +646,26 @@ internal sealed partial class FunctionCompiler
             _slots[tracked[v]] = slotsOf[united[v]];
         }
 
+        if (changing.Count > 0)
+        {
+            foreach (int v in changing)
+            {
+                // (it holds nothing from one of the function's methods to another)
+                int local = slotsOf[v][0], place = NewLocal(_locals[local]);
+                _scratchLocals.Add(_placeAside[local] = place);
+                _placesInMemory.Add(place);
+            }
+
+            _placesInMemory.AddRange(atRest.Select(v => slotsOf[v][0]));
+            PlanAroundCalls(tracked, number, united, written, lastRead, live, [.. changing]);
+        }
+
         if (IsSplit)
         {
             // What a local holds where a block begins is asked where the function's methods meet
             _liveValues = tracked;
             _liveNumber = number;
-            _liveInto = liveIn;
+            _live = live;
             foreach (int v in order)
             {
                 _sharedLocals.UnionWith(slotsOf[v]);
@@ -709,64 +695,97 @@ internal sealed partial class FunctionCompiler
     /// block reads it last, and not by the single stretch that the sharing of locals takes for a lifetime.
     /// </para>
     /// </remarks>
-    /// <param name="kept">The values that are held with no other (<see cref="KeepForJumps"/>), or null.</param>
-    private int[] UnitePhis(
-        List<Instruction> tracked, int[] number, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut, BitArray? kept)
+    private int[] UnitePhis(List<Instruction> tracked, int[] number, int[] written, Dictionary<long, int> lastRead, Liveness live)
     {
         int values = tracked.Count, blocks = _function.Blocks.Count;
-        var united = new int[values];
+
+        // What is united is a tree of values: which leads to the one at its root, which that one stands for, and all that are in it
+        int[] above = [.. Enumerable.Range(0, values)], standsFor = [.. above];
         var members = new List<int>?[values];
-        for (int v = 0; v < values; v++)
-        {
-            united[v] = v;
-        }
+        var places = new PlacesOfValues?[values];
 
         // Whether a value is needed after another is written
-        bool IsLiveWhereWritten(int live, int other)
+        bool IsLiveWhereWritten(int one, int other)
         {
-            Instruction value = tracked[live], definition = tracked[other];
+            Instruction value = tracked[one], definition = tracked[other];
             int block = definition.Parent.Index;
             if (definition is PhiInst)
             {
                 // The phis of a block are written together
-                return liveIn[block][live] || (value is PhiInst && value.Parent.Index == block);
+                return live.IsInto(block, one) || (value is PhiInst && value.Parent.Index == block);
             }
 
-            bool isThere = liveIn[block][live] ||
-                (value.Parent.Index == block && (value is PhiInst || written[live] <= written[other]));
+            bool isThere = live.IsInto(block, one) ||
+                (value.Parent.Index == block && (value is PhiInst || written[one] <= written[other]));
             return isThere &&
-                (liveOut[block][live] || (lastRead.TryGetValue(((long)live * blocks) + block, out int last) && last > written[other]));
+                (live.IsOutOf(block, one) || (lastRead.TryGetValue(((long)one * blocks) + block, out int last) && last > written[other]));
         }
+
+        int RootOf(int v)
+        {
+            while (above[v] != v)
+            {
+                v = above[v] = above[above[v]];
+            }
+
+            return v;
+        }
+
+        PlacesOfValues PlacesOf(int root)
+        {
+            if (places[root] is not { } known)
+            {
+                places[root] = known = new PlacesOfValues();
+                foreach (int v in members[root]!)
+                {
+                    known.Add(tracked[v].Parent.Index, v);
+                    foreach (int block in live.BlocksOf(v))
+                    {
+                        known.Add(block, v);
+                    }
+                }
+            }
+
+            return known;
+        }
+
+        bool AreApart(int x, int y) => IsLiveWhereWritten(x, y) || IsLiveWhereWritten(y, x);
 
         void Unite(int a, int b)
         {
-            a = united[a];
-            b = united[b];
+            a = RootOf(a);
+            b = RootOf(b);
             if (a == b)
             {
                 return;
             }
 
-            var first = members[a] ??= [a];
-            var second = members[b] ??= [b];
-            foreach (int x in first)
+            var (first, second) = (members[a] ??= [a], members[b] ??= [b]);
+            if (first.Count * (long)second.Count <= FewPairs)
             {
-                foreach (int y in second)
+                if (first.Exists(x => second.Exists(y => AreApart(x, y))))
                 {
-                    if (IsLiveWhereWritten(x, y) || IsLiveWhereWritten(y, x))
-                    {
-                        return;
-                    }
+                    return;
                 }
             }
-
-            first.AddRange(second);
-            foreach (int y in second)
+            else if (PlacesOf(a).Count >= PlacesOf(b).Count ? PlacesOf(a).HasApart(PlacesOf(b), AreApart) : PlacesOf(b).HasApart(PlacesOf(a), AreApart))
             {
-                united[y] = a;
+                return;
             }
 
-            members[b] = null;
+            // The fewer are added to the others: a variable of thousands of phis is not gone through for each
+            var (more, fewer) = first.Count >= second.Count ? (a, b) : (b, a);
+            if (places[a] is not null || places[b] is not null)
+            {
+                var (large, small) = PlacesOf(a).Count >= PlacesOf(b).Count ? (PlacesOf(a), PlacesOf(b)) : (PlacesOf(b), PlacesOf(a));
+                large.Add(small);
+                (places[more], places[fewer]) = (large, null);
+            }
+
+            members[more]!.AddRange(members[fewer]!);
+            members[fewer] = null;
+            above[fewer] = more;
+            standsFor[more] = standsFor[a];
         }
 
         // The edges that go back first: what a loop carries around is what it would copy every time
@@ -790,7 +809,7 @@ internal sealed partial class FunctionCompiler
                     {
                         bool goesBack = phi.IncomingBlocks[i].Index >= block.Index;
                         if (goesBack == (pass == 0) && phi.Operands[i] is Instruction source && number[source.Id] is >= 0 and var s &&
-                            HaveTheSameLocals(phi.Type, source.Type) && TypeOf(phi) == TypeOf(source) && !(kept is not null && (kept[p] || kept[s])))
+                            HaveTheSameLocals(phi.Type, source.Type) && TypeOf(phi) == TypeOf(source) && !(HasJumps && (live.IsInto(0, p) || live.IsInto(0, s))))
                         {
                             Unite(p, s);
                         }
@@ -799,7 +818,61 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        return united;
+        return [.. above.Select((_, v) => standsFor[RootOf(v)])];
+    }
+
+    /// <summary>How many pairs of values are asked one by one whether one local can hold both.</summary>
+    private const int FewPairs = 64;
+
+    /// <summary>
+    /// In which blocks the values are that one local holds: those that the block is entered with, and those that it defines. One that is
+    /// needed where another is written is in the other's block, so of two locals with many values only those of the same block are asked.
+    /// </summary>
+    private sealed class PlacesOfValues
+    {
+        // The last value of each block, and for each value the one before it in the same block
+        private readonly Dictionary<int, int> _last = [];
+        private readonly List<(int Value, int Before)> _values = [];
+
+        public int Count => _values.Count;
+
+        public void Add(int block, int value)
+        {
+            ref int last = ref CollectionsMarshal.GetValueRefOrAddDefault(_last, block, out bool exists);
+            _values.Add((value, exists ? last : -1));
+            last = _values.Count - 1;
+        }
+
+        public void Add(PlacesOfValues others)
+        {
+            foreach (var (block, last) in others._last)
+            {
+                for (int i = last; i >= 0; i = others._values[i].Before)
+                {
+                    Add(block, others._values[i].Value);
+                }
+            }
+        }
+
+        /// <summary>Whether one of the values of another local cannot be with one of these.</summary>
+        public bool HasApart(PlacesOfValues others, Func<int, int, bool> areApart)
+        {
+            foreach (var (block, last) in others._last)
+            {
+                for (int i = _last.GetValueOrDefault(block, -1); i >= 0; i = _values[i].Before)
+                {
+                    for (int j = last; j >= 0; j = others._values[j].Before)
+                    {
+                        if (areApart(_values[i].Value, others._values[j].Value))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
     }
 
     private static bool HaveTheSameLocals(IRType a, IRType b)
@@ -852,24 +925,4 @@ internal sealed partial class FunctionCompiler
         IndirectBrInst indirect => indirect.Destinations,
         _ => [],
     };
-
-    private static BitArray Not(BitArray bits, int length)
-    {
-        var result = new BitArray(bits);
-        result.Not();
-        return result;
-    }
-
-    private static bool Same(BitArray a, BitArray b)
-    {
-        for (int i = 0; i < a.Length; i++)
-        {
-            if (a[i] != b[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 }

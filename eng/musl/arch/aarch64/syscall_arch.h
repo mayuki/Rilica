@@ -25,9 +25,9 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
  * A system call answers SIGNAL when a signal has come whose handler is to be called first (src/signal/sigaction.c).
  * TAKE_SIGNAL tells which, END_SIGNAL that it has returned, and whether there is another. FAULT has one come for an
  * instruction of the program, and says whether there is a handler. LOOK does nothing itself: it is a system call for the
- * signals that have come. The host answers so to who gives CALLS_HANDLERS as the last argument but one of rt_sigaction.
- * The last one is an int that it makes another number when one has come for a thread that may make no system call for
- * long: LOOK answers for which number the thread has looked now. */
+ * signals that have come. The host answers so to who gives CALLS_HANDLERS as the last argument but one of rt_sigaction,
+ * and takes no handler from others. The last one is an int that it makes another number when one has come for a thread
+ * that may make no system call for long: LOOK answers for which number the thread has looked now. */
 #define RILICA_NOT_STARTED (-0x7fffffffffffffffL - 1)
 #define RILICA_THREAD_AREA (-0x7fffffffffffffffL)
 #define RILICA_STACK_BOUNDS (-0x7fffffffffffffffL + 1)
@@ -41,6 +41,13 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
 #define RILICA_FIND_NAME (-0x7fffffffffffffffL + 16)
 #define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
 #define RILICA_CALLS_HANDLERS 0x52494c53
+
+/* These two arguments. __rilica_call_host adds them, also for a program that makes the call itself (syscall, svc). They
+ * are 0 in a program without sigaction, which has nothing that calls a handler. */
+extern __attribute__((__visibility__("hidden"))) const struct __rilica_handlers {
+	long says;
+	volatile int *come;
+} __rilica_handlers;
 
 /* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,
  * and each of them has a thread pointer of its own */

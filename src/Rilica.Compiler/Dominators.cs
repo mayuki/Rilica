@@ -105,6 +105,9 @@ internal sealed class Dominators
     /// <summary>The blocks that are reached, each after a block that leads to it, and after all that dominate it.</summary>
     public IReadOnlyList<int> Order { get; }
 
+    /// <summary>Whether a block comes before another in <see cref="Order"/>.</summary>
+    public bool IsBefore(int block, int other) => _numberOf[block] < _numberOf[other];
+
     /// <summary>
     /// The last of the blocks that every way to a block leads through before it; for the function's first block that
     /// block, and -1 for one that nothing reaches.

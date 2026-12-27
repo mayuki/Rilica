@@ -662,7 +662,7 @@ public static unsafe partial class Ops
     /// <summary>
     /// Makes the data of a program whose pointers are addresses of the host: allocates it, copies its image there, and
     /// adds its address to the words of the image that are addresses. Returns the address, which stays the program's
-    /// for as long as the process runs, as a library's data does.
+    /// for as long as the process runs, as a library's data does, unless <see cref="ReleaseImage"/> is called.
     /// </summary>
     /// <param name="image">The image, as <see cref="LoadImage"/> takes it.</param>
     /// <param name="relocations">The offsets of the words to add the address to, 64 bits each. A word may be unaligned.</param>
@@ -680,6 +680,10 @@ public static unsafe partial class Ops
 
         return (nint)memory;
     }
+
+    /// <summary>Gives the data of a program back that <see cref="CreateImage"/> made: no code of the program is to run after that.</summary>
+    /// <param name="size">The size it was made with.</param>
+    public static void ReleaseImage(nint memory, long size) => VirtualMemory.ReleaseZeroed((byte*)memory, (nuint)size);
 
     /// <summary>
     /// Makes the thread-local variables of a program for the thread that calls it: a copy of what every thread's begin

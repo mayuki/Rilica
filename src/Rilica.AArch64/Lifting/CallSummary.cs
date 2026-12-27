@@ -8,14 +8,15 @@ namespace Rilica.AArch64.Lifting;
 /// <param name="Changes">The registers that may have another value when it returns.</param>
 /// <param name="UsesStack">Whether it, or what it calls, looks at the position of the machine's stack.</param>
 /// <param name="KeepsStack">Whether the position is known to be the same when it returns.</param>
+/// <param name="IsComplete">Whether all of it is translated, as a function that knows nothing of what branches to it.</param>
 /// <remarks>
 /// Nothing is taken for granted of which registers a function keeps for its caller: only functions that C calls have to do
 /// as the calling convention says, and the others agree with each other on what they like.
 /// </remarks>
-internal sealed record CallSummary(UInt128 Uses, UInt128 Changes, bool UsesStack, bool KeepsStack)
+internal sealed record CallSummary(UInt128 Uses, UInt128 Changes, bool UsesStack, bool KeepsStack, bool IsComplete)
 {
     /// <summary>What there is to suppose of a function that is not known, or not yet: one that calls itself, by whatever others.</summary>
-    public static CallSummary Anything { get; } = new(AllRegisters, AllRegisters, UsesStack: true, KeepsStack: false);
+    public static CallSummary Anything { get; } = new(AllRegisters, AllRegisters, UsesStack: true, KeepsStack: false, IsComplete: false);
 
     /// <summary>
     /// All but the one with the way back. Whoever calls puts the same into that (<see cref="FunctionLifter"/>), and what it
