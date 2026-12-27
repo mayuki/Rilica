@@ -77,8 +77,11 @@ internal sealed partial class ModuleCompiler
         }
     }
 
-    /// <summary>Marks the methods with what is decided for their functions. Every body is compiled by now.</summary>
-    private void PlanInlining()
+    /// <summary>
+    /// Counts the calls of each function, for <see cref="IsInlinedWithFewLocals"/>, and marks those that are not only called by
+    /// name. It is done before any is compiled: what is found then would depend on the order.
+    /// </summary>
+    private void CountCallSites()
     {
         // What a pointer or the host calls has a copy that is not inlined
         foreach (var entry in Program.Table)
@@ -91,6 +94,61 @@ internal sealed partial class ModuleCompiler
             MarkAddressTaken(export.Target);
         }
 
+        if (!UsesHostAddresses)
+        {
+            return;
+        }
+
+        foreach (var function in _inliningPositions.Keys)
+        {
+            foreach (var call in function.Blocks.SelectMany(static block => block.Instructions).OfType<CallInst>())
+            {
+                var target = call.Callee switch
+                {
+                    Function callee => Program.ResolveFunction(callee),
+                    GlobalAlias alias => Program.ResolveFunction(alias),
+                    _ => null,
+                };
+                if (target is DefinedFunction defined)
+                {
+                    var facts = _inlining[_inliningPositions[defined.Function]].Facts;
+                    facts.CallSites++;
+                    facts.CallsItself |= defined.Function == function;
+                    facts.IsAddressTaken |= call.IsMustTail;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the method of the function that was just compiled, with a local for each value, comes to so many that they keep
+    /// the JIT from inlining into it.
+    /// </summary>
+    private bool HasTooManyLocals(MethodDef method) =>
+        method.Body is not null && InliningPlan.OwnLocals(_compiling!, method.LocalCount) > Options.Inlining.RootLocalsNotShared;
+
+    /// <summary>
+    /// Whether the function that was just compiled, with a local for each value, may be one that is inlined with locals that
+    /// values share, and only with those. It is if its code is short enough then (<see cref="IsOfInlinedSize"/>).
+    /// </summary>
+    /// <param name="method">The function's method.</param>
+    /// <param name="notShared">How many locals fewer it would have.</param>
+    private bool IsInlinedWithFewLocals(MethodDef method, int notShared)
+    {
+        // (code with fewer locals is shorter, by half at the most: the first four are named in one byte, the next in two)
+        int locals = method.LocalCount;
+        return Options.Inlining.Enabled && !_compiling!.IsNever && method.Body is { } body &&
+            locals > InliningPlan.MostOfAnInlinee && locals - notShared <= InliningPlan.MostOfAnInlinee && body.Code.Length / 2 <= MostInlined;
+    }
+
+    private bool IsOfInlinedSize(ILBody? body) => body is null || body.Code.Length <= MostInlined;
+
+    /// <summary>The most bytes of CIL that the function being compiled may have for the plan to inline it.</summary>
+    private int MostInlined => _compiling is { CallSites: 1, IsAddressTaken: false } ? Options.Inlining.OneCall : Options.Inlining.Small;
+
+    /// <summary>Marks the methods with what is decided for their functions. Every body is compiled by now.</summary>
+    private void PlanInlining()
+    {
         var functions = new InliningFunction[_inlining.Count];
         for (int i = 0; i < functions.Length; i++)
         {
@@ -115,7 +173,7 @@ internal sealed partial class ModuleCompiler
         {
             _logger.LogWarning(
                 "Methods estimated to come to more than {Budget} locals with what is inlined into them, where the JIT may stop inlining: {Count}, the largest '{Name}' with {Locals}",
-                Options.Inlining.RootLocals, _inliningSummary.OverBudget, _inliningSummary.Largest, _inliningSummary.LargestLocals);
+                _inliningSummary.Budget, _inliningSummary.OverBudget, _inliningSummary.Largest, _inliningSummary.LargestLocals);
         }
     }
 

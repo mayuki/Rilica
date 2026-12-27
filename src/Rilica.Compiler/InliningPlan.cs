@@ -37,6 +37,13 @@ public sealed class InliningOptions
     /// the runtime's helpers included, which was at 540 to 600 by the estimate, so this stays well under it.
     /// </summary>
     public int RootLocals { get; set; } = 400;
+
+    /// <summary>
+    /// The same of a method in which each value has a local of its own, as with addresses of the host. A function that comes
+    /// to more by itself has locals that values share instead. It is closer to where the JIT stops: nothing more is inlined
+    /// for it, but fewer values share their locals.
+    /// </summary>
+    public int RootLocalsNotShared { get; set; } = 450;
 }
 
 /// <summary>What is decided for a function.</summary>
@@ -86,6 +93,21 @@ internal sealed class InliningFunction
     /// <summary>It is called through a pointer, by the host or by a tail call as well: there is a copy of it that is not inlined.</summary>
     public bool IsAddressTaken { get; set; }
 
+    /// <summary>
+    /// How many calls of it by name the program has before its functions are compiled, where that is asked for
+    /// (<see cref="Calls"/> has them all only afterwards).
+    /// </summary>
+    public int CallSites { get; set; }
+
+    /// <summary>
+    /// It has a call of itself by name (told where <see cref="CallSites"/> is). Its frame is on the stack many times, and before
+    /// the JIT optimizes it each local has a place there.
+    /// </summary>
+    public bool CallsItself { get; set; }
+
+    /// <summary>Each of its values has a local of its own.</summary>
+    public bool HasLocalsNotShared { get; set; }
+
     public InliningDecision Decision { get; set; }
 }
 
@@ -94,8 +116,9 @@ internal sealed class InliningFunction
 /// <param name="Never">The functions it is told not to.</param>
 /// <param name="KeptOut">The functions with one call that are not inlined for the locals of their caller.</param>
 /// <param name="OverBudget">The methods that are estimated to come to more locals than the options allow all the same.</param>
+/// <param name="Budget">What the options allow them, the least of it where that is not the same for all.</param>
 /// <param name="Largest">The method with the largest estimate among those, and that estimate.</param>
-internal readonly record struct InliningSummary(int Inlined, int Never, int KeptOut, int OverBudget, string? Largest, int LargestLocals);
+internal readonly record struct InliningSummary(int Inlined, int Never, int KeptOut, int OverBudget, int Budget, string? Largest, int LargestLocals);
 
 /// <summary>
 /// Decides what the JIT is told about each function of a program.
@@ -120,7 +143,7 @@ internal readonly record struct InliningSummary(int Inlined, int Never, int Kept
 /// and parameters of each function inlined (the JIT stopped at 540 to 600 by this estimate). Where a method would
 /// come to more than <see cref="InliningOptions.RootLocals"/>, the functions with one call that take most are left
 /// out of it. A small function with several callers is not given up for one of them; a method that stays over is
-/// counted in the summary.
+/// counted in the summary (one with locals that values do not share where it is over <see cref="InliningOptions.RootLocalsNotShared"/>).
 /// </remarks>
 internal static class InliningPlan
 {
@@ -128,6 +151,9 @@ internal static class InliningPlan
     public const int MostOfAnInlinee = 32;
 
     private const int PerHelper = 3;
+
+    /// <summary>What a function's method, with so many locals, is estimated to come to by itself, without functions inlined into it.</summary>
+    public static int OwnLocals(InliningFunction function, int locals) => locals + function.Parameters + (PerHelper * function.Helpers);
 
     public static InliningSummary Decide(IReadOnlyList<InliningFunction> functions, InliningOptions options)
     {
@@ -157,7 +183,7 @@ internal static class InliningPlan
         long[] expanded = new long[count], frame = new long[count];
         byte[] state = new byte[count];
         bool[] cyclic = new bool[count];
-        int keptOut = 0, overBudget = 0, largestLocals = 0;
+        int keptOut = 0, overBudget = 0, budget = 0, largestLocals = 0;
         string? largest = null;
         const byte InProgress = 1, Done = 2;
 
@@ -165,7 +191,7 @@ internal static class InliningPlan
         {
             var function = functions[index];
             int own = function.Locals + function.Parameters;
-            int estimate = own + (PerHelper * function.Helpers);
+            int estimate = OwnLocals(function, function.Locals);
             long size = function.CodeSize;
             frame[index] = function.FrameSize;
             foreach (int callee in function.Calls)
@@ -207,9 +233,10 @@ internal static class InliningPlan
             }
 
             int inlined = estimate - own - (PerHelper * function.Helpers);
-            if (estimate > options.RootLocals && inlined > 0)
+            int allowed = function.HasLocalsNotShared ? options.RootLocalsNotShared : options.RootLocals;
+            if (estimate > allowed && inlined > 0)
             {
-                overBudget++;
+                budget = overBudget++ == 0 ? allowed : Math.Min(budget, allowed);
                 if (estimate > largestLocals)
                 {
                     (largest, largestLocals) = (function.Name, estimate);
@@ -280,6 +307,6 @@ internal static class InliningPlan
             never += function.Decision == InliningDecision.Never ? 1 : 0;
         }
 
-        return new InliningSummary(inlinedCount, never, keptOut, overBudget, largest, largestLocals);
+        return new InliningSummary(inlinedCount, never, keptOut, overBudget, budget, largest, largestLocals);
     }
 }
