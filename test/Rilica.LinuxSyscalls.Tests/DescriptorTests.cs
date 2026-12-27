@@ -96,30 +96,34 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
                 return 0;
             }
             """);
-        var token = TestContext.Current.CancellationToken;
         using var port = new PortStream();
         program.Host.StandardOutput = port;
-        var run = Task.Run(program.Run, token);
-        var talk = Talk();
-        // A program that ends early would leave the clients waiting
-        await await Task.WhenAny(run, talk);
-        await talk;
+        var run = OwnThread.Run(program.Run);
+        var talk = OwnThread.Run(Talk);
 
+        // A program that ends early leaves the clients waiting for an answer: they get none before its sockets are closed,
+        // which is at the end of this test
+        if (await Task.WhenAny(run, talk) == run)
+        {
+            Assert.Equal(0, await run);
+        }
+
+        await talk;
         Assert.Equal(0, await run);
 
-        async Task Talk()
+        void Talk()
         {
             using TcpClient one = new(), two = new();
-            var address = new IPEndPoint(IPAddress.Loopback, await port.Port.WaitAsync(token));
-            await one.ConnectAsync(address, token);
-            await two.ConnectAsync(address, token);
+            var address = new IPEndPoint(IPAddress.Loopback, port.Port.GetAwaiter().GetResult());
+            one.Connect(address);
+            two.Connect(address);
             byte[] sent = new byte[3000], back = new byte[3000];
             Random.Shared.NextBytes(sent);
             for (int i = 0; i < 20; i++)
             {
                 var stream = (i % 2 == 0 ? one : two).GetStream();
-                await stream.WriteAsync(sent, token);
-                await stream.ReadExactlyAsync(back, token);
+                stream.Write(sent);
+                stream.ReadExactly(back);
                 Assert.Equal(sent, back);
             }
         }
@@ -141,6 +145,12 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
         }
 
         public Task<int> Port => _port.Task;
+
+        protected override void Dispose(bool disposing)
+        {
+            _port.TrySetCanceled();
+            base.Dispose(disposing);
+        }
     }
 
     [Fact]
@@ -277,7 +287,7 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
         program.Host.RootDirectory = root;
         using var ready = new SignalStream();
         program.Host.StandardOutput = ready;
-        var run = Task.Run(program.Run, TestContext.Current.CancellationToken);
+        var run = OwnThread.Run(program.Run);
         if (await Task.WhenAny(ready.Written, run) == ready.Written)
         {
             // (by a shorter path to the same place)
@@ -426,8 +436,7 @@ public class HostAddressDescriptorTests() : DescriptorTests(AddressModel.Host)
         library.Initialize();
         Assert.Equal(0, library.Call<int>("start"));
         string[] waits = ["wait_for_event", "wait_by_poll", "wait_for_byte"];
-        var waiting = waits.Select(name => Task.Factory.StartNew(
-            () => library.Call<int>(name), TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        var waiting = waits.Select(name => OwnThread.Run(() => library.Call<int>(name))).ToArray();
         await Task.Delay(100, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(waiting, static task => task.IsCompleted);
 
@@ -603,8 +612,7 @@ public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.
         library.Host.SetProcessInput(new WatchedInputStream(input, () => input.State), isTerminal: false);
         library.Initialize();
 
-        var waiting = Task.Factory.StartNew(
-            () => library.Call<int>("read_byte"), TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var waiting = OwnThread.Run(() => library.Call<int>("read_byte"));
         await input.IsRead.WaitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(0, library.Call<int>("do_not_wait"));
         Assert.Equal(0, library.Call<int>("has_byte"));
