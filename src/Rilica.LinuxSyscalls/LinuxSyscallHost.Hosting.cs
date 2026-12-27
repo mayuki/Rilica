@@ -1,0 +1,141 @@
+using System.Runtime.ExceptionServices;
+
+namespace Rilica.LinuxSyscalls;
+
+// A program that an application runs inside of its own process (HostedProgram). It is a program as one that is run (Run), on
+// a thread of its own, with the streams of the application, and signals that the application sends it; and when it has
+// ended, all is given back that it had.
+public sealed unsafe partial class LinuxSyscallHost
+{
+    /// <summary>
+    /// The number that the first process has: twice what any of Linux's may have (<c>PID_MAX_LIMIT</c>), so that no thread has it
+    /// either (<see cref="NumberOf"/>). Each run has one of its own: a program makes names of it that are to be nobody else's
+    /// (<c>/tmp/x.1234</c>), and one that finds its number in a file takes it for another process that has ended.
+    /// </summary>
+    private const int FirstHostedProcess = 1 << 23;
+    private static int s_hosted;
+
+    /// <summary>For how long a stream of the application's may take to leave off, once the program has ended.</summary>
+    private static readonly TimeSpan s_streamPatience = TimeSpan.FromSeconds(1);
+
+    /// <summary>The threads of the program that an application runs, from before its first one is there.</summary>
+    private ThreadGroup? _hosted;
+    private ProgramInstance? _instance;
+
+    /// <summary>Whether an application runs the program.</summary>
+    internal bool IsHosted => _hosted is not null;
+
+    /// <summary>The number of the process that has the locks on files which the program takes (<c>fcntl</c>), or its own in one that runs several.</summary>
+    private int LockingProgram => IsHosted ? _processId : Environment.ProcessId;
+
+    /// <summary>What is told with which code the program has ended, or what went wrong, once all is given back.</summary>
+    private Action<int, Exception?>? _whenGone;
+    private (int ExitCode, Exception? Error) _end;
+
+    /// <summary>A host for one run of a program (<see cref="StartHosted"/>).</summary>
+    internal static LinuxSyscallHost CreateForHosted() => new(new HostProgramMemory(), readsProcessInput: false);
+
+    /// <summary>Starts a program on a thread of its own.</summary>
+    /// <param name="create">What makes the program's data.</param>
+    /// <param name="whenGone">What is told of the program's end. It is not called where this throws.</param>
+    internal void StartHosted(string name, delegate*<ProgramInstance> create, ProgramOptions options, Action<int, Exception?> whenGone)
+    {
+        TakeSurroundings();
+        _processId = FirstHostedProcess + (Interlocked.Increment(ref s_hosted) & (FirstHostedProcess - 1));
+        (HasNetwork, StartsProcesses) = (options.HasNetwork, options.StartsProcesses);
+        EnvironmentVariables.Clear();
+        foreach (var (variable, value) in options.EnvironmentVariables)
+        {
+            EnvironmentVariables[variable] = value;
+        }
+
+        if (options.WorkingDirectory is { } directory)
+        {
+            CurrentDirectory = Path.GetFullPath(directory);
+        }
+
+        Arguments.Add(options.ProgramName ?? name);
+        Arguments.AddRange(options.Arguments);
+        Log = options.Log ?? Log;
+        SetStream(0, options.StandardInput);
+        if (options.StandardOutput is { } output)
+        {
+            SetStream(1, output);
+        }
+
+        if (options.StandardError is { } error)
+        {
+            SetStream(2, error);
+        }
+
+        _hosted = new ThreadGroup(this);
+        UnwindOnce();
+        if (HostKernel.HasLimitOfAddresses || !TryStart(LargestEnlargedStackSize))
+        {
+            // (as with the program's own threads, there may be a thread with a smaller stack where one with a larger is refused)
+            if (!TryStart(LeastStackSize))
+            {
+                throw new InvalidOperationException($"The system has no thread for the program {name}.");
+            }
+        }
+
+        bool TryStart(int stackSize)
+        {
+            var thread = new Thread(() => RunHosted(create), stackSize) { IsBackground = true, Name = name };
+            _whenGone = whenGone;
+            try
+            {
+                thread.UnsafeStart();
+                return true;
+            }
+            catch (Exception exception) when (exception is OutOfMemoryException or ThreadStartException)
+            {
+                _whenGone = null;
+                return false;
+            }
+        }
+    }
+
+    private void RunHosted(delegate*<ProgramInstance> create)
+    {
+        try
+        {
+            _instance = create();
+            _instance.Host = this;
+            _end = (Run(_instance.Run), null);
+        }
+        catch (Exception exception)
+        {
+            _end = (0, exception);
+        }
+
+        // (the application goes on with its streams once it is told of the end)
+        EndStreams(s_streamPatience);
+        Dispose();
+    }
+
+    /// <summary>Gives back what the program had, and tells of its end: the last of its threads has ended.</summary>
+    private void EndHosted()
+    {
+        _instance?.GiveBack();
+        _whenGone?.Invoke(_end.ExitCode, _end.Error);
+    }
+
+    /// <summary>Sends the program a signal from outside, or ends it.</summary>
+    internal void SendToHosted(int signal)
+    {
+        var program = _hosted!;
+        if (program.HasEnded)
+        {
+            return;
+        }
+
+        if (signal == SignalSet.Kill)
+        {
+            program.End(128 + signal);
+            return;
+        }
+
+        Raise(new SignalInfo(signal, SignalInfo.ByUser, Environment.ProcessId, _user.User), program);
+    }
+}

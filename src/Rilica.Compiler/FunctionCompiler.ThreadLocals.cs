@@ -94,7 +94,7 @@ internal sealed partial class FunctionCompiler
 
         if (block.Index == _threadLocalsBlock)
         {
-            _il.EmitToken(ILOpCode.Call, _module.ThreadLocalsGetter, 0, 1);
+            AskForThreadLocals();
             _il.StoreLocal(_threadLocalsLocal);
         }
 
@@ -111,6 +111,18 @@ internal sealed partial class FunctionCompiler
         else
         {
             // (code of an instruction that is not where the instruction was)
+            AskForThreadLocals();
+        }
+    }
+
+    private void AskForThreadLocals()
+    {
+        if (_module.HasStateArgument)
+        {
+            EmitLoadState(_module.ThreadLocalsField);
+        }
+        else
+        {
             _il.EmitToken(ILOpCode.Call, _module.ThreadLocalsGetter, 0, 1);
         }
     }

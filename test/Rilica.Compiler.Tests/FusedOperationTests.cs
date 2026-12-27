@@ -299,6 +299,55 @@ public abstract unsafe partial class FusedOperationTests(int widest)
         }
     }
 
+    /// <summary>Shifts by what the lowest bytes of another vector's elements say: to the left, or to the right where it is negative.</summary>
+    [Theory]
+    [InlineData(16, 8)]
+    [InlineData(8, 8)]
+    [InlineData(8, 16)]
+    [InlineData(4, 16)]
+    [InlineData(4, 32)]
+    [InlineData(2, 32)]
+    [InlineData(2, 64)]
+    public void AShiftByCountsWithASignIsOneCall(int count, int bits)
+    {
+        string type = $"<{count} x i{bits}>";
+        foreach (bool isSigned in (bool[])[false, true])
+        {
+            foreach (var (name, method, rounds, saturates) in ((string, string, bool, bool)[])
+            [
+                ("shl", "", false, false), ("rshl", "Rounded", true, false), ("qshl", "Saturated", false, true), ("qrshl", "RoundedSaturated", true, true),
+            ])
+            {
+                BigInteger Expected(BigInteger value, BigInteger counts)
+                {
+                    int by = (sbyte)(byte)(counts & 0xFF);
+                    var shifted = by >= 0 ? value << by : (value + (rounds ? BigInteger.One << (-by - 1) : 0)) >> -by;
+                    var most = (BigInteger.One << (isSigned ? bits - 1 : bits)) - 1;
+                    return saturates ? BigInteger.Clamp(shifted, isSigned ? -most - 1 : 0, most) : shifted;
+                }
+
+                // (each by its own and, where one is known to be the count of all, by that)
+                string shift = $"call {type} @llvm.aarch64.neon.{(isSigned ? "s" : "u")}{name}.v{count}i{bits}({type} %a, {type}";
+                var calls = Run(count, bits, count, bits, bits, $"%r = {shift} %b)", (i, a, b, _) => Expected(a(i), b(i)), isSigned);
+                Assert.Single(calls, "VectorShiftBySigned" + method);
+                calls = Run(
+                    count, bits, count, bits, bits, $"%s = shufflevector {type} %b, {type} poison, <{count} x i32> zeroinitializer\n%r = {shift} %s)", (i, a, b, _) => Expected(a(i), b(0)), isSigned);
+                Assert.Single(calls, "VectorShiftAllBySigned" + method);
+            }
+        }
+    }
+
+    /// <summary>No instruction takes so much, and LLVM has no code for it either. It is no other result, and no message that says something else.</summary>
+    [Theory]
+    [InlineData("sshl")]
+    [InlineData("uhadd")]
+    [InlineData("smax")]
+    public void AnIntrinsicOfVectorsThatAreTooWideIsRefused(string operation) =>
+        Assert.Contains(
+            $"'llvm.aarch64.neon.{operation}.v8i32' of vectors that have more than 128 bits",
+            Assert.Throws<CompileException>(() => Run(8, 32, 8, 32, 32, $"%r = call <8 x i32> @llvm.aarch64.neon.{operation}.v8i32(<8 x i32> %a, <8 x i32> %b)", static (_, _, _, _) => 0, false)).Message,
+            StringComparison.Ordinal);
+
     /// <summary>Elements that are shifted, cut to half of their bits and put behind each other, by all shifts that there are.</summary>
     [Theory]
     [InlineData(16)]

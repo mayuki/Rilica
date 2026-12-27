@@ -184,7 +184,13 @@ declarations of the C that calls it say. And not later, because the compiler rea
   caller and it. For a declaration without a prototype (`int f();`) or with any number of arguments (`int f(int, ...);`),
   which are where others are, the types are those of the calls.
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
-  is translated with each of them.
+  is translated with each of them. But a function of 200 instructions or more that others branch to
+  (`SeparateFunctions`) stays one, and the branch is a call and a return: OpenSSL's `bn_mul_mont` leads to four such
+  functions, and with all of them in one method the JIT keeps little in registers. Whether that is the same shows once both
+  are translated (`FunctionLifter.FindParts`). It is not, and the long one is part of the other, where a way leads back,
+  which would be calls within each other without an end; where the other has left something on the stack, or something
+  else than the way back in `x30`, or an exclusive load without its store; and where the long one needs what only the other
+  knows, such as where its frame began.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
   where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
@@ -202,7 +208,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
   where not (`llvm.aarch64.neon.ld3`). The compiler [knows those](#vectors) already.
 - **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
   them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
-  a carry that is added), and what nothing uses is not written.
+  a carry that is added), and what nothing uses is not written. The carry of a sum with a carry (`adcs`, `sbcs`) is computed
+  from the highest bits of what is added and of the sum, which takes fewer steps than two comparisons.
 - **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
   address are followed instead, through what is between them, and are one constant that names the variable. The address of
   a function is that function, as in C.
@@ -222,16 +229,19 @@ once more, as one that takes a block of memory with a place for each register (`
 the block is only what the call needs. Each such function has a summary (`CallSummary`) of the registers that it reads
 before it writes them and of those that may be others when it returns; the caller writes the former before the call and
 reads the latter after it, and all others stay values of its own. A register that a function saves and puts back is not
-among them if its values show that.
+among them if its values show that. Of what a function changes, its callers use little: once all functions are
+translated, `PassedRegisters` takes out of each what no caller reads, and out of the callers what is then not taken, with
+all that was computed for it (flags, mostly). A function that a pointer may lead to keeps everything.
 
 - The block belongs to the function that C calls first, as one of its variables, and goes from one function to the next.
-  So a function that C does not call has no variables in memory, which in the isolated model would lie on the stack that
+  So in the isolated model a function that C does not call has no variables in memory, which would lie on the stack that
   the machine code itself uses.
 - Where functions call each other in a circle, one of them is asked for its summary before it has one. It is taken to
   read and change everything then, which is always right: what a function does not change is in the block what it was.
 - **The way back** (`x30`) has a number that is a mark. A return by `x30` goes to the caller, as what was loaded into it is
   what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
-  error where the register may have anything else.
+  error where the register may have anything else. That what is loaded from the stack into `x30` is what was saved there is
+  taken for granted: code that puts an address of its own on the stack and returns by it would go back to its caller.
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
   (`x0` to `x18`, `v0` to `v7`, `v16` to `v31`, the flags) is lost after it. The type is that of its definition, or of a
   declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
@@ -253,6 +263,9 @@ among them if its values show that.
   only a program that has the address of such a function is compiled with it.
   A function that C declares as `void f(void)` and does not call by its name counts as one that it does not declare. FFmpeg
   has such declarations for functions that take arguments, and converts the pointer.
+- **A function that two files of C declare with different types** is one function for each type, and its address in the one
+  file is not equal to that in the other. With one address for both, calls by one of the types would go through registers
+  in memory. No program was met that compares them.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
@@ -267,7 +280,24 @@ together may have there, whatever they touch.
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.
 - A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
-  or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
+  or a `longjmp` that leaves the function does not leave it lower.
+- **What a function takes for itself is no matter of this stack** (`FunctionLifter.Frame.cs`). Most functions move the
+  stack pointer by numbers that are in the code, and nothing that they call looks for the stack. Such a function does not
+  ask where the stack is and puts nothing back. What it stores in one place of the code and loads after that is the value
+  that was stored, so a register that it keeps for its caller is neither a store nor a load. What is left is a variable of
+  the function with host addresses. In the isolated model a function that needs one stays on the program's stack as it was,
+  since a variable would lie there too. On x64, a call of a function that keeps four registers and computes two steps takes
+  about 0.5 ns with this, and 2.6 to 3.6 ns with the machine's stack.
+- **A function stays on the machine's stack where somebody could tell the difference.** What it calls may look for the
+  stack: a function in assembly that finds arguments there, one that is called through a pointer, or one of a circle of
+  functions that call each other. (What a function calls is translated before it, so that is known.) It may move the stack
+  pointer by what is in a register, or to a multiple of 64, say. Or it does more with an address in its frame than load and
+  store at a place that the code names: it hands it on, returns it, stores it, compares it or adds an index to it.
+  Interpreters compare such addresses to see how deep their calls are, and those have to be of one stack.
+  **A limit:** what such a program measures leaves out the functions between that are not on the machine's stack. With host
+  addresses that are those of C, and those in assembly whose frame is a variable or nothing. Where one function in assembly
+  calls another by way of C, and only that is between them, both have the same stack pointer, which on a processor they never
+  have. No two frames overlap by this.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
@@ -322,8 +352,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
   module calls that function. What the text means depends on the registers that the operands get, by their constraints,
   and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
-  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
-  those that put something in another section, which is a variable of each.
+  has its arguments and results where AAPCS64 puts them. (Results may be more than any of C's: numbers in both kinds of
+  registers, or more than eight of a kind. They are where LLVM puts them then, the first in the registers of each kind,
+  the second all in memory, whose address the function gets in `x8`.) Pieces that are the same in a module are one function,
+  but for those that put something in another section, which is a variable of each.
 - **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
   for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
   with another number is another function.
@@ -353,9 +385,11 @@ models.
 
 ### What is translated of it
 
-- **General registers**: loads and stores (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
-  products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
-  the relocations of addresses, literals and branches.
+- **General registers**: loads and stores, arithmetic, logic, fields of bits, products and quotients, conditions, branches,
+  calls, jumps by a table, the stack, barriers, the CRC32 instructions, and the relocations of addresses, literals and
+  branches.
+- **Atomic instructions**: loads and stores with an order, exclusive ones, and those that change a number in memory in one
+  step (`cas`, `swp`, `ldadd` and their like), of 1 to 8 bytes ([below](#other-threads-and-the-system-in-machine-code)).
 - **Vector registers**: loads and stores of all kinds (`ldr`, `ldp`, `ld1` to `ld4` and `st1` to `st4` of whole registers and
   of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic,
   comparisons, the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their like), and the arithmetic of
@@ -363,12 +397,13 @@ models.
   narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`), sums of products of bytes (`sdot`, `usdot`,
   `smmla` and their like). Arguments and results of C in them are those of floating point, vectors, and structures of up to
   four of a kind.
+- **Floating point** of 16, 32 and 64 bits, one number or a vector ([below](#floating-point-in-machine-code)).
 - **Instructions for ciphers**: the rounds of AES, SHA-1 and SHA-256, and the products of GCM
   ([below](#the-processor-that-a-program-finds)).
-- **Registers of the system**: the flags, and the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which
-  are those of `Stopwatch`.
-- Not yet: floating point, atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
-  the lines of the source (`.debug_line`).
+- **System calls** (`svc`), and **registers of the system**: the flags, the thread pointer, the count of the time with its
+  frequency (`cntvct_el0`, `cntfrq_el0`), which are those of `Stopwatch`, `fpcr` and `fpsr`, which have nothing, and those
+  that say what the processor is and has.
+- Not yet: the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
@@ -379,17 +414,76 @@ Some of it is as it is because of what a program here is:
   stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
-- The bit that says that some result was kept in its range (`QC` of `fpsr`) is not kept, and code that reads it is not
-  translated.
+- The bits that say what happened to some result, that it was kept in its range or rounded, are not kept: `fpsr` is always 0.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
-`VectorArithmeticInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and
-jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be,
-and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one) it
-compares with the record of such a run.
+`VectorArithmeticInstructions.cs`), 1,121 for those of floating point (`FloatingPointInstructions.cs`), 386 for atomic ones
+(`AtomicInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and jump
+(`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be, and
+compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one and has
+the instructions) it compares with the record of such a run.
+
+### Floating point in machine code
+
+`FunctionLifter.FloatingPoint.cs` has each name of an instruction once, for one number and for vectors of all sizes: the IR's
+instructions are for both, and what it has none for is LLVM's intrinsic for the vectors of AArch64 with the instruction's
+name, which the compiler knows from `arm_neon.h`. So a function of assembly and one with the same intrinsics become the same
+code.
+
+- **What a register has** is the number that was written last, whatever its type, and it is taken for another only where an
+  instruction asks for another. A loop that adds up one number has it in one local as a number, and one in an FFT has its
+  vectors of `float` as such.
+- **`fmla` and `fmadd` are rounded once**, by `llvm.fma`. That is one instruction on Arm64, and on x64 where that has FMA; else
+  the C library's or .NET's function for it, which is slow.
+- **A comparison** (`fcmp`) sets the four flags, and what is asked of them is asked of the numbers instead, as for integers:
+  `b.gt` after it is a jump that compares. `NumberFlags` has which question each condition is, also where one of the two is no
+  number (NaN): `b.lt` is then taken and `b.mi` is not.
+- **The least and greatest**: `fmax` gives NaN where one is that, `fmaxnm` the other. Where one of the two is a NaN that
+  signals, `fmaxnm` gives a NaN on AArch64 and the other here.
+- **Which NaN** comes out of a sum or a product is the host's choice: x64 makes one with the sign, AArch64 one without, and
+  of two they take different ones. The tests take all for one.
+- **Halves** are computed with as floats, one operation at a time ([Values](#values)). Between them and an integer of 32 or 64
+  bits with digits behind the point (`scvtf h0, x0, #12`) it goes by a double, and one of more than 53 digits is first
+  made one that has zeros at its end and is rounded to the same half.
+- **How numbers are rounded** cannot be set. `mrs` of `fpcr` gives 0: to the nearest, no flush of small numbers to zero, NaNs
+  as they are. `msr` of 0, or of what was read there, does nothing, and another constant is not translated: a library that
+  has small numbers flushed to zero for speed has to be built without that. What is no constant (it was kept on the stack, to
+  be put back) is looked at when it is set, and ends the program where it is not 0.
+
+OpenBLAS (its kernels for Neoverse N1) passes its tests of the C interface, and FFmpeg's functions for sound and its
+transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits, and
+products of matrices take 1.1 to 1.3 times as long. Each of those functions has all sizes of blocks unrolled, some 2,400
+instructions, and is [several methods](#a-function-as-several-methods): as one it is more than the JIT optimizes, and took 4 to
+9 times as long.
+
+### Other threads and the system in machine code
+
+- **An exclusive load** (`ldxr`, `FunctionLifter.Atomics.cs`) is a load that notes the address and the value, and the exclusive
+  store after it is a compare and exchange with that value. What is noted is like two registers more, so the two can be in
+  different blocks. It differs from a processor in one thing: where another thread changed the number and changed it back in
+  between, the store is done, which a processor refuses. An algorithm that relies on that (a list from which elements are
+  taken with nothing but `ldxr` and `stxr`) can go wrong. A store to another address than that of the load is not done, and
+  one with no load before it in its function is an error. `clrex` clears what the function has noted, and not what its caller
+  has.
+- **Orders** are not told apart: `ldar` and `stlr` are sequentially consistent, and what changes a number in one step
+  (`Interlocked`) orders all that is before and after it.
+- **Pairs of 16 bytes** (`ldxp x0, x1`, `casp x0, x1`) are not translated, since .NET has nothing that changes 16 bytes in
+  one step. Pairs of 8 bytes are one number.
+- **A loop that waits** for another thread may do so with a plain load. The JIT does a load once, before the loop, if nothing in
+  the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
+  volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
+  more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
+- **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
+  C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
+  `x5`. The other registers stay as they were.
+- **The thread pointer** (`tpidr_el0`) is what `__builtin_thread_pointer` gives. It can be read and not set.
+- **`dc zva`** makes 64 bytes zero, as `dczid_el0` says. The operations on caches do nothing: they are for code that a program
+  writes, and it cannot write any here.
+- Registers and operations that need a feature which the processor lacks (`dit`, `rndr`, `dc cvap`) are illegal instructions
+  like others of such a feature (`A64Processor`). The counter of cycles is one too, since Linux does not let programs read it.
 
 ### The processor that a program finds
 
@@ -404,8 +498,11 @@ it for a process, and the auxiliary vector and the machine code both ask there.
 - **The instructions for ciphers** are there if the host's processor has some for the same: AES and the products of GCM on
   Arm64 and on nearly all of x64 (AES-NI, `pclmulqdq`), SHA-1 and SHA-256 on Arm64 only, as .NET has no method for x64's.
   Without them the library's other code is the faster one: SHA-256 step by step takes longer than OpenSSL's in vectors.
-- **What is not translated yet** is not told of (floating point of half precision and atomic instructions are the
-  processor's, but no bit of `AT_HWCAP` says so): code that asks for these has another way.
+- **What is slow** is not told of. Arithmetic with halves (FP16) is the processor's, but each vector of them is made one of
+  floats and back: code that asks has another way, which is that with fewer such conversions.
+- **The registers of the processor** (`id_aa64isar0_el1` and those beside it) say the same as the auxiliary vector
+  (`MachineCpu.Identity`), as they do on Linux, which answers for the processor when a program reads them. `midr_el1` has no
+  maker (0), so that nobody takes it for one whose instructions are known to be slow or fast.
 - **The setting** `Rilica.MachineCpu` of the process adds and takes away: `+crypto`, `+aes`, `+sha2` and the same with `-`,
   several with commas, of which the last one counts. `rilica compile --executable --machine-cpu=+sha2` writes it into the
   program's `runtimeconfig.json`, and as `MachineCpu` it is a property of `eng/executable`. For a library it is a
@@ -430,7 +527,8 @@ signal (`SIGILL`, with the position of the machine's stack as it is there), if i
 ends with an exception that names the setting. The intrinsics of C have no check: who compiles for a processor with
 AES says that it has it.
 
-An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way.
+An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way, and what
+follows it is not looked at.
 
 The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, those of wolfSSL's `testwolfcrypt`, those
 of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with
@@ -825,6 +923,59 @@ name of the assembly written into it. But on macOS it then has to be signed anew
 (console or window) and resources, there is one for each system, and all of it would be a second way to what the
 SDK does. For the other rows the SDK is needed anyway.
 
+### A program that an application runs
+
+An application of .NET starts a command such as `ffmpeg` as a process, talks to it by pipes and reads its exit code.
+`rilica compile --hosted NAMESPACE.CLASS` makes a class of such a program, whose methods run it inside of the
+application's own process, as often as it likes and several times at once:
+
+```sh
+rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
+```
+
+```csharp
+int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
+```
+
+- **What is written** is one assembly that shows one class and nothing else:
+
+  ```csharp
+  public static class Tool
+  {
+      public static HostedProgram Program { get; }
+      public static Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
+      public static Task<int> RunAsync(ProgramOptions options, CancellationToken cancellationToken = default);
+      public static RunningProgram Start(ProgramOptions options);
+  }
+  ```
+
+  The methods are those of `HostedProgram`, by which an application passes a program on that it does not name. All
+  that they do is C# in `Rilica.LinuxSyscalls` ([A program inside of an
+  application](#a-program-inside-of-an-application)), and none of it is generated, as with [a program that starts by
+  itself](#a-program-that-starts-by-itself).
+- **Each run has a state of its own** (`StateMode.Instance`), with its data and its function table. The class of the
+  state is derived from the host's `ProgramInstance`, so the object that the program passes to all of its functions is
+  what the host knows a run by: the functions that the C library imports are those of `HostedImports`, which take it
+  as one more parameter at the end. So a system call or a `malloc` looks for no host by its thread. That a program's
+  data is in an object and not in static fields costs no time that could be measured (zlib, LZ4, SQLite, Lua).
+- **Each thread of a run has an object too**, a copy of the first one's (`ProgramInstance.CreateThread`): the data and
+  the function table that the copies refer to are the same, and the thread pointer and the address of [the thread-local
+  variables](#thread-local-variables) are fields that each thread sets anew as it begins (`RunThread`, which is
+  generated). They need no look at a `[ThreadStatic]` field, as those of other programs do.
+- **The assembly refers to `Rilica.LinuxSyscalls`**, and so does the application: its types are what several programs
+  and their application have in common, such as the options that a method of the application's makes for either of two
+  programs. What the program uses of `Rilica.Runtime` is in the assembly itself ([One assembly with all that it
+  uses](#one-assembly-with-all-that-it-uses)), since nobody outside has to do with it, and what is written for a
+  program by the compiler and what it calls there have to be of one version. What the assembly asks of
+  `Rilica.LinuxSyscalls` is little (`HostedProgram`, `ProgramInstance`, `HostedImports`), and stays as it is, so that
+  a program that was compiled before runs with a newer host.
+- **The program's pointers are addresses of the process**: a buffer is read and written where it is, and a memory of
+  its own would protect the application from little, since a recursion without an end or an access past that memory
+  ends the process in either case.
+- **It can be compiled ahead** (Native AOT) with the application, and trimmed: nothing looks for a type by its name.
+- **What is refused**: what `--executable` refuses, that option itself, `--static-link`, callbacks, a program with a
+  memory of its own, and one of WebAssembly.
+
 ### An assembly for Rulidot's host
 
 `CompilerOptions.Host` (`rilica compile --host rulidot`) says which host starts the assembly. The functions are
@@ -936,7 +1087,8 @@ rilica: error: 1 function has what is not supported (1 kind):
 - An address that is taken is no call: what a program calls through a pointer or a table is not told.
 - A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
   that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
-  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`).
+  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`). [A program that an application
+  runs](#a-program-that-an-application-runs) has threads although its state is an object.
 - A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
   told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
@@ -967,7 +1119,8 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
-| An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of 65 to 127 bits | `System.UInt128`, through helpers |
+| An integer of 128 bits | Two `int64`; `System.UInt128` as an argument, a result, and for the operations that are helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
@@ -983,8 +1136,17 @@ that carries a byte it has loaded, as zlib's search for a match has two, extende
 
 **An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
 header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be
-another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
-its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
+another's, or on a page that is not there. One of 5 to 7 bytes is its first four and its last four, which have some in
+common (`Ops.LoadBytes`), one of 9 to 15 its first eight and its last eight (`Ops.LoadBytes128`), and one of 3 is two and
+one: two moves and a shift. A copy to a local that is read there as a whole is as few instructions, but the processor
+has the whole only once both parts are in its cache, which a loop that looks colours up waits for each time.
+
+**The intrinsics of integers** (counts of bits, `bswap`, shifts of two words joined, saturating sums, sums that say
+whether they overflowed) are there for every width up to 128 bits. clang makes them of plain C, by what a program computes
+and not by what a processor has: a number of six bytes that a header has in the network's order is a `llvm.bswap.i48`,
+and a loop that counts the bits of an `__int128` a `llvm.ctpop.i128`. One of a width that is no CIL type is that of the
+type with what is above its width taken away before or after: the bytes of an `i48` are those of 64 bits turned, and
+shifted down by 16. A product of 33 to 63 bits can have more than 64, so whether it fits is asked of 128.
 
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
@@ -1068,6 +1230,20 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of 128 bits.** `System.UInt128` is a structure whose operators are methods, and the JIT stops inlining in a function that has
+many of them. That is where C has such integers: a product of two numbers of 255 bits, as the curves of signatures have them, is
+25 products of `uint64_t` as `unsigned __int128` and their sums, and most of those operators were calls. So before its function is compiled
+(`IntegersOfTwoWords`), such an integer is taken apart into two words of 64 bits. A sum is two sums, with the comparison of the lower one
+for what it carries; a shift by a constant is of whole words and then of the bits that are left; the word above a number
+that was made wider is a zero or its sign, and what is computed with a zero is nothing. A product is `Math.BigMul` of the lower
+words, which is `mul` and `umulh` on Arm64, and of the others only what is not zero. A load is two loads. What nothing takes of all that is
+dropped, as the lower word of a product is of which only the upper is taken.
+
+The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
+floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
+exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
 that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
@@ -1075,7 +1251,7 @@ that is half of another becomes the vector as an `i1024`, shifted by 928 and cut
 integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
 `select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
 puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
-of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well). The result is cut to a few words as a
 rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
 conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
 nothing was seen to make them.
@@ -1130,7 +1306,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More bits than the widest vector (`--widest-vector`, 256) | Several, of so many bits but for the last |
-| `fp128`, and integers of more than 64 bits that are whole bytes | Each element a value of its own |
+| `fp128`, and integers of any other width | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -1145,6 +1321,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
   `i16`) it is `ExtractMostSignificantBits`.
+- **Elements of any other width** come from C as well: clang reads a structure of three `uint16_t` as one `i48`, and a
+  loop over such, a lookup of colours, has vectors of them, as one over `_BitInt(12)` has `<8 x i12>`. An operation of
+  these is one for each element. The loop is no slower than without vectors where only some of its values are such, and
+  half as slow again where all are (`_BitInt(7)`). Those of no whole bytes are not loaded or stored, which no C does.
 - **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the conversions
   between widths and between integers and floating point, the least and greatest, the saturating sums, `abs`, `sqrt`,
   the roundings, `fma`, the sums and the other reductions, the elements taken and put, and a `shufflevector` that is a
@@ -1214,6 +1394,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   steps as before for any other processor, so nothing changes for x64: there the products of bytes and of 16 bits with
   their sums stay as `VectorIdioms` has found them. A constant that such a step widens is given in both widths, since
   the JIT does not compute it.
+  Shifts by a count in a register, to the left or to the right as its sign says (`sshl`, `urshl`, `sqshl`), are among them
+  too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
+  its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
+  one count for each size, which is taken where the counts are seen to be the same.
   (.NET 11.0.0 and 11.0.1 compile `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
 - **What only NEON has** (`FusedOperations.OnArm.cs`, `ArmInstructions`, `FunctionCompiler.OnArm.cs`). A product by one element of a
@@ -1499,7 +1683,8 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
   and frees it by a destructor of `pthread_key_create` (mimalloc its heap) keeps the block, unless the thread calls what
   the library has for that (`mi_thread_done`).
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
-  the data like any other: one thread runs an instance at a time.
+  the data like any other: one thread runs an instance at a time. [A program that an application
+  runs](#a-program-that-an-application-runs) is none of these: its state is an object for each thread.
 
 **In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
 .NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
@@ -1551,7 +1736,8 @@ A thread that C code starts is one of .NET's (`System.Threading.Thread`), and ru
 of the caller's does. There is nothing between: a mutex of musl's is a word in memory and a futex of the host's,
 whichever threads contend for it. This is for programs whose pointers are addresses of the host. One with a memory of
 its own has its stack pointer and its thread-local variables in one place, so its `pthread_create` answers `EAGAIN`,
-and the compiler [warns of the call](#calls-that-cannot-work).
+and the compiler [warns of the call](#calls-that-cannot-work). [A program inside of an
+application](#a-program-inside-of-an-application) has threads as well, which end in a way of their own.
 
 **How one starts.** `pthread_create` is musl's, but for what it asks of a kernel
 (`eng/musl/src/thread/pthread_create.c`): it allocates what the library has for a thread, puts the thread on its list,
@@ -1596,9 +1782,9 @@ starts many threads at once can throw and catch an exception itself first.
 
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
-leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
-between them that is C# has its `finally` blocks run. Where a thread of the caller's calls `pthread_exit` in a
-library, that exception is what the caller gets, and its thread goes on.
+leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does in a program
+that is not all of the process, so what is between them that is C# has its `finally` blocks run. Where a thread of the
+caller's calls `pthread_exit` in a library, that exception is what the caller gets, and its thread goes on.
 
 **How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
 `main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
@@ -1606,9 +1792,19 @@ thread of .NET's cannot be stopped from outside: one that waits for another thre
 and ends at once, and any other at its next system call, or where a program with handlers looks for
 [signals](#signals). One that waits in a read or for a connection ends when that is over, and a loop that does neither
 never does; what the program had is there for them until the last is gone (`LinuxSyscallHost._users`), also when the
-host is disposed. In a program that is the process (`--executable`) none of
-that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
-`Run`, and there ends the process, with the stack trace of that thread.
+host is disposed. What goes wrong in a thread (a trap, an access to null) is an exception of `Run`.
+
+**How a program ends that is the process** (`--executable`, `--main`). Linux stops all threads at once, and until then
+each may use what another has on its stack: a thread that works on what `main` has there does not have to end before
+`main` calls `exit`. Here one that computes goes on until .NET has ended the process, which takes some milliseconds. So
+no thread leaves its functions, and none ends: the one that ends the program, and each that makes a system call after
+that, stays where it is (`HostProcess.Stay`), and the process's first thread, which waits for this alone, goes on with
+the exit code (`HostProcess.End`). It returns it from `ProgramStart.Run`, whichever thread or signal has ended the
+program, so that a host of one's own can do something after it; what goes wrong as a stream of that host's is flushed
+for the end is an exception there. (The threads, with the addresses of their stacks, are there for as long as the
+process is, also where such a host goes on for long.) C# between the functions, a callback that called one
+which calls `exit`, has no `finally` blocks run, as with `Environment.Exit`. What goes wrong in a thread ends the
+process there, with the stack trace of that thread.
 
 **In a library** the threads that it starts belong to no call. They go on after the export that started them has
 returned, as natively, until they end themselves or the host is disposed. They are background threads, which keep no
@@ -2276,7 +2472,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
-  write, a barrier lets nothing across.
+  write, a barrier lets nothing across. It goes a hundred values deep at most, and the next one has a local (`MaxDepth`):
+  the compiler goes as deep into its own stack, and ten thousand numbers added one after the other used that up.
 - **Nowhere.** An instruction that nothing uses and that only computes a value is not emitted, nor is what is computed in
   its place. That must not be a call, a volatile load or an atomic one, which are there for more than their value: it stays
   where it is, and its value is dropped. The same goes for the few operands that an instruction has no use for (`LeavesOut`):
@@ -2376,8 +2573,12 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
   blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
   taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods. Where no
-  choice makes every method fit (a function that is one long block), the function stays one method.
+  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods.
+- **A chain of blocks**, each of which leads to all the rest, has no such parts but its last blocks, and is taken apart
+  from there: the largest part is taken out, then the largest that there is without it, and so on. What several of these
+  lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
+  Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
+  function that is one long block), the function stays one method.
 - **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
   function's arguments and, after them, the locals that its code touches and that hold something where it is
   entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
@@ -2405,6 +2606,11 @@ calls runs 2.2 times the instructions of native code on Arm64, not 26 times as m
 
 A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
 assembly for Rulidot's host, which says of itself that its functions are whole.
+
+A function of [machine code](#machine-code-for-aarch64-rilicaaarch64) that C calls is split like any other: its first method
+notes where the machine's stack is and gives it back, and its parts, which it calls in between, go on with that stack. One that
+only machine code calls is not where the program has a memory of its own, since it has no frame that the values could be handed
+over in.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
@@ -2959,14 +3165,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   has such a place too, but nothing that a file is opened with says to write behind the end and to read anywhere: there
   the host keeps that, and asks for it with each write. A read or a write at a place of the call's own (`pread`,
   `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
-  process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
-  as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
-  `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program may open meanwhile.
+  process that has the same open file may. A `pwrite` to a file of `O_APPEND` writes behind the end, whatever place it
+  names, as on Linux. Windows and macOS would write where it says, so there the host writes as `write` does and puts
+  the place back. On macOS another thread that uses that very file's place meanwhile may meet that: a `read` finds it
+  moved, and what a `read`, a `write` or an `lseek` makes of it may be undone. A pipe among the files (`mkfifo`) is one
+  of the system's as well, with `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program
+  may open meanwhile.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
-  stays open when the program closes it. Of a terminal or a pipe `fstat` tells what the system does; on Windows it says
-  no more than which of the two it is.
+  stays open when the program closes it. Output and errors that go to one open file (`> out 2>&1`) have its place and
+  `O_APPEND` in common, on Windows too, where the host asks whether they are one. Of a terminal or a pipe `fstat` tells
+  what the system does; on Windows it says no more than which of the two it is.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
@@ -3026,14 +3236,95 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is nothing else
-  (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that is taken as it
-  is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands. For a C library
-  takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is `C:\data`.
-  (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to there:
-  `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused
-  (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a drive's own directory (`C:file.txt`) among them.
-  Upper and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev` has what programs
+  are told to write to; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
+  matter. Under a directory that is given as a root nothing of this holds.
+- **`/dev` on Windows** has `null`, which takes what is written to it, and `stdin`, `stdout` and `stderr`, also as
+  `fd/0` to `fd/2`. To open one of the three is to have one more descriptor of the same (`dup`), as on macOS: what
+  `access_log /dev/stdout` writes comes behind what the program has written there, and how the file is opened
+  (`O_TRUNC`, `O_APPEND`, `O_NONBLOCK`) changes nothing for the descriptor that there is. Linux opens a file anew by
+  such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
+  renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
+  path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
+- **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
+  system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
+  on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
+  put a stream in its place (`FindDescriptor`). They are opened as the system opens its own: a file on Linux anew,
+  with a place of its own in it, and on macOS as a `dup`. What only the host has is a `dup` everywhere. A directory of
+  a number (`/proc/self/fd/5/name`) is known by its own names from there on, since another one may have the number
+  later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
+  which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
+  directory than the system's, there is nothing of this but what is in it.
+    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
+      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
+      such a link tells of the process's.
+    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
+      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
+      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
+      not what an action before has put there (`adddup2`).
+- **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
+  may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
+  `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
+  like any other. So a path is read as Windows reads it only where it is known who wrote it, and otherwise these are
+  names here too, which no file has: nothing is found by them (`ENOENT`), and nothing can be made (`EINVAL`).
+  - **A program** (`LinuxSyscallHost.Run`, `--executable`) knows what its user wrote by its arguments (`WindowsUser`).
+    But who starts a server with `--key ..\tls\key.pem` does not mean that anybody may have `/..\tls\key.pem`. So as
+    much as can be is given to the program as Linux has it, and the host need not know it any more.
+    - This is done with an argument that is a path, with the value of an option (`--file=C:\x`, `-oC:\x`) and with what
+      is behind an `@`. A whole path is one wherever it leads: `/C:/data` for `C:\data`, `/UNC/server/share` for
+      `\\server\share`; the program knows it by that for a whole one. `echo C:\x` writes `/C:/x`. An environment
+      variable is given so too.
+    - A path from a directory (`..\x`) looks like an expression (`.\d`), so there has to be something: a file or a
+      directory of that name (`../x`), or the directory for a new one that has an extension (`hls\a.m3u8`,
+      `frames\%03d.png`), be it from a directory that another argument names (`-p C:\www -c conf\my.conf`; the first
+      few such arguments are tried).
+    - Any other argument stays as it is, for nobody can tell what the program does with it: it may take a path out of it
+      (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
+      Windows. If it is all of the argument, or of the value of an option, and does not leave the directory by a `..`,
+      a program may also make other names of it: `sub\x-journal`, or `sub\new/x` once there is such a directory.
+    - One that leaves the directory by a `..` and was not there at the start is known by just its text, or a client could
+      have names beside it that nobody meant for them. So a program can make `..\out`, but finds no `..\out/x` in it
+      (`EINVAL`), and SQLite makes `..\newdb`, but not the `..\newdb-journal` that it needs to write. With a `/`
+      (`../out`) all of that is as on Linux.
+    - That is so only as long as the program is in the directory that it was started in, and has not gone to any
+      (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
+      directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
+    - No path is what names nothing (`\`, `C:`, `..\`), nor what begins with one `\`, which is mostly what is quoted.
+    - What is left: **a server that never goes to a directory, and serves the one that it is started in**, gives what
+      its user named with a `\` in the middle of an argument (`key=..\x`), or before it was there, if it is asked for
+      just that. A server's arguments are best written with `/`: the host then has nothing to know of
+      them.
+    - What the program reads somewhere else, in a file with settings or as something typed, is not known for its
+      user's. `/C:/data` is understood everywhere.
+    - It asks no other servers for a share than those in its arguments and variables, and that of the directory that it
+      was started in: Windows tells a server who the user is, and proves it.
+    - What a web server starts for a client (CGI, known by `GATEWAY_INTERFACE`) has that one's words in its arguments
+      and variables. So only whole paths are written as on Linux there, nothing is looked for, and no server is taken
+      from them. (The same will hold for a program that a program of this host starts, which may have looked through the
+      arguments as on Linux. Windows has no such calls here yet.)
+  - **A library** has C# code for a caller, which joins paths by `\` (`Path.Combine("data/db", "x.db")`). So `\` parts
+    names everywhere in its paths, but for a `..\` behind a `/`, and a path of its caller's may be behind the current
+    directory. Whoever gives such a library names that others have written looks through them first, as with any C#
+    code, or gives it a `RootDirectory`.
+  - **A link** (`symlink`) leads to what is written with a `/`: Windows would follow the `..\..` of an archive.
+
+  (`readlink` of a path that is written as on Windows tells the path as the program has it, as if it were a link to
+  there: `realpath` goes from `/` to `/`, and would take all of it for one name.)
+- **Names that Windows has no files by** are refused in the same way, whoever wrote them: a stream of a file
+  (`file.txt:stream`), a path from a drive's own directory (`C:file.txt`), a drive that is not in the root, what has
+  one of `<>"|?*` or a control character in it, and what consists of dots and spaces.
+- **Other names of a file.** Windows finds `x` by `x.` and `x `, and `long directory` by `LONGDI~1`, and takes `con` for
+  a device (before Windows 11 in every directory). A server that refuses `/deny` to everybody does not know `/deny.` for
+  the same. So the host's paths are such that Windows takes them as they are (`\\?\C:\data`), and a file has one name,
+  but for upper and lower case, which are the file system's matter. What the user of a program has in its arguments, or
+  C# code calls a library with, may have short names: they are given to the program as the long ones, or taken for
+  them (`REPORT~1.TXT` may be a file's own name, too, and is that where the first directory has it). So are those in
+  what a link leads to. In anything else a short name finds nothing (`ENOENT`). Nothing is made by a name that Windows
+  would take for another one (`EINVAL` for `x.`, and for `con` where that is a device), since other programs could not
+  even delete that. Windows says itself which names these are (`Path.GetFullPath`), as it differs by its version:
+  Windows 11 has files `con` and `con.txt` like any others, but not `nul`. `nul` is `/dev/null` where a user or C#
+  code writes just that.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
@@ -3049,7 +3340,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   file is closed in the process: SQLite knows that of its own, and the host opens no file besides, but C# code that
   opens and closes the database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those
   of a native one. On other systems every lock is given and none is found held, which is right only while no other
-  process writes the file.
+  process writes the file. Of the programs that an application runs each has locks of its own ([A program inside of an
+  application](#a-program-inside-of-an-application)).
 - **Locks of a whole file** (`flock`) are of the open file and so of all its descriptors together, and have nothing to
   do with those of `fcntl`. On Linux and macOS they are the system's; and on macOS the two kinds are in each other's way,
   so that a program which takes both on one file is refused the second by its own first (`EAGAIN`). Windows has none:
@@ -3176,15 +3468,17 @@ wherever the thread is, which no method is, and that one does nothing but to loo
 the call ends with `EINTR`. Two things make that right:
 
 - A signal that comes just before the thread is in the call would end nothing. So the thread says when it goes in, looks
-  after that whether it is to wait at all, and is sent the signal again, after 100 µs and then every few milliseconds,
-  until it has seen why.
+  after that for what has come, and is sent the signal again, after 100 µs or 1 ms and then every few milliseconds, until
+  it has seen why. What has come by then does not keep it from making the call: Linux ends a wait, and does what needs
+  none whatever has come, so a `write` to a pipe with room never gives `EINTR`. `poll` and the like look once first.
 - One that comes just after the call would end one of the application's own. So a thread that leaves waits for who is
   sending it a signal, and makes a system call that does nothing, by whose end the signal has come.
 
 A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
 back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
 look by themselves whether the wait is to end; a read of a console or a pipe looks every 10 ms, once the program has a
-handler.
+handler. A call that waits for one of the host's own descriptors may have to wait once more, because what came was not
+enough or another thread took it. If a signal came with it, the call looks for what it needs that once, and ends then.
 
 **The timer** is .NET's clock on a thread of the host's (`DueWork`), and not the pool's, which a program that computes on
 all of its threads would keep waiting. It begins with the first timer that is set.
@@ -3336,12 +3630,18 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   that since 2.29, and with an older one a program in another directory than the process's starts none, `ENOSYS`).
 - **The search in `PATH`** (`posix_spawnp`) is the host's, by the program's own `PATH`, which it may have changed: it
   tries one directory after the other, and what the list says is done once.
-- **Signals.** The other program has those blocked that the thread has blocked, or that the attributes say. .NET has its
-  process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is set
-  back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the process
-  ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits for it in
-  `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host need
-  themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time).
+- **Signals.** The other program has those blocked that the thread has blocked, or that the attributes say. .NET has
+  its process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is
+  set back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the
+  process ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits
+  for it in `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host
+  need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time, and on macOS
+  `SIGUSR1`, by which .NET stops threads there). So a program that ignores `SIGUSR1` is right about itself on macOS,
+  but one that it starts does not ignore it. To have the process ignore it for just that moment would not do: .NET
+  does not send a thread the signal again while it takes one for being on its way, so a thread that computes would
+  hold up every garbage collection from then on. What the process was started to ignore already (`nohup`, or a shell's
+  `&`) such a program is told, and can end. What it was started to block its first thread blocks, and with it the
+  programs that it starts.
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
   kept to what the host gives this one: it has all files and the network. It is true for a program that starts by itself
   and for a library that does. Where it is false, and where the program has other files than the process
@@ -3364,6 +3664,11 @@ What is not as natively:
   counters, epolls and sockets of this one: their numbers are closed.
 - **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
   since both are the whole process's.
+- **A signal that the process was started to block** and that another process sends stays with the system, also when the
+  program does not block it any more: signals from other processes do not come to a program.
+- **`SIGTERM`, `SIGPIPE`** and those that are left alone, where the process was started to ignore them: .NET has set
+  another action for the first two by then, so the program is told that they are as by default, and ends when it writes
+  to a pipe that nobody reads.
 - **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
 - **On macOS a wait may miss that a program was stopped or goes on** (`WUNTRACED`, `WCONTINUED`), and then goes on for
   ever. That is rare, and happens where the signal comes just after the program has begun or was stopped, as with a
@@ -3414,6 +3719,82 @@ What is not as natively:
   done before takes some.
 - **Debuggers** find a process of .NET's by files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which are
   removed before the call. If the other program does not begin after all, they do not find this one any more.
+
+### A program inside of an application
+
+`HostedProgram` runs a program that is compiled for it ([A program that an application
+runs](#a-program-that-an-application-runs)) in the process of the application. `RunAsync` is all that most need;
+`Start` returns a `RunningProgram`, to which signals can be sent. Such a program has a host of its own for each run,
+and is like one that is run by `LinuxSyscallHost.Run` but for the following.
+
+- **What it has** is what a child process would have: the files of the process by their own paths, its environment
+  variables, its current directory, its network. `ProgramOptions` says otherwise. Its variables and its directory are
+  its own, whatever it does to them. Two things are not as with a child: its standard input is empty unless one is
+  given, since the console's is the application's to read, and it may start no other programs unless `StartsProcesses`
+  says so.
+- **It runs on a thread of its own**, which has 256 MiB of stack as a program's that starts by itself, or 8 MiB where
+  the system refuses that. `Completion` never goes on on that thread, so what the application does next cannot keep
+  the program's stack.
+- **Its standard streams are any `Stream`** of the application's (`LinuxSyscallHost.Streams.cs`). Only the
+  asynchronous methods of these are called: the bodies of a request and a response in ASP.NET Core have no others, and
+  a thread that waits for a task can be woken by a signal or by the end of the program, as nothing can wake one from
+  `Stream.Read`. Every write is followed by a flush, for the C library has done the buffering, and whoever is at the
+  other end is to see what the program says. No more is read from the standard input than the program asks for, so the
+  rest is there for the next reader. Where the program waits for its input beside other things (`poll`, `epoll`),
+  nothing can ask a `Stream` whether it has something: up to 64 KiB are read then, and kept for the program, and again
+  once it has taken them for as long as an `epoll` watches its input. An output is always said to have room, and a
+  write then waits, as one to a pipe does that has room for a part. An `IOException` of a stream's is an error of the
+  program's read or write (`EIO`). Any other exception is the end of the program and is told to the application, for C
+  knows no error that would say it. Streams that are not given are the process's own. When the program has ended, a
+  stream has a second to leave off what it does for it, of which its `CancellationToken` tells it. One that does not is
+  still used after `Completion`.
+- **How it ends.** `Completion` has the exit code: what `main` returned or `exit` was given, or 128 and the number of
+  the signal that ended the program, as a shell says it. A program that writes to a pipe that nobody reads ends so
+  (`SIGPIPE`, 141). Where it cannot go on (an access near null, a division by zero, a function that is not there), it
+  ends with a `ProgramFailedException`, whichever of its threads did it.
+- **Its threads leave it together.** As natively, a thread may work on what another one has on its stack until `exit`
+  ends both. Here it goes on until its next system call, and would write into the stack of a thread that has left its
+  functions, or read an address there and use it: the application would end by that. So a thread that is to leave waits
+  until all the others are to as well (`LinuxSyscallHost.LeavesTogether`). It does so in a filter of the exception by
+  which it leaves, which .NET asks before it leaves any function, and holds nothing of the host's then, for every
+  system call catches the exception first and throws it again. A program one of whose threads computes for ever
+  therefore does not end by `exit` either. `pthread_exit` leaves at once, as natively.
+- **How it is stopped.** `StopAsync`, `DisposeAsync` and the cancellation of `RunAsync` send it `StopSignal`
+  (`SIGTERM`, by which a server closes what it has open), and end it after `StopTimeout` at its next system call,
+  whatever it does about signals. A wait of its own is no obstacle to either. A program with a thread that computes and
+  makes no system call goes on, for .NET cannot stop a thread: `StopAsync` throws a `TimeoutException` after 5 seconds
+  more, and the program's memory stays, since its code still uses it.
+- **What it leaves behind** is given back before `Completion` ends: its data, the pages that it mapped, its files and
+  sockets, and every block of `malloc`. A program leaves those to its process, and ffmpeg run a thousand times would
+  take the application's memory. So its `malloc` keeps lists of them (`ProgramBlocks`, 13 ns more for a `malloc` and
+  its `free`): 32 bytes before each block, and 16 lists with a lock each, so that threads seldom meet.
+- **Its number** (`getpid`) is one of its own for each run, above all that Linux gives (4,194,304): programs make
+  names of it for files that nobody else is to have. `kill` with that number reaches the program itself.
+- **Its locks on files** (`fcntl`) are its own as a process's are: they keep out the other runs, the application and
+  all other processes, end when it closes any descriptor of the file, and do not end when another run or the
+  application does. The system knows such locks by the process, so on Linux and macOS they are those of an open file
+  here (`F_OFD_SETLK`), and of the files that the program has open of one, the first that it locks by has them all
+  (`HostKernel.ProgramLocks.cs`). Where that one is only for reading and the program locks for writing by another,
+  that one takes over what is locked, and nobody else can come in between. Four things are otherwise than for a
+  process. Of a file that is open once only for reading and once only for writing, a lock for reading cannot become
+  one for writing (`ENOLCK`). Where the first lock was made by a descriptor that is only for writing, one for reading
+  is made as one for writing, and keeps out others that read. A program that asks for locks of an open file itself
+  (`F_OFD_SETLK`) may have them in common with its others: neither keeps the other out, and both end together. And
+  nobody finds out that two wait for each other (`EDEADLK`). `F_GETLK` tells the
+  number of the run that has a lock, but a program outside of the process is told -1, as of each lock of an open file.
+  On Windows the host keeps who has which locks for all programs, and so for each run.
+- **What it does to the process** is what it can do by its files. `umask` and the signals that it ignores are its own.
+  `execve` is refused (`ENOSYS`), since the application would end with it.
+
+What is not as with a process:
+
+- **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
+  process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
+  is given what strangers send it belongs into a process of its own.
+- **A write to an application's stream is not given up.** How much a `Stream` has taken of what it was given is not
+  known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
+  thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
+  end of the program does end the wait.
 
 ### Where the system is not Linux
 
@@ -3494,12 +3875,12 @@ What is not as on Linux there:
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have.
+  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
+  object too, do have their own.)
 - **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
   blocks that one block dominates can be taken out of it ([A function as several
-  methods](#a-function-as-several-methods)). One that is a single long block, or a chain of blocks each of which
-  leads to all the rest, has no such parts and stays one method, which the JIT does not optimize: a part would
-  have to be entered at more than one place. None of the programs that are measured has such a function.
+  methods](#a-function-as-several-methods)). One that is a single long block has no such parts and stays one method, which
+  the JIT does not optimize. None of the programs that are measured has such a function.

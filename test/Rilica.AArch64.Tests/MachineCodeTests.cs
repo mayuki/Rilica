@@ -543,8 +543,8 @@ public sealed class MachineCodeTests
                 .globl real, switches, calls, leaves, jumps, on_stack, unused
             real:
                 nop
-                fadd d0, d0, d1
-                fadd d0, d0, d1
+                mrs x0, currentel
+                mrs x1, currentel
                 ret
             switches:
                 mov x9, sp
@@ -565,7 +565,7 @@ public sealed class MachineCodeTests
                 br x9
             1:  ret
             unused:
-                fsub d0, d0, d1
+                mrs x0, daif
                 ret
             """,
             """
@@ -573,15 +573,42 @@ public sealed class MachineCodeTests
             void switches(void *), calls(void), leaves(void), jumps(void *);
             void run(void) { real(1, 2); switches(0); calls(); leaves(); jumps(0); }
             """);
-        Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
+        Assert.Contains("machine code that is not translated yet: mrs of the register S3_0_C4_C2_2\n      in real (test.o, real+0x4)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in switches (test.o, switches+0x4)", error.Message);
         Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere), leaves (test.o, leaves: of elsewhere)", error.Message);
         Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps+0x8: x9 is computed)", error.Message);
-        Assert.DoesNotContain("fsub", error.Message);
+        Assert.DoesNotContain("S3_3_C4_C2_1", error.Message);
 
         // (a function has a thing once, though it is there twice)
         Assert.Equal(5, error.Problems.Count);
         Assert.Contains(error.Problems, static problem => problem is { Module: "test.o", Function: "calls", Line: 0, Place: "calls+0x4", Note: "of elsewhere" });
+    }
+
+    [Fact]
+    public void NumbersAreRoundedInNoOtherWay()
+    {
+        // (one that puts back what it has read, as code does that has set it in between, changes nothing)
+        const string assembly =
+            """
+                .globl upward, same
+            upward:
+                mov w9, #0x400000
+                msr fpcr, x9
+                ret
+            same:
+                mrs x9, fpcr
+                fadd d0, d0, d1
+                msr fpcr, x9
+                mrs x0, fpsr
+                scvtf d1, x0
+                fadd d0, d0, d1
+                ret
+            """;
+        Assert.Contains(
+            "machine code that changes how numbers of floating point are rounded (msr fpcr)\n      in upward (test.o, upward+0x4)",
+            Problems(assembly, "void upward(void); void run(void) { upward(); }").Message);
+        using var program = Build(assembly, ["double same(double, double); double run(double a, double b) { return same(a, b); }"]);
+        Assert.Equal(0.1 + 0.2, program.Call<double>("run", 0.1, 0.2));
     }
 
     [Theory]
@@ -604,9 +631,7 @@ public sealed class MachineCodeTests
                 .globl guarded
             guarded:
                 cbz x0, 1f
-                fmov d0, x0
-                fadd d0, d0, d0
-                fmov x0, d0
+                mrs x0, currentel
             1:  ret
             """,
             ["long guarded(long); long run(long x) { return guarded(x); }"],
@@ -614,6 +639,45 @@ public sealed class MachineCodeTests
         Assert.Equal(0L, program.Call<long>("run", 0L));
         Assert.ThrowsAny<Exception>(() => program.Call<long>("run", 1L));
     }
+
+    // (Arm leaves open what a processor does where it is to another place)
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AnExclusiveStoreIsDoneWhereTheLoadWasFrom(AddressModel model) => Check(
+        """
+            .globl store_at
+        // (three numbers, one that is stored at the second of them, and where it is loaded from)
+        store_at:
+            add x4, x0, #4
+            add x5, x0, x2, lsl #2
+            ldxr w3, [x5]
+            stxr w0, w1, [x4]
+            ret
+        """,
+        """
+        int store_at(u32 *numbers, u32 value, u64 from);
+        int check(void)
+        {
+            u32 numbers[] = { 1, 1, 1 };
+            CHECK(store_at(numbers, 7, 0) == 1 && numbers[1] == 1);
+            CHECK(store_at(numbers, 7, 2) == 1 && numbers[1] == 1);
+            CHECK(store_at(numbers, 7, 1) == 0 && numbers[1] == 7);
+            CHECK(numbers[0] == 1 && numbers[2] == 1);
+            return 0;
+        }
+        """,
+        model);
+
+    private const string PairOf16Bytes = "machine code that changes 16 bytes of memory in one step, for which .NET has nothing";
+
+    [Theory]
+    [InlineData("stxr w2, w1, [x0]", "an exclusive store of machine code with no exclusive load before it in the same function", ": stxr")]
+    [InlineData("ldxp x0, x1, [x0]", PairOf16Bytes, ": ldxp")]
+    [InlineData("caspal x0, x1, x2, x3, [x4]", PairOf16Bytes, ": caspal")]
+    [InlineData("msr tpidr_el0, x0", "machine code that sets the thread pointer (msr tpidr_el0)", "")]
+    public void WhatCannotBeDoneOfAtomicInstructionsAndOfTheSystemIsTold(string instruction, string expected, string note) =>
+        Assert.Contains($"{expected}\n      in one (test.o, one{note})", Problems($".arch armv8.1-a\n.globl one\none: {instruction}\nret", "void one(void *, long); void run(void) { one(0, 1); }").Message);
 
     [Fact]
     public void AnInstructionThatTheProcessorLacksEndsTheProgramWhenItRuns()
@@ -636,6 +700,23 @@ public sealed class MachineCodeTests
         Assert.ThrowsAny<Exception>(() => program.Call("end"));
         Assert.StartsWith("1 function(s) in machine code need SVE or SME, which the processor that the program finds does not have", Assert.Single(log.Messages));
         Assert.EndsWith("(guarded)", log.Messages[0]);
+    }
+
+    // (no processor comes to what is after it, so it is no matter that it is not translated)
+    [Theory]
+    [InlineData("mrs x0, S3_3_C2_C4_0", "RNG")]
+    [InlineData("mrs x0, S3_3_C2_C4_1", "RNG")]
+    [InlineData("mrs x0, S3_3_C4_C2_5", "DIT")]
+    [InlineData("msr S3_3_C4_C2_6, x0", "SSBS")]
+    [InlineData("mrs x0, pmccntr_el0", "PMU")]
+    [InlineData("sys #3, c7, c12, #1, x0", "DPB")]
+    [InlineData("cntb x0", "SVE or SME")]
+    public void WhatFollowsAnInstructionThatTheProcessorLacksIsNoPartOfTheProgram(string instruction, string feature)
+    {
+        var log = new WarningLog();
+        using var program = Build($".globl first\nfirst: {instruction}\nmrs x1, currentel\nadd x0, x0, x1\nret", ["long first(void); long run(void) { return first(); }"], log: log);
+        Assert.ThrowsAny<Exception>(() => program.Call<long>("run"));
+        Assert.StartsWith($"1 function(s) in machine code need {feature}, which", Assert.Single(log.Messages));
     }
 
     [Theory]

@@ -35,6 +35,7 @@ var publicTypes = new Option<string[]>("--public-type") { Description = "With --
 var start = new Option<string?>("--start") { Description = "TYPE,ASSEMBLY: the type whose method Start starts the program before the first of its exports runs, for a library with a C library (Rilica.LinuxSyscalls.LibraryStart,Rilica.LinuxSyscalls): whoever uses the assembly only calls its exports. Its _initialize (crt1-reactor.o) is what the type is given to call. With --address-model host" };
 var executable = new Option<bool>("--executable") { Description = "Make a program that starts by itself of one with main that is linked with its C library and the library's start (crt1.o of musl, crt1-command.o of wasi-libc): `dotnet NAME.dll` runs it as the process that it is then in, with the arguments, the environment, the standard streams and the files of this process (of WASI: the current directory as /). NAME.dll has all that it needs in itself, as with --static-link, and NAME.runtimeconfig.json is written beside it. The imports of the C library are bound to Rilica's host for it, whose assembly is taken from beside this tool unless --reference names it" };
 var main = new Option<string?>("--main") { Description = "TYPE,ASSEMBLY: as --executable, and the type whose method Run runs the program instead of Rilica.LinuxSyscalls.ProgramStart or Rilica.Wasi.ProgramStart, to give it another root directory or other streams. Its parameters are those of theirs, which it can call (the assembly is one of --reference)" };
+var hosted = new Option<string?>("--hosted") { Description = "NAMESPACE.CLASS: make of a program with main, linked with musl and the library's start (crt1.o), a class by which an application of .NET runs it inside of its own process, as often as it likes and several times at once: `await CLASS.RunAsync(arguments)` returns its exit code, and CLASS.Start gives what there is to do with it while it runs. Its standard streams, environment and directory are those of the process unless Rilica.LinuxSyscalls.ProgramOptions says otherwise. The assembly refers to Rilica.LinuxSyscalls, which the application refers to as well, and has all else that it needs in itself. Only for Linux on AArch64, with addresses of the host; a wrong access of the program's can end the application" };
 var widestVector = new Option<int>("--widest-vector") { DefaultValueFactory = static _ => 256, Description = "The bits of the widest vector of the runtime that a vector of the program becomes, 128, 256 or 512; one that has more becomes several. 128 for Native AOT and Arm64, whose vectors have no more (default: 256)" };
 var callbackSlots = new Option<int?>("--callback-slots") { Description = "How many functions of .NET the program can be given at a time to call through a pointer (Callbacks.Create of the assembly; default: 256 with --address-model host, and otherwise none)" };
 var assemblyName = new Option<string?>("--assembly-name") { Description = "The name of the assembly (default: the output file's name)" };
@@ -63,7 +64,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
-    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
+    inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, hosted, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
     maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
@@ -298,6 +299,32 @@ compile.SetAction(result =>
         return 2;
     }
 
+    HostedRequest? hostedProgram = null;
+    if (result.GetValue(hosted) is { } hostedName)
+    {
+        if (HostedRequest.ClassOf(hostedName) is not { } hostedClass)
+        {
+            Console.Error.WriteLine($"rilica: error: --hosted takes the name of a class (NAMESPACE.CLASS), not '{hostedName}'");
+            return 2;
+        }
+
+        // (what else does not go with it, the compiler says)
+        string? contradiction =
+            program is not null ? "--executable or --main, which make a program that is a process by itself" :
+            model == AddressModel.Isolated ? "--address-model isolated: the program's pointers are addresses of the process" :
+            result.GetValue(stateMode) == "static" ? "--state static: each run has a state of its own" :
+            result.GetValue(staticLink) ? "--static-link: Rilica.LinuxSyscalls is what programs and their application share, and all else is in the assembly already" :
+            options.PublicTypes.Count > 0 ? "--public-type: the types of the host are those of Rilica.LinuxSyscalls, which the application refers to" :
+            null;
+        if (contradiction is not null)
+        {
+            Console.Error.WriteLine($"rilica: error: --hosted does not go with {contradiction}");
+            return 2;
+        }
+
+        hostedProgram = new HostedRequest(hostedClass);
+    }
+
     // TYPE,ASSEMBLY
     static ImportBinding? TypeOf(string value) => value.LastIndexOf(',') is > 0 and var comma && comma < value.Length - 1
         ? new ImportBinding(value[(comma + 1)..].Trim(), value[..comma].Trim())
@@ -371,7 +398,7 @@ compile.SetAction(result =>
             return 2;
     }
 
-    return CompileCommand.Run(request, options, program, outputPath, logger);
+    return CompileCommand.Run(request, options, program, outputPath, logger, hostedProgram);
 });
 root.Add(compile);
 
