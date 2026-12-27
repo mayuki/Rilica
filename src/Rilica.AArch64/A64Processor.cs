@@ -16,5 +16,13 @@ internal static class A64Processor
 
     /// <summary>Whether the word is an instruction, and one that the processor has.</summary>
     public static bool Has(A64Instruction instruction) =>
-        instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef) && instruction.Requirement.IsMetBy(Features);
+        instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef) && instruction.Requirement.IsMetBy(Features) && !IsRandomNumber(instruction);
+
+    /// <summary>The features that an instruction needs, for messages.</summary>
+    public static string RequirementOf(A64Instruction instruction) => IsRandomNumber(instruction) ? "RNG" : instruction.Requirement.ToString()!;
+
+    // Reads a random number (rndr, or rndrrs, which is one of the same quality without others before it): an instruction that
+    // every processor has, of a register that is there with a feature only
+    private static bool IsRandomNumber(A64Instruction instruction) =>
+        instruction.Encoding == A64Encoding.MRS_RS_systemmove && instruction is { o0: 1, op1: 3, CRn: 2, CRm: 4, op2: 0 or 1 };
 }

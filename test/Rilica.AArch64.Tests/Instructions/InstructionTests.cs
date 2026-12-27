@@ -9,12 +9,13 @@ public sealed class InstructionTests
 {
     private static readonly Dictionary<string, InstructionGroup> s_groups = new()
     {
-        ["integers"] = new InstructionGroup(IntegerInstructions.All),
+        ["integers"] = new InstructionGroup(IntegerInstructions.All, Needs: ["crc32"]),
         ["calls"] = new InstructionGroup(CallInstructions.All, CallInstructions.Assembly, CallInstructions.C),
         ["vectors"] = new InstructionGroup(VectorInstructions.All, HasVectors: true),
-        ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true, HasMatrices: true),
-        ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true),
-        ["floating-point"] = new InstructionGroup(FloatingPointInstructions.All, HasVectors: true, Points: FloatingPointInstructions.Points),
+        ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true, Needs: ["asimdrdm", "asimddp", "i8mm"]),
+        ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true, Needs: ["aes", "pmull", "sha1", "sha2"]),
+        ["floating-point"] = new InstructionGroup(
+            FloatingPointInstructions.All, HasVectors: true, Needs: ["fphp", "asimdhp"], Points: FloatingPointInstructions.Points),
     };
 
     public static TheoryData<string> Groups() => [.. s_groups.Keys];
@@ -60,7 +61,7 @@ public sealed class InstructionTests
     public void WhatIsRecordedIsWhatAProcessorDoes(string group)
     {
         Assert.SkipUnless(InstructionProgram.CanRunNatively, "Nothing here runs programs for AArch64 (qemu-aarch64-static and aarch64-linux-gnu-gcc, or such a host with clang).");
-        Assert.SkipUnless(InstructionProgram.HasInstructionsOf(s_groups[group]), "The processor lacks instructions that are recorded (I8MM).");
+        Assert.SkipUnless(InstructionProgram.HasInstructionsOf(s_groups[group]), $"The processor lacks instructions that are recorded ({string.Join(' ', s_groups[group].Needs ?? [])}).");
         var pieces = s_groups[group].Pieces;
         string[] record = Record(pieces, InstructionProgram.RunNatively(s_groups[group]));
         if (Environment.GetEnvironmentVariable("RILICA_RECORD") is { Length: > 0 } directory)

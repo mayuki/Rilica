@@ -478,7 +478,7 @@ internal sealed partial class FunctionLifter
         {
             if (instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef))
             {
-                _context.NoteLacking(_function.Name!, instruction.Requirement.ToString());
+                _context.NoteLacking(_function.Name!, A64Processor.RequirementOf(instruction));
             }
 
             // (whatever address was to be put into it)

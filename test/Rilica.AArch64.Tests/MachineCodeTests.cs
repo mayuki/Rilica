@@ -663,6 +663,19 @@ public sealed class MachineCodeTests
         Assert.EndsWith("(guarded)", log.Messages[0]);
     }
 
+    // (no processor comes to what is after it, so it is no matter that it is not translated)
+    [Theory]
+    [InlineData("mrs x0, S3_3_C2_C4_0", "RNG")]
+    [InlineData("mrs x0, S3_3_C2_C4_1", "RNG")]
+    [InlineData("cntb x0", "SVE or SME")]
+    public void WhatFollowsAnInstructionThatTheProcessorLacksIsNoPartOfTheProgram(string instruction, string feature)
+    {
+        var log = new WarningLog();
+        using var program = Build($".globl first\nfirst: {instruction}\nmrs x1, midr_el1\nadd x0, x0, x1\nret", ["long first(void); long run(void) { return first(); }"], log: log);
+        Assert.ThrowsAny<Exception>(() => program.Call<long>("run"));
+        Assert.StartsWith($"1 function(s) in machine code need {feature}, which", Assert.Single(log.Messages));
+    }
+
     [Theory]
     [InlineData(".section .init_array, \"aw\"\n.quad f", "the section .init_array: functions that run at the start or the end of the program")]
     [InlineData(".section .tdata, \"awT\", %progbits\n.word 1", "the section .tdata: variables of each thread")]

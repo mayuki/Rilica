@@ -390,8 +390,9 @@ Some of it is as it is because of what a program here is:
 `Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
 `VectorArithmeticInstructions.cs`), 1,119 for those of floating point (`FloatingPointInstructions.cs`), 46 for those of
 ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs translated
-and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one) it
-compares with the record of such a run.
+and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no such
+processor is at hand (qemu's user mode on Linux, or a host that is one and has the instructions) it compares with the record
+of such a run.
 
 ### Floating point in machine code
 
@@ -464,7 +465,8 @@ signal (`SIGILL`, with the position of the machine's stack as it is there), if i
 ends with an exception that names the setting. The intrinsics of C have no check: who compiles for a processor with
 AES says that it has it.
 
-An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way.
+An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way, and what
+follows it is not looked at.
 
 The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, those of wolfSSL's `testwolfcrypt`, those
 of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with

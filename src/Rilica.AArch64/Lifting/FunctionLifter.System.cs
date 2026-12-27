@@ -47,9 +47,7 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    // (the first gives a random number, and the other one that is of the same quality without others before it)
-    private const string Flags = "S3_3_C4_C2_0", RandomNumber = "S3_3_C2_C4_0", RandomSeed = "S3_3_C2_C4_1", ClockFrequency = "S3_3_C14_C0_0", Clock = "S3_3_C14_C0_2",
-        PointControl = "S3_3_C4_C4_0", PointStatus = "S3_3_C4_C4_1";
+    private const string Flags = "S3_3_C4_C2_0", PointControl = "S3_3_C4_C4_0", PointStatus = "S3_3_C4_C4_1", ClockFrequency = "S3_3_C14_C0_0", Clock = "S3_3_C14_C0_2";
 
     /// <summary>The names, for messages, of registers that programs read.</summary>
     private static readonly Dictionary<string, string> s_registerNames = new()
@@ -67,10 +65,6 @@ internal sealed partial class FunctionLifter
         {
             case Flags:
                 MoveFlags(instruction);
-                break;
-            case RandomNumber or RandomSeed when instruction.L != 0:
-                _context.NoteLacking(_function.Name!, "RNG");
-                Illegal();
                 break;
             case Clock when instruction.L != 0:
                 Write(instruction.Rt, _build.Call(MachineCodeFunctions.Clock, IRTypes.I64));
