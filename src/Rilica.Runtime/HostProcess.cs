@@ -198,6 +198,7 @@ internal static unsafe partial class HostProcess
     /// </summary>
     public static int Run(Func<int> program)
     {
+        IsTheProgram = true;
         FindClosedStreams();
         int exitCode = 0;
         var thread = new Thread(() => exitCode = program(), StackSize);
@@ -205,6 +206,9 @@ internal static unsafe partial class HostProcess
         thread.Join();
         return exitCode;
     }
+
+    /// <summary>Whether the process is a program that <see cref="Run"/> runs, and not one that has a program of C in it.</summary>
+    public static bool IsTheProgram { get; private set; }
 
     /// <summary>
     /// The standard streams that whoever started the process closed (<c>>&amp;-</c>), a bit for each. .NET would read and
