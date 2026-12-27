@@ -141,10 +141,35 @@ public sealed class UnsupportedCallTests : IDisposable
         string[] lines = program.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.All(lines, static line => Assert.EndsWith(" fails", line));
 
-        // (ftw stops the program, and is called below)
+        // (ftw stops the program, and is called below. A semaphore that has a name is one for the threads of a process)
         Assert.Equal(
-            ReadList().Where(static f => !f.IsError && f.Name != "ftw").Select(static f => f.Name).Order(StringComparer.Ordinal),
+            ReadList().Where(static f => !f.IsError && f.Name is not ("ftw" or "sem_open")).Select(static f => f.Name).Order(StringComparer.Ordinal),
             lines.Select(static line => line.Split(' ')[0]).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ASemaphoreWithANameWorksInTheProcess()
+    {
+        const string Use =
+            """
+            #include <fcntl.h>
+            #include <semaphore.h>
+            #include <sys/stat.h>
+            int main(void)
+            {
+                int value;
+                mkdir("/dev", 0755);
+                mkdir("/dev/shm", 0755);
+                sem_t *one = sem_open("/semaphore", O_CREAT, 0600, 1), *same = sem_open("/semaphore", 0);
+                if (one == SEM_FAILED || same != one) return 1;
+                return sem_wait(one) || sem_trywait(same) != -1 || sem_post(same) || sem_getvalue(one, &value) || value != 1 ? 2 : 0;
+            }
+            """;
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows puts no pages of a file into a program's own memory.");
+        using var program = LinuxProgram.BuildWithLibc(Heading + Use);
+        program.Host.RootDirectory = _directory;
+        Assert.Contains("another process", Assert.Single(program.Warnings.Distinct()));
+        Assert.Equal(0, program.Run());
     }
 
     [Fact]
@@ -192,7 +217,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/resource.h>
         #include <sys/sem.h>
         #include <sys/shm.h>
-        #include <sys/signalfd.h>
         #include <sys/stat.h>
         #include <sys/statfs.h>
         #include <sys/statvfs.h>
@@ -220,9 +244,8 @@ public sealed class UnsupportedCallTests : IDisposable
             pid_t process;
             pthread_t thread;
             thrd_t other_thread;
-            struct timespec moment = { 0, 1 }, now;
+            struct timespec now;
             struct timeval now_too;
-            struct itimerval interval = { { 0, 0 }, { 0, 0 } };
             struct statfs fs;
             struct statvfs vfs;
             struct sysinfo system_information;
@@ -230,7 +253,6 @@ public sealed class UnsupportedCallTests : IDisposable
             timer_t timer;
             sigset_t signals;
             siginfo_t information;
-            stack_t stack;
             sigemptyset(&signals);
             sigaddset(&signals, SIGCHLD);
             clock_gettime(CLOCK_REALTIME, &now);
@@ -253,18 +275,14 @@ public sealed class UnsupportedCallTests : IDisposable
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
             FAILS(mkfifo, "/pipe", 0600); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
-            FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
+            FAILS(inotify_init); FAILS(inotify_init1, 0);
 
             FAILS(fchdir, directory);
-            FAILS(copy_file_range, file, NULL, file, NULL, 1, 0); GIVES_ERROR(posix_fallocate, file, 0, 1); FAILS(fallocate, file, 0, 0, 1);
+            FAILS(copy_file_range, file, NULL, file, NULL, 1, 0);
             FAILS(statfs, "/", &fs); FAILS(fstatfs, file, &fs);
             FAILS(statvfs, "/", &vfs); FAILS(fstatvfs, file, &vfs);
 
-            LEAVES_ERROR(alarm, 0); LEAVES_ERROR(ualarm, 0, 0); LEAVES_ERROR(pause);
-            FAILS(setitimer, ITIMER_REAL, &interval, NULL); FAILS(getitimer, ITIMER_REAL, &interval); FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
-            LEAVES_ERROR(sigsuspend, &signals); LEAVES_ERROR(sigwait, &signals, &status); LEAVES_ERROR(sigwaitinfo, &signals, &information);
-            LEAVES_ERROR(sigtimedwait, &signals, &information, &moment); FAILS(sigpending, &signals);
-            FAILS(sigqueue, getpid(), 0, (union sigval){ 0 }); FAILS(sigaltstack, NULL, &stack);
+            FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
 
             LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
             FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
@@ -279,9 +297,6 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(semget, IPC_PRIVATE, 1, 0600); FAILS(msgget, IPC_PRIVATE, 0600);
             errno = 0;
             say("mq_open", mq_open("/queue", O_RDWR | O_CREAT, 0600, NULL) == (mqd_t)-1);
-            mkdir("/dev", 0755);
-            mkdir("/dev/shm", 0755);
-            say("sem_open", sem_open("/semaphore", O_CREAT, 0600, 1) == SEM_FAILED);
             return 0;
         }
         """;

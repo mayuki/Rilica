@@ -1,6 +1,6 @@
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
-using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -33,20 +33,14 @@ public sealed unsafe partial class LinuxSyscallHost
     {
         public ThreadGroup Group { get; } = group;
 
+        /// <summary>What it has of the program's signals, and what another thread ends its waits by.</summary>
+        public ThreadSignals Signals { get; } = new(group.Host, group);
+
         /// <summary>What the program knows the thread by.</summary>
         public long Number { get; } = number;
 
-        /// <summary>The signals that the thread says it does not take.</summary>
-        public long SignalMask { get; set; }
-
         /// <summary>The name that the program gave it, or the thread that started it: bytes, which need not be UTF-8.</summary>
         public byte[]? Name { get; set; }
-
-        /// <summary>What another thread ends its waits by.</summary>
-        public WaitInterruption Waits { get; } = new();
-
-        /// <summary>Whether there is a thread that can end its waits. (One of a library's can always be ended by the host.)</summary>
-        public bool HasOthers => Group == Group.Host._threadsOfLibraries || Group.Count > 1;
     }
 
     /// <summary>
@@ -56,11 +50,49 @@ public sealed unsafe partial class LinuxSyscallHost
     private sealed class ThreadGroup(LinuxSyscallHost host)
     {
         private readonly List<ProgramThread> _threads = [];
+
+        /// <summary>What the threads have that call a library and are none of its own: each keeps its own itself.</summary>
+        private readonly List<WeakReference<ThreadSignals>> _callers = [];
+
         private bool _hasEnded;
         private int _exitCode;
         private ExceptionDispatchInfo? _error;
+        private IntervalTimer? _timer;
+
+        /// <summary>
+        /// Where the program looks whether a signal has come (<c>__rilica_look_for_signals</c>): one place for each library
+        /// that has set a handler. With the lock of the signals.
+        /// </summary>
+        private readonly List<long> _lookedAt = [];
+
+        /// <summary>
+        /// The number of the last signal for which the threads are to look, which is written there: a thread that has
+        /// looked for it does not ask the host again before the next one.
+        /// </summary>
+        private int _look;
 
         public LinuxSyscallHost Host { get; } = host;
+
+        /// <summary>The signals that have come to the program, for any of its threads.</summary>
+        public PendingSignals Pending { get; } = new();
+
+        /// <summary>The program's timer (<c>setitimer</c>).</summary>
+        public IntervalTimer Timer => LazyInitializer.EnsureInitialized(ref _timer, () => new IntervalTimer(RaiseAlarm));
+
+        private void RaiseAlarm()
+        {
+            if (!HasEnded)
+            {
+                Host.Raise(new SignalInfo(SignalSet.Alarm, SignalInfo.ByKernel), this);
+            }
+        }
+
+        /// <summary>
+        /// Whether there is anything that sends a signal to a thread that waits for one: another thread, the program's
+        /// timer, or, where the program is a process, whoever ends that.
+        /// </summary>
+        public bool HasSenders =>
+            Host.IsTheProcess || _timer is { IsSet: true } || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1));
 
         public bool HasEnded => Volatile.Read(ref _hasEnded);
 
@@ -92,6 +124,142 @@ public sealed unsafe partial class LinuxSyscallHost
             }
         }
 
+        public void AddCaller(ThreadSignals caller)
+        {
+            lock (_threads)
+            {
+                _callers.RemoveAll(static caller => !caller.TryGetTarget(out _));
+                _callers.Add(new(caller));
+            }
+        }
+
+        /// <summary>What all the threads have, the first one's first.</summary>
+        private IEnumerable<ThreadSignals> AllSignals()
+        {
+            foreach (var thread in _threads)
+            {
+                yield return thread.Signals;
+            }
+
+            foreach (var caller in _callers)
+            {
+                if (caller.TryGetTarget(out var signals))
+                {
+                    yield return signals;
+                }
+            }
+
+            if (this == Host._threadsOfLibraries && !Host.TakesHostAddresses)
+            {
+                yield return Host._signalsOfOnlyThread;
+            }
+        }
+
+        /// <summary>
+        /// The thread that a signal is for: one that waits for just that, or the first that does not block it, or none. One
+        /// that waits goes before one that computes, as that one takes a signal at its next system call only.
+        /// </summary>
+        /// <param name="sender">The thread that sends it, whose system call ends just after.</param>
+        public ThreadSignals? FindTaker(ulong signal, ThreadSignals? sender = null)
+        {
+            lock (_threads)
+            {
+                ThreadSignals? taker = null;
+                bool IsNearASystemCall(ThreadSignals signals) => signals == sender || signals.IsWaiting;
+                foreach (var signals in AllSignals())
+                {
+                    if ((signals.Awaited & signal) != 0)
+                    {
+                        return signals;
+                    }
+
+                    if (!signals.IsHeld && (signals.Mask & signal) == 0 && (taker is null || (IsNearASystemCall(signals) && !IsNearASystemCall(taker))))
+                    {
+                        taker = signals;
+                    }
+                }
+
+                return taker;
+            }
+        }
+
+        /// <summary>Whether one of some signals has come to the program or to one of its threads, which nobody has taken.</summary>
+        public bool HasCome(ulong signals)
+        {
+            lock (_threads)
+            {
+                return (Pending.Set & signals) != 0 || AllSignals().Any(thread => (thread.Pending.Set & signals) != 0);
+            }
+        }
+
+        /// <summary>Whether a signal has come that one of the threads takes at its next system call.</summary>
+        public bool IsAnyDeliverable
+        {
+            get
+            {
+                lock (_threads)
+                {
+                    return AllSignals().Any(static signals => signals.Deliverable != 0);
+                }
+            }
+        }
+
+        public void AddLookedAt(long address)
+        {
+            if (!_lookedAt.Contains(address))
+            {
+                _lookedAt.Add(address);
+            }
+        }
+
+        /// <summary>
+        /// Has the program make a system call where it next reads a variable that a handler may have written, for a thread
+        /// that may only compute. With the lock of the signals, which the program's memory is not given back without.
+        /// </summary>
+        public void HaveProgramLook()
+        {
+            _look = _look == int.MaxValue ? 1 : _look + 1;
+            TellProgram(_look);
+        }
+
+        /// <summary>
+        /// A thread has looked, and has taken what was its own: the number for which it need not look again. No thread
+        /// looks any more once nobody has a signal to take. With the lock of the signals.
+        /// </summary>
+        public int EndLook()
+        {
+            if (HasEnded)
+            {
+                // (since this system call began: the next look ends the thread)
+                return 0;
+            }
+
+            if (IsAnyDeliverable)
+            {
+                return _look;
+            }
+
+            TellProgram(0);
+            return 0;
+        }
+
+        private void TellProgram(int look)
+        {
+            foreach (long address in Host._hasMemory ? _lookedAt : [])
+            {
+                MemoryMarshal.Write(Host._memory.GetWritableSpan(address, sizeof(int)), look);
+            }
+        }
+
+        /// <summary>Forgets a signal that has come to the program or to one of its threads, and says how often it had.</summary>
+        public int Forget(int signal)
+        {
+            lock (_threads)
+            {
+                return Pending.Forget(signal) + AllSignals().Sum(signals => signals.Pending.Forget(signal));
+            }
+        }
+
         public ProgramThread? Find(long number)
         {
             lock (_threads)
@@ -101,12 +269,13 @@ public sealed unsafe partial class LinuxSyscallHost
         }
 
         /// <summary>
-        /// Ends the program, if it has not ended. Nothing of the host's can stop a thread: one that waits for another, or
-        /// for a time to pass, is woken, and each ends at its next system call.
+        /// Ends the program, if it has not ended. Nothing of the host's can stop a thread: one that waits is woken, and
+        /// each ends at its next system call, or where it looks for signals.
         /// </summary>
         /// <param name="error">What went wrong in a thread that is not the first one.</param>
         public void End(int exitCode, Exception? error = null)
         {
+            List<ProgramThread> threads;
             lock (_threads)
             {
                 if (_hasEnded)
@@ -117,12 +286,20 @@ public sealed unsafe partial class LinuxSyscallHost
                 _exitCode = exitCode;
                 _error = error is null ? null : ExceptionDispatchInfo.Capture(error);
                 Volatile.Write(ref _hasEnded, true);
-                foreach (var thread in _threads)
-                {
-                    thread.Waits.Request();
-                }
-
                 Monitor.PulseAll(_threads);
+                threads = [.. _threads];
+            }
+
+            // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
+            _timer?.Set(default, default);
+            lock (Host._signalLock)
+            {
+                HaveProgramLook();
+            }
+
+            foreach (var thread in threads)
+            {
+                thread.Signals.Waits.Request();
             }
         }
 
@@ -139,11 +316,11 @@ public sealed unsafe partial class LinuxSyscallHost
                 {
                     Monitor.Wait(_threads);
                 }
-
-                End(ownCode);
-                _error?.Throw();
-                return _exitCode;
             }
+
+            End(ownCode);
+            _error?.Throw();
+            return _exitCode;
         }
     }
 
@@ -164,12 +341,14 @@ public sealed unsafe partial class LinuxSyscallHost
         var creator = CurrentThread;
         ProgramThread started = null!;
         var thread = new Thread(() => RunThread(started, method, argument), (int)Math.Clamp(stackSize, LeastStackSize, int.MaxValue)) { IsBackground = true };
-        started = new ProgramThread(creator?.Group ?? _threadsOfLibraries, NumberOf(thread.ManagedThreadId)) { SignalMask = SignalMask, Name = creator?.Name };
+        started = new ProgramThread(creator?.Group ?? _threadsOfLibraries, NumberOf(thread.ManagedThreadId)) { Name = creator?.Name };
+        started.Signals.Mask = CurrentSignals.Mask;
         if (!TryUse())
         {
             return Error(LinuxErrno.Again);
         }
 
+        UnwindOnce();
         started.Group.Add(started);
         try
         {
@@ -184,6 +363,40 @@ public sealed unsafe partial class LinuxSyscallHost
         }
 
         return started.Number;
+    }
+
+    private static readonly Lock s_unwinding = new();
+    private static bool s_hasUnwound;
+
+    /// <summary>Has the runtime unwind the stack for the first time before there is a second thread of the program's.</summary>
+    /// <remarks>
+    /// The .NET of a Linux distribution may use the system's libunwind, and that of Ubuntu 26.04 does. From 1.8 on, that library
+    /// opens a pipe when it first checks an address, and has no lock there (<c>_write_validate</c> of
+    /// <c>src/mi/Gaddress_validator.c</c>, 1.8.3): of two threads that come to it at once, one can close the pipe that the other
+    /// is about to use. The other's step fails, which ends the process with "Internal CLR error. (0x80131506)". The runtime
+    /// unwinds for an exception, and to go on in optimized code in the middle of a loop, which is what threads that have just
+    /// started soon do: of a program that starts 16 at once, one run in 80 ended so. What other threads the process has when a
+    /// library starts its first is not known here.
+    /// </remarks>
+    private static void UnwindOnce()
+    {
+        if (s_hasUnwound || !OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        lock (s_unwinding)
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            s_hasUnwound = true;
+        }
     }
 
     private void RunThread(ProgramThread thread, long method, long argument)
@@ -202,9 +415,8 @@ public sealed unsafe partial class LinuxSyscallHost
             thread.Group.End(exit.ExitCode);
             if (IsTheProcess)
             {
-                // The first thread may be where nothing wakes it (a read of the standard input)
-                FlushStandardStreams();
-                Environment.Exit(exit.ExitCode);
+                // (the first thread may compute, or be where nothing wakes it)
+                EndProcess(exit.ExitCode);
             }
         }
         catch (Exception exception) when (thread.Group != _threadsOfLibraries && !IsTheProcess)
@@ -216,6 +428,7 @@ public sealed unsafe partial class LinuxSyscallHost
         finally
         {
             thread.Group.Remove(thread);
+            EndSignalsOf(thread.Signals);
             EndUse();
         }
     }
@@ -241,28 +454,18 @@ public sealed unsafe partial class LinuxSyscallHost
     {
         if (Interlocked.Decrement(ref _users) == 0)
         {
+            _signalsOfCallers.Dispose();
+            lock (_signalLock)
+            {
+                _hasMemory = false;
+            }
+
             _memory.Dispose();
         }
     }
 
-    /// <summary>Sends a signal to one thread, which only ends that thread's wait where the signal is the one that musl cancels a thread by.</summary>
-    private long SignalThread(long number, long signal)
-    {
-        const long Cancel = 33;
-        var thread = (CurrentThread?.Group ?? _threadsOfLibraries).Find(number);
-        if (thread is null && number != ThreadId)
-        {
-            return Error(LinuxErrno.NoProcess);
-        }
-
-        if (signal != Cancel)
-        {
-            return Kill(signal);
-        }
-
-        thread?.Waits.Request();
-        return 0;
-    }
+    /// <summary>Whether the program's memory is there. It is given back by whoever uses it last, and a signal may come even then.</summary>
+    private bool _hasMemory = true;
 
     // ---- What a program asks of its threads ----
 
@@ -288,7 +491,7 @@ public sealed unsafe partial class LinuxSyscallHost
     private long GetThreadName(long name)
     {
         byte[] text = CurrentThread?.Name ?? Encoding.UTF8.GetBytes(Thread.CurrentThread.Name ?? Path.GetFileName(Arguments.Count > 0 ? Arguments[0] : ""));
-        var bytes = _memory.GetSpan(name, NameSize);
+        var bytes = _memory.GetWritableSpan(name, NameSize);
         bytes.Clear();
         text.AsSpan(0, Math.Min(text.Length, NameSize - 1)).CopyTo(bytes);
         return 0;
@@ -306,7 +509,7 @@ public sealed unsafe partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var bits = _memory.GetSpan(mask, bytes);
+        var bits = _memory.GetWritableSpan(mask, bytes);
         bits.Clear();
         for (int i = 0; i < count; i++)
         {

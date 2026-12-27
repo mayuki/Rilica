@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,8 +24,9 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// A program starts no process, and there are no signals: a handler is taken and never called. A system call that is not
-/// here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// A program starts no process, and gets no signals but its own: those that it sends itself, and those of its timer. A
+/// handler is called at the end of a system call, or where one waits, and nowhere else. A system call that is not here
+/// answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
 /// </para>
 /// <para>
 /// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
@@ -107,14 +109,21 @@ public sealed partial class LinuxSyscallHost : IDisposable
     {
         _memory = memory;
         _threadsOfLibraries = new ThreadGroup(this);
+        _signalsOfOnlyThread = new ThreadSignals(this, null);
+        _signalsOfCallers = new ThreadLocal<ThreadSignals>(MakeSignalsOfCaller);
         _started = _time.GetTimestamp();
         _descriptors =
         [
             null,
-            new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
-            new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
+            OpenProcessFile(1) ?? new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
+            OpenProcessFile(2) ?? new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
-        SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected);
+        _descriptors[0] = OpenProcessFile(0);
+        if (_descriptors[0] is null)
+        {
+            SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected, HostKernel.HasTerminals ? new SafeFileHandle(0, ownsHandle: false) : null);
+        }
+
         if (HostProcess.ClosedStreams != 0)
         {
             CloseStreams(HostProcess.ClosedStreams);
@@ -137,10 +146,24 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// A standard stream of the process's that is a file, which the program can then go to any place in, or null for one that
+    /// is anything else.
+    /// </summary>
+    private static Descriptor? OpenProcessFile(int number) => HostKernel.OpenStandardFile(number) is not { } file ? null
+        : ProcessFile(file, number == 0 ? StandardStreams.OpenInput() : StandardStreams.OpenOutput(number));
+
+    private static FileDescriptor ProcessFile(SafeFileHandle file, Stream stream) => new(file, HostKernel.GetAccess(file), hostPath: "", stream);
+
+    /// <summary>Has the program read or write a file as a standard stream of the process's own.</summary>
+    /// <param name="stream">What the host's caller finds in its place (<see cref="StandardInput"/> and the like).</param>
+    internal void SetProcessFile(int number, SafeFileHandle file, Stream stream) => _descriptors[number] = ProcessFile(file, stream);
+
     /// <summary>Has the program read a stream as the process's own standard input, which is waited for where it has nothing.</summary>
-    internal void SetProcessInput(Stream stream, bool isTerminal)
+    /// <param name="handle">The system's descriptor of it, which the program reads then in place of the stream.</param>
+    internal void SetProcessInput(Stream stream, bool isTerminal, SafeFileHandle? handle = null)
     {
-        _descriptors[0] = new StreamDescriptor(0, stream, isTerminal, isOfTheSystem: true);
+        _descriptors[0] = new StreamDescriptor(0, stream, isTerminal, isOfTheSystem: true) { Handle = handle };
         SystemDescriptors.StandardInput = stream;
     }
 
@@ -270,7 +293,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
     }
 
     private Stream StandardStream(int descriptor) =>
-        (_descriptors[descriptor] as StreamDescriptor)?.Stream ?? throw new InvalidOperationException("The stream is closed.");
+        _descriptors[descriptor] switch
+        {
+            StreamDescriptor standard => standard.Stream,
+            FileDescriptor { StandardStream: { } stream } => stream,
+            _ => throw new InvalidOperationException("The stream is closed."),
+        };
 
     /// <summary>
     /// Runs the program's start (the exported <c>_start_c</c> of <c>crt1.o</c>) with this host as the thread's, and
@@ -326,7 +354,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             if (_descriptors[i] is StreamDescriptor { IsOfTheSystem: false, Stream: { CanWrite: true } stream })
             {
                 // (another thread may be in its last write yet)
-                lock (_lock)
+                lock (stream)
                 {
                     stream.Flush();
                 }
@@ -387,7 +415,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
-        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is not StreamDescriptor).Distinct())
+        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
         {
             descriptor?.Dispose();
         }
@@ -395,7 +423,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         // (the standard streams are the caller's to go on with)
         for (int i = 0; i < _descriptors.Count; i++)
         {
-            _descriptors[i] = _descriptors[i] as StreamDescriptor;
+            _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
         }
 
         SystemDescriptors.Dispose();
@@ -485,7 +513,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         long random = text;
-        Random(_memory.GetSpan(random, RandomSize));
+        Random(_memory.GetWritableSpan(random, RandomSize));
         text += RandomSize;
 
         Word(arguments.Length);
@@ -541,7 +569,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        var span = _memory.GetSpan(time, 16);
+        var span = _memory.GetWritableSpan(time, 16);
         BinaryPrimitives.WriteInt64LittleEndian(span, now / NanosecondsPerSecond);
         BinaryPrimitives.WriteInt64LittleEndian(span[8..], now % NanosecondsPerSecond);
         return 0;
@@ -607,7 +635,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
         if (resolution != 0)
         {
-            var span = _memory.GetSpan(resolution, 16);
+            var span = _memory.GetWritableSpan(resolution, 16);
             span.Clear();
             BinaryPrimitives.WriteInt64LittleEndian(span[8..], ClockOf(clock) switch
             {
@@ -627,32 +655,37 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return seconds < 0 || nanoseconds is < 0 or >= NanosecondsPerSecond ? null : (Int128)seconds * NanosecondsPerSecond + nanoseconds;
     }
 
-    /// <summary>Has the thread wait for a time to pass: false when another thread ended the wait.</summary>
-    private bool WaitFor(Int128 nanoseconds)
+    /// <summary>Has the thread wait for a time to pass: false when that was ended before, with how much is left.</summary>
+    private bool WaitFor(Int128 nanoseconds, out Int128 left)
     {
-        var waits = Sleep == s_sleep ? CurrentThread?.Waits : null;
-
         // (in parts of no more than a thread can sleep for)
-        while (nanoseconds > 0)
+        Int128 longest = (Int128)int.MaxValue * 1_000_000;
+        var thread = CurrentSignals;
+        long begun = Stopwatch.GetTimestamp();
+        for (left = nanoseconds; left > 0;)
         {
-            var part = Int128.Min(nanoseconds, (Int128)int.MaxValue * 1_000_000);
+            var part = Int128.Min(left, longest);
             var time = TimeSpan.FromTicks((long)((part + 99) / 100));
-            if (waits is null)
+            if (Sleep != s_sleep)
             {
                 Sleep(time);
+                left -= part;
+                continue;
             }
-            else if (!waits.Sleep(time))
+
+            bool isInterrupted = !thread.Waits.Sleep(time);
+            left = Int128.Max(nanoseconds - (Int128)Stopwatch.GetElapsedTime(begun).Ticks * 100, 0);
+            if (isInterrupted && thread.EndsWait())
             {
                 return false;
             }
-
-            nanoseconds -= part;
         }
 
         return true;
     }
 
-    private long SleepFor(long clock, long flags, long request)
+    /// <param name="remaining">Where it goes how much was left of a time that a signal has ended, or 0.</param>
+    private long SleepFor(long clock, long flags, long request, long remaining)
     {
         const long Absolute = 1;
         if (Now(ClockOf(clock)) is not { } now || ReadTime(request) is not { } time)
@@ -660,150 +693,26 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        return WaitFor((flags & Absolute) != 0 ? time - now : time) ? 0 : Error(LinuxErrno.Interrupted);
-    }
-
-    private long GetRandom(long buffer, long length)
-    {
-        var bytes = _memory.GetSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
-        Random(bytes);
-        return bytes.Length;
-    }
-
-    // ---- Signals ----
-
-    private const int SignalCount = 64;
-    private const int SignalActionSize = 32;
-
-    /// <summary>What the program set for each signal (<c>struct sigaction</c> as the kernel has it), to tell it again.</summary>
-    private readonly byte[]?[] _signalActions = new byte[]?[SignalCount + 1];
-
-    /// <summary>The signals that the thread says it does not take. (Those that call a library have them in common.)</summary>
-    private long SignalMask
-    {
-        get => CurrentThread?.SignalMask ?? _signalMaskOfCallers;
-        set
-        {
-            if (CurrentThread is { } thread)
-            {
-                thread.SignalMask = value;
-            }
-            else
-            {
-                _signalMaskOfCallers = value;
-            }
-        }
-    }
-
-    private long _signalMaskOfCallers;
-
-    private long SetSignalAction(long signal, long action, long previous, long maskSize)
-    {
-        const int Kill = 9, Stop = 19;
-        if (signal is < 1 or > SignalCount || maskSize != 8 || (action != 0 && signal is Kill or Stop))
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        byte[]? changed = action != 0 ? _memory.GetSpan(action, SignalActionSize).ToArray() : null;
-        if (previous != 0)
-        {
-            _memory.Write(previous, _signalActions[signal] ?? new byte[SignalActionSize]);
-        }
-
-        if (changed is not null)
-        {
-            _signalActions[signal] = changed;
-        }
-
-        return 0;
-    }
-
-    private long SetSignalMask(long how, long mask, long previous, long maskSize)
-    {
-        const long Block = 0, Unblock = 1, Set = 2;
-        if (maskSize != 8)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        long before = SignalMask;
-        if (mask != 0)
-        {
-            long value = _memory.ReadInt64(mask);
-            switch (how)
-            {
-                case Block:
-                    SignalMask |= value;
-                    break;
-                case Unblock:
-                    SignalMask &= ~value;
-                    break;
-                case Set:
-                    SignalMask = value;
-                    break;
-                default:
-                    return Error(LinuxErrno.Invalid);
-            }
-        }
-
-        if (previous != 0)
-        {
-            _memory.WriteInt64(previous, before);
-        }
-
-        return 0;
-    }
-
-    /// <summary>
-    /// A signal the program sends itself. One that ends a process ends the program, as Linux does where no handler is
-    /// set; one that has a handler cannot be sent, since the host does not call it.
-    /// </summary>
-    private long Kill(long signal)
-    {
-        const long Ignore = 1;
-        const long Child = 17, Continue = 18, Urgent = 23, WindowChange = 28;
-        const long Stop = 19, TerminalStop = 20, TerminalInput = 21, TerminalOutput = 22;
-        if (signal is < 0 or > SignalCount)
-        {
-            return Error(LinuxErrno.Invalid);
-        }
-
-        long handler = signal != 0 && _signalActions[signal] is { } action ? BinaryPrimitives.ReadInt64LittleEndian(action) : 0;
-        if (signal == 0 || handler == Ignore)
+        bool isAbsolute = (flags & Absolute) != 0;
+        if (WaitFor(isAbsolute ? time - now : time, out var left))
         {
             return 0;
         }
 
-        if (handler != 0 || signal is Stop or TerminalStop or TerminalInput or TerminalOutput)
+        if (remaining != 0 && !isAbsolute)
         {
-            Log($"Rilica.LinuxSyscalls: the signal {signal} is not sent: a program has no signals here");
-            return Error(LinuxErrno.NotImplemented);
+            _memory.WriteInt64(remaining, (long)(left / NanosecondsPerSecond));
+            _memory.WriteInt64(remaining + 8, (long)(left % NanosecondsPerSecond));
         }
 
-        return signal is Child or Continue or Urgent or WindowChange ? 0 : throw new LinuxExitException(128 + (int)signal);
+        return Error(LinuxErrno.Interrupted);
     }
 
-    /// <summary>
-    /// What a call answers that found the other end of a pipe or of a socket closed: the error, or nothing any more where
-    /// the program is a process, which the signal for it (<c>SIGPIPE</c>) ends (<c>yes | head</c>), and has not said that
-    /// this is to be ignored, or kept from it. (It is told the error where it has a handler, which the host does not call.)
-    /// </summary>
-    internal long AnswerClosedPipe(long number, long c, long d)
+    private long GetRandom(long buffer, long length)
     {
-        const int Pipe = 13;
-        const long NoSignal = 0x4000;
-        bool isSent = number switch
-        {
-            64 or 66 or 71 => true, // write, writev, sendfile
-            206 => (d & NoSignal) == 0, // sendto
-            211 => (c & NoSignal) == 0, // sendmsg
-            _ => false,
-        };
-        bool isDefault = _signalActions[Pipe] is not { } action || BinaryPrimitives.ReadInt64LittleEndian(action) == 0;
-        return IsTheProcess && isSent && isDefault && (SignalMask & (1L << (Pipe - 1))) == 0
-            ? throw new LinuxExitException(128 + Pipe)
-            : Error(LinuxErrno.BrokenPipe);
+        var bytes = _memory.GetWritableSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
+        Random(bytes);
+        return bytes.Length;
     }
 
     // ---- The system ----
@@ -818,14 +727,14 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         return !HasOwners ? 0
-            : HostKernel.GetGroups(MemoryMarshal.Cast<byte, uint>(count == 0 ? [] : _memory.GetSpan(groups, (int)Math.Min(count, Maximum) * 4)));
+            : HostKernel.GetGroups(MemoryMarshal.Cast<byte, uint>(count == 0 ? [] : _memory.GetWritableSpan(groups, (int)Math.Min(count, Maximum) * 4)));
     }
 
     private long GetSystemName(long buffer)
     {
         const int FieldSize = 65;
         string[] fields = ["Linux", "rilica", "6.6.0", "#1 Rilica", "aarch64", "(none)"];
-        var name = _memory.GetSpan(buffer, FieldSize * fields.Length);
+        var name = _memory.GetWritableSpan(buffer, FieldSize * fields.Length);
         name.Clear();
         for (int i = 0; i < fields.Length; i++)
         {

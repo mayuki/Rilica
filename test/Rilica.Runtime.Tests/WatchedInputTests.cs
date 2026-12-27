@@ -43,7 +43,8 @@ public sealed class WatchedInputTests
         var input = new WatchedInputStream(new Waiting(isReading, comes), () => ++asked > 0 ? InputState.Something : InputState.End);
         Assert.Equal(InputState.Something, input.State);
 
-        var read = Task.Run(() => input.Read(new byte[1]), TestContext.Current.CancellationToken);
+        var read = Task.Factory.StartNew(
+            () => input.Read(new byte[1]), TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         await isReading.WaitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(InputState.Nothing, input.State);
         Assert.Equal(1, asked);
