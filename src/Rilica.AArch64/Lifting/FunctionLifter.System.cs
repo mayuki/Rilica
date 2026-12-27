@@ -21,15 +21,16 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>
-    /// A system call of Linux: the number is in <c>x8</c>, and the result comes in <c>x0</c>. (The number in the instruction
-    /// Linux does not look at.) It goes the way that those of the C library go, by which it also runs handlers of signals.
+    /// A system call of Linux: the number is in <c>w8</c>, and the result comes in <c>x0</c>. (At the upper half of <c>x8</c>
+    /// Linux does not look, nor at the number in the instruction.) It goes the way that those of the C library go, by which it
+    /// also runs handlers of signals.
     /// </summary>
     private void CallSystem()
     {
         const int number = 8, arguments = 6;
         var function = _context.SystemCall;
         SetStack();
-        Write(0, _build.Call(function, function.FunctionType, [], [Read64(number), .. Enumerable.Range(0, arguments).Select(Read64)]));
+        Write(0, _build.Call(function, function.FunctionType, [], [_build.ZeroExtend(Read(number, is64Bit: false), IRTypes.I64), .. Enumerable.Range(0, arguments).Select(Read64)]));
     }
 
     /// <summary>
