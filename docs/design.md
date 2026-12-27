@@ -988,6 +988,13 @@ common (`Ops.LoadBytes`), one of 9 to 15 its first eight and its last eight (`Op
 one: two moves and a shift. A copy to a local that is read there as a whole is as few instructions, but the processor
 has the whole only once both parts are in its cache, which a loop that looks colours up waits for each time.
 
+**The intrinsics of integers** (counts of bits, `bswap`, shifts of two words joined, saturating sums, sums that say
+whether they overflowed) are there for every width up to 128 bits. clang makes them of plain C, by what a program computes
+and not by what a processor has: a number of six bytes that a header has in the network's order is a `llvm.bswap.i48`,
+and a loop that counts the bits of an `__int128` a `llvm.ctpop.i128`. One of a width that is no CIL type is that of the
+type with what is above its width taken away before or after: the bytes of an `i48` are those of 64 bits turned, and
+shifted down by 16. A product of 33 to 63 bits can have more than 64, so whether it fits is asked of 128.
+
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
