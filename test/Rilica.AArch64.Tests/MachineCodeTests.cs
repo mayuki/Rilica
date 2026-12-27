@@ -2,56 +2,17 @@ using Rilica.Compiler;
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.TestSupport;
+using static Rilica.AArch64.Tests.MachineCodeProgram;
 
 namespace Rilica.AArch64.Tests;
 
 /// <summary>Programs of C and of assembly: what the one gives the other.</summary>
 public sealed class MachineCodeTests
 {
-    /// <summary>
-    /// C whose function <c>check</c> gives the line of the first <c>CHECK</c> that does not hold, or 0.
-    /// </summary>
-    private const string Head =
-        """
-        typedef unsigned long long u64;
-        typedef unsigned int u32;
-        #define CHECK(x) do { if (!(x)) return __LINE__; } while (0)
-        #line 1
-
-        """;
-
-    public static TheoryData<AddressModel> Models() => [AddressModel.Isolated, AddressModel.Host];
-
-    private static Module Object(string assembly, string name = "test.o") =>
-        MachineCodeObject.Read(Clang.Run(assembly, "input.S", ["-march=armv8.2-a+crc+sve"], Clang.TripleAArch64), name);
-
-    private static CompiledProgram Build(
-        string assembly, string[] sources, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null) =>
-        Build([Object(assembly), .. sources.Select(static source => Clang.CompileToModule(Head + source, Clang.TripleAArch64, []))], model, missing, log, link);
-
-    private static CompiledProgram Build(
-        IEnumerable<Module> modules, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null) =>
-        CompiledProgram.Build(modules, new CompiledProgram.Options
-        {
-            Log = log,
-            Link = options =>
-            {
-                options.AddressModel = model;
-                options.MachineCode = new MachineCodeBinder(missing);
-                link?.Invoke(options);
-            },
-        });
-
-    private static void Check(string assembly, string source, AddressModel model = AddressModel.Isolated)
-    {
-        using var program = Build(assembly, [source], model);
-        Assert.Equal(0, program.Call<int>("check"));
-    }
-
     // ---- Arguments and results ----
 
     [Theory]
-    [MemberData(nameof(Models))]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void ArgumentsAndResultsAreInTheRegistersThatCPutsThemIn(AddressModel model) => Check(
         """
             .text
@@ -292,7 +253,7 @@ public sealed class MachineCodeTests
     // ---- Data and addresses ----
 
     [Theory]
-    [MemberData(nameof(Models))]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void AnAddressIsTheSameByEveryWayThatItIsCopiedOn(AddressModel model) => Check(
         """
             .globl moved, turned, masked, summed, in_a_loop, different
@@ -350,7 +311,7 @@ public sealed class MachineCodeTests
         model);
 
     [Theory]
-    [MemberData(nameof(Models))]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void CodeFindsTheVariablesOfTheProgram(AddressModel model) => Check(
         """
             .globl by_page, with_distance, a_page_on, loaded_a_page_on, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
@@ -463,7 +424,7 @@ public sealed class MachineCodeTests
         model);
 
     [Theory]
-    [MemberData(nameof(Models))]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void DataOfAnObjectHasAddressesAndDistances(AddressModel model) => Check(
         """
             .globl plus_one, pointers, functions, distances, room, common_room, table_of_c, middle
@@ -525,79 +486,62 @@ public sealed class MachineCodeTests
 
     // ---- What is not translated ----
 
-    private static CompileException Problems(string assembly, string source) => Assert.Throws<CompileException>(() => Build(assembly, [source]));
-
     [Fact]
     public void WhatIsNotTranslatedIsToldAtOnceWithItsPlaces()
     {
         var error = Problems(
             """
-                .globl real, saves, calls, leaves, may_leave, jumps, chooses, on_stack, unused
+                .globl real, switches, calls, leaves, jumps, on_stack, unused
             real:
                 nop
                 fadd d0, d0, d1
                 fadd d0, d0, d1
                 ret
-            saves:
-                stp x29, x30, [sp, #-16]!
-                ldp x29, x30, [sp], #16
+            switches:
+                mov x9, sp
+                mov sp, x0
+                mov sp, x9
                 ret
             calls:
+                stp x29, x30, [sp, #-16]!
                 bl elsewhere
+                bl elsewhere
+                ldp x29, x30, [sp], #16
                 ret
             leaves:
-                b elsewhere
-            may_leave:
-                cbz w0, elsewhere
-                b 1f
-            1:  ret
+                b with_reals
             jumps:
                 br x0
-            chooses:
-                adr x9, 1f
-                cmp x0, #0
-                csel x30, x9, x30, eq
-                ret
-            1:  ret
-            on_stack:
-                ret
             unused:
                 fsub d0, d0, d1
                 ret
             """,
             """
-            double real(double, double);
-            void saves(void), calls(void), leaves(void), may_leave(int), jumps(void *), chooses(void *);
-            long on_stack(long, long, long, long, long, long, long, long, long);
-            void run(void) { real(1, 2); saves(); calls(); leaves(); may_leave(1); jumps(0); chooses(0); on_stack(1, 2, 3, 4, 5, 6, 7, 8, 9); }
+            double real(double, double), with_reals(double);
+            void switches(void *), calls(void), leaves(void), jumps(void *);
+            void run(void) { with_reals(real(1, 2)); switches(0); calls(); leaves(); jumps(0); }
             """);
         Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
         Assert.Contains("a result of type double from machine code\n      in real (test.o, real)", error.Message);
-        Assert.Contains("machine code that uses the stack, which is not translated yet\n      in saves (test.o, saves)", error.Message);
-        Assert.Contains("a call from machine code, which is not translated yet\n      in calls (test.o, calls: to elsewhere)", error.Message);
-        Assert.Contains("a branch from machine code to another function, which is not translated yet\n      in leaves (test.o, leaves: to elsewhere), may_leave (test.o, may_leave: to elsewhere)", error.Message);
-        Assert.Contains("a branch to an address that machine code computed, which is not translated yet\n      in chooses (test.o, chooses+0xc)", error.Message);
-        Assert.Contains("machine code that is not translated yet: br (BR_64_branch_reg)\n      in jumps (test.o, jumps)", error.Message);
-        Assert.Contains("arguments of machine code on the stack\n      in on_stack (test.o, on_stack)", error.Message);
+        Assert.Contains("a switch of machine code to another stack\n      in switches (test.o, switches+0x4)", error.Message);
+        Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere)", error.Message);
+        Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps: x0 has what the caller left there)", error.Message);
+        Assert.Contains("in leaves (test.o, leaves", error.Message);
         Assert.DoesNotContain("fsub", error.Message);
 
         // (a function has a thing once, though it is there twice)
-        Assert.Equal(9, error.Problems.Count);
-        Assert.Contains(new CompileProblem("test.o", "calls", "a call from machine code, which is not translated yet", 0, "calls", "to elsewhere"), error.Problems);
+        Assert.Equal(6, error.Problems.Count);
+        Assert.Contains(error.Problems, static problem => problem is { Module: "test.o", Function: "calls", Line: 0, Place: "calls+0x4", Note: "of elsewhere" });
     }
 
     [Theory]
     [InlineData("void untyped();")]
     [InlineData("extern char untyped[];")]
-    public void AnAddressOfWhichNoCSaysHowItIsCalledIsNoneThatWorks(string declaration)
+    public void AnAddressOfWhichNoCSaysHowItIsCalledIsOneThatCCannotCall(string declaration)
     {
         const string assembly = ".globl untyped\nuntyped: ret";
         string source = declaration + " void *where(void) { return (void *)untyped; } void run(void) { void *volatile at = where(); ((void (*)(void))at)(); }";
-
-        Assert.Contains("the address of machine code that no C declares, which is not supported yet\n      in untyped (test.o, untyped)", Problems(assembly, source).Message);
-
-        // It is an address all the same, for a program that only compares it
-        using var program = Build(assembly, [source], missing: MissingMachineCode.Trap);
+        using var program = Build(assembly, [source]);
         Assert.NotEqual(0L, program.Call<long>("where"));
         Assert.ThrowsAny<Exception>(() => program.Call("run"));
     }

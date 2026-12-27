@@ -344,6 +344,20 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsLowered { get; set; }
 
+    /// <summary>
+    /// The function was machine code, and is called as such: its one parameter points to the registers, where it finds what
+    /// it takes and leaves what it gives. The compiler gives it no memory of its own below the machine's stack, whose
+    /// position it finds as its caller left it, and a call through a pointer as C makes it does not take it for a function
+    /// with a pointer for a parameter.
+    /// </summary>
+    public bool TakesRegisters { get; init; }
+
+    /// <summary>
+    /// A number that is noted of the function where its address is taken, by which machine code that calls it through the
+    /// address knows how (<see cref="MachineCodeFunctions.Shape"/>); 0 for none.
+    /// </summary>
+    public int CallShape { get; set; }
+
     public bool IsIntrinsic => Name is not null && Name.StartsWith("llvm.", StringComparison.Ordinal);
 
     /// <summary>
@@ -366,8 +380,11 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsCallByRegisters => Name == "rilica.call.by.registers";
 
+    /// <summary>True for a function that code which was machine code asks something of the compiler by (<see cref="MachineCodeFunctions"/>).</summary>
+    public bool IsForMachineCode => Name is not null && Name.StartsWith(MachineCodeFunctions.Prefix, StringComparison.Ordinal);
+
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsForMachineCode;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
 

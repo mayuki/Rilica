@@ -11,12 +11,14 @@ namespace Rilica.AArch64.Tests;
 /// </summary>
 public sealed class LiftedCodeTests
 {
-    private static Function Lift(string body, string declaration)
+    private static Function Lift(string body, string declaration) => FunctionsOf(body, declaration).Single(static f => f is { Name: "f", IsDeclaration: false });
+
+    private static IEnumerable<Function> FunctionsOf(string body, string declaration)
     {
         var linker = new Linker.Linker(new Linker.LinkOptions { ExportAllFunctions = true, MachineCode = new MachineCodeBinder(MissingMachineCode.Error) }, NullLogger.Instance);
         linker.Add(Clang.CompileToModule($"extern {declaration}; void *used = (void *)f;", Clang.TripleAArch64, []));
         linker.Add(MachineCodeObject.Read(Clang.Run($".globl f\nf:\n{body}\n.data\ntable: .quad 1, 2, 3", "input.S", [], Clang.TripleAArch64), "test.o"));
-        return linker.Link().Modules.SelectMany(static m => m.Functions).Single(static f => f is { Name: "f", IsDeclaration: false });
+        return linker.Link().Modules.SelectMany(static m => m.Functions);
     }
 
     /// <summary>The instructions of a function, without the branches that only go on.</summary>
@@ -181,5 +183,29 @@ public sealed class LiftedCodeTests
 
         Assert.Equal(count, numbers.Distinct().Count());
         Assert.All(texts.Zip(numbers), static pair => Assert.EndsWith($"#0x{pair.Second:x}", pair.First, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WhatOnlyAJumpGoesByIsNoFunction()
+    {
+        // (an address in data is that of a function else, which the program would have beside this one)
+        static int Count(string jump, string end) => FunctionsOf(
+            $"""
+            mov x15, x30
+            adrp x9, places
+            add x9, x9, :lo12:places
+            ldr x9, [x9, x0, lsl #3]
+            {jump}
+            1: mov x0, #1
+            {end}
+            2: mov x0, #2
+            {end}
+            .section .data.rel.ro, "aw"
+            places: .quad 1b, 2b
+            """,
+            "long f(long)").Count(static f => !f.IsDeclaration && f.Name != null);
+
+        Assert.Equal(1, Count("br x9", "ret"));
+        Assert.True(Count("blr x9", "ret x15") > 2);
     }
 }

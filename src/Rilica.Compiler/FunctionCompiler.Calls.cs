@@ -43,6 +43,10 @@ internal sealed partial class FunctionCompiler
                 EmitCallByRegisters(call);
                 break;
 
+            case Function { IsForMachineCode: true } function:
+                EmitForMachineCode(call, function.Name!);
+                break;
+
             case Function function:
             {
                 var target = _program.ResolveFunction(function);
@@ -141,7 +145,24 @@ internal sealed partial class FunctionCompiler
 
         int typeId = _module.TypeId(signature);
         EmitArguments(call, _module.Lowered(call.FunctionType));
+        EmitStateArgument();
+        EmitTableEntry(call.Callee, typeId);
+        _il.Emit(ILOpCode.Ldind_i);
+        int calli = _module.CalliToken(signature), pops = _module.ArgumentCount(signature) + 1, pushes = signature.Return == CilType.Void ? 0 : 1;
+        if (IsTailCall(call))
+        {
+            _module.NoteTailCall();
+            EmitTailCall(ILOpCode.Calli, calli, pops, pushes);
+            return;
+        }
 
+        _il.EmitToken(ILOpCode.Calli, calli, pops, pushes);
+        EmitCallResult(call, signature.Return);
+    }
+
+    /// <summary>Pushes the address of the function table's entry that a pointer is of. One that has no function of the type is a trap.</summary>
+    private void EmitTableEntry(Value pointer, int typeId)
+    {
         // The pointer is a number in the function table: the entry it names must hold a function of the type called
         if (_indexLocal < 0)
         {
@@ -151,8 +172,7 @@ internal sealed partial class FunctionCompiler
         var fail = _il.DefineLabel();
         var ok = _il.DefineLabel();
         var table = _module.TableField;
-        EmitStateArgument();
-        EmitValue(call.Callee);
+        EmitValue(pointer);
         EmitConvert(_module.PointerType, CilType.I8, signed: false);
         _il.StoreLocal(_indexLocal);
 
@@ -186,17 +206,6 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Throw);
 
         _il.MarkLabel(ok);
-        _il.Emit(ILOpCode.Ldind_i);
-        int calli = _module.CalliToken(signature), pops = _module.ArgumentCount(signature) + 1, pushes = signature.Return == CilType.Void ? 0 : 1;
-        if (IsTailCall(call))
-        {
-            _module.NoteTailCall();
-            EmitTailCall(ILOpCode.Calli, calli, pops, pushes);
-            return;
-        }
-
-        _il.EmitToken(ILOpCode.Calli, calli, pops, pushes);
-        EmitCallResult(call, signature.Return);
     }
 
     /// <summary>Calls one of two functions by its name, after a look at which of them the pointer is.</summary>

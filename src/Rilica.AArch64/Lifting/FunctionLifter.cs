@@ -20,18 +20,38 @@ internal interface ILiftingContext
     /// </summary>
     Constant AddressOf(MachineCodeObject source, Reference reference);
 
+    /// <summary>What a branch leads to that leaves the function.</summary>
+    Callee CalleeOf(MachineCodeObject source, Reference? reference);
+
+    /// <summary>
+    /// A function that calls one of C with the registers and the stack that it is given, a block and a number, for a caller
+    /// that can have no memory of its own for it.
+    /// </summary>
+    Function BridgeTo(Callee.OfC callee);
+
+    /// <summary>The function that calls whatever a pointer is: with a block of registers, and the pointer as a number.</summary>
+    Function PointerCall { get; }
+
+    /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
+    Function? Fault { get; }
+
+    /// <summary>Notes that a jump goes by an element of a table, which need not be there for it any more.</summary>
+    void NoteTable(ElfSection section, long offset);
+
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
     void NoteLacking(string function, A64Requirement requirement);
 }
 
 /// <summary>
-/// Translates a function in machine code into one of the IR with the type that C gives it: the arguments are what the
-/// registers have at first, and the result is what they have at a return. Between the two, registers are values and
-/// nothing in memory.
+/// Translates a function in machine code into one of the IR, in which registers are values and nothing in memory. One that
+/// C calls has the type that C gives it: the arguments are what the registers have at first, and the result is what they
+/// have at a return. One that machine code calls takes the registers (<see cref="Function.TakesRegisters"/>).
 /// </summary>
 internal sealed partial class FunctionLifter
 {
-    private const int LinkRegister = 30, ZeroRegister = 31, GeneralRegisters = 31;
+    private const int LinkRegister = Registers.LinkRegister, ZeroRegister = 31, GeneralRegisters = 31;
+
+    private const int IllegalInstruction = 4, IllegalEncoding = 1;
 
     private readonly ILiftingContext _context;
     private readonly MachineCodeObject _source;
@@ -42,6 +62,7 @@ internal sealed partial class FunctionLifter
     private readonly InstructionBuilder _build;
     private readonly BasicBlock _entry;
     private readonly BasicBlock[] _blocks;
+    private readonly Findings _findings;
     private readonly Dictionary<CodeBlock, BasicBlock> _blockOf;
 
     /// <summary>What the flags were set from, by each of the values that they have.</summary>
@@ -54,10 +75,21 @@ internal sealed partial class FunctionLifter
     private CodePlace _place;
     private ElfRelocation? _relocation;
 
-    private FunctionLifter(
-        ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, IReadOnlySet<(int Block, int Register)> joinsNothing)
+    /// <summary>The values that turned out to be others (<see cref="Registers.Finish"/>).</summary>
+    private readonly Dictionary<Value, Value> _replaced = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>What a first translation of a function shows that the second goes by.</summary>
+    /// <param name="JoinsNothing">The places where all that lead there have the same in a register (<see cref="Registers"/>).</param>
+    /// <param name="Stack">What the function does with the machine's stack; null for the first, which is to show it.</param>
+    /// <param name="Problems">What is not translated and shows only when all of the function is looked at.</param>
+    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, string> Problems)
     {
-        (_context, _source, _graph, _function) = (context, source, graph, function);
+        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, string>());
+    }
+
+    private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, Findings findings)
+    {
+        (_context, _source, _graph, _function, _findings) = (context, source, graph, function, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
 
@@ -80,41 +112,69 @@ internal sealed partial class FunctionLifter
         predecessors[_blocks[0]].Add(_entry);
         for (int i = 0; i < _blocks.Length; i++)
         {
-            foreach (var next in ((CodeBlock?[])[graph.Blocks[i].Next, graph.Blocks[i].Target]).OfType<CodeBlock>().Distinct())
+            foreach (var next in graph.Blocks[i].Followers)
             {
                 predecessors[_blockOf[next]].Add(_blocks[i]);
             }
         }
 
-        _registers = new Registers(predecessors.ToDictionary(static p => p.Key, static p => p.Value.ToArray()), joinsNothing);
+        _registers = new Registers(predecessors.ToDictionary(static p => p.Key, static p => p.Value.ToArray()), findings.JoinsNothing);
     }
 
     /// <summary>Translates the function at a place.</summary>
     /// <param name="function">The function, which gets the content.</param>
-    public static void Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
+    /// <returns>What those that call it are to know, for one that takes the registers.</returns>
+    public static CallSummary Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
     {
-        // (Registers says why twice, and why it may be more often)
-        var graph = CodeGraph.Of(source, entry);
-        var joinsNothing = new FunctionLifter(context, source, graph, function, new HashSet<(int, int)>()).Run();
+        // Where a jump goes shows once the function is translated, and there may be more of it then
+        var jumps = new Dictionary<CodePlace, List<CodePlace>>();
+        var graph = CodeGraph.Of(source, entry, jumps);
+        var findings = Findings.None;
         while (true)
         {
             function.Blocks.Clear();
-            var lifter = new FunctionLifter(context, source, graph, function, joinsNothing);
-            lifter.Run();
-            if (lifter._registers.Mistaken.Count == 0)
+            var lifter = new FunctionLifter(context, source, graph, function, findings);
+            var found = lifter.Run();
+            if (lifter.FindJumps(jumps))
             {
-                return;
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps), Findings.None);
+                continue;
             }
 
-            joinsNothing.ExceptWith(lifter._registers.Mistaken);
+            // (Registers says why twice, and why it may be more often)
+            var mistaken = lifter._registers.Mistaken;
+            if (ReferenceEquals(findings, Findings.None))
+            {
+                findings = found;
+            }
+            else if (mistaken.Count > 0 || found.Stack > findings.Stack || !found.Problems.Keys.All(findings.Problems.ContainsKey))
+            {
+                // (it ends: each time less is taken for granted)
+                findings = new Findings(
+                    findings.JoinsNothing.Except(mistaken).ToHashSet(),
+                    found.Stack > findings.Stack ? found.Stack : findings.Stack,
+                    findings.Problems.UnionBy(found.Problems, static problem => problem.Key).ToDictionary());
+            }
+            else
+            {
+                return lifter.Summary();
+            }
         }
     }
 
-    private HashSet<(int Block, int Register)> Run()
+    private Findings Run()
     {
         _build.Block = _entry;
         _place = _graph.Blocks[0].Start;
-        ReadArguments();
+        if (_function.TakesRegisters)
+        {
+            TakeRegisters();
+        }
+        else
+        {
+            ReadArguments();
+        }
+
         _build.Branch(_blocks[0]);
         for (int i = 0; i < _blocks.Length; i++)
         {
@@ -124,6 +184,11 @@ internal sealed partial class FunctionLifter
             {
                 _place = block.PlaceOf(n);
                 _relocation = _source.RelocationAt(_place);
+                if (_findings.Problems.TryGetValue(_place, out string? problem))
+                {
+                    Missing(problem);
+                }
+
                 Translate(block.Instructions[n], block);
                 if (_relocation is { } left)
                 {
@@ -131,17 +196,22 @@ internal sealed partial class FunctionLifter
                 }
             }
 
-            if (_blocks[i].Instructions is not [.., { IsTerminator: true }])
+            if (block.Targets.Count == 0 && _blocks[i].Instructions is not [.., { IsTerminator: true }])
             {
                 Leave(block);
             }
         }
 
-        var replaced = new Dictionary<Value, Value>(ReferenceEqualityComparer.Instance);
-        var joinNothing = _registers.Finish(replaced);
-        CleanUp(replaced);
-        return joinNothing;
+        GiveRegisters();
+        var joinNothing = _registers.Finish(_replaced);
+        JumpWithin();
+        DropWhatIsKept();
+        CleanUp();
+        return new Findings(joinNothing, _stackUse, FindProblems());
     }
+
+    /// <summary>What stands for a value, once all of the function is translated.</summary>
+    private Value Known(Value value) => Registers.Replaced(value, _replaced);
 
     /// <summary>The name of a relocation as a message has it.</summary>
     internal static string NameOf(ElfRelocationType type) => Enum.IsDefined(type) ? $"R_AARCH64_{type}" : $"number {(uint)type}";
@@ -163,16 +233,12 @@ internal sealed partial class FunctionLifter
 
     private void ReadArguments()
     {
-        for (int register = 0; register < GeneralRegisters; register++)
+        for (int register = 0; register < Registers.Count; register++)
         {
-            _registers.Write(_entry, register, InstructionBuilder.Undefined(IRTypes.I64));
+            _registers.Begin(_entry, register, InstructionBuilder.Undefined(Registers.TypeOf(register)));
         }
 
-        for (int flag = Registers.Negative; flag < Registers.Count; flag++)
-        {
-            _registers.Write(_entry, flag, InstructionBuilder.Undefined(IRTypes.I1));
-        }
-
+        _registers.Begin(_entry, LinkRegister, s_wayBack);
         if (_function.FunctionType.IsVarArg)
         {
             Missing("a function in machine code that takes any number of arguments");
@@ -183,48 +249,51 @@ internal sealed partial class FunctionLifter
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
 
-        var arguments = CallingConvention.Arguments(_function.FunctionType, [.. _function.Arguments.Select(static argument => argument.Attributes)], out string? problem);
+        var places = CallingConvention.Arguments(_function.FunctionType, [.. _function.Arguments.Select(static argument => argument.Attributes)], out long stackSize, out string? problem);
         if (problem is not null)
         {
             Missing(problem);
         }
 
-        for (int i = 0; i < arguments.Length; i++)
+        var onStack = new List<(PassedScalar Scalar, Value Value)>();
+        for (int i = 0; i < places.Length; i++)
         {
-            foreach (var scalar in arguments[i])
+            foreach (var scalar in places[i])
             {
-                if (scalar.IsInVector)
+                if (scalar is { IsInVector: true, IsOnStack: false })
                 {
                     // (nothing that reads a vector register is translated yet)
                     continue;
                 }
 
                 var value = _build.ExtractLeaf(_function.Arguments[i], scalar.Path, scalar.Type);
-                if (scalar.Type is IntType { Bits: 128 })
+                bool isSigned = _function.Arguments[i].Attributes.SignExtend;
+                if (scalar.IsOnStack)
                 {
-                    _registers.Write(_entry, scalar.Register, _build.Truncate(value, IRTypes.I64));
-                    _registers.Write(_entry, scalar.Register + 1, _build.Truncate(_build.Shift(Opcode.LShr, value, 64), IRTypes.I64));
+                    // (a narrow one has all of its place)
+                    onStack.Add((scalar, scalar.Type is PointerType or IntType { Bits: <= 64 } ? CallingConvention.NumberOf(_build, scalar.Type, value, isSigned) : value));
                     continue;
                 }
 
-                // What is above a narrow number a function in assembly is not to rely on. Here it is zero, or the sign where
-                // the type says that the caller extended it
-                if (scalar.Type is PointerType)
+                foreach (var (register, number) in CallingConvention.ToRegisters(_build, scalar, value, isSigned))
                 {
-                    value = _build.NumberOf(value);
+                    _registers.Begin(_entry, register, number);
                 }
-                else if (_function.Arguments[i].Attributes.SignExtend && scalar.Type.IntegerBits < 32)
-                {
-                    value = _build.SignExtend(value, IRTypes.I32);
-                }
-
-                _registers.Write(_entry, scalar.Register, _build.ZeroExtend(value, IRTypes.I64));
             }
         }
+
+        EnterStack(onStack, stackSize);
     }
 
     private void Return()
     {
+        if (_function.TakesRegisters)
+        {
+            _returns.Add(_build.Block);
+            _build.Return(null);
+            return;
+        }
+
         if (_result is null or [] || _result.Exists(static scalar => scalar.IsInVector))
         {
             _build.Return(_function.FunctionType.Return.IsVoid ? null : InstructionBuilder.Undefined(_function.FunctionType.Return));
@@ -234,16 +303,7 @@ internal sealed partial class FunctionLifter
         Value result = InstructionBuilder.Undefined(_function.FunctionType.Return);
         foreach (var scalar in _result)
         {
-            var number = Read64(scalar.Register);
-            var value = scalar.Type switch
-            {
-                IntType { Bits: 128 } => _build.Or(
-                    _build.ZeroExtend(number, IRTypes.I128),
-                    _build.Shift(Opcode.Shl, _build.ZeroExtend(Read64(scalar.Register + 1), IRTypes.I128), 64)),
-                IntType narrow => _build.Truncate(number, narrow),
-                _ => _build.PointerTo(number, 0),
-            };
-            result = _build.InsertLeaf(result, value, scalar.Path);
+            result = _build.InsertLeaf(result, CallingConvention.FromRegisters(_build, scalar, Read64), scalar.Path);
         }
 
         _build.Return(result);
@@ -266,6 +326,23 @@ internal sealed partial class FunctionLifter
         }
     }
 
+    /// <summary>
+    /// An instruction that the processor does not have, or none at all. A program may have asked for the signal, to find out
+    /// what the processor has: then it goes on where that is handled, and never here.
+    /// </summary>
+    private void Illegal()
+    {
+        if (_context.Fault is not { } fault)
+        {
+            _build.Trap();
+            return;
+        }
+
+        SetStack();
+        _build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
+        _build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
+    }
+
     private void Missing(A64Instruction instruction) =>
         Missing($"machine code that is not translated yet: {instruction.Mnemonic} ({instruction.Encoding})");
 
@@ -279,21 +356,17 @@ internal sealed partial class FunctionLifter
     /// <summary>All of a register, or its lower half (<c>w0</c>).</summary>
     private Value Read(uint register, bool is64Bit) => is64Bit ? Read64(register) : _build.Truncate(Read64(register), IRTypes.I32);
 
-    /// <summary>
-    /// The register of an instruction for which 31 is the stack pointer; null where it is that one, which is told.
-    /// </summary>
-    private Value? ReadOrStack(uint register, bool is64Bit = true)
+    /// <summary>The register of an instruction for which 31 is the stack pointer.</summary>
+    private Value ReadOrStack(uint register, bool is64Bit = true)
     {
         if (register != ZeroRegister)
         {
             return Read(register, is64Bit);
         }
 
-        MissingStack();
-        return null;
+        var stack = ReadStack();
+        return is64Bit ? stack : _build.Truncate(stack, IRTypes.I32);
     }
-
-    private void MissingStack() => Missing("machine code that uses the stack, which is not translated yet");
 
     /// <summary>Writes a register. What is narrower is zero above; what is written to the number 31 is lost.</summary>
     private void Write(uint register, Value value)
@@ -309,10 +382,12 @@ internal sealed partial class FunctionLifter
     {
         if (register == ZeroRegister)
         {
-            MissingStack();
+            WriteStack(_build.ZeroExtend(value, IRTypes.I64));
         }
-
-        Write(register, value);
+        else
+        {
+            Write(register, value);
+        }
     }
 
     // ---- Flags ----
@@ -368,7 +443,7 @@ internal sealed partial class FunctionLifter
 
             // (whatever address was to be put into it)
             _relocation = null;
-            _build.Trap();
+            Illegal();
             return;
         }
 
@@ -463,13 +538,17 @@ internal sealed partial class FunctionLifter
     {
         if (instruction.Group == A64Group.branch_reg)
         {
-            if (instruction.Encoding == A64Encoding.RET_64R_branch_reg)
+            switch (instruction.Encoding)
             {
-                ReturnTo(instruction);
-            }
-            else
-            {
-                Missing(instruction);
+                case A64Encoding.BLR_64_branch_reg:
+                    CallThrough(Read64(instruction.Rn));
+                    break;
+                case A64Encoding.BR_64_branch_reg or A64Encoding.RET_64R_branch_reg:
+                    Jump(instruction, block);
+                    break;
+                default:
+                    Missing(instruction);
+                    break;
             }
 
             return;
@@ -482,13 +561,13 @@ internal sealed partial class FunctionLifter
 
         if (instruction.Encoding == A64Encoding.BL_only_branch_imm)
         {
-            Missing("a call from machine code, which is not translated yet", CalleeOf(instruction));
+            Call(_context.CalleeOf(_source, _source.ReferenceOf(_place, instruction)));
             return;
         }
 
         if (block.Target is null)
         {
-            Missing("a branch from machine code to another function, which is not translated yet", CalleeOf(instruction));
+            LeaveFor(instruction, block);
             return;
         }
 
@@ -499,29 +578,29 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        Value condition;
+        _build.Branch(ConditionOf(instruction), target, _blockOf[block.Next]);
+    }
+
+    /// <summary>When a branch that has a condition is taken.</summary>
+    private Value ConditionOf(A64Instruction instruction)
+    {
         switch (instruction.Group)
         {
             case A64Group.condbranch:
-                condition = Condition(instruction.cond);
-                break;
+                return Condition(instruction.cond);
 
             case A64Group.compbranch:
             {
                 var value = Read(instruction.Rt, instruction.sf != 0);
-                condition = _build.Compare(instruction.op == 0 ? IntPredicate.Eq : IntPredicate.Ne, value, InstructionBuilder.Constant(value.Type, 0));
-                break;
+                return _build.Compare(instruction.op == 0 ? IntPredicate.Eq : IntPredicate.Ne, value, InstructionBuilder.Constant(value.Type, 0));
             }
 
             default:
             {
                 int bit = (int)((instruction.b5 << 5) | instruction.b40);
-                condition = BitIs(Read(instruction.Rt, is64Bit: bit >= 32), bit, instruction.op != 0);
-                break;
+                return BitIs(Read(instruction.Rt, is64Bit: bit >= 32), bit, instruction.op != 0);
             }
         }
-
-        _build.Branch(condition, target, _blockOf[block.Next]);
     }
 
     /// <summary>Whether one bit of a number is what it is asked for.</summary>
@@ -534,38 +613,13 @@ internal sealed partial class FunctionLifter
             : _build.Compare(isSet ? IntPredicate.Ne : IntPredicate.Eq, _build.And(value, InstructionBuilder.Constant(value.Type, UInt128.One << bit)), zero);
     }
 
-    /// <summary>What a branch leads to, for a message.</summary>
-    private string CalleeOf(A64Instruction instruction) => _source.DestinationOf(_place, instruction) switch
-    {
-        (CodePlace place, _) => $"to {_source.Describe(place)}",
-        (_, { Value: { } value }) => $"to {value.Name}",
-        _ => "to nothing",
-    };
-
-    /// <summary>
-    /// Returns to the caller, whatever the register is: assembly that keeps the way back in another one does it so. Only
-    /// where it is known that a place of the code was put into the register is it a branch to that.
-    /// </summary>
-    private void ReturnTo(A64Instruction instruction)
-    {
-        if (MayBeAddress(Read64(instruction.Rn)))
-        {
-            Missing("a branch to an address that machine code computed, which is not translated yet");
-        }
-
-        Return();
-
-        static bool MayBeAddress(Value value) => value is ConstantExpr { Op: Opcode.PtrToInt } ||
-            (value is Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } && (MayBeAddress(one) || MayBeAddress(other)));
-    }
-
     // ---- The end ----
 
     /// <summary>
     /// Puts the values that stand for others in their places, and takes out what nothing uses: most flags, the upper halves
     /// of registers.
     /// </summary>
-    private void CleanUp(Dictionary<Value, Value> replaced)
+    private void CleanUp()
     {
         var used = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<Instruction>();
@@ -575,7 +629,12 @@ internal sealed partial class FunctionLifter
             {
                 for (int i = 0; i < instruction.Operands.Length; i++)
                 {
-                    instruction.Operands[i] = Registers.Replaced(instruction.Operands[i], replaced);
+                    instruction.Operands[i] = Known(instruction.Operands[i]);
+                }
+
+                if (_dropped.Contains(instruction))
+                {
+                    continue;
                 }
 
                 if (HasEffect(instruction) && used.Add(instruction))
@@ -604,6 +663,9 @@ internal sealed partial class FunctionLifter
 
     /// <summary>
     /// Whether an instruction does more than give a value. (A load does not: one whose value nobody uses need not be done.)
+    /// Entering the stack does: it has the function give back what others that it calls take, also where it takes none.
     /// </summary>
-    private static bool HasEffect(Instruction instruction) => instruction.IsTerminator || instruction.Type.IsVoid;
+    private static bool HasEffect(Instruction instruction) =>
+        instruction.IsTerminator || instruction.Type.IsVoid ||
+        instruction is CallInst { Callee: not Function { IsBuiltin: true } or Function { Name: MachineCodeFunctions.EnterStack } };
 }

@@ -6,6 +6,9 @@ using Rilica.TestSupport;
 
 namespace Rilica.AArch64.Tests.Instructions;
 
+/// <summary>Pieces of assembly, and what they call: functions of assembly and of C.</summary>
+internal sealed record InstructionGroup(IReadOnlyList<string> Pieces, string Assembly = "", string C = "");
+
 /// <summary>
 /// A program that runs pieces of assembly, mostly of one instruction, on many values: a function of assembly around each,
 /// which takes the registers and the flags from a structure and puts them back, and C that fills the structure and makes
@@ -14,7 +17,7 @@ namespace Rilica.AArch64.Tests.Instructions;
 /// </summary>
 /// <remarks>
 /// A piece finds values in <c>x0</c> to <c>x7</c> and in the flags, and the address of the middle of 128 bytes of memory in
-/// <c>x8</c>. All of these are compared afterwards. It may also write <c>x9</c> to <c>x15</c>.
+/// <c>x8</c>. All of these are compared afterwards. It may also write <c>x9</c> to <c>x15</c>, and keeps the rest.
 /// </remarks>
 internal static class InstructionProgram
 {
@@ -23,9 +26,10 @@ internal static class InstructionProgram
 
     /// <summary>The functions of assembly around the pieces.</summary>
     /// <param name="prefix">What a name of C begins with in assembly: <c>_</c> on macOS.</param>
-    private static string AssemblyOf(IReadOnlyList<string> pieces, string prefix = "")
+    private static string AssemblyOf(InstructionGroup group, string prefix = "")
     {
-        var text = new StringBuilder("    .text\n");
+        var text = new StringBuilder("    .text\n").Append(group.Assembly);
+        var pieces = group.Pieces;
         for (int i = 0; i < pieces.Count; i++)
         {
             text.Append(
@@ -69,11 +73,12 @@ internal static class InstructionProgram
     /// The C: <c>run(i)</c> gives the number of what the piece <c>i</c> leaves. The first runs have each pair of some values
     /// that are special in <c>x1</c> and <c>x2</c>.
     /// </summary>
-    private static string DriverOf(int count)
+    private static string DriverOf(InstructionGroup group)
     {
-        var numbers = Enumerable.Range(0, count);
+        var numbers = Enumerable.Range(0, group.Pieces.Count);
         return $$"""
             typedef unsigned long long u64;
+            {{group.C}}
             struct state { u64 x[8]; u64 flags, end; unsigned char memory[128]; };
             {{string.Join('\n', numbers.Select(static i => $"void test_{i}(struct state *);"))}}
             static void (*const tests[])(struct state *) = { {{string.Join(", ", numbers.Select(static i => $"test_{i}"))}} };
@@ -117,10 +122,10 @@ internal static class InstructionProgram
     }
 
     /// <summary>The program's modules for Rilica: the assembly as an object, and the C as bitcode.</summary>
-    public static Module[] Modules(IReadOnlyList<string> pieces) =>
+    public static Module[] Modules(InstructionGroup group) =>
     [
-        MachineCodeObject.Read(Clang.Run(AssemblyOf(pieces), "input.S", s_assemblerOptions, Clang.TripleAArch64), "tests.o"),
-        Clang.CompileToModule(DriverOf(pieces.Count), Clang.TripleAArch64, []),
+        MachineCodeObject.Read(Clang.Run(AssemblyOf(group), "input.S", s_assemblerOptions, Clang.TripleAArch64), "tests.o"),
+        Clang.CompileToModule(DriverOf(group), Clang.TripleAArch64, []),
     ];
 
     // ---- On a processor ----
@@ -139,17 +144,17 @@ internal static class InstructionProgram
         .FirstOrDefault(File.Exists);
 
     /// <summary>What a processor says of each piece.</summary>
-    public static ulong[] RunNatively(IReadOnlyList<string> pieces)
+    public static ulong[] RunNatively(InstructionGroup group)
     {
         string directory = Directory.CreateTempSubdirectory("rilica-instructions-").FullName;
         try
         {
             string assembly = Path.Combine(directory, "tests.S"), driver = Path.Combine(directory, "driver.c"), program = Path.Combine(directory, "program");
-            File.WriteAllText(assembly, AssemblyOf(pieces, OperatingSystem.IsMacOS() ? "_" : ""));
+            File.WriteAllText(assembly, AssemblyOf(group, OperatingSystem.IsMacOS() ? "_" : ""));
             File.WriteAllText(driver, $$"""
                 #include <stdio.h>
-                {{DriverOf(pieces.Count)}}
-                int main(void) { for (int i = 0; i < {{pieces.Count}}; i++) printf("%016llx\n", run(i)); return 0; }
+                {{DriverOf(group)}}
+                int main(void) { for (int i = 0; i < {{group.Pieces.Count}}; i++) printf("%016llx\n", run(i)); return 0; }
                 """);
             bool isHost = RuntimeInformation.OSArchitecture == Architecture.Arm64;
             string[] options = [.. s_assemblerOptions, "-O1", "-w", "-o", program, driver, assembly];

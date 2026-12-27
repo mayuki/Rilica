@@ -342,6 +342,16 @@ internal sealed partial class ModuleCompiler
         return Writer.GetMemberReference(OpsType, name, Signature.Method(returns, parameters));
     }
 
+    /// <summary>The token of a method of <c>Rilica.Runtime.MachineStack</c>, for a call of it.</summary>
+    public int MachineStack(string name, SigType returns, params SigType[] parameters)
+    {
+        NoteHelperCall();
+        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineStack"), name, Signature.Method(returns, parameters));
+    }
+
+    /// <summary>The token of the method of the function table that gives what was noted of a function (<see cref="Function.CallShape"/>).</summary>
+    public int ShapeOfTable => Writer.GetMemberReference(TableType, "GetShape", Signature.Method(SigType.Int32, [SigType.Int64], hasThis: true));
+
     /// <summary>
     /// The method that copies a block between two addresses of the host. A memory of the program's own has 4 GiB behind
     /// its last address, and the method that is for one refuses more.
@@ -612,7 +622,7 @@ internal sealed partial class ModuleCompiler
     private void CallKnownPointers()
     {
         (int calls, _twoCallees) = KnownPointers.Run(Program, DefinedFunctions(), (function, type) =>
-            function.Type.IsVarArg == type.IsVarArg && Lower(function.Type).Equals(Lower(type)));
+            function.Type.IsVarArg == type.IsVarArg && Lower(function.Type).Equals(Lower(type)) && !function.Function.TakesRegisters);
         if (calls + _twoCallees.Count > 0)
         {
             _logger.LogInformation(
@@ -1237,9 +1247,22 @@ internal sealed partial class ModuleCompiler
     {
         il.LoadConstant(index);
         il.EmitToken(ILOpCode.Ldftn, token, 0, 1);
-        il.LoadConstant(TypeIdInTable(Lower(target.Type)));
-        il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
+        var function = target is DefinedFunction defined ? defined.Function : ((ImportedFunction)target).Declaration;
+        il.LoadConstant(TypeIdInTable(function.TakesRegisters ? RegistersSignature : Lower(target.Type)));
+        if (function.CallShape == 0)
+        {
+            il.EmitToken(ILOpCode.Callvirt, set, 4, 0);
+            return;
+        }
+
+        il.LoadConstant(function.CallShape);
+        il.EmitToken(
+            ILOpCode.Callvirt,
+            Writer.GetMemberReference(TableType, "Set", Signature.Method(SigType.Void, [SigType.Int32, SigType.NativeInt, SigType.Int32, SigType.Int32], hasThis: true)), 5, 0);
     }
+
+    /// <summary>The signature of functions that take the registers of a machine, which no other has (<see cref="Function.TakesRegisters"/>).</summary>
+    public FunctionSignature RegistersSignature => new(CilType.Void, [PointerType], TakesRegisters: true);
 
     /// <summary>The image of the initial memory: each segment as its address, its length and its bytes.</summary>
     private byte[] SerializeImage()

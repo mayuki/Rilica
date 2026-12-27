@@ -6,13 +6,15 @@ using Rilica.Linker;
 namespace Rilica.AArch64;
 
 /// <summary>The translation of the machine code of one program (<see cref="MachineCodeBinder"/>).</summary>
-internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMachineCode missing)
+internal sealed partial class MachineCodeBinding(MachineCodeRequest request, MissingMachineCode missing)
 {
     /// <summary>The functions named in a message before the rest are only counted.</summary>
     private const int FunctionsNamed = 6;
 
     /// <summary>A function in machine code as the program has it, for one type.</summary>
-    /// <param name="Type">The type and what is said of its parameters; null for one that only its address is known of.</param>
+    /// <param name="Type">
+    /// The type and what is said of its parameters; null for the one that machine code calls, which takes the registers.
+    /// </param>
     private sealed record Version(MachineCodeObject Source, CodePlace Place, string? Type, Function Function);
 
     private readonly MissingMachineCode _missing = missing;
@@ -23,6 +25,8 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
 
     /// <summary>The versions of each function, in the order in which they were asked for.</summary>
     private readonly Dictionary<(MachineCodeObject Source, CodePlace Place), List<Version>> _versions = [];
+
+    private readonly Dictionary<Function, Version> _versionOf = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The version that a name stands for: the first that was asked for by it.</summary>
     private readonly Dictionary<Function, Version> _named = new(ReferenceEqualityComparer.Instance);
@@ -56,16 +60,16 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         FindTypes();
         FindAddresses();
         CheckExports();
+        foreach (var version in TypedVersions())
+        {
+            FunctionLifter.Lift(new Context(this, version.Source), version.Source, version.Place, version.Function);
+        }
+
+        // (after the functions, which show the tables that only jumps go by)
         RelocateData();
         if (_problems.Count > 0)
         {
             throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Distinct()));
-        }
-
-        // (a function may be the first that takes the address of another, but that one is not translated)
-        foreach (var version in _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is not null).ToList())
-        {
-            Translate(version);
         }
 
         var definitions = ReplaceFunctions();
@@ -75,6 +79,9 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
             definitions,
             _declared.Where(pair => pair.Value.Function != definitions[(Function)pair.Key.Resolved!]).ToDictionary(static pair => pair.Key, static pair => pair.Value.Function));
     }
+
+    /// <summary>The versions that C calls. (There are no more of them once the types are found.)</summary>
+    private List<Version> TypedVersions() => [.. _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is not null)];
 
     // ---- What the program asks for ----
 
@@ -194,8 +201,7 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
     /// <summary>The version of a function for a type.</summary>
     private Version VersionOf(Function entry, FunctionType type, ParameterAttributes[] attributes)
     {
-        // (what else is said of a parameter changes nothing of where it is)
-        string key = $"{Describe(type)} {string.Concat(attributes.Select(static of => of.IsStructReturn ? 'r' : of.ByValType is not null ? 'v' : of.SignExtend ? 's' : '-'))}";
+        string key = KeyOf(type, attributes);
         var version = _versions.GetValueOrDefault(_entries[entry])?.Find(version => version.Type == key);
         if (version is null)
         {
@@ -211,6 +217,10 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         return version;
     }
 
+    /// <summary>A text for a type and what is said of its parameters, as far as that changes something of where they are.</summary>
+    private static string KeyOf(FunctionType type, ParameterAttributes[] attributes) =>
+        $"{Describe(type)} {string.Concat(attributes.Select(static of => of.IsStructReturn ? 'r' : of.ByValType is not null ? 'v' : of.SignExtend ? 's' : '-'))}";
+
     private Version Add(MachineCodeObject source, CodePlace place, string? type, Function function)
     {
         var version = new Version(source, place, type, function);
@@ -220,6 +230,7 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         }
 
         versions.Add(version);
+        _versionOf.Add(function, version);
         return version;
     }
 
@@ -241,26 +252,12 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         Arguments = [.. type.Params.Select((parameter, i) => new Argument { Type = parameter, Index = i, Attributes = i < attributes.Length ? attributes[i] : default })],
     };
 
-    /// <summary>The function whose address is that of a place in the code: one for a type that C has, if there is one.</summary>
-    private Version AddressedVersion(MachineCodeObject source, CodePlace place)
-    {
-        if (_versions.TryGetValue((source, place), out var versions))
-        {
-            return versions[0];
-        }
-
-        // It is known to be called from somewhere, and not how
-        var function = Shell(source.Describe(place), Linkage.Internal, new FunctionType { Return = IRTypes.Void, Params = [] }, []);
-        var block = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
-        var build = new InstructionBuilder((name, type) => BuiltinOf(source.Module, name, type)) { Block = block };
-        if (_missing == MissingMachineCode.Error)
-        {
-            build.Unsupported("the address of machine code that no C declares, which is not supported yet", source.Describe(place), note: null);
-        }
-
-        build.Trap();
-        return Add(source, place, type: null, function);
-    }
+    /// <summary>
+    /// The function whose address is that of a place in the code: one for a type that C has, if there is one, and else the one
+    /// that machine code calls. C that calls such an address calls a function of another type, and that is a trap.
+    /// </summary>
+    private Version AddressedVersion(MachineCodeObject source, CodePlace place) =>
+        _versions.GetValueOrDefault((source, place))?.Find(static version => version.Type is not null) ?? MachineVersion(source, place);
 
     /// <summary>The version that a name stands for, whether a type was found for it or not.</summary>
     private Version Name(Function entry)
@@ -306,31 +303,6 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         return function;
     }
 
-    // ---- Code ----
-
-    private void Translate(Version version) =>
-        FunctionLifter.Lift(new Context(this, version.Source.Module), version.Source, version.Place, version.Function);
-
-    private sealed class Context(MachineCodeBinding binding, Module module) : ILiftingContext
-    {
-        public bool MissingTraps => binding._missing == MissingMachineCode.Trap;
-
-        public Function Builtin(string name, FunctionType type) => binding.BuiltinOf(module, name, type);
-
-        public Constant AddressOf(MachineCodeObject source, Reference reference) => binding.AddressOf(source, reference);
-
-        public void NoteLacking(string function, A64Requirement requirement)
-        {
-            string name = requirement.ToString();
-            if (!binding._lacking.TryGetValue(name, out var functions))
-            {
-                binding._lacking.Add(name, functions = new SortedSet<string>(StringComparer.Ordinal));
-            }
-
-            functions.Add(function);
-        }
-    }
-
     /// <summary>
     /// Puts what was translated in the modules, in place of what stood for it, and takes out the names of others that no
     /// function which is translated uses: a program is not wrong for what is missing to one that it does not need.
@@ -343,13 +315,13 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
             source.Module.Functions.RemoveAll(_entries.ContainsKey);
         }
 
-        // From what is certainly of the program to all that it names. (A function without a type may have been asked for by
-        // something that fell away since.)
+        // From what is certainly of the program to all that it names. (A function that machine code calls, or has the address
+        // of, may have been asked for by something that fell away since.)
         var used = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
-        var untyped = _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is null).ToDictionary(static version => version.Function);
-        foreach (var version in _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is not null))
+        var pending = new Queue<(Module Module, Function Function)>();
+        foreach (var version in TypedVersions())
         {
-            Take(version);
+            pending.Enqueue((version.Source.Module, version.Function));
         }
 
         foreach (var function in _addressed)
@@ -360,6 +332,15 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         foreach (var initializer in _objects.SelectMany(static source => source.Module.Globals).Select(static variable => variable.Initializer).OfType<Constant>())
         {
             Use(initializer);
+        }
+
+        TakePending();
+        if (_pointerCall is not null && used.Contains(_pointerCall))
+        {
+            // (which functions pointers may be of shows once all that is used is there)
+            MakePointerCall(_pointerCall);
+            pending.Enqueue((_objects[0].Module, _pointerCall));
+            TakePending();
         }
 
         foreach (var source in _objects)
@@ -380,19 +361,22 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
             static entry => entry,
             entry => _named.TryGetValue(entry, out var version) && (version.Type is not null || used.Contains(version.Function)) ? version.Function : null);
 
-        void Take(Version version)
+        void TakePending()
         {
-            version.Source.Module.Add(version.Function);
-            foreach (var instruction in version.Function.Blocks.SelectMany(static block => block.Instructions))
+            while (pending.TryDequeue(out var next))
             {
-                foreach (var constant in instruction.Operands.OfType<Constant>())
+                next.Module.Add(next.Function);
+                foreach (var instruction in next.Function.Blocks.SelectMany(static block => block.Instructions))
                 {
-                    Use(constant);
-                }
+                    foreach (var constant in instruction.Operands.OfType<Constant>())
+                    {
+                        Use(constant);
+                    }
 
-                if (instruction is CallInst { Callee: Constant callee })
-                {
-                    Use(callee);
+                    if (instruction is CallInst { Callee: Constant callee })
+                    {
+                        Use(callee);
+                    }
                 }
             }
         }
@@ -412,8 +396,12 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
                 case ConstantAggregate aggregate:
                     Array.ForEach(aggregate.Elements, Use);
                     break;
-                case Function function when untyped.TryGetValue(function, out var version):
-                    Take(version);
+                case Function function when _versionOf.TryGetValue(function, out var version) && version.Type is null:
+                    SummaryOf(version);
+                    pending.Enqueue((version.Source.Module, function));
+                    break;
+                case Function function when _bridges.Contains(function):
+                    pending.Enqueue((_objects[0].Module, function));
                     break;
                 case GlobalValue value when EntryOf(value) is { } entry && _named.TryGetValue(entry, out var named):
                     Use(named.Function);
@@ -499,15 +487,16 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         }
 
         var type = IRTypes.OfBits(bits);
-        if (isDistance && reference.IsCode)
+        bool isOfJump = _tables.Contains((section, (long)relocation.Offset));
+        if (reference.IsCode && (isDistance || isOfJump))
         {
-            // Code has no place in memory from which a distance could be
-            if (!_distancesToCode.TryGetValue(source.Module.Name, out var places))
+            // Code has no place in memory from which a distance could be. The elements of a table of jumps are read from the
+            // object. (An address in one would be that of a function, which nobody calls)
+            if (!isOfJump)
             {
-                _distancesToCode.Add(source.Module.Name, places = []);
+                NoteDistanceToCode(source, $"{section.Name}+0x{relocation.Offset:x}");
             }
 
-            places.Add($"{section.Name}+0x{relocation.Offset:x}");
             return IRTypes.Constant(type, 0);
         }
 
@@ -532,15 +521,27 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         return bits == 64 ? number : new ConstantExpr { Type = type, Op = Opcode.Trunc, Operands = [number] };
     }
 
-    private static bool IsFunction(GlobalValue value)
+    private void NoteDistanceToCode(MachineCodeObject source, string place)
     {
-        var at = value;
-        for (int depth = 0; at is GlobalAlias { Aliasee: GlobalValue { Resolved: { } next } } && depth < 16; depth++)
+        if (!_distancesToCode.TryGetValue(source.Module.Name, out var places))
         {
-            at = next;
+            _distancesToCode.Add(source.Module.Name, places = []);
         }
 
-        return at is Function;
+        places.Add(place);
+    }
+
+    private static bool IsFunction(GlobalValue value) => EndOfAliases(value) is Function;
+
+    /// <summary>What a value is another name of, if it is one.</summary>
+    private static GlobalValue EndOfAliases(GlobalValue value)
+    {
+        for (int depth = 0; value is GlobalAlias { Aliasee: GlobalValue { Resolved: { } next } } && depth < 16; depth++)
+        {
+            value = next;
+        }
+
+        return value;
     }
 
     // ---- What there is to tell ----

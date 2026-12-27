@@ -116,13 +116,13 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
-Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their
-builds make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate
-them (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code with integers that uses no stack and
-calls nothing** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect`
-counts the instructions of such objects by the names of their encodings, and the features that they need, so that one can
-see what a library asks for.
+Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
+make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
+(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
+and a function that is only there is undefined. **What is translated so far is code with integers**
+([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect` counts the
+instructions of such objects by the names of their encodings, and the features that they need, so that one can see what
+a library asks for.
 
 Assembly that is written into C goes the same way, and nobody has to ask for it
 ([Assembly in C](#assembly-in-c)).
@@ -193,8 +193,7 @@ declarations of the C that calls it say. And not later, because the compiler rea
   a carry that is added), and what nothing uses is not written.
 - **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
   address are followed instead, through what is between them, and are one constant that names the variable. The address of
-  a function is that function, as in C. Data that holds distances to code (jump tables) has zeros in the place of them,
-  as code has no place in memory, and a warning says so.
+  a function is that function, as in C.
 - **What an instruction does** is written by hand from what Arm documents of it. No code of an emulator was used for it.
 
 A function that uses what is not translated yet is one that is not compiled, if it is in the program: the error names each
@@ -202,6 +201,75 @@ kind of instruction once, with the functions that have it and the first place in
 `--machine-code-missing trap` makes such instructions ones at which the program ends, for a program that has the function
 and does not call it. An instruction of a feature that [the processor](#reading-it) does not have is
 that in either case, with a warning: libraries have code for processors that they ask for first.
+
+### Its calls and its stack
+
+**Functions of machine code call each other with their registers** (`FunctionLifter.Calls.cs`). They need not do it by a
+convention (dav1d's keep to none), so nothing is taken for granted: a function that machine code calls is translated
+once more, as one that takes a block of memory with a place for each register (`Function.TakesRegisters`). What is in
+the block is only what the call needs. Each such function has a summary (`CallSummary`) of the registers that it reads
+before it writes them and of those that may be others when it returns; the caller writes the former before the call and
+reads the latter after it, and all others stay values of its own. A register that a function saves and puts back is not
+among them if its values show that.
+
+- The block belongs to the function that C calls first, as one of its variables, and goes from one function to the next.
+  So a function that C does not call has no variables in memory, which in the isolated model would lie on the stack that
+  the machine code itself uses.
+- Where functions call each other in a circle, one of them is asked for its summary before it has one. It is taken to
+  read and change everything then, which is always right: what a function does not change is in the block what it was.
+- **The way back** (`x30`) has a number that is a mark. A return by `x30` goes to the caller, as what was loaded into it is
+  what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
+  error where the register may have anything else.
+- **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
+  (`x0` to `x18`, the flags) is lost after it. The type is that of its definition, or of a declaration in C if it is the
+  host's. A name that nothing defines and no C declares is an error.
+- **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
+  by it.
+- **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
+  neither whether machine code or C is behind the address nor how that is called. The type's number in the table of
+  functions does not say it: a pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each
+  function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
+  parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
+  of that type for each shape, or with the registers for a function of machine code.
+  A function of assembly that C declares has the shape of its type there, so what it gives in other registers is lost.
+
+**The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
+it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
+stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
+of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
+(`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
+touch. A page above the first position may be read, as the frame of a caller is there on a processor.
+
+- Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
+  it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
+  position is written only before something is called that may ask for it.
+- A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
+  or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
+- **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
+  written to where the function looks for them.
+- The stack pointer may only have what is computed from what it was, or was kept on the stack itself. One from elsewhere
+  is another stack, of a coroutine that is resumed, and an error.
+
+**Jumps to an address in a register** (`FunctionLifter.Jumps.cs`) are those of a `switch`, by a table of distances or of
+addresses. The register's value shows how the address is computed from an element, and the same is done here with every
+element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
+element that the table does not have ends the program. The places are more code of the function, so it is translated
+again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
+element that is no place in the code; what is after its end in truth and looks like such a place only makes the function
+larger.
+
+- A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
+  place has a number then, and these are joined as the addresses are.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
+  distance to code, of which a warning tells.
+- `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
+- A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
+  musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+
+**An instruction that the processor does not have** tells the program, if it can be told: a function `void
+__rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find
+out what a processor has by trying it, and leave the handler of the signal by a `longjmp`. Without such a function, or
+when it returns, the program ends.
 
 ### Assembly in C
 
@@ -234,8 +302,6 @@ is a call.
 
 What LLVM refuses is an error with its words; what is not translated names the text of the assembly. What is not there:
 
-- Assembly that needs the stack, which is also one that says it changes a register that a function has to keep (`x19`),
-  and one of more than eight arguments, like [the rest that uses the stack](#what-is-translated-of-it).
 - An address of a label of C (`&&label`) as an operand, and assembly after which an exception may leave (`invoke`).
 - Assembly that notes its own place in another section (the kernel's tables of alternatives), as code has no place here.
 
@@ -246,22 +312,26 @@ models.
 ### What is translated of it
 
 Loads and stores of general registers (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
-products and quotients, conditions, branches, barriers, the CRC32 instructions, and the relocations of addresses,
-literals and branches. Not yet: calls and jumps to an address in a register (tables of a `switch`), the stack, vectors
-and floating point, atomic instructions, system calls, and the lines of the source (`.debug_line`).
+products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
+the relocations of addresses, literals and branches. Not yet: vectors and floating point, atomic instructions, system
+calls, and the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
-- A function that only another object of machine code names has no type, and is an error when something takes its address.
+- A function of machine code that C does not declare can have its address taken, and machine code can call it by that. C
+  that does so ends the program, as with a function of another type: the caller's type would have to be the one.
+- Machine code cannot call functions of C that take any number of arguments, take or return numbers of floating point or
+  vectors in registers, or return twice (`setjmp`, `vfork`).
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what
-they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host
-that is one) it compares with the record of such a run.
+`Instructions/IntegerInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
+translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where
+no such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a
+run.
 
 ## The linker (`Rilica.Linker`)
 

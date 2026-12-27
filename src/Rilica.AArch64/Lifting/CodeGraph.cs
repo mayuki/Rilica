@@ -16,6 +16,15 @@ internal sealed class CodeBlock(CodePlace start)
     /// <summary>The block that the last instruction branches to; null for one that does not branch, or to another function.</summary>
     public CodeBlock? Target { get; set; }
 
+    /// <summary>
+    /// The blocks that the last instruction may go to whose place is in a register: those of a table, or the one that the
+    /// function itself has put there. None where it is not known, or no place of the function.
+    /// </summary>
+    public IReadOnlyList<CodeBlock> Targets { get; set; } = [];
+
+    /// <summary>All blocks that may run after this one.</summary>
+    public IEnumerable<CodeBlock> Followers => ((CodeBlock?[])[Next, Target]).OfType<CodeBlock>().Concat(Targets).Distinct();
+
     public CodePlace PlaceOf(int instruction) => start with { Offset = start.Offset + (instruction * A64Instruction.Size) };
 }
 
@@ -43,7 +52,11 @@ internal sealed class CodeGraph
     public IReadOnlyList<CodeBlock> Blocks { get; }
 
     /// <summary>Follows the code from an entry.</summary>
-    public static CodeGraph Of(MachineCodeObject source, CodePlace entry)
+    /// <param name="jumps">
+    /// Where the jumps go whose places are in registers, as far as that is known: it takes a translation to find it
+    /// (<see cref="FunctionLifter"/>), which may show more code, and more such jumps.
+    /// </param>
+    public static CodeGraph Of(MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps)
     {
         // Where instructions begin that something branches to, and where the runs of them end
         var starts = new HashSet<CodePlace> { entry };
@@ -66,9 +79,12 @@ internal sealed class CodeGraph
                 }
 
                 ends.Add(at, flow);
-                if (flow.Target is { } target && starts.Add(target))
+                foreach (var target in TargetsOf(at, flow))
                 {
-                    pending.Push(target);
+                    if (starts.Add(target))
+                    {
+                        pending.Push(target);
+                    }
                 }
 
                 if (flow.GoesOn && starts.Add(After(at)))
@@ -90,6 +106,7 @@ internal sealed class CodeGraph
                 {
                     block.Next = flow.GoesOn ? blocks[After(at)] : null;
                     block.Target = flow.Target is { } target ? blocks[target] : null;
+                    block.Targets = jumps.TryGetValue(at, out var places) ? [.. places.Select(place => blocks[place])] : [];
                     break;
                 }
 
@@ -103,6 +120,9 @@ internal sealed class CodeGraph
         }
 
         return new CodeGraph(InOrder(blocks[entry]));
+
+        IEnumerable<CodePlace> TargetsOf(CodePlace at, Flow flow) =>
+            flow.Target is { } target ? [target] : jumps.TryGetValue(at, out var places) ? places : [];
     }
 
     private static CodePlace After(CodePlace place) => place with { Offset = place.Offset + A64Instruction.Size };
@@ -118,9 +138,9 @@ internal sealed class CodeGraph
         const uint always = 14;
         return instruction.Group switch
         {
-            A64Group.branch_imm when instruction.op == 0 => new Flow(GoesOn: false, IsBranch: true, source.DestinationOf(at, instruction).Place),
-            A64Group.condbranch when instruction.cond >= always => new Flow(GoesOn: false, IsBranch: true, source.DestinationOf(at, instruction).Place),
-            A64Group.condbranch or A64Group.compbranch or A64Group.testbranch => new Flow(GoesOn: true, IsBranch: true, source.DestinationOf(at, instruction).Place),
+            A64Group.branch_imm when instruction.op == 0 => new Flow(GoesOn: false, IsBranch: true, source.PlaceOf(at, instruction)),
+            A64Group.condbranch when instruction.cond >= always => new Flow(GoesOn: false, IsBranch: true, source.PlaceOf(at, instruction)),
+            A64Group.condbranch or A64Group.compbranch or A64Group.testbranch => new Flow(GoesOn: true, IsBranch: true, source.PlaceOf(at, instruction)),
             A64Group.branch_reg => new Flow(GoesOn: instruction.Encoding == A64Encoding.BLR_64_branch_reg),
 
             // (a system call goes on. What the others ask of a debugger or of what runs above the program, nobody does)
@@ -151,14 +171,9 @@ internal sealed class CodeGraph
 
             // (what is pushed last is gone into first, and so comes after the other in the end: the block that follows in the
             // code is to come first)
-            if (top.Block.Next is { } next)
+            foreach (var follower in top.Block.Followers)
             {
-                path.Push((next, false));
-            }
-
-            if (top.Block.Target is { } target)
-            {
-                path.Push((target, false));
+                path.Push((follower, false));
             }
         }
 

@@ -102,6 +102,36 @@ public sealed class InlineAssemblyTests
 
     [Theory]
     [MemberData(nameof(Models))]
+    public void AssemblyMaySaveRegistersAndCall(AddressModel model) => Check(
+        """
+        // (what it destroys and C keeps is saved around it)
+        static u64 saved(u64 v) { u64 r; __asm__("mov x19, %1\n\tmov x20, #7\n\tmadd %0, x19, x20, x19" : "=r"(r) : "r"(v) : "x19", "x20"); return r; }
+        static u64 on_stack(u64 a, u64 b) { __asm__("stp %0, %1, [sp, #-16]!\n\tldp %1, %0, [sp], #16" : "+r"(a), "+r"(b)); return a * 1000 + b; }
+
+        #define DESTROYED "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "cc", "memory"
+        long doubled(long x) { return x * 2; }
+        static long by_name(long x) { register long r __asm__("x0") = x; __asm__ volatile("bl doubled" : "+r"(r) : : DESTROYED); return r; }
+        static long plus_one(long x) { return x + 1; }
+        static long by_address(long (*f)(long), long x) {
+            register long r __asm__("x0") = x;
+            register long (*to)(long) __asm__("x9") = f;
+            __asm__ volatile("blr %1" : "+r"(r), "+r"(to) : : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30", "cc", "memory");
+            return r;
+        }
+
+        int check(void)
+        {
+            CHECK(saved(5) == 40);
+            CHECK(on_stack(1, 2) == 2001);
+            CHECK(by_name(21) == 42);
+            CHECK(by_address(doubled, 4) == 8 && by_address(plus_one, 4) == 5);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models))]
     public void AnOperandThatHasToBeKnownStaysInTheAssembly(AddressModel model) => Check(
         """
         // The constant comes first: what follows it is the first argument of what is called
@@ -169,6 +199,9 @@ public sealed class InlineAssemblyTests
         Assert.Null(module.AssemblyPart);
     }
 
+    /// <summary>The functions that assembly in C became. (All machine code also has the name that tells of a fault.)</summary>
+    private static IEnumerable<Function> PiecesOf(Module module) => module.AssemblyPart!.Functions.Where(static function => !function.IsDeclaration);
+
     [Fact]
     public void PiecesThatAreTheSameAreOneFunction()
     {
@@ -178,7 +211,7 @@ public sealed class InlineAssemblyTests
             u64 one(u64 a, u64 b) { return HIGH(a, b); }
             u64 other(u64 a, u64 b) { return HIGH(b, a) + HIGH(a, 3ull); }
             """);
-        var function = Assert.Single(module.AssemblyPart!.Functions);
+        var function = Assert.Single(PiecesOf(module));
         Assert.StartsWith("one.asm0.", function.Name);
         Assert.Equal(3, module.Functions.SelectMany(static f => f.Blocks).SelectMany(static b => b.Instructions).Count(i => i is CallInst { Callee: Function callee } && callee.Name == function.Name));
     }
@@ -422,7 +455,7 @@ public sealed class InlineAssemblyTests
             }
             """;
         var module = Read(Encoding.UTF8.GetBytes(ir), "test.ll");
-        Assert.Single(module.AssemblyPart!.Functions);
+        Assert.Single(PiecesOf(module));
 
         var error = Assert.Throws<CompileException>(() => Build([module]));
         var problem = Assert.Single(error.Problems);
@@ -447,7 +480,7 @@ public sealed class InlineAssemblyTests
             }
             """;
         var module = Read(Encoding.UTF8.GetBytes(ir), "test.ll");
-        Assert.StartsWith("with.asm1.", Assert.Single(module.AssemblyPart!.Functions).Name);
+        Assert.StartsWith("with.asm1.", Assert.Single(PiecesOf(module)).Name);
 
         var error = Assert.Throws<CompileException>(() => Build([module]));
         Assert.Contains("instruction requires: aes", Assert.Single(error.Problems, static p => p.Function == "without").Message);
@@ -477,11 +510,11 @@ public sealed class InlineAssemblyTests
         var error = Assert.Throws<CompileException>(() => Build([ReadC(
             """
             double root(double v) { __asm__("fsqrt %d0, %d0" : "+w"(v)); return v; }
-            u64 saved(u64 v) { __asm__("mov x19, %0\n\tadd %0, x19, #1" : "+r"(v) : : "x19"); return v; }
+            u64 switched(u64 v) { __asm__("mov x9, sp\n\tmov sp, %0\n\tmov sp, x9" : "+r"(v) : : "x9"); return v; }
             u64 ticks(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v)); return v; }
             """)]));
         Assert.Contains(error.Problems, static p => p.Function.StartsWith("root.asm0.") && p.Message.Contains("fsqrt"));
-        Assert.Contains(error.Problems, static p => p.Function.StartsWith("saved.asm1.") && p.Message == "machine code that uses the stack, which is not translated yet");
+        Assert.Contains(error.Problems, static p => p.Function.StartsWith("switched.asm1.") && p.Message == "a switch of machine code to another stack");
         Assert.Contains(
             "machine code that is not translated yet: mrs of the register cntvct_el0\n      in ticks.asm2.", error.Message);
         Assert.Contains("(test.c, the assembly \"isb mrs $0, cntvct_el0\")", error.Message);

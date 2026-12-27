@@ -367,22 +367,29 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
             (number, offset) = (start, unchecked(by.SExtValue + offset));
         }
 
-        Value pointer = number is Instruction { Op: Opcode.PtrToInt, Operands: [var known] } ? known : Append(Opcode.IntToPtr, IRTypes.Pointer, number);
-        return offset == 0 ? pointer : Append(new GetElementPtrInst
-        {
-            Op = Opcode.GetElementPtr,
-            Type = IRTypes.Pointer,
-            SourceElementType = IRTypes.I8,
-            Operands = [pointer, Constant(IRTypes.I64, offset)],
-        });
+        return Step(number is Instruction { Op: Opcode.PtrToInt, Operands: [var known] } ? known : Append(Opcode.IntToPtr, IRTypes.Pointer, number), offset);
     }
 
     /// <summary>A load of any alignment, as those of machine code are.</summary>
     public Value Load(IRType type, Value pointer) =>
         Append(new LoadInst { Op = Opcode.Load, Type = type, Operands = [pointer], Align = 1 });
 
-    public void Store(Value value, Value pointer) =>
-        Append(new StoreInst { Op = Opcode.Store, Type = IRTypes.Void, Operands = [value, pointer], Align = 1 });
+    public void Store(Value value, Value pointer) => StoreAligned(value, pointer, align: 1);
+
+    public Value LoadAligned(IRType type, Value pointer, int align) =>
+        Append(new LoadInst { Op = Opcode.Load, Type = type, Operands = [pointer], Align = align });
+
+    public Instruction StoreAligned(Value value, Value pointer, int align) =>
+        Append(new StoreInst { Op = Opcode.Store, Type = IRTypes.Void, Operands = [value, pointer], Align = align });
+
+    /// <summary>A place some bytes after a pointer that is one of the IR.</summary>
+    public Value Step(Value pointer, long offset) => offset == 0 ? pointer : Append(new GetElementPtrInst
+    {
+        Op = Opcode.GetElementPtr,
+        Type = IRTypes.Pointer,
+        SourceElementType = IRTypes.I8,
+        Operands = [pointer, Constant(IRTypes.I64, offset)],
+    });
 
     // ---- Other ----
 
@@ -425,15 +432,19 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
     public Value Call(string name, IRType result, params Value[] arguments)
     {
         var type = new FunctionType { Return = result, Params = [.. arguments.Select(static argument => argument.Type)] };
-        return Append(new CallInst
-        {
-            Op = Opcode.Call,
-            Type = result,
-            FunctionType = type,
-            Callee = declare(name, type),
-            Operands = arguments,
-        });
+        return Call(declare(name, type), type, [], arguments);
     }
+
+    /// <summary>A call of a function, or of what a pointer points to.</summary>
+    public Value Call(Value callee, FunctionType type, ParameterAttributes[] attributes, Value[] arguments) => Append(new CallInst
+    {
+        Op = Opcode.Call,
+        Type = type.Return,
+        FunctionType = type,
+        ArgumentAttributes = attributes,
+        Callee = callee,
+        Operands = arguments,
+    });
 
     /// <summary>The number of leading zeros; that of zero is the width.</summary>
     public Value CountLeadingZeros(Value value) => value is ConstantInt constant
@@ -450,6 +461,16 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
     /// </summary>
     public void Branch(Value condition, BasicBlock whenTrue, BasicBlock whenFalse) =>
         Append(new BranchInst { Op = Opcode.Br, Type = IRTypes.Void, Operands = [condition], TrueTarget = whenTrue, FalseTarget = whenFalse });
+
+    /// <summary>A branch by a number: to the block of each that there is one for, and else to the last.</summary>
+    public void Switch(Value number, IEnumerable<(long Number, BasicBlock Target)> targets, BasicBlock other) => Append(new SwitchInst
+    {
+        Op = Opcode.Switch,
+        Type = IRTypes.Void,
+        Operands = [number],
+        Cases = [.. targets.Select(target => (Constant(number.Type, target.Number), target.Target))],
+        DefaultTarget = other,
+    });
 
     public void Return(Value? value) => Append(new Instruction { Op = Opcode.Ret, Type = IRTypes.Void, Operands = value is null ? [] : [value] });
 
