@@ -31,7 +31,7 @@ namespace Rilica.Compiler;
 internal sealed class MethodPlan
 {
     /// <summary>The plan that says to compile the function as one method whatever its size: nothing else was possible.</summary>
-    public static readonly MethodPlan Whole = new() { PartOf = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0 };
+    public static readonly MethodPlan Whole = new() { PartOf = [], Entries = [0], Costs = [], BytesPerInstruction = 0, Share = 0, Reserve = 0, OwnsAllocas = false };
 
     /// <summary>By the block: its part. 0 is the function's own method.</summary>
     public required int[] PartOf { get; init; }
@@ -51,6 +51,9 @@ internal sealed class MethodPlan
     /// <summary>The bytes of the frame that are kept for what the parts hand back.</summary>
     public required long Reserve { get; init; }
 
+    /// <summary>Whether what a block allocates is its method's memory.</summary>
+    public required bool OwnsAllocas { get; init; }
+
     public bool IsSplit => Entries.Length > 1;
 
     // What the call of a part adds to the function's method, and what a part has besides its blocks: an estimate,
@@ -66,12 +69,25 @@ internal sealed class MethodPlan
     /// <summary>
     /// Makes the plan of a function whose method was measured, or null where no parts make every method fit.
     /// </summary>
-    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve)
+    /// <param name="ownsAllocas">Whether memory that a block allocates is the method's, and gone when that returns.</param>
+    public static MethodPlan? Make(Function function, ILMeasure[] costs, double bytesPerInstruction, MethodLimits limits, double share, long reserve, bool ownsAllocas)
     {
         var blocks = function.Blocks;
         int count = blocks.Count;
         var dominators = new Dominators(function);
         var order = dominators.Order;
+
+        // A block that allocates memory of the method's, or that dominates one, is in no part: all of a part's memory ends with
+        // its method
+        var allocates = new bool[count];
+        if (ownsAllocas)
+        {
+            for (int i = order.Count - 1; i >= 1; i--)
+            {
+                allocates[order[i]] |= blocks[order[i]].Instructions.Exists(static instruction => instruction is AllocaInst);
+                allocates[dominators[order[i]]] |= allocates[order[i]];
+            }
+        }
 
         bool Fits(ILMeasure measure) => !IsPast(limits, measure, measure.Instructions * bytesPerInstruction, share);
         if ((ChooseAtOnce() ?? ChooseOneByOne()) is not { } entries)
@@ -103,6 +119,7 @@ internal sealed class MethodPlan
             BytesPerInstruction = bytesPerInstruction,
             Share = share,
             Reserve = reserve,
+            OwnsAllocas = ownsAllocas,
         };
 
         // What a block and all it dominates come to, without the parts that there are. (A block that ends with a call that must
@@ -136,7 +153,8 @@ internal sealed class MethodPlan
                 }
 
                 isTaken[block] = isTaken[dominators[block]] || entries.Contains(block);
-                if (!isTaken[block] && Fits(total[block] + s_partCost) && !Fits(total[dominators[block]] + s_partCost) && total[block].Instructions >= limits.SmallestPart)
+                if (!isTaken[block] && !allocates[block] && Fits(total[block] + s_partCost) &&
+                    (allocates[dominators[block]] || !Fits(total[dominators[block]] + s_partCost)) && total[block].Instructions >= limits.SmallestPart)
                 {
                     candidates.Add(block);
                 }
