@@ -210,8 +210,9 @@ internal static class VectorArithmeticInstructions
         }
 
         // (a register whose number has the bit that is the index's in the other size)
-        yield return "mov v18.16b, v2.16b; mul v0.4s, v1.4s, v18.s[2]; smull v3.2d, v1.2s, v18.s[3]";
-        yield return "mov v15.16b, v2.16b; mov v31.16b, v3.16b; mul v0.8h, v1.8h, v15.h[5]; mla v0.4s, v1.4s, v31.s[1]";
+        yield return "mov v18.16b, v3.16b; mul v0.4s, v1.4s, v18.s[2]; smull v3.2d, v1.2s, v18.s[3]";
+        // (whoever calls a function finds the lower half of v15 as it was)
+        yield return "fmov x9, d15; mov v15.16b, v2.16b; mov v31.16b, v3.16b; mul v0.8h, v1.8h, v15.h[5]; mla v0.4s, v1.4s, v31.s[1]; fmov d15, x9";
         foreach (string op in (string[])["sqdmulh", "sqrdmulh"])
         {
             yield return $"{op} h0, h1, v2.h[6]";
