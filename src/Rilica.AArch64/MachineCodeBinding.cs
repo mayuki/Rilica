@@ -186,10 +186,12 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         var version = _versions.GetValueOrDefault(_entries[entry])?.Find(version => version.Type == key);
         if (version is null)
         {
-            // Another type's has the same name, by which nothing else finds it
+            // Another type's has the same name, by which nothing else finds it. (Nor does the host find what the object
+            // hides: a program that makes all of its functions known has no use for the parts of its inline assembly)
             var (source, place) = _entries[entry];
             bool isFirst = !_versions.TryGetValue((source, place), out var others) || !others.Exists(other => other.Function.Name == entry.Name);
-            version = Add(source, place, key, Shell(entry.Name!, isFirst ? entry.Linkage : Linkage.Internal, type, attributes));
+            bool isKnown = isFirst && entry.Visibility != Visibility.Hidden;
+            version = Add(source, place, key, Shell(entry.Name!, isKnown ? entry.Linkage : Linkage.Internal, type, attributes));
         }
 
         _named.TryAdd(entry, version);

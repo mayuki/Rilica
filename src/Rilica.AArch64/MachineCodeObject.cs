@@ -48,8 +48,14 @@ public sealed class MachineCodeObject
     /// <summary>Where the variables of data that is never written are from.</summary>
     private readonly Dictionary<GlobalVariable, (ElfSection Section, int Start)> _constants = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ElfSymbol, GlobalValue> _symbols = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The names that symbols have in the program where they have others in the object.</summary>
+    private readonly Dictionary<ElfSymbol, string> _names = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Function, CodePlace> _entries = new(ReferenceEqualityComparer.Instance);
     private readonly List<string> _problems = [];
+
+    /// <summary>The inline assembly that functions were made of, by their names.</summary>
+    private IReadOnlyDictionary<string, string> _texts = new Dictionary<string, string>();
 
     private MachineCodeObject(string name, MachineCode code)
     {
@@ -77,6 +83,64 @@ public sealed class MachineCodeObject
         result.DeclareSections();
         result.DeclareSymbols();
         return result.Module;
+    }
+
+    /// <summary>
+    /// Makes the part of a module of IR (<see cref="Module.AssemblyPart"/>) that is the machine code of the assembly in it
+    /// (<see cref="Module.Assembled"/>), where there is any.
+    /// </summary>
+    /// <remarks>
+    /// The two were one file, and each knows names of the other's that no other module is to know. In the program these get
+    /// names that nothing else has: what the IR defines for itself gets another name besides its own, and what it declares
+    /// and the assembly defines for itself is called otherwise in both.
+    /// </remarks>
+    public static void ReadAssembly(Module module)
+    {
+        if (module.Assembled is not { } assembled)
+        {
+            return;
+        }
+
+        var result = new MachineCodeObject(module.Name, MachineCode.Of(ElfObject.Read(assembled.Object)));
+        result._problems.AddRange(assembled.Problems);
+        result._texts = assembled.Texts;
+        result.ShareNames(module, assembled.Suffix);
+        result.CheckSections();
+        result.DeclareSections();
+        result.DeclareSymbols();
+        module.AssemblyPart = result.Module;
+    }
+
+    private void ShareNames(Module module, string suffix)
+    {
+        var values = new Dictionary<string, GlobalValue>(StringComparer.Ordinal);
+        foreach (var value in module.Globals.Concat<GlobalValue>(module.Functions).Concat(module.Aliases))
+        {
+            if (value.Name is { Length: > 0 } name)
+            {
+                values.TryAdd(name, value);
+            }
+        }
+
+        foreach (var symbol in Code.Object.Symbols)
+        {
+            if (symbol.Name.Length == 0 || !values.TryGetValue(symbol.Name, out var value))
+            {
+                continue;
+            }
+
+            string name = $"{symbol.Name}.{suffix}";
+            if (symbol.Place == ElfSymbolPlace.Undefined && value.IsLocal)
+            {
+                module.Add(new GlobalAlias { Type = value.Type, Name = name, Visibility = Visibility.Hidden, Aliasee = value });
+                _names.Add(symbol, name);
+            }
+            else if (symbol.Place != ElfSymbolPlace.Undefined && symbol.Binding == ElfBinding.Local && value.IsDeclaration)
+            {
+                value.Name = name;
+                _names.Add(symbol, name);
+            }
+        }
     }
 
     // ---- Sections ----
@@ -192,7 +256,7 @@ public sealed class MachineCodeObject
             .ToHashSet(ReferenceEqualityComparer.Instance);
         foreach (var symbol in Code.Object.Symbols)
         {
-            if (symbol.Binding == ElfBinding.Local || symbol.Name.Length == 0)
+            if (symbol.Name.Length == 0 || (symbol.Binding == ElfBinding.Local && !_names.ContainsKey(symbol)))
             {
                 continue;
             }
@@ -222,13 +286,16 @@ public sealed class MachineCodeObject
         }
     }
 
+    /// <summary>The name that a symbol has in the program.</summary>
+    private string NameOf(ElfSymbol symbol) => _names.GetValueOrDefault(symbol, symbol.Name);
+
     /// <summary>A function of another object. What it takes is not known, as with one that C declares without a prototype.</summary>
-    private static Function DeclareFunction(ElfSymbol symbol)
+    private Function DeclareFunction(ElfSymbol symbol)
     {
         var function = new Function
         {
             Type = IRTypes.Pointer,
-            Name = symbol.Name,
+            Name = NameOf(symbol),
             FunctionType = new FunctionType { Return = IRTypes.Void, Params = [], IsVarArg = true },
             Linkage = LinkageOf(symbol),
         };
@@ -236,16 +303,16 @@ public sealed class MachineCodeObject
         return function;
     }
 
-    private static GlobalVariable DeclareVariable(ElfSymbol symbol) =>
-        new() { Type = IRTypes.Pointer, Name = symbol.Name, ValueType = IRTypes.I8, Linkage = LinkageOf(symbol) };
+    private GlobalVariable DeclareVariable(ElfSymbol symbol) =>
+        new() { Type = IRTypes.Pointer, Name = NameOf(symbol), ValueType = IRTypes.I8, Linkage = LinkageOf(symbol) };
 
-    private static GlobalVariable DeclareCommon(ElfSymbol symbol)
+    private GlobalVariable DeclareCommon(ElfSymbol symbol)
     {
         var type = IRTypes.Bytes((long)symbol.Size);
         return new GlobalVariable
         {
             Type = IRTypes.Pointer,
-            Name = symbol.Name,
+            Name = NameOf(symbol),
             ValueType = type,
             Linkage = Linkage.Common,
             Align = (int)Math.Clamp(symbol.Value, 1, 1 << 16),
@@ -253,8 +320,8 @@ public sealed class MachineCodeObject
         };
     }
 
-    private static GlobalAlias DeclareName(ElfSymbol symbol, Constant place) =>
-        new() { Type = IRTypes.Pointer, Name = symbol.Name, Linkage = LinkageOf(symbol), Aliasee = place };
+    private GlobalAlias DeclareName(ElfSymbol symbol, Constant place) =>
+        new() { Type = IRTypes.Pointer, Name = NameOf(symbol), Linkage = LinkageOf(symbol), Aliasee = place };
 
     private GlobalValue? DeclareDefinition(ElfSymbol symbol)
     {
@@ -272,9 +339,10 @@ public sealed class MachineCodeObject
         var function = new Function
         {
             Type = IRTypes.Pointer,
-            Name = symbol.Name,
+            Name = NameOf(symbol),
             FunctionType = new FunctionType { Return = IRTypes.Void, Params = [] },
             Linkage = LinkageOf(symbol),
+            Visibility = symbol.Binding == ElfBinding.Local || symbol.Visibility is ElfVisibility.Hidden or ElfVisibility.Internal ? Visibility.Hidden : Visibility.Default,
         };
         var block = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
         block.Instructions.Add(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void, Parent = block });
@@ -411,7 +479,7 @@ public sealed class MachineCodeObject
 
     /// <summary>
     /// The name of a place for a message: the symbol that is the nearest before it, and the distance
-    /// (<c>memcpy+0x48</c>).
+    /// (<c>memcpy+0x48</c>). For inline assembly it is the text, which is what the reader has in the source.
     /// </summary>
     internal string Describe(CodePlace place)
     {
@@ -426,6 +494,13 @@ public sealed class MachineCodeObject
         }
 
         string name = nearest?.Name ?? place.Section.Name;
+        if (_texts.TryGetValue(name, out string? text))
+        {
+            const int enough = 100;
+            text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            return $"the assembly \"{(text.Length > enough ? $"{text.AsSpan(0, enough)}..." : text)}\"";
+        }
+
         int distance = place.Offset - (int)(nearest?.Value ?? 0);
         return distance == 0 ? name : $"{name}+0x{distance:x}";
     }

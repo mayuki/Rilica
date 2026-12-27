@@ -145,6 +145,11 @@ public sealed class Linker
         AddAssemblyAliases(module);
         _modules.Add(module);
         AddSymbols(module);
+        if (module.AssemblyPart is { } part)
+        {
+            _modules.Add(part);
+            AddSymbols(part);
+        }
     }
 
     /// <summary>
@@ -520,7 +525,7 @@ public sealed class Linker
         var first = new Dictionary<string, Module>(StringComparer.Ordinal);
         foreach (var member in pending)
         {
-            foreach (var value in AllValues(member))
+            foreach (var value in ValuesOf(member))
             {
                 if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
                 {
@@ -536,7 +541,7 @@ public sealed class Linker
             for (int i = 0; i < pending.Count; i++)
             {
                 var member = pending[i];
-                bool needed = AllValues(member).Any(value =>
+                bool needed = ValuesOf(member).Any(value =>
                     IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
                     _symbols.TryGetValue(value.Name!, out var symbol) && symbol.IsReferenced &&
                     (symbol.Definition is null || TakesThePlaceOf(member, symbol)) && first[value.Name!] == member);
@@ -549,6 +554,10 @@ public sealed class Linker
                 }
             }
         }
+
+        // (what the assembly in a member defines is the member's too)
+        static IEnumerable<GlobalValue> ValuesOf(Module member) =>
+            member.AssemblyPart is { } part ? AllValues(member).Concat(AllValues(part)) : AllValues(member);
 
         // Of a member that is for the program's address model, what another member defines weakly does not keep it out:
         // which of the two was asked for first, that one for something else, would decide otherwise
