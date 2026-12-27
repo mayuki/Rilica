@@ -2648,7 +2648,7 @@ changes both without disabling dynamic PGO. These settings affect the entire pro
 ### Where a `switch` goes
 
 A `switch` of the IR is one of CIL, with a table of places, from ten runs of cases on (a run is cases that follow each other and go to one
-place), if they lie close enough together. The JIT's code for one is a comparison with the table's length, a load from the table
+place), if the values that have one lie close enough together. The JIT's code for one is a comparison with the table's length, a load from the table
 and a jump to an address: nine instructions on Arm64 and seven on x64. So fewer runs are comparisons, of which each halves what is
 left (`FunctionCompiler.EmitSwitchRuns`): two or three find one of four. LLVM makes a table on AArch64 from ten on too. A
 run at the end of what the comparisons before have left is one comparison and not two, and where the program says that there is no other
