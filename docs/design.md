@@ -781,13 +781,20 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   (`palignr`, `ext`), halves (`shufps`), a choice by place. Any other is a `Vector128.Shuffle` by constant places of each
   128 bits that it has elements of, and their union. A shuffle of one vector whose halves
   would be taken in turns is that of the vector with itself (`Ops.VectorPermutes.cs`), and any other of two vectors one
-  lookup on Arm64 (`tbl`). Before that `ShuffleCombining` makes one of several that follow each other. An intrinsic of `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with
-  bitcasts between them, and a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles
-  behind each other for the bytes that they take, of two vectors at most, and leaves them where the one is no fewer
-  instructions. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
+  lookup on Arm64 (`tbl`). Before that `ShuffleCombining` makes one of several that follow each other. An intrinsic of
+  `arm_neon.h` is often two or three in the IR (`vtrnq_s32`, `vcombine` of two `vget_low`), with bitcasts between them, and
+  a truncation of a vector of 128 bits or less is a shuffle as well. It takes the shuffles behind each other for the bytes
+  that they take, of two vectors at most, and leaves them where the one is no fewer instructions. The bits of a vector as a
+  number that is made the first element of another are a shuffle too: newer versions of clang have vectors of one element
+  (`int64x1_t`) so, and each had gone through a general register and back. A shuffle of vectors wider than 128 bits is written in both ways, for all of it and for each 128 bits,
   with `Vector256.IsHardwareAccelerated` between them (`EmitByWidth`): the JIT knows the answer and compiles one of them.
   Where the processor has no such vectors, as Arm64 has none, the runtime's `Vector256.Shuffle` is a loop over the
   elements.
+- **Vectors of 64 bits that are stored side by side** are one store of 128 (`JoinedStores`, with addresses of the host). A
+  load gets what a store wrote before it is in the cache, but from one store only: a row of coefficients that was written
+  in two halves and is read whole waits for both. The JIT makes a pair (`stp`) of two stores that follow each other, but
+  here the second one's value was computed between the two. On Arm64 it is the pair of the two registers
+  (`Ops.VectorStoreHalves`), and on x64 they are put together first.
 - **What the IR says with wider elements** (`VectorIdioms`, `Ops.VectorProducts.cs`). The IR has no operation for the
   product of two vectors of 16 bits as one of 32: it is a `mul` of two that were widened, for which x64 takes two
   multiplications of 32 bits, ten cycles each. Such a product is found and made of those of 16 bits (`pmullw` and

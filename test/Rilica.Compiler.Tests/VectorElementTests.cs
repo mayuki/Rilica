@@ -205,4 +205,109 @@ public sealed unsafe class VectorElementTests
             Assert.DoesNotContain("GetElement", calls);
         }
     }
+
+    private static readonly short[] s_halves = [1, -2, 3, -4, 500, 600, -700, 800, 9, 10, 11, 12, 13, 14, 15, 16];
+
+    /// <summary>Runs a function that takes 32 bytes in memory and writes others, and gives the 48 that begin 8 before the place it was given.</summary>
+    private static short[] Halves(CompiledProgram program)
+    {
+        short[] from = [.. s_halves], to = new short[24];
+        fixed (short* source = from, result = to)
+        {
+            program.Call("run", (nint)source, (nint)(result + 4));
+        }
+
+        return to;
+    }
+
+    /// <summary>
+    /// Two vectors of 64 bits that are stored side by side, whichever is first and whatever their elements are, are one store,
+    /// so that a load of both has to wait for one.
+    /// </summary>
+    [Theory]
+    [InlineData(0, 8, "<4 x i16>")]
+    [InlineData(8, 0, "<4 x i16>")]
+    [InlineData(-8, 0, "<8 x i8>")]
+    [InlineData(16, 8, "<2 x float>")]
+    public void VectorsOf64BitsSideBySideAreStoredTogether(int first, int second, string type)
+    {
+        using var program = Build($$"""
+            define void @run(ptr %from, ptr %to) {
+              %a = load <4 x i16>, ptr %from, align 2
+              %next = getelementptr i8, ptr %from, i64 8
+              %b = load <4 x i16>, ptr %next, align 2
+              %x = add <4 x i16> %a, %b
+              %p = getelementptr i8, ptr %to, i64 {{first}}
+              store <4 x i16> %x, ptr %p, align 2
+              %y = sub <4 x i16> %a, %b
+              %other = bitcast <4 x i16> %y to {{type}}
+              %half = getelementptr i16, ptr %to, i64 {{(second / 2) - 1}}
+              %q = getelementptr i8, ptr %half, i64 2
+              store {{type}} %other, ptr %q, align 2
+              ret void
+            }
+            """);
+        var expected = new short[24];
+        for (int i = 0; i < 4; i++)
+        {
+            expected[4 + (first / 2) + i] = (short)(s_halves[i] + s_halves[i + 4]);
+            expected[4 + (second / 2) + i] = (short)(s_halves[i] - s_halves[i + 4]);
+        }
+
+        Assert.Equal(expected, Halves(program));
+        string[] calls = MethodCode.CallsOf(program, "run");
+        Assert.Single(calls, static call => call == "VectorStoreHalves");
+        Assert.DoesNotContain("VectorStoreElement", calls);
+    }
+
+    [Fact]
+    public void FourVectorsOf64BitsAreStoredInPairs()
+    {
+        var code = new StringBuilder("define void @run(ptr %from, ptr %to) {\n  %v = load <4 x i16>, ptr %from, align 2\n");
+        for (int i = 0; i < 4; i++)
+        {
+            code.Append($"  %p{i} = getelementptr i8, ptr %to, i64 {i * 8}\n  %v{i} = mul <4 x i16> %v, splat (i16 {i + 2})\n  store <4 x i16> %v{i}, ptr %p{i}, align 2\n");
+        }
+
+        using var program = Build(code.Append("  ret void\n}\n").ToString());
+        Assert.Equal([.. new short[4], .. Enumerable.Range(2, 4).SelectMany(static factor => s_halves[..4].Select(value => (short)(value * factor))), .. new short[4]], Halves(program));
+        Assert.Equal(2, MethodCode.CallsOf(program, "run").Count(static call => call == "VectorStoreHalves"));
+    }
+
+    /// <summary>What is read or written between two stores, or a store that is volatile, leaves them two; so does a distance of not 8 bytes.</summary>
+    [Theory]
+    [InlineData("%between = load volatile i32, ptr %from, align 4", "store <4 x i16> %y, ptr %q, align 2", 8)]
+    [InlineData("%z = load <4 x i16>, ptr %to, align 2", "store <4 x i16> %z, ptr %q, align 2", 8)]
+    [InlineData("store i16 7, ptr %to, align 2", "store <4 x i16> %y, ptr %q, align 2", 8)]
+    [InlineData("", "store volatile <4 x i16> %y, ptr %q, align 2", 8)]
+    [InlineData("", "store <4 x i16> %y, ptr %q, align 2", 6)]
+    [InlineData("", "store <4 x i16> %y, ptr %q, align 2", 16)]
+    [InlineData("", "store <4 x i16> %y, ptr %q, align 2", 0)]
+    public void OtherVectorsOf64BitsAreStoredByThemselves(string between, string store, int distance)
+    {
+        using var program = Build($$"""
+            define void @run(ptr %from, ptr %to) {
+              %a = load <4 x i16>, ptr %from, align 2
+              %x = add <4 x i16> %a, splat (i16 1)
+              %y = sub <4 x i16> %a, splat (i16 1)
+              store <4 x i16> %x, ptr %to, align 2
+              {{between}}
+              %q = getelementptr i8, ptr %to, i64 {{distance}}
+              {{store}}
+              ret void
+            }
+            """);
+        short[] first = [.. s_halves[..4].Select(static value => (short)(value + 1))];
+        short[] second = store.Contains("%z", StringComparison.Ordinal) ? [.. first] : [.. s_halves[..4].Select(static value => (short)(value - 1))];
+        var expected = new short[24];
+        first.CopyTo(expected, 4);
+        if (between.StartsWith("store", StringComparison.Ordinal))
+        {
+            expected[4] = 7;
+        }
+
+        second.CopyTo(expected, 4 + (distance / 2));
+        Assert.Equal(expected, Halves(program));
+        Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "run"));
+    }
 }

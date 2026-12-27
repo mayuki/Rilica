@@ -41,7 +41,7 @@ internal sealed class ShuffleCombining : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static i => IsCut(i) || (i is ShuffleVectorInst or { Op: Opcode.ZExt or Opcode.SExt } && Array.Exists(i.Operands, IsMade)))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static i => IsCut(i) || HalfOf(i) is not null || (i is ShuffleVectorInst or { Op: Opcode.ZExt or Opcode.SExt } && Array.Exists(i.Operands, IsMade)))))
         {
             var combining = new ShuffleCombining(function);
             combining.ReplaceEach(combining.Replace);
@@ -55,6 +55,11 @@ internal sealed class ShuffleCombining : FunctionRewriting
         if (instruction.Op is Opcode.ZExt or Opcode.SExt)
         {
             return OfUpperHalf(instruction, code);
+        }
+
+        if (HalfOf(instruction) is { } half)
+        {
+            return AsVector(half, (VectorType)instruction.Type, code);
         }
 
         if (!IsShuffle(instruction) || SizeOf(instruction.Type) is not (> 0 and <= MostBytes) ||
@@ -91,6 +96,36 @@ internal sealed class ShuffleCombining : FunctionRewriting
         return FunctionCompiler.ElementBits(((VectorType)widening.Type).Element) == 2 * bits
             ? upper
             : Append(code, new Instruction { Type = widening.Type, Op = widening.Op, Operands = [upper] });
+    }
+
+    /// <summary>
+    /// The vector whose bits an instruction makes the first element of another, as a number in between, and null for any other:
+    /// what <c>vcombine_s64</c> of <c>arm_neon.h</c> takes are vectors of one element, which clang has as numbers.
+    /// </summary>
+    private static Value? HalfOf(Instruction instruction) =>
+        instruction is { Op: Opcode.InsertElement, Operands: [ConstantUndef, Instruction { Op: Opcode.BitCast, Operands: [{ } vector] }, ConstantInt { ZExtValue: 0UL }] } &&
+        SizeOf(vector.Type) is > 0 and var size && size == ElementSizeOf(instruction.Type) && SizeOf(instruction.Type) <= MostBytes
+            ? vector
+            : null;
+
+    /// <summary>A vector as the first element of a type, with nothing in the others. It does not leave its register for that.</summary>
+    private Instruction AsVector(Value vector, VectorType type, List<Instruction> code)
+    {
+        vector = Now(vector);
+        _uses[vector] = _uses.GetValueOrDefault(vector) + 1;
+        if (type.Count > 1)
+        {
+            var from = (VectorType)vector.Type;
+            vector = Append(code, new ShuffleVectorInst
+            {
+                Type = Aggregates.VectorOf(from.Element, from.Count * type.Count),
+                Op = Opcode.ShuffleVector,
+                Mask = [.. Enumerable.Range(0, from.Count * type.Count).Select(i => i < from.Count ? i : -1)],
+                Operands = [vector, new ConstantUndef { Type = from, IsPoison = true }],
+            });
+        }
+
+        return Append(code, new Instruction { Type = type, Op = Opcode.BitCast, Operands = [vector] });
     }
 
     /// <summary>Whether an instruction only puts bytes of vectors in other places.</summary>
@@ -249,7 +284,7 @@ internal sealed class ShuffleCombining : FunctionRewriting
     }
 
     /// <summary>The bytes of a vector whose elements are whole bytes, and 0 for any other type.</summary>
-    private static int SizeOf(IRType type) => ElementSizeOf(type) * ((type as VectorType)?.Count ?? 0);
+    internal static int SizeOf(IRType type) => ElementSizeOf(type) * ((type as VectorType)?.Count ?? 0);
 
     private static int ElementSizeOf(IRType type) => type is VectorType { Element: IntType { Bits: 8 or 16 or 32 or 64 } or FloatType { Bits: 16 or 32 or 64 } } vector
         ? CilTypes.BitsOf(CilTypes.LaneOf(vector.Element)!.Value) / 8

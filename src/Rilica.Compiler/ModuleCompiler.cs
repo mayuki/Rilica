@@ -689,6 +689,11 @@ internal sealed partial class ModuleCompiler
                     FunctionLowering.Lower(this, target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
+                    if (UsesHostAddresses)
+                    {
+                        JoinedStores.Run(target.Function);
+                    }
+
                     ShuffleCombining.Run(target.Function);
                     FusedOperations.Run(target.Function);
                     SubtractionPacking.Run(this, target.Function);

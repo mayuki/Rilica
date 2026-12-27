@@ -296,6 +296,53 @@ public abstract unsafe class ShuffleTests(int widest)
         static string[] ShufflesOf(CompiledProgram program, string function) =>
             [.. MethodCode.CallsOf(program, function).Where(static name => name.StartsWith("VectorZip", StringComparison.Ordinal) || name is "Shuffle" or "VectorPermuteExtract")];
     }
+
+    /// <summary>
+    /// What newer versions of clang make of vectors of one element (<c>int64x1_t</c>): the bits of a vector of 64 bits as a
+    /// number that is the first element of another. It is a shuffle, and nothing leaves a register of vectors for it.
+    /// </summary>
+    [Fact]
+    public void AVectorThatIsANumberInBetweenIsAVector()
+    {
+        using var program = Build("""
+            define void @joined(ptr %from, ptr %to) {
+              %a = load <4 x i16>, ptr %from, align 2
+              %next = getelementptr i8, ptr %from, i64 16
+              %b = load <2 x float>, ptr %next, align 4
+              %x = bitcast <4 x i16> %a to i64
+              %one = insertelement <1 x i64> poison, i64 %x, i64 0
+              %y = bitcast <2 x float> %b to i64
+              %other = insertelement <1 x i64> undef, i64 %y, i64 0
+              %both = shufflevector <1 x i64> %other, <1 x i64> %one, <2 x i32> <i32 0, i32 1>
+              store <2 x i64> %both, ptr %to, align 8
+              ret void
+            }
+
+            define i64 @first(ptr %from, ptr %to) {
+              %a = load <8 x i8>, ptr %from, align 2
+              %x = bitcast <8 x i8> %a to double
+              %one = insertelement <2 x double> poison, double %x, i64 0
+              %next = getelementptr i8, ptr %from, i64 16
+              %b = load <2 x double>, ptr %next, align 8
+              %both = shufflevector <2 x double> %b, <2 x double> %one, <2 x i32> <i32 1, i32 2>
+              store <2 x double> %both, ptr %to, align 8
+              %number = bitcast double %x to i64
+              ret i64 %number
+            }
+            """);
+        byte[] from = [.. Enumerable.Range(1, 32).Select(static i => (byte)(i * 7))], to = new byte[16];
+        fixed (byte* source = from, result = to)
+        {
+            program.Call("joined", (nint)source, (nint)result);
+            Assert.Equal([.. from[16..24], .. from[..8]], to);
+            Assert.Equal(BitConverter.ToInt64(from), program.Call("first", (nint)source, (nint)result));
+            Assert.Equal([.. from[24..], .. from[..8]], to);
+        }
+
+        // (the function that returns the number too takes it from the vector for that alone)
+        Assert.DoesNotContain("ToScalar", MethodCode.CallsOf(program, "joined"));
+        Assert.Single(MethodCode.CallsOf(program, "first"), static call => call == "ToScalar");
+    }
 }
 
 public class ShuffleTestsWith128Bits() : ShuffleTests(128);
