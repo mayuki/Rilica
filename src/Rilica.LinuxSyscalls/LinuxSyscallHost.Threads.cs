@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
@@ -22,7 +23,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>
     /// A wait on a word of memory, and the wake of those that wait. Where threads run the program as they like it is
     /// that of <see cref="AtomicWaiters"/>. A program with a memory of its own has one: nobody waits when there is a
-    /// wake, and nothing ends a wait but the time it is given.
+    /// wake, and nothing ends a wait but the time it is given, or a signal.
     /// </summary>
     private unsafe long Futex(long address, long operation, long value, long timeout)
     {
@@ -57,14 +58,25 @@ public sealed partial class LinuxSyscallHost
     {
         // (the address is checked, and then read under the lock of those that wait there)
         _ = _memory.GetSpan(address, sizeof(int));
-        long nanoseconds = time is { } limit ? (long)Int128.Min(limit, long.MaxValue) : -1;
-        return AtomicWaiters.Wait32((int*)address, value, nanoseconds, CurrentThread?.Waits) switch
+        var thread = CurrentSignals;
+        long limit = time is { } given ? (long)Int128.Min(given, long.MaxValue) : -1, begun = Stopwatch.GetTimestamp();
+        for (long left = limit; ;)
         {
-            AtomicWaiters.Woken => 0,
-            AtomicWaiters.NotEqual => Error(LinuxErrno.Again),
-            AtomicWaiters.Interrupted => Error(LinuxErrno.Interrupted),
-            _ => Error(LinuxErrno.TimedOut),
-        };
+            switch (AtomicWaiters.Wait32((int*)address, value, left, thread.Waits))
+            {
+                case AtomicWaiters.Woken:
+                    return 0;
+                case AtomicWaiters.NotEqual:
+                    return Error(LinuxErrno.Again);
+                case AtomicWaiters.Interrupted when thread.EndsWait():
+                    return Error(LinuxErrno.Interrupted);
+                case AtomicWaiters.Interrupted:
+                    left = limit < 0 ? limit : Math.Max(limit - Stopwatch.GetElapsedTime(begun).Ticks * TimeSpan.NanosecondsPerTick, 0);
+                    break;
+                default:
+                    return Error(LinuxErrno.TimedOut);
+            }
+        }
     }
 
     private long WaitAlone(long address, int value, Int128? time)
@@ -74,8 +86,13 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Again);
         }
 
-        WaitFor(time ?? throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever."));
-        return Error(LinuxErrno.TimedOut);
+        // (a handler may be what changes it, if anything is that calls one)
+        if (time is null && !CurrentSignals.Group.Timer.IsSet)
+        {
+            throw new InvalidOperationException($"The program waits at 0x{address:x} for another thread, and there is none: it would wait forever.");
+        }
+
+        return WaitFor(time ?? s_longestWait, out _) ? Error(LinuxErrno.TimedOut) : Error(LinuxErrno.Interrupted);
     }
 
     /// <summary>What a library has for a thread that called it (<c>struct pthread</c> in musl), until the thread has ended.</summary>

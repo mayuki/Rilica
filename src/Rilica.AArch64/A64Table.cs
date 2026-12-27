@@ -46,6 +46,13 @@ internal static partial class A64Table
         return end < 0 ? "" : name[..end].ToLowerInvariant();
     }
 
+    /// <summary>The group of an encoding, whose instructions have the same fields.</summary>
+    public static A64Group GroupOf(A64Encoding encoding)
+    {
+        int found = FirstOfGroups.BinarySearch((ushort)encoding);
+        return (A64Group)(found >= 0 ? found + 1 : ~found);
+    }
+
     public static A64Requirement RequirementOf(A64Encoding encoding, uint word)
     {
         if (encoding == A64Encoding.None)

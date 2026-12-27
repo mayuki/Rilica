@@ -6,32 +6,34 @@ public sealed partial class LinuxSyscallHost
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
     /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), where the thread's stack is (<c>RILICA_STACK_BOUNDS</c>),
-    /// and to start a thread (<c>RILICA_START_THREAD</c>).
+    /// to start a thread (<c>RILICA_START_THREAD</c>), and to start another program (<c>RILICA_START_PROGRAM</c>). What it
+    /// asks about signals is with those (<see cref="TakeSignal"/>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3,
+        NewProgram = long.MinValue + 24;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
         EndWithProgram();
+        if (TakesHandlerFirst(number, c, d))
+        {
+            return Error(LinuxErrno.Interrupted);
+        }
 
         // What waits for other threads, for other processes or for time to pass does not keep the threads from the host,
         // and neither does what is asked often. It uses nothing of the host's that another call changes.
         switch (number)
         {
-            case 25 when b is GetLock or SetLock or SetLockAndWait or GetOpenFileLock or SetOpenFileLock or SetOpenFileLockAndWait: // fcntl
+            case 25 when b is GetLock or SetLock or GetOpenFileLock or SetOpenFileLock: // fcntl
                 return LockRange(a, b, c);
-            case 32: // flock
-                return LockWhole(a, b);
-            case 71: // sendfile
-                return SendFile(a, b, c, d);
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
-                return SleepFor(clock: 1, flags: 0, a);
+                return SleepFor(clock: 1, flags: 0, a, b);
             case 113: // clock_gettime
                 return GetClock(a, b);
             case 115: // clock_nanosleep
-                return SleepFor(a, b, c);
+                return SleepFor(a, b, c, d);
             case 124: // sched_yield
                 Thread.Yield();
                 return 0;
@@ -41,10 +43,55 @@ public sealed partial class LinuxSyscallHost
                 return a == _processId ? SignalThread(b, c) : Error(LinuxErrno.NoProcess);
             case 178: // gettid
                 return ThreadId;
+
+            // Signals, which another thread may be told of
+            case 102: // getitimer
+                return GetTimer(a, b);
+            case 103: // setitimer
+                return SetTimer(a, b, c);
+            case 129: // kill
+                return SendSignal(a, b) ?? Send(SentByProgram(b, SignalInfo.ByUser), null);
+            case 132: // sigaltstack
+                return SetAlternateStack(a, b);
+            case 133: // rt_sigsuspend
+                return SuspendForSignal(a, b);
+            case 134: // rt_sigaction
+                return SetSignalAction(a, b, c, d, e, f);
+            case 135: // rt_sigprocmask
+                return SetSignalMask(a, b, c, d);
+            case 136: // rt_sigpending
+                return GetPendingSignals(a, b);
+            case 137: // rt_sigtimedwait
+                return AcceptSignal(a, b, c, d);
+            case 138: // rt_sigqueueinfo
+                return QueueSignal(a, b, c);
+            case TakeSignal:
+                return BeginHandler(a, b, c);
+            case EndSignal:
+                return FinishHandler(a);
+            case Fault:
+                return TakeFault(a, b, c);
+            case LookForSignals:
+                return EndLook();
+
             case StackBounds:
                 return GetStackBounds(a);
             case NewThread:
                 return StartThread(a, b, c);
+            case NewProgram:
+                return StartProgram(a);
+            case 221: // execve
+                return a == 0 ? Error(LinuxErrno.Fault) : ReplaceProgram(a, b, c);
+            case 281 when e == AtEmptyPath && _memory.GetSpan(b, 1)[0] == 0: // execveat, by which fexecve asks
+                return ReplaceProgram(0, c, d, a);
+            case 95: // waitid
+                return WaitForNews(a, b, c, d, e);
+            case 260: // wait4
+                return WaitForProcess(a, b, c, d);
+            case AddressesOfName:
+                return FindAddresses(a, b, c, d, e);
+            case NameOfAddress:
+                return FindName(a, b, c, d, e);
         }
 
         if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
@@ -94,6 +141,14 @@ public sealed partial class LinuxSyscallHost
             case 70: // pwritev
                 return TransferVector(Find(a), b, c, at: d, write: true);
 
+            case 56: // openat
+                return Open(a, b, c, d);
+            case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
+            case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
+                return WaitInSystem(number, a, b, c, d, e, f);
+
+            case 74: // signalfd4
+                return MakeSignalDescriptor(a, b, c, d);
             case 19: // eventfd2
                 return MakeCounter(a, b);
             case 20: // epoll_create1
@@ -101,13 +156,13 @@ public sealed partial class LinuxSyscallHost
             case 21: // epoll_ctl
                 return ChangeEpoll(a, b, c, d);
             case 22: // epoll_pwait
-                return WaitForEpoll(a, b, c, d);
+                return WaitForEpoll(a, b, c, d, e, f);
             case 59: // pipe2
                 return MakePipe(a, b);
             case 72: // pselect6
-                return Select((int)a, b, c, d, e);
+                return Select((int)a, b, c, d, e, f);
             case 73: // ppoll
-                return Poll(a, b, c);
+                return Poll(a, b, c, d, e);
 
             case 198: // socket
                 return MakeSocket(a, b, c);
@@ -117,35 +172,42 @@ public sealed partial class LinuxSyscallHost
                 return BindSocket(a, b, (int)c);
             case 201: // listen
                 return ListenOnSocket(a, b);
-            case 202: // accept
-                return AcceptConnection(a, b, c, 0);
-            case 203: // connect
-                return ConnectSocket(a, b, (int)c);
             case 204: // getsockname
                 return GetSocketName(a, b, c, ofPeer: false);
             case 205: // getpeername
                 return GetSocketName(a, b, c, ofPeer: true);
-            case 206: // sendto
-                return SendTo(a, b, c, d, e, f);
-            case 207: // recvfrom
-                return ReceiveFrom(a, b, c, d, e, f);
             case 208: // setsockopt
                 return SetSocketOption(a, b, c, d, e);
             case 209: // getsockopt
                 return GetSocketOption(a, b, c, d, e);
             case 210: // shutdown
                 return ShutSocketDown(a, b);
-            case 211: // sendmsg
-                return SendMessage(a, b, c);
-            case 212: // recvmsg
-                return ReceiveMessage(a, b, c);
-            case 242: // accept4
-                return AcceptConnection(a, b, c, d);
-            case 243: // recvmmsg
-                return ReceiveMessages(a, b, c, d, e);
             default:
                 return null;
         }
+    }
+
+    /// <summary>The calls that may wait in the system, from which a signal brings the thread back.</summary>
+    private long WaitInSystem(long number, long a, long b, long c, long d, long e, long f)
+    {
+        using var wait = CurrentSignals.Enter();
+        return SystemWait.GoesOn
+            ? number switch
+            {
+                25 => LockRange(a, b, c), // fcntl
+                32 => LockWhole(a, b), // flock
+                71 => SendFile(a, b, c, d), // sendfile
+                202 => AcceptConnection(a, b, c, 0), // accept
+                203 => ConnectSocket(a, b, (int)c), // connect
+                206 => SendTo(a, b, c, d, e, f), // sendto
+                207 => ReceiveFrom(a, b, c, d, e, f), // recvfrom
+                211 => SendMessage(a, b, c), // sendmsg
+                212 => ReceiveMessage(a, b, c), // recvmsg
+                242 => AcceptConnection(a, b, c, d), // accept4
+                243 => ReceiveMessages(a, b, c, d, e), // recvmmsg
+                _ => throw new ArgumentOutOfRangeException(nameof(number)),
+            }
+            : Error(LinuxErrno.Interrupted);
     }
 
     private long Answer(long number, long a, long b, long c, long d, long e, long f)
@@ -195,8 +257,6 @@ public sealed partial class LinuxSyscallHost
                 return ChangeOwner(a, b, (uint)c, (uint)d, e);
             case 55: // fchown
                 return ChangeOwner(a, (uint)b, (uint)c);
-            case 56: // openat
-                return Open(a, b, c, d);
             case 57: // close
                 return Close(a);
             case 61: // getdents64
@@ -241,6 +301,8 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.NoMemory);
             case 222: // mmap
                 return Map(b, c, d, e, f);
+            case 223: // fadvise64
+                return AdviseOnFile(a, c, d);
             case 226: // mprotect
                 return Protect(a, b, c);
             case 227: // msync
@@ -258,7 +320,9 @@ public sealed partial class LinuxSyscallHost
             case 96: // set_tid_address
                 return ThreadId;
             case 173: // getppid
-                return 0;
+                return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : 0;
+            case 153: // times
+                return GetTimes(a);
             case 158: // getgroups
                 return GetGroups(a, b);
             case 174: // getuid
@@ -269,18 +333,18 @@ public sealed partial class LinuxSyscallHost
                 return _user.Group;
             case 177: // getegid
                 return _user.EffectiveGroup;
-            case 129: // kill (0 and -1: every process of the program's, which is it)
-                return a is 0 or -1 || a == _processId ? Kill(b) : Error(LinuxErrno.NoProcess);
-            case 134: // rt_sigaction
-                return SetSignalAction(a, b, c, d);
-            case 135: // rt_sigprocmask
-                return SetSignalMask(a, b, c, d);
+            case 155 when HostKernel.HasProcesses: // getpgid
+                return Of(a, HostKernel.GetGroup);
+            case 156 when HostKernel.HasProcesses: // getsid
+                return Of(a, HostKernel.GetSession);
             case 123: // sched_getaffinity
                 return GetProcessors(a, b, c);
             case 167 when a is SetName or GetName: // prctl
                 return a == SetName ? SetThreadName(b) : GetThreadName(b);
             case 160: // uname
                 return GetSystemName(a);
+            case 165: // getrusage
+                return GetUsage(a, b);
             case 261: // prlimit64
                 return Limits(a, b, c, d);
 

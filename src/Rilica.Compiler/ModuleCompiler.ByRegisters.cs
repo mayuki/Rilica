@@ -28,7 +28,11 @@ internal sealed partial class ModuleCompiler
     private int TypeIdInTable(FunctionSignature signature)
     {
         int id = TypeId(signature);
-        _tableTypes[id] = signature;
+        if (!signature.TakesRegisters)
+        {
+            _tableTypes[id] = signature;
+        }
+
         return id;
     }
 

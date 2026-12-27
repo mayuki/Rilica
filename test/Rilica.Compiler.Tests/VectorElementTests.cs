@@ -383,4 +383,174 @@ public sealed unsafe class VectorElementTests
             """);
         Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "run"));
     }
+
+    public static TheoryData<int, int, string, string, Func<ulong, ulong>> FirstOnes()
+    {
+        var all = new TheoryData<int, int, string, string, Func<ulong, ulong>>();
+        foreach (int size in (int[])[4, 8])
+        {
+            for (int bits = 8; bits <= 32; bits *= 2)
+            {
+                int count = size * 8 / bits, width = bits;
+                string vector = $"<{count} x i{bits}>";
+                all.Add(count, bits, $"i{size * 8}", $"%r = bitcast {vector} %v to i{size * 8}", static all => all);
+                all.Add(count, bits, vector, $"%r = or {vector} %v, zeroinitializer", static all => all);
+                if (count > 1)
+                {
+                    all.Add(count, bits, $"i{bits}", $"%r = extractelement {vector} %v, i32 0", all => all & (ulong.MaxValue >> (64 - width)));
+                }
+
+                // (code without optimization has the index in a variable, of which the JIT knows the value)
+                all.Add(count, bits, $"i{bits}", $"%r = extractelement {vector} %v, i32 %zero", all => all & (ulong.MaxValue >> (64 - width)));
+                all.Add(count, bits, $"i{bits}", $"%i = xor i32 %zero, {count - 1}\n%r = extractelement {vector} %v, i32 %i", all => (all >> (width * (count - 1))) & (ulong.MaxValue >> (64 - width)));
+                if (count > 1 && bits < 32)
+                {
+                    all.Add(count, bits, "i32", $"%e = extractelement {vector} %v, i32 0\n%r = sext i{bits} %e to i32", all => (uint)((int)((uint)all << (32 - width)) >> (32 - width)));
+                    all.Add(count, bits, "i32", $"%e = extractelement {vector} %v, i32 0\n%r = zext i{bits} %e to i32", all => all & (ulong.MaxValue >> (64 - width)));
+                    all.Add(count, bits, "i32", $"%e = extractelement {vector} %v, i32 1\n%r = zext i{bits} %e to i32", all => (all >> width) & (ulong.MaxValue >> (64 - width)));
+                }
+            }
+        }
+
+        return all;
+    }
+
+    /// <summary>
+    /// The first element, or all of them as one integer, of a vector that was read as floating point into a register of its own:
+    /// the JIT of .NET 10 moves that register as if it were one for integers, if the runtime's <c>ToScalar</c> asks for it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(FirstOnes))]
+    public void TheFirstElementIsReadFromItsRegister(int count, int bits, string type, string code, Func<ulong, ulong> expected)
+    {
+        int size = count * bits / 8;
+        string vector = $"<{count} x i{bits}>";
+        using var program = Build($$"""
+            declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+            define void @run(ptr %from, ptr %to) {
+              %a = alloca {{vector}}, align 8
+              call void @llvm.memcpy.p0.p0.i64(ptr align 8 %a, ptr align 1 %from, i64 {{size}}, i1 false)
+              %v = load {{vector}}, ptr %a, align 8
+              %index = alloca i32, align 4
+              store i32 0, ptr %index, align 4
+              %zero = load i32, ptr %index, align 4
+              {{code}}
+              store {{type}} %r, ptr %to, align 1
+              %w = load {{vector}}, ptr %a, align 8
+              %behind = getelementptr i8, ptr %to, i64 8
+              store {{vector}} %w, ptr %behind, align 1
+              ret void
+            }
+            """);
+        ulong from = size == 4 ? 0x9A8B_7C6D : 0xF1E2_D3C4_9A8B_7C6D;
+        ulong* to = stackalloc ulong[2];
+        program.Call("run", (nint)(&from), (nint)to);
+        Assert.Equal((expected(from), from), (to[0], to[1]));
+    }
+
+    /// <summary>
+    /// Each element by an index that is not known. One that the vector does not have gives any value, and is no fault: LLVM moves
+    /// such an instruction before the condition that keeps the index within the vector.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 8)]
+    [InlineData(8, 8)]
+    [InlineData(16, 8)]
+    [InlineData(32, 8)]
+    [InlineData(2, 16)]
+    [InlineData(4, 16)]
+    [InlineData(8, 16)]
+    [InlineData(1, 32)]
+    [InlineData(2, 32)]
+    [InlineData(4, 32)]
+    [InlineData(1, 64)]
+    [InlineData(2, 64)]
+    [InlineData(4, 64)]
+    public void ElementsAreFoundByAnIndex(int count, int bits)
+    {
+        string vector = $"<{count} x i{bits}>";
+        using var program = Build($$"""
+            define i64 @get(ptr %from, i32 %index) {
+              %v = load {{vector}}, ptr %from, align 1
+              %e = extractelement {{vector}} %v, i32 %index
+              %r = {{(bits == 64 ? "or i64 %e, 0" : $"zext i{bits} %e to i64")}}
+              ret i64 %r
+            }
+            define i64 @signed(ptr %from, i32 %index) {
+              %v = load {{vector}}, ptr %from, align 1
+              %e = extractelement {{vector}} %v, i32 %index
+              %r = {{(bits == 64 ? "or i64 %e, 0" : $"sext i{bits} %e to i64")}}
+              ret i64 %r
+            }
+            define void @set(ptr %from, i32 %index, i64 %value, ptr %to) {
+              %v = load {{vector}}, ptr %from, align 1
+              %e = {{(bits == 64 ? "or i64 %value, 0" : $"trunc i64 %value to i{bits}")}}
+              %r = insertelement {{vector}} %v, i{{bits}} %e, i32 %index
+              store {{vector}} %r, ptr %to, align 1
+              ret void
+            }
+            """);
+        int size = bits / 8;
+        byte[] from = [.. Enumerable.Range(0, 64).Select(static i => (byte)((i * 37) + 133))];
+        long number = 0x71F2_E3D4_C5B6_A798;
+        fixed (byte* source = from)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                long bytes = 0;
+                from.AsSpan(i * size, size).CopyTo(new Span<byte>(&bytes, 8));
+                Assert.Equal(bytes, program.Call("get", (nint)source, i));
+                Assert.Equal(bytes << (64 - bits) >> (64 - bits), program.Call("signed", (nint)source, i));
+                byte[] to = new byte[64], expected = [.. from[..(count * size)], .. new byte[64 - (count * size)]];
+                new Span<byte>(&number, size).CopyTo(expected.AsSpan(i * size));
+                fixed (byte* result = to)
+                {
+                    program.Call("set", (nint)source, i, number, (nint)result);
+                }
+
+                Assert.Equal(expected, to);
+            }
+
+            byte[] any = new byte[64];
+            fixed (byte* result = any)
+            {
+                foreach (int outside in (int[])[count, 1000, -1])
+                {
+                    program.Call("get", (nint)source, outside);
+                    program.Call("set", (nint)source, outside, number, (nint)result);
+                }
+            }
+        }
+    }
+
+    /// <summary>The first element by an index in a variable, of which the JIT finds out that it is 0 (<c>int i = 0; return a[i];</c> at <c>-O0</c>).</summary>
+    [Theory]
+    [InlineData(4, 8)]
+    [InlineData(8, 8)]
+    [InlineData(2, 16)]
+    [InlineData(4, 16)]
+    [InlineData(1, 32)]
+    [InlineData(2, 32)]
+    [InlineData(1, 64)]
+    public void TheFirstElementIsFoundByAnIndexThatTheJitKnows(int count, int bits)
+    {
+        int size = count * bits / 8;
+        string vector = $"<{count} x i{bits}>";
+        using var program = Build($$"""
+            declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+            define i64 @run(ptr %from) {
+              %a = alloca {{vector}}, align 8
+              %index = alloca i32, align 4
+              call void @llvm.memcpy.p0.p0.i64(ptr align 8 %a, ptr align 1 %from, i64 {{size}}, i1 false)
+              store i32 0, ptr %index, align 4
+              %v = load {{vector}}, ptr %a, align 8
+              %i = load i32, ptr %index, align 4
+              %e = extractelement {{vector}} %v, i32 %i
+              %r = {{(bits == 64 ? "or i64 %e, 0" : $"zext i{bits} %e to i64")}}
+              ret i64 %r
+            }
+            """);
+        ulong from = 0xF1E2_D3C4_9A8B_7C6D;
+        Assert.Equal(from & (ulong.MaxValue >> (64 - bits)), (ulong)(long)program.Call("run", (nint)(&from))!);
+    }
 }
