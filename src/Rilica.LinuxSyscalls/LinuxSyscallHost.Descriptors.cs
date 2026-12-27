@@ -330,8 +330,9 @@ public sealed partial class LinuxSyscallHost
         switch ((uint)request)
         {
             // FIONBIO, FIONREAD, TIOCOUTQ and SIOCATMARK
+            // (the first is told whether to wait, and the others answer)
             case 0x5421 or 0x541b or 0x5411 or 0x8905:
-                return open.Underlying.Control((uint)request, _memory.PointerTo(argument, sizeof(int), writes: true));
+                return open.Underlying.Control((uint)request, _memory.PointerTo(argument, sizeof(int), writes: (uint)request != 0x5421));
 
             // Those of an interface of the network (struct ifreq), which any socket can be asked for: its name, flags,
             // addresses, MTU and number
