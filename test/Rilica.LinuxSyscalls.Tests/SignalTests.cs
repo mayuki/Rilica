@@ -2234,7 +2234,9 @@ public sealed class SignalTests : IDisposable
                 sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
                 pthread_t sender;
                 pthread_create(&sender, 0, sends, 0);
-                for (long end = now() + 1000; now() < end;) {
+
+                // (where many others compute, a second is not enough for the signals)
+                for (long end = now() + 1000; now() < end || handled <= 10;) {
                     fd_set set;
                     FD_ZERO(&set);
                     FD_SET(ends[1], &set);
@@ -2326,6 +2328,182 @@ public sealed class SignalTests : IDisposable
                 """, model);
             Check(program, "", code);
         }
+    }
+
+    // What the kernel has for struct sigaction
+    private const string OwnCalls =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <sys/syscall.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        struct action { void *handler; unsigned long flags; void *restorer; unsigned long mask; };
+        static volatile sig_atomic_t calls, is_own;
+
+        static long set(int signal, void *handler, unsigned long flags, struct action *before)
+        {
+            struct action action = { handler, flags };
+            return syscall(SYS_rt_sigaction, signal, &action, before, 8);
+        }
+
+        """;
+
+    /// <summary>
+    /// A program that sets a handler by the system call itself has it called as one that is set by <c>sigaction</c>, where
+    /// it has that function too: what calls handlers is part of it.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AHandlerThatIsSetByTheSystemCallItselfIsCalled(AddressModel model)
+    {
+        const string Source = OwnCalls +
+            """
+            static void handler(int signal, siginfo_t *info, void *context) { calls = signal; is_own = info->si_pid == getpid(); }
+            static void another(int signal) { calls = -signal; }
+            static void soon(void) { calls = 0; setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 5000 }, { 0, 5000 } }, 0); }
+
+            int main(void)
+            {
+                struct action before = { 0 };
+                struct sigaction found;
+                long result = set(SIGUSR1, handler, SA_SIGINFO, &before);
+                kill(getpid(), SIGUSR1);
+                printf("%ld %d %d %d\n", result, before.handler == 0, calls == SIGUSR1, is_own);
+
+                // The library and the program tell each other
+                signal(SIGUSR2, another);
+                sigaction(SIGUSR1, 0, &found);
+                result = syscall(SYS_rt_sigaction, SIGUSR2, 0, &before, 8);
+                printf("%ld %d %d\n", result, found.sa_sigaction == handler && found.sa_flags & SA_SIGINFO, before.handler == another);
+
+                // It ends a wait, and is called while the program computes
+                set(SIGALRM, handler, SA_SIGINFO, 0);
+                soon();
+                result = pause();
+                printf("%ld %d %d\n", result, errno == EINTR, calls == SIGALRM);
+                soon();
+                while (!calls) { }
+                printf("%d\n", calls == SIGALRM);
+                set(SIGALRM, SIG_IGN, 0, 0);
+
+                // One comes as another one is set: what was before is told as it was
+                sigset_t mask;
+                sigemptyset(&mask);
+                sigaddset(&mask, SIGUSR1);
+                sigprocmask(SIG_BLOCK, &mask, 0);
+                kill(getpid(), SIGUSR1);
+                result = set(SIGUSR1, another, 0, &before);
+                sigprocmask(SIG_UNBLOCK, &mask, 0);
+                printf("%ld %d %d\n", result, before.handler == handler, calls == -SIGUSR1);
+
+                // What is wrong is an error
+                result = syscall(SYS_rt_sigaction, SIGKILL, &before, 0, 8);
+                printf("%ld %d", result, errno == EINVAL);
+                result = syscall(SYS_rt_sigaction, SIGUSR1, &before, 0, 4);
+                printf(" %ld %d\n", result, errno == EINVAL);
+            }
+            """;
+        using var program = Build(Source, model);
+        Check(program, "0 1 1 1\n0 1 1\n-1 1 1\n1\n0 1 1\n-1 1 -1 1\n");
+    }
+
+    /// <summary>
+    /// Of threads that set what is done about the same signal at once, each is told what it has replaced: each setting is told
+    /// once, but for the last one, which is there in the end.
+    /// </summary>
+    [Fact]
+    public void ThreadsThatSetAnActionAtOnceAreToldWhatEachReplaces()
+    {
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <string.h>
+
+            enum { Threads = 4, Turns = 20000 };
+            static _Atomic unsigned long together;
+            static _Atomic int there, mixed;
+
+            // A setting that has its number in two places. The numbers of all that were set and of all that were told are the
+            // same ones: together they are 0
+            static struct sigaction with(unsigned long number)
+            {
+                struct sigaction action = { .sa_handler = (void (*)(int))(number << 4) };
+                memcpy(&action.sa_mask, &(unsigned long) { number << 32 }, 8);
+                return action;
+            }
+
+            static unsigned long number_of(const struct sigaction *action)
+            {
+                unsigned long mask;
+                memcpy(&mask, &action->sa_mask, 8);
+                if (mask >> 32 != (unsigned long)action->sa_handler >> 4) mixed++;
+                return mask >> 32;
+            }
+
+            static void *sets(void *first)
+            {
+                unsigned long all = 0;
+                there++;
+                while (there < Threads) { }
+                for (unsigned long number = (unsigned long)first; number < (unsigned long)first + Turns; number++) {
+                    struct sigaction action = with(number), before;
+                    sigaction(SIGUSR1, &action, &before);
+                    all ^= number ^ number_of(&before);
+                }
+                together ^= all;
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t threads[Threads];
+                struct sigaction last;
+                for (long i = 0; i < Threads; i++) pthread_create(&threads[i], 0, sets, (void *)((i + 1) << 20));
+                for (int i = 0; i < Threads; i++) pthread_join(threads[i], 0);
+                sigaction(SIGUSR1, 0, &last);
+                printf("%lu %d\n", together ^ number_of(&last), mixed);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Check(program, "0 0\n");
+    }
+
+    /// <summary>Without <c>sigaction</c> there is nobody who would call it, and the program is told so when it sets it.</summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AHandlerThatNothingWouldCallIsNotSet(AddressModel model)
+    {
+        const string Source = OwnCalls +
+            """
+            static void handler(int signal) { calls++; }
+
+            int main(void)
+            {
+                struct action before = { 0 };
+                long result = set(SIGUSR1, handler, 0, &before);
+                printf("%ld %d %d\n", result, errno == ENOSYS, before.handler == 0);
+
+                // The rest of it works
+                result = set(SIGUSR1, SIG_IGN, 0, &before);
+                printf("%ld %d %d\n", result, before.handler == SIG_DFL, kill(getpid(), SIGUSR1));
+                result = set(SIGUSR1, SIG_DFL, 0, &before);
+                printf("%ld %d %d\n", result, before.handler == SIG_IGN, calls);
+                fflush(stdout);
+                kill(getpid(), SIGUSR1);
+            }
+            """;
+        using var program = Build(Source, model);
+        Assert.Equal(128 + 10, RunInTime(program));
+        Assert.Equal("-1 1 1\n0 1 0\n0 1 0\n", program.Output);
+        Assert.Contains("sigaction", Assert.Single(program.Logged));
     }
 
     /// <summary>

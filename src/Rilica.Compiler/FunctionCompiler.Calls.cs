@@ -11,6 +11,14 @@ internal sealed partial class FunctionCompiler
 
     private void EmitCall(CallInst call)
     {
+        var (before, after) = _aroundCalls.GetValueOrDefault(call, ([], []));
+        EmitSetAside(before);
+        EmitCallItself(call);
+        EmitBringBack(after);
+    }
+
+    private void EmitCallItself(CallInst call)
+    {
         switch (call.Callee)
         {
             case InlineAsm asm:
