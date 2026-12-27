@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -49,6 +51,9 @@ public sealed unsafe partial class LinuxSyscallHost
 
         /// <summary>The name that the program gave it, or the thread that started it: bytes, which need not be UTF-8.</summary>
         public byte[]? Name { get; set; }
+
+        /// <summary>Whether it runs no code of the program any more. With the lock of the group's threads.</summary>
+        public bool HasLeft { get; set; }
     }
 
     /// <summary>
@@ -87,6 +92,19 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>The program's timer (<c>setitimer</c>).</summary>
         public IntervalTimer Timer => LazyInitializer.EnsureInitialized(ref _timer, () => new IntervalTimer(RaiseAlarm));
 
+        /// <summary>Sets the program's timer, as <see cref="IntervalTimer.Set"/>: one that has ended has none any more.</summary>
+        public (TimeSpan Left, TimeSpan Interval) SetTimer(TimeSpan first, TimeSpan interval)
+        {
+            var before = Timer.Set(first, interval);
+            if (HasEnded)
+            {
+                // (another thread has ended the program since this call began, and may have stopped the timer before it was set)
+                _ = Timer.Set(default, default);
+            }
+
+            return before;
+        }
+
         private void RaiseAlarm()
         {
             if (!HasEnded)
@@ -97,7 +115,7 @@ public sealed unsafe partial class LinuxSyscallHost
 
         /// <summary>
         /// Whether there is anything that sends a signal to a thread that waits for one: another thread, the program's
-        /// timer, or, where the program is a process, whoever ends that.
+        /// timer, or, where the program is a process, whoever ends that, and where an application runs it, the application.
         /// </summary>
         /// <remarks>
         /// One that waits asks for this before it looks what has come: where there is none, all that they sent is there by
@@ -105,7 +123,7 @@ public sealed unsafe partial class LinuxSyscallHost
         /// timer for the same reason: the last of them may set it and end.)
         /// </remarks>
         public bool HasSenders =>
-            Host.IsTheProcess || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1)) || _timer is { IsSet: true };
+            Host.IsTheProcess || Host._hosted == this || (Host.TakesHostAddresses && (this == Host._threadsOfLibraries || Count > 1)) || _timer is { IsSet: true };
 
         public bool HasEnded => Volatile.Read(ref _hasEnded);
 
@@ -286,14 +304,15 @@ public sealed unsafe partial class LinuxSyscallHost
         /// each ends at its next system call, or where it looks for signals.
         /// </summary>
         /// <param name="error">What went wrong in a thread that is not the first one.</param>
-        public void End(int exitCode, Exception? error = null)
+        /// <returns>Whether it had not.</returns>
+        public bool End(int exitCode, Exception? error = null)
         {
             List<ProgramThread> threads;
             lock (_threads)
             {
                 if (_hasEnded)
                 {
-                    return;
+                    return false;
                 }
 
                 _exitCode = exitCode;
@@ -304,7 +323,7 @@ public sealed unsafe partial class LinuxSyscallHost
             }
 
             // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
-            _timer?.Set(default, default);
+            _ = Timer.Set(default, default);
             lock (Host._signalLock)
             {
                 HaveProgramLook();
@@ -314,6 +333,8 @@ public sealed unsafe partial class LinuxSyscallHost
             {
                 thread.Signals.Waits.Request();
             }
+
+            return true;
         }
 
         /// <summary>
@@ -321,10 +342,12 @@ public sealed unsafe partial class LinuxSyscallHost
         /// program, or the last one has ended.
         /// </summary>
         /// <param name="ownCode">What the first thread ended with, which it is where no other says anything.</param>
-        public int WaitForEnd(int ownCode)
+        public int WaitForEnd(ProgramThread first, int ownCode)
         {
             lock (_threads)
             {
+                first.HasLeft = true;
+                Monitor.PulseAll(_threads);
                 while (!_hasEnded && _threads.Count > 1)
                 {
                     Monitor.Wait(_threads);
@@ -334,6 +357,20 @@ public sealed unsafe partial class LinuxSyscallHost
             End(ownCode);
             _error?.Throw();
             return _exitCode;
+        }
+
+        /// <summary>Waits until none of the threads runs code of the program that has ended, which this one does not either from now on.</summary>
+        public void WaitForOthers(ProgramThread thread)
+        {
+            lock (_threads)
+            {
+                thread.HasLeft = true;
+                Monitor.PulseAll(_threads);
+                while (_threads.Exists(static other => !other.HasLeft))
+                {
+                    Monitor.Wait(_threads);
+                }
+            }
         }
     }
 
@@ -429,7 +466,18 @@ public sealed unsafe partial class LinuxSyscallHost
         try
         {
             using var scope = Enter();
-            ((delegate*<long, void>)method)(argument);
+            if (_instance is { } program)
+            {
+                program.CreateThread().RunThread(method, argument);
+            }
+            else
+            {
+                ((delegate*<long, void>)method)(argument);
+            }
+        }
+        catch (Exception exception) when (LeavesTogether(thread, exception))
+        {
+            throw new UnreachableException();
         }
         catch (ThreadExitException)
         {
@@ -437,11 +485,6 @@ public sealed unsafe partial class LinuxSyscallHost
         catch (LinuxExitException exit) when (thread.Group != _threadsOfLibraries)
         {
             thread.Group.End(exit.ExitCode);
-            if (IsTheProcess)
-            {
-                // (the first thread may compute, or be where nothing wakes it)
-                EndProcess(exit.ExitCode);
-            }
         }
         catch (Exception exception) when (thread.Group != _threadsOfLibraries && !IsTheProcess)
         {
@@ -455,6 +498,79 @@ public sealed unsafe partial class LinuxSyscallHost
             EndSignalsOf(thread.Signals);
             EndUse();
         }
+    }
+
+    /// <summary>
+    /// Has a thread that is to leave its functions, because the program that an application runs has ended, wait until all others are to
+    /// as well. This is asked where an exception is looked for a handler, before anything is left.
+    /// </summary>
+    /// <remarks>
+    /// A thread that computes goes on until its next system call, and may use what is on the stacks of the others: were these gone, it
+    /// would end the application (<see cref="EndProcess"/>).
+    /// </remarks>
+    /// <returns>False: the exception is for the handlers after this.</returns>
+    private bool LeavesTogether(ProgramThread thread, Exception exception)
+    {
+        if (thread.Group == _hosted && (exception is not ThreadExitException || thread.Group.HasEnded))
+        {
+            _ = exception is LinuxExitException exit ? thread.Group.End(exit.ExitCode) : thread.Group.End(0, exception);
+            thread.Group.WaitForOthers(thread);
+        }
+
+        return false;
+    }
+
+    /// <summary>The threads of the program that is all of the process (<see cref="IsTheProcess"/>), once it runs.</summary>
+    private ThreadGroup? _program;
+
+    /// <summary>
+    /// Ends the program that is all of the process, unless it has ended: it may be one of its threads that says so or any
+    /// other, which goes on.
+    /// </summary>
+    private void EndProgram(int exitCode)
+    {
+        if (_program is not { } program || !program.End(exitCode))
+        {
+            return;
+        }
+
+        // (a stream of the caller's may fail, which is for the caller to see: the thread that is here has nobody who would)
+        Exception? error = null;
+        try
+        {
+            using (this)
+            {
+                FlushStandardStreams();
+            }
+        }
+        catch (Exception exception)
+        {
+            error = exception;
+        }
+
+        HostProcess.End(exitCode, error);
+    }
+
+    /// <summary>
+    /// Whether the thread is one of the program that is all of the process, and what is thrown ends that, or the thread
+    /// because the program has ended.
+    /// </summary>
+    internal bool EndsProcess(LinuxExitException exit) =>
+        _program is { } program && CurrentThread?.Group == program && (exit is not ThreadExitException || program.HasEnded);
+
+    /// <summary>
+    /// Ends the program that is all of the process, if it has not ended, and keeps the thread that asks where it is.
+    /// </summary>
+    /// <remarks>
+    /// Linux stops all threads of a process at once. One of .NET's cannot be stopped, and one that computes goes on until
+    /// the process has ended, which takes a while. It may use what is on the stacks of the others: a thread that left its
+    /// functions for the end, by an exception, would take that away.
+    /// </remarks>
+    internal long EndProcess(int exitCode)
+    {
+        EndProgram(exitCode);
+        HostProcess.Stay();
+        throw new UnreachableException();
     }
 
     /// <summary>Has a thread keep the memory of the programs: false once the host is disposed.</summary>
@@ -485,6 +601,7 @@ public sealed unsafe partial class LinuxSyscallHost
             }
 
             _memory.Dispose();
+            EndHosted();
         }
     }
 

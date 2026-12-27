@@ -16,7 +16,7 @@ internal static unsafe partial class HostKernel
     /// Windows' locks are each the one of a handle and of the very range that was locked, where those of POSIX are the
     /// process's, and a new one takes the place of what the process had in its range. So what the process has is kept
     /// here, and of the handles of a file that a process has open, one has all the locks of the process: the first that
-    /// was locked by.
+    /// was locked by. Each program that an application runs (<see cref="HostedProgram"/>) is like a process of its own in this.
     /// <para>
     /// Two things remain that a program can see. Windows refuses to read and write what another handle has locked (and
     /// to write what is locked for reading), where POSIX's locks are for those who ask. And a lock that is held cannot
@@ -38,12 +38,15 @@ internal static unsafe partial class HostKernel
             public bool Overlaps(long start, long end) => Start < end && End > start;
         }
 
-        /// <summary>Who has locks on a file: the process, or one of its open files (<c>F_OFD_SETLK</c>).</summary>
-        private sealed class Owner(SafeFileHandle handle, bool isProcess)
+        /// <summary>In place of a program's number, for the locks of an open file (<c>F_OFD_SETLK</c>). It is what Linux tells of these.</summary>
+        private const int OpenFile = -1;
+
+        /// <summary>Who has locks on a file: a program by its number, or one of the open files.</summary>
+        private sealed class Owner(SafeFileHandle handle, int program)
         {
             /// <summary>What Windows knows the locks by.</summary>
             public SafeFileHandle Handle => handle;
-            public bool IsProcess => isProcess;
+            public int Program => program;
 
             /// <summary>No two of them overlap.</summary>
             public List<Range> Ranges { get; } = [];
@@ -52,7 +55,7 @@ internal static unsafe partial class HostKernel
         /// <summary>The files with locks of this process, and at once the lock of all that is done with these.</summary>
         private static readonly Dictionary<FileKey, List<Owner>> s_owners = [];
 
-        public static long Lock(SafeFileHandle file, int command, ref FileLock asked)
+        public static long Lock(SafeFileHandle file, int command, ref FileLock asked, int program)
         {
             const int GetLock = 5, SetLockAndWait = 7, GetOpenFileLock = 36, SetOpenFileLockAndWait = 38;
             const uint MayRead = 1, MayWrite = 2;
@@ -66,15 +69,20 @@ internal static unsafe partial class HostKernel
                 return LastError();
             }
 
-            if (RangeOf(file, in asked, out long start, out long end) is not 0 and var wrong)
+            if (OriginOf(file, asked.Whence, out long place) is not 0 and var error)
+            {
+                return error;
+            }
+
+            if (RangeOf(in asked, place, out long start, out long end) is not 0 and var wrong)
             {
                 return wrong;
             }
 
-            bool ofProcess = command <= SetLockAndWait;
+            program = command <= SetLockAndWait ? program : OpenFile;
             if (command is GetLock or GetOpenFileLock)
             {
-                return Look(file, key, ofProcess, start, end, ref asked);
+                return Look(file, key, program, start, end, ref asked);
             }
 
             if (asked.Type != Unlocked && (AccessOf(file) & (asked.Type == ForWriting ? MayWrite : MayRead)) == 0)
@@ -82,7 +90,7 @@ internal static unsafe partial class HostKernel
                 return -(long)LinuxErrno.BadDescriptor;
             }
 
-            return Set(file, key, ofProcess, start, end, asked.Type, waits: command is SetLockAndWait or SetOpenFileLockAndWait);
+            return Set(file, key, program, start, end, asked.Type, waits: command is SetLockAndWait or SetOpenFileLockAndWait);
         }
 
         /// <summary>
@@ -100,10 +108,10 @@ internal static unsafe partial class HostKernel
             }
 
             short type = (operation & ~AtOnce) switch { Shared => ForReading, Free => Unlocked, _ => ForWriting };
-            return Set(file, key, ofProcess: false, Start, Start + 1, type, waits: (operation & AtOnce) == 0);
+            return Set(file, key, OpenFile, Start, Start + 1, type, waits: (operation & AtOnce) == 0);
         }
 
-        private static long Set(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, short type, bool waits)
+        private static long Set(SafeFileHandle file, in FileKey key, int program, long start, long end, short type, bool waits)
         {
             // Asked for again and again, and not waited for by Windows: that would keep all else that is done with the
             // handle waiting too, so that no thread could give back what this one waits for
@@ -121,12 +129,12 @@ internal static unsafe partial class HostKernel
                             return -(long)LinuxErrno.BadDescriptor;
                         }
 
-                        long answer = Set(file, key, ofProcess, start, end, type, lost);
+                        long answer = Set(file, key, program, start, end, type, lost);
                         result = answer != -(long)LinuxErrno.Again || !waits ? answer : null;
                     }
 
                     // (what another call has lost is waited for there)
-                    if (result is not null && (lost.Count == 0 || Find(OwnersOf(key), file, ofProcess) is not { } own
+                    if (result is not null && (lost.Count == 0 || Find(OwnersOf(key), file, program) is not { } own
                         || TakeLost(own, range => lost.Exists(other => range.Overlaps(other.Start, other.End)))))
                     {
                         return result.Value;
@@ -143,54 +151,29 @@ internal static unsafe partial class HostKernel
             }
         }
 
-        /// <summary>The range that a program means: from the start, the end or the place of the file, without an end, or before there.</summary>
-        private static long RangeOf(SafeFileHandle file, in FileLock asked, out long start, out long end)
+        /// <summary>What a program means by <see cref="FileLock.Whence"/>.</summary>
+        private static long OriginOf(SafeFileHandle file, short whence, out long place)
         {
-            const short AtStart = 0, AtPlace = 1, AtEnd = 2;
-            (start, end) = (asked.Start, long.MaxValue);
-            if (asked.Whence == AtPlace)
+            place = 0;
+            if (whence == AtPlace)
             {
-                long place = Seek(file, 0, FromHere);
-                if (start > long.MaxValue - place)
-                {
-                    return -(long)LinuxErrno.Overflow;
-                }
-
-                start += Math.Max(place, 0);
+                place = Math.Max(Seek(file, 0, FromHere), 0);
             }
-            else if (asked.Whence == AtEnd)
+            else if (whence == AtEnd)
             {
                 if (!GetFileInformation(file, StandardInformation, out Standard standard, (uint)sizeof(Standard)))
                 {
                     return LastError();
                 }
 
-                start = unchecked(start + standard.Size);
-            }
-            else if (asked.Whence != AtStart)
-            {
-                return -(long)LinuxErrno.Invalid;
+                place = standard.Size;
             }
 
-            if (asked.Length < 0)
-            {
-                (start, end) = (unchecked(start + asked.Length), start);
-            }
-            else if (asked.Length > 0)
-            {
-                if (start > long.MaxValue - asked.Length)
-                {
-                    return -(long)LinuxErrno.Overflow;
-                }
-
-                end = start + asked.Length;
-            }
-
-            return start >= 0 && start < end ? 0 : -(long)LinuxErrno.Invalid;
+            return 0;
         }
 
         /// <summary>Tells of a lock that is in the way of one.</summary>
-        private static long Look(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, ref FileLock asked)
+        private static long Look(SafeFileHandle file, in FileKey key, int program, long start, long end, ref FileLock asked)
         {
             bool forWriting = asked.Type == ForWriting;
             if (asked.Type == Unlocked)
@@ -201,7 +184,7 @@ internal static unsafe partial class HostKernel
             lock (s_owners)
             {
                 var owners = OwnersOf(key);
-                var own = Find(owners, file, ofProcess);
+                var own = Find(owners, file, program);
                 if (InTheWay(owners, own, start, end, forWriting) is var (owner, found))
                 {
                     asked = new FileLock
@@ -209,7 +192,7 @@ internal static unsafe partial class HostKernel
                         Type = found.ForWriting ? ForWriting : ForReading,
                         Start = found.Start,
                         Length = found.End == long.MaxValue ? 0 : found.End - found.Start,
-                        Process = owner.IsProcess ? Environment.ProcessId : -1,
+                        Process = owner.Program,
                     };
                     return 0;
                 }
@@ -266,8 +249,8 @@ internal static unsafe partial class HostKernel
             return owners;
         }
 
-        private static Owner? Find(List<Owner> owners, SafeFileHandle file, bool ofProcess) =>
-            owners.Find(owner => owner.IsProcess == ofProcess && (ofProcess || owner.Handle == file));
+        private static Owner? Find(List<Owner> owners, SafeFileHandle file, int program) =>
+            owners.Find(owner => owner.Program == program && (program != OpenFile || owner.Handle == file));
 
         private static (Owner, Range)? InTheWay(List<Owner> owners, Owner? own, long start, long end, bool forWriting)
         {
@@ -308,10 +291,10 @@ internal static unsafe partial class HostKernel
         }
 
         /// <param name="lost">Gets what the process is to have, and another process got while it was given back.</param>
-        private static long Set(SafeFileHandle file, in FileKey key, bool ofProcess, long start, long end, short type, List<Range> lost)
+        private static long Set(SafeFileHandle file, in FileKey key, int program, long start, long end, short type, List<Range> lost)
         {
             var owners = OwnersOf(key);
-            var own = Find(owners, file, ofProcess);
+            var own = Find(owners, file, program);
             if (type == Unlocked)
             {
                 if (own is not null)
@@ -334,7 +317,7 @@ internal static unsafe partial class HostKernel
             }
 
             // (kept once it has something: the handle may be closed by now, which is an exception)
-            own ??= new Owner(file, ofProcess);
+            own ??= new Owner(file, program);
             var error = Take(own, start, end, forWriting, lost);
             Keep(key, owners, own);
             return -(long)error;
@@ -456,10 +439,10 @@ internal static unsafe partial class HostKernel
         }
 
         /// <summary>
-        /// Ends all that the process has locked of a file one of whose descriptors is closed, as POSIX has it, and what the
+        /// Ends all that the program has locked of a file one of whose descriptors is closed, as POSIX has it, and what the
         /// open file has locked, unless it stays open.
         /// </summary>
-        public static void EndLocks(SafeFileHandle file, bool staysOpen)
+        public static void EndLocks(SafeFileHandle file, bool staysOpen, int program)
         {
             lock (s_owners)
             {
@@ -469,13 +452,34 @@ internal static unsafe partial class HostKernel
                 }
 
                 var owners = OwnersOf(key);
-                foreach (var owner in owners.FindAll(owner => owner.IsProcess || (!staysOpen && owner.Handle == file)))
+                foreach (var owner in owners.FindAll(owner => owner.Program == program || (!staysOpen && owner.Handle == file)))
                 {
-                    owner.Ranges.ForEach(range => GiveBack(owner.Handle, range));
-                    owner.Ranges.Clear();
-                    Keep(key, owners, owner);
+                    End(key, owners, owner);
                 }
             }
+        }
+
+        /// <inheritdoc cref="HostKernel.EndLocks(int)"/>
+        public static void EndLocks(int program)
+        {
+            lock (s_owners)
+            {
+                foreach (var key in s_owners.Keys.ToArray())
+                {
+                    var owners = OwnersOf(key);
+                    foreach (var owner in owners.FindAll(owner => owner.Program == program))
+                    {
+                        End(key, owners, owner);
+                    }
+                }
+            }
+        }
+
+        private static void End(in FileKey key, List<Owner> owners, Owner owner)
+        {
+            owner.Ranges.ForEach(range => GiveBack(owner.Handle, range));
+            owner.Ranges.Clear();
+            Keep(key, owners, owner);
         }
 
         /// <summary>Locks a range that is an owner's to have: where another process was there first, it is lost for now.</summary>

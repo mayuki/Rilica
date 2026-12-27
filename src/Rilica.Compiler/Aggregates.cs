@@ -36,13 +36,23 @@ internal sealed class Aggregates(int widestVector)
     public int MostElements(IRType element) => element switch
     {
         _ when CilTypes.LaneOf(element) is { } lane => widestVector / CilTypes.BitsOf(lane),
-        FloatType { Bits: 128 } => 1,
-
-        // (in memory, those that are no whole bytes follow each other within a byte)
-        IntType { Bits: > 64 } integer when integer.Bits % 8 == 0 => 1,
+        FloatType { Bits: 128 } or IntType { Bits: <= 128 } => 1,
+        IntType integer when integer.Bits % 8 == 0 => 1,
 
         // (one that is not compiled, as wide or as narrow as it may be)
         _ => int.MaxValue,
+    };
+
+    /// <summary>
+    /// True for a type with a vector of integers that are no whole bytes: in memory they follow each other within a byte, so
+    /// that they have no addresses. No C loads or stores such.
+    /// </summary>
+    public static bool IsPacked(IRType type) => type switch
+    {
+        VectorType { Element: IntType { Bits: not 1 and var bits } } => bits % 8 != 0,
+        ArrayType array => IsPacked(array.Element),
+        StructType structure => Array.Exists(structure.Elements, IsPacked),
+        _ => false,
     };
 
     public static VectorType VectorOf(IRType element, int count)

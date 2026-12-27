@@ -13,25 +13,40 @@ public static class SyscallImports
     /// A system call by its number on AArch64. What goes wrong is answered as Linux does: the negative of an error's
     /// number, also for an error of the host's own work (a file that is not there, a pointer outside the memory).
     /// </summary>
-    public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f)
+    public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f) => Answer(LinuxSyscallHost.Current, n, a, b, c, d, e, f);
+
+    /// <summary>What a host answers the program that it is of.</summary>
+    internal static long Answer(LinuxSyscallHost host, long n, long a, long b, long c, long d, long e, long f)
     {
-        var host = LinuxSyscallHost.Current;
-        long result;
         try
         {
-            result = host.SystemCall(n, a, b, c, d, e, f);
-        }
-        catch (Exception exception) when (LinuxSyscallHost.ErrnoOf(exception) is { } errno)
-        {
-            result = -(long)errno;
-        }
+            long result;
+            try
+            {
+                result = host.SystemCall(n, a, b, c, d, e, f);
+            }
+            catch (Exception exception) when (LinuxSyscallHost.ErrnoOf(exception) is { } errno)
+            {
+                result = -(long)errno;
+            }
 
-        if (result == -(long)LinuxErrno.BrokenPipe)
-        {
-            result = host.AnswerClosedPipe(n, c, d);
-        }
+            if (result == -(long)LinuxErrno.BrokenPipe)
+            {
+                result = host.AnswerClosedPipe(n, c, d);
+            }
 
-        return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
+            return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
+        }
+        catch (LinuxExitException exit) when (host.EndsProcess(exit))
+        {
+            // (what the host held is given back by now, and the program's own frames are as they were)
+            return host.EndProcess(exit.ExitCode);
+        }
+        catch (Exception) when (host.IsHosted)
+        {
+            // (here too, before the thread waits for the others to leave the program with it)
+            throw;
+        }
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----
