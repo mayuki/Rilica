@@ -65,6 +65,25 @@ public class MachineStackTests
         Assert.Equal(27, program.Call<long>("calls", 10L, 7L));
     }
 
+    /// <summary>On a processor the frame of the caller is there, whatever it has.</summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AFunctionMayReadMoreThanItsCallerPutThere(AddressModel model, StateMode mode)
+    {
+        using var program = Build(
+            """
+            long reads(void)
+            {
+                volatile long *at = (long *)enter();
+                for (int i = 0; i < 64; i++)
+                    at[i];
+                return 1;
+            }
+            """,
+            model, mode);
+        Assert.Equal(1, program.Call<long>("reads"));
+    }
+
     [Theory]
     [MemberData(nameof(Models))]
     public void AFunctionThatEntersGivesBackWhatItTook(AddressModel model, StateMode mode)
@@ -208,8 +227,8 @@ public class MachineStackTests
             {
                 volatile long *at = (volatile long *)enter();
                 at[-1] = a;
-                at[-(1 << 17)] = a;     // (the last that there is)
-                return at[-1] == a && at[-(1 << 17)] == a ? (long)at : 0;
+                at[-(1 << 20)] = a;     // (the last that there is)
+                return at[-1] == a && at[-(1 << 20)] == a ? (long)at : 0;
             }
             """,
             AddressModel.Host);
@@ -221,6 +240,6 @@ public class MachineStackTests
         Assert.NotEqual(0, there);
         Assert.NotEqual(here, there);
         Assert.Equal(here, program.Call<long>("begins", 1L));
-        Assert.Equal(1 << 20, MachineStack.Size);
+        Assert.Equal(1 << 23, MachineStack.Size);
     }
 }
