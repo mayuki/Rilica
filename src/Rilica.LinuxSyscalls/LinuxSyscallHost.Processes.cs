@@ -512,7 +512,8 @@ public sealed partial class LinuxSyscallHost
                 break;
 
             default:
-                handle = (open as SystemDescriptor)?.Underlying.SystemHandle;
+                // (not the counter behind a descriptor of signals, from which another program would not read any)
+                handle = open is SystemDescriptor { Signals: null } system ? system.Underlying.SystemHandle : null;
                 if (handle is null)
                 {
                     LogOnce($"the descriptor {number} is of something that this library makes itself on this system, which another program cannot have: it is closed there");

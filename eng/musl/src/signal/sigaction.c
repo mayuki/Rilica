@@ -1,6 +1,7 @@
 /* musl's, and how a handler is called. The host has no way to call one. It notes a signal that comes, and answers a
  * system call with RILICA_SIGNAL (syscall_arch.h) when the thread is to call a handler: before the call is made, as it
- * waits, or when it is done. So a handler runs where the program makes a system call, and nowhere else.
+ * waits, or when it is done. So a handler runs where the program makes a system call, and where it reads a variable that
+ * a handler may have written (__rilica_look_for_signals).
  *
  * All of this is one object with sigaction: a program without it has no handler, and needs none of it. */
 #define _GNU_SOURCE
@@ -22,6 +23,29 @@ void __get_handler_set(sigset_t *set)
 }
 
 volatile int __eintr_valid_flag;
+
+/* Another number whenever a signal has come for a thread that may only compute, and 0 once none of them has one to take.
+ * The host alone writes it. */
+static volatile int signals_come;
+
+/* The number for which this thread has looked last. The signal of a thread that makes no system call for long stays for
+ * as long: the other threads are not to ask the host at each read. */
+static _Thread_local int signals_seen;
+
+static __attribute__((__noinline__, __cold__)) void take_signals(int come)
+{
+	/* (a thread of the host's that is new to the library has no signal to take before its first system call. That call makes
+	 * it known here, and reads such a variable as it does: it would come back to this place without an end) */
+	if (come != signals_seen && __rilica_thread_pointer) signals_seen = __syscall(RILICA_LOOK);
+}
+
+/* The compiler has this called before each read of a variable that is volatile or atomic, by its name, in a program that
+ * has it. A loop that waits for what a handler writes there makes no system call. */
+hidden void __rilica_look_for_signals(void)
+{
+	int come = signals_come;
+	if (__builtin_expect(come, 0)) take_signals(come);
+}
 
 int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigaction *restrict old)
 {
@@ -57,7 +81,9 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
 #endif
 		memcpy(&ksa.mask, &sa->sa_mask, _NSIG/8);
 	}
-	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8, RILICA_CALLS_HANDLERS);
+	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8, RILICA_CALLS_HANDLERS, &signals_come);
+	/* (this call is what the function is in the program for) */
+	__rilica_look_for_signals();
 	if (old && !r) {
 		old->sa_handler = ksa_old.handler;
 		old->sa_flags = ksa_old.flags;

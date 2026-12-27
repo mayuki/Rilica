@@ -215,7 +215,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/resource.h>
         #include <sys/sem.h>
         #include <sys/shm.h>
-        #include <sys/signalfd.h>
         #include <sys/stat.h>
         #include <sys/statfs.h>
         #include <sys/statvfs.h>
@@ -268,7 +267,7 @@ public sealed class UnsupportedCallTests : IDisposable
             GIVES_NOTHING(dlopen, NULL, RTLD_NOW);
 
             FAILS(mkfifo, "/pipe", 0600); FAILS(timerfd_create, CLOCK_MONOTONIC, 0);
-            FAILS(signalfd, -1, &signals, 0); FAILS(inotify_init); FAILS(inotify_init1, 0);
+            FAILS(inotify_init); FAILS(inotify_init1, 0);
 
             FAILS(fchdir, directory);
             FAILS(copy_file_range, file, NULL, file, NULL, 1, 0);

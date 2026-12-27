@@ -138,6 +138,41 @@ public sealed class ProcessTests : IDisposable
     }
 
     /// <summary>No C library has the last argument, which would be left as it was.</summary>
+    /// <summary>A counter is behind it here, which would give the other program a number in place of a signal.</summary>
+    [Fact]
+    public void HaveNoDescriptorOfTheProgramsSignals()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        using var program = Build(
+            """
+            #include <signal.h>
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <sys/signalfd.h>
+            #include <unistd.h>
+            static int opens(int descriptor)
+            {
+                char command[60];
+                snprintf(command, sizeof command, "(: <&%d) 2>/dev/null", descriptor);
+                return system(command) == 0;
+            }
+            int main(void)
+            {
+                sigset_t set;
+                int ends[2];
+                sigemptyset(&set);
+                sigaddset(&set, SIGUSR1);
+                if (pipe(ends) || !opens(ends[0])) return 1;
+                int signals = signalfd(-1, &set, 0), same = dup(signals);
+                if (signals < 0 || same < 0) return 2;
+                return opens(signals) || opens(same) ? 3 : 0;
+            }
+            """, AddressModel.Host);
+
+        Assert.Equal(0, program.Run());
+        Assert.Contains(program.Logged, static line => line.Contains("it is closed there"));
+    }
+
     [Fact]
     public void AreNotWaitedForWithAnArgumentThatNothingIsDoneWith()
     {
