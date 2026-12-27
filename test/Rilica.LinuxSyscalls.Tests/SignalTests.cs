@@ -316,7 +316,7 @@ public sealed class SignalTests : IDisposable
             // What has something does not wait
             write(ends[1], "yz", 2);
             timer(1, 0);
-            for (long begun = now(); now() - begun < 10;) { }
+            for (long begun = now(); !count && now() - begun < 2000;) { }
             printf("%zd %zd", read(ends[0], &byte, 1), read(ends[0], &byte, 1)); printf(" %d\n", count);
         }
 
