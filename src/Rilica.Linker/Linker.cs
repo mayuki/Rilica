@@ -122,6 +122,12 @@ public sealed class Linker
         public GlobalValue? Definition;
         public bool IsWeak;
         public bool IsReferenced;
+
+        /// <summary>
+        /// Whether a reference that is not weak names the symbol. A weak one uses a definition that is there and brings
+        /// none: by it a program finds out whether it is linked with what it names.
+        /// </summary>
+        public bool IsNeeded;
     }
 
     /// <summary>Adds a module that is part of the program whatever refers to it.</summary>
@@ -209,8 +215,8 @@ public sealed class Linker
 
     /// <summary>
     /// Adds the members of an archive: a member becomes part of the program only when it defines a symbol that the
-    /// program refers to and does not define. One that says it is for another address model than the program's is as if it
-    /// were not there, and one that is for the program's comes before those that are for any.
+    /// program refers to, not only weakly, and does not define. One that says it is for another address model than the
+    /// program's is as if it were not there, and one that is for the program's comes before those that are for any.
     /// </summary>
     public void AddArchive(IEnumerable<Module> members) =>
         _archives.Add([.. members.Where(IsForThisModel).OrderBy(static member => ModelOf(member) is null)]);
@@ -426,7 +432,7 @@ public sealed class Linker
                 _symbols[function] = called = new Symbol();
             }
 
-            called.IsReferenced = true;
+            called.IsReferenced = called.IsNeeded = true;
         }
 
         if (ProgramTargets.Of(module.TargetTriple) == ProgramTarget.AArch64Linux && module.Functions.Exists(ReadsThreadPointer))
@@ -458,6 +464,7 @@ public sealed class Linker
             if (!isDefinition)
             {
                 symbol.IsReferenced = true;
+                symbol.IsNeeded |= value.Linkage != Linkage.ExternalWeak;
                 continue;
             }
 
@@ -524,8 +531,8 @@ public sealed class Linker
                 var member = pending[i];
                 bool needed = AllValues(member).Any(value =>
                     IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
-                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.IsReferenced &&
-                    (symbol.Definition is null || TakesThePlaceOf(member, symbol)) && first[value.Name!] == member);
+                    _symbols.TryGetValue(value.Name!, out var symbol) &&
+                    (symbol.Definition is null ? symbol.IsNeeded : symbol.IsReferenced && TakesThePlaceOf(member, symbol)) && first[value.Name!] == member);
                 if (needed)
                 {
                     pending.RemoveAt(i--);
@@ -652,14 +659,14 @@ public sealed class Linker
 
     /// <summary>
     /// Makes the functions that note a place of a function and go back to it (<see cref="Jumps"/>): those that the
-    /// program refers to and that nothing of it defines, its libraries included.
+    /// program refers to, not only weakly, and that nothing of it defines, its libraries included.
     /// </summary>
     private void AddJumps()
     {
         Module? made = null;
         foreach (string name in Jumps.Names)
         {
-            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsReferenced)
+            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsNeeded)
             {
                 continue;
             }

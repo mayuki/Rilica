@@ -132,6 +132,11 @@ below.)
   A name that members of two archives define is taken from the first archive, whichever member asks for it, as
   wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
   of long doubles is such a library).
+  A weak reference (`extern_weak`) takes no member: a program that asks `if (hook)` finds out whether it is linked with
+  `hook`, and the question must not be what links it, as it is not for lld. The name is null unless something else needs
+  the member that defines it. The same goes for the functions that the linker makes in place of a library's (`setjmp` and
+  the others that go with it). wasi-libc names a `main` with arguments weakly, so an archive that has the program's `main`
+  is to be given whole (`--whole-archive`), as with wasm-ld.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object

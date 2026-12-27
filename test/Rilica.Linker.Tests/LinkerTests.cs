@@ -578,6 +578,62 @@ public class LinkerTests
         Assert.Empty(program.Imports);
     }
 
+    [Fact]
+    public void TakesNoMemberForAWeakReferenceAlone()
+    {
+        // As lld does: the program asks whether the name is there, and that does not bring it
+        const string Asks =
+            """
+            extern int hook(void) __attribute__((weak)), later(void) __attribute__((weak)), beside(void) __attribute__((weak));
+            extern int number __attribute__((weak));
+            extern int needed(void);
+            int use(void) { return (hook ? 1 : 0) + (&number ? 2 : 0) + (later ? 4 : 0) + (beside ? 8 : 0) + needed(); }
+            """;
+        const string Needs = "extern int later(void); int other(void) { return later(); }";
+        foreach (string[] objects in (string[][])[[Asks, Needs], [Needs, Asks]])
+        {
+            var linker = new Linker();
+            foreach (string source in objects)
+            {
+                linker.Add(Clang.CompileToModule(source));
+            }
+
+            linker.AddArchive(
+            [
+                Clang.CompileToModule("int hook(void) { return 1; }"),
+                Clang.CompileToModule("int number = 1;"),
+                Clang.CompileToModule("int later(void) { return 1; }"),
+                Clang.CompileToModule("int needed(void) { return 1; } int beside(void) { return 1; }"),
+            ]);
+
+            // What another module needs is taken, and what comes with a member that is taken is there for the weak names too
+            var program = linker.Link();
+            Assert.Equal(["beside", "later", "needed", "other", "use"], program.Definitions.Keys.Order(StringComparer.Ordinal));
+            Assert.Empty(program.Imports);
+            var asks = program.Modules.Single(static module => module.Functions.Exists(static f => f.Name == "use"));
+            Assert.Null(asks.Functions.Single(static f => f.Name == "hook").Resolved);
+            Assert.Null(asks.Globals.Single(static g => g.Name == "number").Resolved);
+            Assert.Same(program.Definitions["later"], asks.Functions.Single(static f => f.Name == "later").Resolved);
+            Assert.Same(program.Definitions["beside"], asks.Functions.Single(static f => f.Name == "beside").Resolved);
+        }
+    }
+
+    [Fact]
+    public void AWeakNameThatALibraryHasIsTheAddressModelsOwn()
+    {
+        // musl's weak malloc comes with what the library allocates by, and the host's free with a call of free: a malloc
+        // that is only asked for weakly must not be musl's then
+        const string Mark = """__asm__(".ident \"rilica.address-model=host\"");""";
+        var linker = new Linker(WithHostAddresses);
+        linker.Add(Clang.CompileToModule("extern int first(void), both(void) __attribute__((weak)); int use(void) { return both ? both() : first(); }"));
+        linker.AddArchive(
+        [
+            Clang.CompileToModule("int first(void) { return 1; } __attribute__((weak)) int both(void) { return 2; }"),
+            Clang.CompileToModule($"{Mark} int both(void) {{ return 3; }}"),
+        ]);
+        Assert.NotEmpty(linker.Link().Definitions["both"].Parent.ModuleAsm);
+    }
+
     [Theory]
     [InlineData("return __builtin_thread_pointer();", true)]
     [InlineData("""void *pointer; __asm__("mrs %0, tpidr_el0" : "=r" (pointer)); return pointer;""", true)]
@@ -697,6 +753,24 @@ public class LinkerTests
         Assert.False(Jumps.IsSetter((Function)program.Definitions["use"]));
         Assert.Same(setjmp, program.Modules[0].Functions.Single(static f => f.Name == "setjmp").Resolved);
         Assert.Equal(Jumps.JumpIntrinsic, ((CallInst)((Function)program.Definitions["siglongjmp"]).Blocks[0].Instructions[0]).IntrinsicName);
+    }
+
+    [Fact]
+    public void MakesNoneOfThemForAWeakReferenceAlone()
+    {
+        // They stand for members of a C library, which a weak reference does not take either
+        var program = Link(
+            null,
+            """
+            void longjmp(void *, int) __attribute__((noreturn, weak));
+            void siglongjmp(void *, int) __attribute__((noreturn, weak));
+            void use(void *buffer) { if (longjmp) longjmp(buffer, 1); }
+            void other(void *buffer) { if (siglongjmp) siglongjmp(buffer, 1); }
+            """,
+            "void siglongjmp(void *, int) __attribute__((noreturn)); void go(void *buffer) { siglongjmp(buffer, 1); }");
+        Assert.False(program.Definitions.ContainsKey("longjmp"));
+        Assert.True(program.Definitions.ContainsKey("siglongjmp"));
+        Assert.Empty(program.Imports);
     }
 
     [Fact]
