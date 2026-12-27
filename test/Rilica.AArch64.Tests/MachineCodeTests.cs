@@ -509,7 +509,7 @@ public sealed class MachineCodeTests
                 ldp x29, x30, [sp], #16
                 ret
             leaves:
-                b with_reals
+                b elsewhere
             jumps:
                 br x0
             unused:
@@ -517,20 +517,18 @@ public sealed class MachineCodeTests
                 ret
             """,
             """
-            double real(double, double), with_reals(double);
+            double real(double, double);
             void switches(void *), calls(void), leaves(void), jumps(void *);
-            void run(void) { with_reals(real(1, 2)); switches(0); calls(); leaves(); jumps(0); }
+            void run(void) { real(1, 2); switches(0); calls(); leaves(); jumps(0); }
             """);
         Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
-        Assert.Contains("a result of type double from machine code\n      in real (test.o, real)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in switches (test.o, switches+0x4)", error.Message);
-        Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere)", error.Message);
+        Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere), leaves (test.o, leaves: of elsewhere)", error.Message);
         Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps: x0 has what the caller left there)", error.Message);
-        Assert.Contains("in leaves (test.o, leaves", error.Message);
         Assert.DoesNotContain("fsub", error.Message);
 
         // (a function has a thing once, though it is there twice)
-        Assert.Equal(6, error.Problems.Count);
+        Assert.Equal(5, error.Problems.Count);
         Assert.Contains(error.Problems, static problem => problem is { Module: "test.o", Function: "calls", Line: 0, Place: "calls+0x4", Note: "of elsewhere" });
     }
 
@@ -555,6 +553,7 @@ public sealed class MachineCodeTests
             guarded:
                 cbz x0, 1f
                 fmov d0, x0
+                fadd d0, d0, d0
                 fmov x0, d0
             1:  ret
             """,

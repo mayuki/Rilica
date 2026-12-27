@@ -119,10 +119,10 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
 make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
 (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code with integers**
-([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect` counts the
-instructions of such objects by the names of their encodings, and the features that they need, so that one can see what
-a library asks for.
+and a function that is only there is undefined. **What is translated so far is code with integers, and some of that with
+vectors** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect`
+counts the instructions of such objects by the names of their encodings, and the features that they need, so that one
+can see what a library asks for.
 
 Assembly that is written into C goes the same way, and nobody has to ask for it
 ([Assembly in C](#assembly-in-c)).
@@ -188,6 +188,16 @@ declarations of the C that calls it say. And not later, because the compiler rea
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
   said of it, not that it is a constant or half of an address. The second pass knows from the first which they are, and
   looks at the end whether it is so in what it wrote; if not, it is done once more with a phi there.
+- **A vector register is a value of 128 bits** (`FunctionLifter.Vectors.cs`), and what its elements are is a matter of
+  each instruction. So it has one type for all of them, `<2 x i64>`, into which what is computed is turned. An
+  instruction that reads it looks through that: if it asks for the elements that were computed, it gets that vector
+  itself, and the compiler sees one step follow the other. Instructions for bits only (`eor`) take the elements as they
+  were computed. What writes 64 bits or a single number makes the rest of the register zero, as a step of its own (a
+  shuffle with zero, as clang has it for `vcombine_u8`), and what reads only those bits again takes them from before
+  that step.
+- **What becomes of an instruction for vectors** is what clang makes of the function in `arm_neon.h` for it:
+  instructions of the IR where they say it (`add`, `icmp` and `sext`, `shufflevector`), and one of LLVM's intrinsics
+  where not (`llvm.aarch64.neon.ld3`). The compiler [knows those](#vectors) already.
 - **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
   them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
   a carry that is added), and what nothing uses is not written.
@@ -220,8 +230,8 @@ among them if its values show that.
 - **The way back** (`x30`) has a number that is a mark. A return goes to the caller, whatever register it is by, for
   assembly that keeps the way back in another one (`mov x15, x30`, `ret x15`).
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
-  (`x0` to `x18`, the flags) is lost after it. The type is that of its definition, or of a declaration in C if it is the
-  host's. A name that nothing defines and no C declares is an error.
+  (`x0` to `x18`, `v0` to `v7`, `v16` to `v31`, the flags) is lost after it. The type is that of its definition, or of a
+  declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
 - **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
   by it.
 - **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
@@ -250,6 +260,8 @@ of the function that C called. With host addresses it is 1 MiB for each thread, 
   or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
+- A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
+  of it ends after about 29,000 calls within each other, whatever the machine's stack has left.
 - The stack pointer may only have what is computed from what it was, or was kept on the stack itself. One from elsewhere
   is another stack, of a coroutine that is resumed, and an error.
 
@@ -314,27 +326,33 @@ models.
 
 ### What is translated of it
 
-Loads and stores of general registers (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
-products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
-the relocations of addresses, literals and branches. Not yet: vectors and floating point, atomic instructions, system
-calls, and the lines of the source (`.debug_line`).
+- **General registers**: loads and stores (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
+  products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
+  the relocations of addresses, literals and branches.
+- **Vector registers**: loads and stores of all kinds (`ldr`, `ldp`, `ld1` to `ld4` and `st1` to `st4` of whole registers and
+  of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic, `add`,
+  `sub`, `neg`, comparisons of integers, and the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their
+  like). Arguments and results of C in them are those of floating point, vectors, and structures of up to four of a kind.
+- Not yet: the rest of what vectors of integers have (products, shifts, widening and narrowing, sums that stay in their
+  range, tables), floating point, atomic instructions, system calls, and the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
-- C can call a function of machine code that it does not declare only if the call's type has nothing in vector registers for
-  the result, and not as a function that takes any number of arguments. Such a call ends the program.
-- Machine code cannot call functions of C that take any number of arguments, take or return numbers of floating point or
-  vectors in registers, or return twice (`setjmp`, `vfork`).
+- C cannot call a function of machine code that it does not declare as one that takes any number of arguments. Such a call
+  ends the program.
+- Machine code cannot call functions of C that take any number of arguments, or return twice (`setjmp`, `vfork`).
+- Of `v8` to `v15` a function of C keeps the lower halves for its caller, and nobody may count on the upper ones. Here they
+  stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
-translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where
-no such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a
-run.
+`Instructions/IntegerInstructions.cs`), 1,110 for those of vectors (`VectorInstructions.cs`), and 47 that use the stack,
+call and jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what
+they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host
+that is one) it compares with the record of such a run.
 
 ## The linker (`Rilica.Linker`)
 

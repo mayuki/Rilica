@@ -467,14 +467,7 @@ public sealed class MachineCodeObject
     /// </summary>
     internal (ulong Number, Reference? Address)? ConstantAt(Reference place, long size)
     {
-        if (place.Value is not GlobalVariable variable || !_constants.TryGetValue(variable, out var from))
-        {
-            return null;
-        }
-
-        var (section, start) = from;
-        long at = start + place.Offset;
-        if (at < start || at + size > section.Data.Length)
+        if (ConstantsAt(place, size) is not var (section, at))
         {
             return null;
         }
@@ -489,6 +482,24 @@ public sealed class MachineCodeObject
         Span<byte> bytes = stackalloc byte[sizeof(ulong)];
         section.Data.Span.Slice((int)at, (int)size).CopyTo(bytes);
         return (BinaryPrimitives.ReadUInt64LittleEndian(bytes), null);
+    }
+
+    /// <summary>The bytes that a load gives where nothing writes; null where that is not known, or where an address is among them.</summary>
+    internal byte[]? BytesAt(Reference place, long size) =>
+        ConstantsAt(place, size) is var (section, at) && !RelocationsIn(section, (int)at, (int)(at + size)).Any()
+            ? section.Data.Span.Slice((int)at, (int)size).ToArray()
+            : null;
+
+    /// <summary>Where some bytes are in a section, if nothing writes there.</summary>
+    private (ElfSection Section, long At)? ConstantsAt(Reference place, long size)
+    {
+        if (place.Value is not GlobalVariable variable || !_constants.TryGetValue(variable, out var from))
+        {
+            return null;
+        }
+
+        long at = from.Start + place.Offset;
+        return at >= from.Start && at + size <= from.Section.Data.Length ? (from.Section, at) : null;
     }
 
     // ---- Tables ----
