@@ -92,6 +92,19 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>The program's timer (<c>setitimer</c>).</summary>
         public IntervalTimer Timer => LazyInitializer.EnsureInitialized(ref _timer, () => new IntervalTimer(RaiseAlarm));
 
+        /// <summary>Sets the program's timer, as <see cref="IntervalTimer.Set"/>: one that has ended has none any more.</summary>
+        public (TimeSpan Left, TimeSpan Interval) SetTimer(TimeSpan first, TimeSpan interval)
+        {
+            var before = Timer.Set(first, interval);
+            if (HasEnded)
+            {
+                // (another thread has ended the program since this call began, and may have stopped the timer before it was set)
+                _ = Timer.Set(default, default);
+            }
+
+            return before;
+        }
+
         private void RaiseAlarm()
         {
             if (!HasEnded)
@@ -310,7 +323,7 @@ public sealed unsafe partial class LinuxSyscallHost
             }
 
             // (not with the lock, which the timer's thread takes to find who is to be told, and a thread as it ends)
-            _timer?.Set(default, default);
+            _ = Timer.Set(default, default);
             lock (Host._signalLock)
             {
                 HaveProgramLook();

@@ -3572,9 +3572,12 @@ and is like one that is run by `LinuxSyscallHost.Run` but for the following.
   application does. The system knows such locks by the process, so on Linux and macOS they are those of an open file
   here (`F_OFD_SETLK`), and of the files that the program has open of one, the first that it locks by has them all
   (`HostKernel.ProgramLocks.cs`). Where that one is only for reading and the program locks for writing by another,
-  that one takes over what is locked, and nobody else can come in between. Two things are otherwise than for a
+  that one takes over what is locked, and nobody else can come in between. Four things are otherwise than for a
   process. Of a file that is open once only for reading and once only for writing, a lock for reading cannot become
-  one for writing (`ENOLCK`). And nobody finds out that two wait for each other (`EDEADLK`). `F_GETLK` tells the
+  one for writing (`ENOLCK`). Where the first lock was made by a descriptor that is only for writing, one for reading
+  is made as one for writing, and keeps out others that read. A program that asks for locks of an open file itself
+  (`F_OFD_SETLK`) may have them in common with its others: neither keeps the other out, and both end together. And
+  nobody finds out that two wait for each other (`EDEADLK`). `F_GETLK` tells the
   number of the run that has a lock, but a program outside of the process is told -1, as of each lock of an open file.
   On Windows the host keeps who has which locks for all programs, and so for each run.
 - **What it does to the process** is what it can do by its files. `umask` and the signals that it ignores are its own.
@@ -3585,6 +3588,10 @@ What is not as with a process:
 - **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
   process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
   is given what strangers send it belongs into a process of its own.
+- **A write to an application's stream is not given up.** How much a `Stream` has taken of what it was given is not
+  known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
+  thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
+  end of the program does end the wait.
 
 ### Where the system is not Linux
 
@@ -3665,7 +3672,8 @@ What is not as on Linux there:
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have.
+  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
+  object too, do have their own.)
 - **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).

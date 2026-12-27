@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Rilica.TestSupport;
 
@@ -19,6 +21,7 @@ public sealed class HostedThreadTests(HostedThreadTests.ThreadsProgram threads) 
             #include <stdio.h>
             #include <stdlib.h>
             #include <string.h>
+            #include <sys/time.h>
             #include <unistd.h>
 
             typedef void *function(void *);
@@ -81,6 +84,16 @@ public sealed class HostedThreadTests(HostedThreadTests.ThreadsProgram threads) 
             static void *fail(void *unused) { wait_for(1); *(volatile int *)0 = 1; return NULL; }
             static void *go_on(void *unused) { usleep(50000); puts("goes on"); return NULL; }
             static void *say(void *text) { for (;;) write(1, text, strlen(text)); return NULL; }
+
+            static void nothing(int signal) { }
+
+            static void *set_timer(void *unused)
+            {
+                struct itimerval often = { { 0, 1000 }, { 0, 1000 } };
+                tell();
+                for (;;) setitimer(ITIMER_REAL, &often, NULL);
+                return NULL;
+            }
 
             static void *take_signals(void *set)
             {
@@ -160,6 +173,14 @@ public sealed class HostedThreadTests(HostedThreadTests.ThreadsProgram threads) 
                 {
                     for (int i = 0; i < 4; i++) start(NULL, say, "something");
                     say("else");
+                }
+
+                if (!strcmp(command, "time"))
+                {
+                    signal(SIGALRM, nothing);
+                    for (int i = 0; i < 3; i++) start(NULL, set_timer, NULL);
+                    wait_for(3);
+                    return 6;
                 }
 
                 if (!strcmp(command, "serve"))
@@ -270,6 +291,35 @@ public sealed class HostedThreadTests(HostedThreadTests.ThreadsProgram threads) 
         Assert.Equal("serves", await heard.ReadLineAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation));
         Assert.Equal(5, await program.StopAsync().WaitAsync(s_patience, Cancellation));
         Assert.Equal("took 15", await heard.ReadLineAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation));
+    }
+
+    [Fact]
+    public async Task ATimerThatAThreadSetsAsTheProgramEndsKeepsNothing()
+    {
+        // (what goes on for a run has all that the run had, so its streams tell of it)
+        var streams = new List<WeakReference>();
+        for (int i = 0; i < 40; i++)
+        {
+            streams.Add(await RunWithTimer());
+        }
+
+        var waited = Stopwatch.StartNew();
+        while (streams.Exists(static stream => stream.IsAlive) && waited.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            await Task.Delay(10, Cancellation);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.Equal(0, streams.Count(static stream => stream.IsAlive));
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        async Task<WeakReference> RunWithTimer()
+        {
+            var output = new MemoryStream();
+            Assert.Equal(6, await _program.RunAsync(new ProgramOptions { Arguments = ["time"], StandardOutput = output }, Cancellation).WaitAsync(s_patience, Cancellation));
+            return new WeakReference(output);
+        }
     }
 
     [Fact]
