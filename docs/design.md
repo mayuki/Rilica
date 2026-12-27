@@ -967,7 +967,8 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
-| An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of 65 to 127 bits | `System.UInt128`, through helpers |
+| An integer of 128 bits | Two `int64`; `System.UInt128` as an argument, a result, and for the operations that are helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
@@ -1077,6 +1078,20 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of 128 bits.** `System.UInt128` is a structure whose operators are methods, and the JIT stops inlining in a function that has
+many of them. That is where C has such integers: a product of two numbers of 255 bits, as the curves of signatures have them, is
+25 products of `uint64_t` as `unsigned __int128` and their sums, and most of those operators were calls. So before its function is compiled
+(`IntegersOfTwoWords`), such an integer is taken apart into two words of 64 bits. A sum is two sums, with the comparison of the lower one
+for what it carries; a shift by a constant is of whole words and then of the bits that are left; the word above a number
+that was made wider is a zero or its sign, and what is computed with a zero is nothing. A product is `Math.BigMul` of the lower
+words, which is `mul` and `umulh` on Arm64, and of the others only what is not zero. A load is two loads. What nothing takes of all that is
+dropped, as the lower word of a product is of which only the upper is taken.
+
+The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
+floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
+exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
 that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
@@ -1084,7 +1099,7 @@ that is half of another becomes the vector as an `i1024`, shifted by 928 and cut
 integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
 `select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
 puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
-of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well). The result is cut to a few words as a
 rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
 conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
 nothing was seen to make them.
