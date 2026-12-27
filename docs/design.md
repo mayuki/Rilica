@@ -2486,17 +2486,31 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   none of it. `sync_file_range` has a range begin to be written there; elsewhere it does nothing, but for one who
   waits for the end of it, for whom all of the file is written.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
-  host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
-  In both the host knows which of the pages that are the system's own mapping the program may not write to, or not read
-  either (`mmap`, `mprotect`): what it does there itself would end the process, so each call says whether it reads
-  (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT` for those. A call that transfers as much as it
-  can does so up to such a page (`CountAccessible`). It does not know which pages are after a mapped file's end:
-  what the host does there itself ends the process, where Linux says `EFAULT`.
+  host only one near null can be told (below 64 KiB), and with a read or a write any that the system finds; any other is
+  read and written as the program's own access would. In both the host knows which of the pages that are the system's own
+  mapping the program may not write to, or not read either (`mmap`, `mprotect`): what it does there itself would end the
+  process, so each call says whether it reads (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT`
+  for those. A call that transfers as much as it can does so up to such a page (`CountAccessible`). It does not know which
+  pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread, and since a program starts some. The host answers one at a time, files among them: two threads that read two
-  files take turns for as long as each read lasts. What is there to wait is answered beside the others: a sleep,
-  `sched_yield`, a futex, a lock on a file, a read of the standard input, and all that is done with a socket or a pipe
+  thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
+  closing, paths, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
+  on a file, all reads and writes, and all that is done with a socket or a pipe
   ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
+- **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
+  host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
+  open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows
+  has such a place too, but nothing that a file is opened with says to write behind the end and to read anywhere: there
+  the host keeps that, and asks for it with each write. A read or a write at a place of the call's own (`pread`,
+  `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
+  process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
+  as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
+  `O_NONBLOCK`.
+- **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
+  and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
+  the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
+  stays open when the program closes it. Of a terminal or a pipe `fstat` tells what the system does; on Windows it says
+  no more than which of the two it is.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
