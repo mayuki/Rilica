@@ -291,7 +291,7 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
 | `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp), and has LLVM make machine code of assembly in C |
 | `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
-| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and translates those with integers, and some with vectors, to IR (`--machine-code lift`); assembly in C goes the same way |
+| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and translates those that calculate with integers, in vectors too, to IR (`--machine-code lift`); assembly in C goes the same way |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |

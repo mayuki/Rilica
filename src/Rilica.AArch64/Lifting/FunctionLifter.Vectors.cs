@@ -76,29 +76,14 @@ internal sealed partial class FunctionLifter
                 return;
         }
 
-        Func<Value, Value, Value>? compute = instruction.Encoding switch
-        {
-            A64Encoding.ADD_asimdsame_only or A64Encoding.ADD_asisdsame_only => _build.Add,
-            A64Encoding.SUB_asimdsame_only or A64Encoding.SUB_asisdsame_only => _build.Subtract,
-            A64Encoding.CMEQ_asimdsame_only or A64Encoding.CMEQ_asisdsame_only => Compared(IntPredicate.Eq),
-            A64Encoding.CMGE_asimdsame_only or A64Encoding.CMGE_asisdsame_only => Compared(IntPredicate.Sge),
-            A64Encoding.CMGT_asimdsame_only or A64Encoding.CMGT_asisdsame_only => Compared(IntPredicate.Sgt),
-            A64Encoding.CMHI_asimdsame_only or A64Encoding.CMHI_asisdsame_only => Compared(IntPredicate.Ugt),
-            A64Encoding.CMHS_asimdsame_only or A64Encoding.CMHS_asisdsame_only => Compared(IntPredicate.Uge),
-            A64Encoding.CMTST_asimdsame_only or A64Encoding.CMTST_asisdsame_only =>
-                (left, right) => _build.CompareElements(IntPredicate.Ne, _build.And(left, right), InstructionBuilder.Zero(left.Type)),
-            _ => null,
-        };
-        if (compute is null)
+        if (OfTwo(instruction.Mnemonic, type => ReadVector(instruction.Rd, type)) is not { } compute)
         {
             Missing(instruction);
             return;
         }
 
-        var vector = instruction.Group == A64Group.asisdsame ? IRTypes.VectorOf(64, 8) : VectorOf(instruction);
-        WriteVector(instruction.Rd, compute(ReadVector(instruction.Rn, vector), ReadVector(instruction.Rm, vector)));
-
-        Func<Value, Value, Value> Compared(IntPredicate predicate) => (left, right) => _build.CompareElements(predicate, left, right);
+        var vector = TypeOfElements(instruction);
+        WriteComputed(instruction, compute(ReadVector(instruction.Rn, vector), ReadVector(instruction.Rm, vector)));
     }
 
     /// <summary>The bits of one register where another has ones, and those of a third where it has zeros.</summary>
@@ -107,49 +92,6 @@ internal sealed partial class FunctionLifter
         var type = VectorOfBits(instruction, where, ones, zeros);
         var mask = ReadVector(where, type);
         WriteVector(instruction.Rd, _build.Or(_build.And(mask, ReadVector(ones, type)), _build.And(_build.Not(mask), ReadVector(zeros, type))));
-    }
-
-    // ---- One register ----
-
-    /// <summary>What computes each element from one of another register, or puts them in another order.</summary>
-    private void ComputeVectorOfOne(A64Instruction instruction)
-    {
-        if (instruction.Encoding == A64Encoding.NOT_asimdmisc_R)
-        {
-            WriteVector(instruction.Rd, _build.Not(ReadVector(instruction.Rn, VectorOfBits(instruction, instruction.Rn))));
-            return;
-        }
-
-        Func<Value, Value>? compute = instruction.Encoding switch
-        {
-            A64Encoding.CMEQ_asimdmisc_Z or A64Encoding.CMEQ_asisdmisc_Z => WithZero(IntPredicate.Eq),
-            A64Encoding.CMGE_asimdmisc_Z or A64Encoding.CMGE_asisdmisc_Z => WithZero(IntPredicate.Sge),
-            A64Encoding.CMGT_asimdmisc_Z or A64Encoding.CMGT_asisdmisc_Z => WithZero(IntPredicate.Sgt),
-            A64Encoding.CMLE_asimdmisc_Z or A64Encoding.CMLE_asisdmisc_Z => WithZero(IntPredicate.Sle),
-            A64Encoding.CMLT_asimdmisc_Z or A64Encoding.CMLT_asisdmisc_Z => WithZero(IntPredicate.Slt),
-            A64Encoding.NEG_asimdmisc_R or A64Encoding.NEG_asisdmisc_R => value => _build.Subtract(InstructionBuilder.Zero(value.Type), value),
-            A64Encoding.REV64_asimdmisc_R => value => Turned(value, 64),
-            A64Encoding.REV32_asimdmisc_R => value => Turned(value, 32),
-            A64Encoding.REV16_asimdmisc_R => value => Turned(value, 16),
-            _ => null,
-        };
-        if (compute is null)
-        {
-            Missing(instruction);
-            return;
-        }
-
-        WriteVector(instruction.Rd, compute(ReadVector(instruction.Rn, instruction.Group == A64Group.asisdmisc ? IRTypes.VectorOf(64, 8) : VectorOf(instruction))));
-
-        Func<Value, Value> WithZero(IntPredicate predicate) => value => _build.CompareElements(predicate, value, InstructionBuilder.Zero(value.Type));
-
-        // The elements of each group of so many bits in the opposite order
-        Value Turned(Value value, int bits)
-        {
-            var type = (VectorType)value.Type;
-            int last = (bits / type.Element.IntegerBits) - 1;
-            return _build.Shuffle(value, null, [.. Enumerable.Range(0, type.Count).Select(i => i ^ last)]);
-        }
     }
 
     // ---- Elements of two registers in another order ----
