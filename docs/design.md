@@ -602,7 +602,7 @@ rilica: error: 3 functions have what is not supported (3 kinds):
 
 ### Calls that cannot work
 
-A program can call what is there and does not work where it is going to run: `fork` on a host with one process is
+A program can call what is there and does not work where it is going to run: `fork` in a process of .NET's is
 compiled, linked and answered `ENOSYS`. The one who builds the program is to know that before it is run, so a header can
 say it: clang's attributes `warning("...")` and `error("...")` on a declaration, which the IR has as the function's
 attributes `dontcall-warn` and `dontcall-error`. clang leaves telling it to the code generator, which sees the calls
@@ -610,7 +610,7 @@ that are left after the optimizations, and which does not run for `-emit-llvm`; 
 compiles the functions (`ModuleCompiler.CheckCalls`):
 
 ```text
-warn: rilica[0] start (program.c:8) calls fork: it cannot work, since a program is the only process there is
+warn: rilica[0] start (program.c:8) calls fork: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
 rilica: error: 1 function has what is not supported (1 kind):
   a call of __bad_size: a buffer of this size cannot hold a record
       in parse (parser.c:120)
@@ -2223,6 +2223,9 @@ the place of musl's files of the same name:
   what a constructor would have set is not missed there.
 - **The threads that a program starts** (`pthread_create.c`) are described in a section of their own
   ([Threads that the program starts](#threads-that-the-program-starts)).
+- **How another program is started** (`posix_spawn.c`), on which `system` and `popen` are built: one more number that is
+  no system call of Linux's (`RILICA_START_PROGRAM`) tells the host all of it at once ([Other
+  programs](#other-programs)).
 - **Where the stack is** (`pthread_getattr_np`), which a program asks that ends a recursion itself (CPython) or looks for
   pointers in its stack. musl asks `mremap` for the pages below the first thread's stack one by one until it gets
   another error than "no memory", which it never does here. A program with a memory of its own has the bounds from the
@@ -2235,10 +2238,11 @@ the place of musl's files of the same name:
 
 **What does not work** on the host is marked in the headers of the sysroot, so that a call of it is told when the
 program is compiled ([Calls that cannot work](#calls-that-cannot-work)). `eng/musl/unsupported.txt` is the list: what
-the host does not serve, as warnings: processes, pipes that have a name, timers, and starting a thread where one runs
-the program (an `error:` line of the list is for what the library does not define; it has none now). `build.sh` puts
-the attribute in front of the declaration where it stands in the header it installs, so a function is marked under the
-conditions (`_GNU_SOURCE`) under which it is declared; the library is compiled with the headers as they were. clang
+the host does not serve, as warnings: a copy of the process, another program in its place, pipes that have a name,
+timers, and starting a thread where one runs the program (an `error:` line of the list is for what the library does not
+define; it has none now). `build.sh` puts the attribute in front of the declaration where it stands in the header it
+installs, so a function is marked under the conditions (`_GNU_SOURCE`) under which it is declared; the library is
+compiled with the headers as they were. clang
 takes such an attribute on a function's first declaration only: a declaration after the header's would not do, a
 program that declares a listed function by itself before it includes the header is not compiled by clang, and `vfork`,
 which clang for C declares itself, is declared under another name with the symbol's (`__asm__`) and a macro. What the
@@ -2337,8 +2341,9 @@ there.
 
 ## The host of Linux system calls (`Rilica.LinuxSyscalls`)
 
-`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process that starts no others. It is named
-after what it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit compiles.
+`Rilica.LinuxSyscalls` answers `__rilica_syscall` as the kernel answers a process that makes no copy of itself. It is
+named after what it receives, as `Rilica.Wasi` is, and has nothing to do with the Linux kernels that this toolkit
+compiles.
 It has the shape of the host of WASI: a static method that the program is compiled to call (`--import
 env=Rilica.LinuxSyscalls.SyscallImports,Rilica.LinuxSyscalls`) and that finds its `LinuxSyscallHost` by the thread, and
 a `LinuxSyscallHost.Run` that returns the exit code.
@@ -2447,9 +2452,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
   place of its standard output and take that back, as a shell does. The close of one of several ends the locks that the
-  process has on the file, as POSIX has it. A program starts no other, so that a descriptor is to be closed then
-  (`FD_CLOEXEC`) is kept to be told, and does nothing. A program has as many descriptors as Linux gives a process at
-  most, and may set itself a limit (`RLIMIT_NOFILE`), which is the one limit that can be set.
+  process has on the file, as POSIX has it. Those that are to be closed for another program (`FD_CLOEXEC`) are not given
+  to one that the program starts ([Other programs](#other-programs)). A program has as many descriptors as Linux gives a
+  process at most, and may set itself a limit (`RLIMIT_NOFILE`), which is the one limit that can be set.
 - **What is written to a descriptor from a file** (`sendfile`) goes through a buffer of the host's, to whatever kind of
   descriptor it is. It is here for the programs that know no other way (nginx, as its own configuration has it), and saves
   them a call, but no copy.
@@ -2483,12 +2488,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   there is a file's for good, and does not lead into the directory: `stat` answers `EACCES`, and `opendir` and `chdir`
   `ENOTDIR`.
 - **The mode of a file** is the system's on Linux and macOS: that of what is made (`open`, `mkdir`), and `chmod`. The
-  mask of the program's `umask` is the program's own, since that of the process is every other thread's too, and
-  .NET's: the process's holds until the program sets one, and then a new file gets what that takes from its mode by a
-  `chmod` after it. Windows keeps of a mode whether anyone may write the file (its attribute "read-only"), where
-  `chmod` says so and not where the file is made; and such a file can be renamed, replaced and removed here, as on
-  Linux. `access` answers what the system does, on Windows by that attribute alone. Extended attributes there are none
-  (`ENOTSUP`).
+  mask of the program's `umask` is the process's where the program is all of it, so that the programs that it starts have
+  it too. Elsewhere it is the program's own, since that of the process is every other thread's too, and .NET's: the
+  process's holds until the program sets one, and then a new file gets what that takes from its mode by a `chmod` after
+  it. Windows keeps of a mode whether anyone may write the file (its attribute "read-only"), where `chmod` says so and
+  not where the file is made; and such a file can be renamed, replaced and removed here, as on Linux. `access` answers
+  what the system does, on Windows by that attribute alone. Extended attributes there are none (`ENOTSUP`).
 - **Users.** A program that has the process's surroundings (one that starts by itself, a library that does) is of the
   process's user on Linux and macOS: `getuid`, `getgroups`, `stat` and `chown` say and do what the system does, and
   `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
@@ -2556,7 +2561,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   fails to open one that is so locked. On macOS that is so for the locks of `fcntl` too, which Linux keeps apart from
   them: C# code that opens a database's file while it is in use is in the way of it there.
 - **No signals.** A handler is recorded and never called. A signal that the program sends itself ends it, where one
-  would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler.
+  would (`abort`: the code is 134, as a shell says it), and is refused where it has a handler. Other processes can be
+  sent any ([Other programs](#other-programs)).
 - **A console of Windows** is text of UTF-16, and its bytes are of a code page that is seldom that of UTF-8. The host
   reads and writes the text (`ConsoleStream`), so that a program's UTF-8 is shown and typed whichever code page there
   is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
@@ -2622,8 +2628,7 @@ What is not simply passed on:
   that ignores the signal. One that [starts by itself](#a-program-that-starts-by-itself) is all of its process, and
   ends as if by the signal, unless it ignores it or sends with `MSG_NOSIGNAL` itself.
 - **No descriptors through a socket** (`SCM_RIGHTS`): to send one is refused (`ENOTSUP`), and what another process sends
-  is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and there is no other process that it
-  has started.
+  is closed, with `MSG_CTRUNC` for the program. The numbers are the program's own, and nothing has asked for it yet.
 - **Only options that are known.** Some have a pointer or a descriptor in them (`SO_ATTACH_FILTER`,
   `TCP_ZEROCOPY_RECEIVE`, those of iptables), which the system would follow out of the program's memory. The host has a
   list of those that have not, and refuses any other (`ENOPROTOOPT`).
@@ -2636,19 +2641,78 @@ on it. What fails of libuv's tests that passes on Linux starts a process, waits 
 (`inotify`), sends a descriptor, or asks for what the system tells of itself and of priorities. A server that needs `fork` to
 run is to be set not to (nginx: `master_process off`).
 
+### Other programs
+
+A program can start others, on Linux (x64 and Arm64) and on macOS (Arm64): by `posix_spawn`, and by what the C library
+makes of it, `posix_spawnp`, `system` and `popen`. They run beside it as they would beside a native program; it waits for
+them (`wait4`, `waitid`), sends them signals (`kill`), and asks for their groups (`getpgid`, `getsid`). On Windows none
+is started (`ENOSYS`).
+
+**Not by `fork`.** The process is .NET's, and a copy of it has one thread of all that it had. The others, which collect
+garbage and compile methods, are missing, and so is whoever would give back a lock that one of them held. So `fork`,
+`vfork` and what is built on them (`daemon`) stay unsupported, and with them a program that starts others by `fork` and
+`execve`: a shell's `a | b` and `$(a)`, git's `merge`, CPython's `subprocess`. Neither is there an `execve` yet, which
+puts another program in the place of this one.
+
+**How.** In musl a process that shares the memory of the first does all that is to be done before the other program
+begins, one system call after the other. There can be no such process here either. The sysroot has another file in the
+place of that one of musl's (`eng/musl/src/process/posix_spawn.c`), which gives the host the path, the arguments, the
+variables, the list of what is to be done and the attributes at once, and the host has the system's own `posix_spawn`
+start the program (`LinuxSyscallHost.Processes.cs`).
+
+- **The numbers of descriptors are the program's**, and the system knows what they stand for by others. So the host
+  does itself what the list says (`posix_spawn_file_actions_adddup2` and so on), on a list of what the program has open,
+  and opens the files of the list as it opens any of the program's. Then all that the other program is to have, which is
+  what is not marked `FD_CLOEXEC`, gets one more descriptor of the system's, with a number behind all of the program's,
+  and the system's `posix_spawn` moves each from there to its place: so none is written over that is needed yet. What the
+  process has open besides is .NET's, and marked so that no other program has it.
+- **The directory** is the program's, which the process's need not be (`posix_spawn_file_actions_addchdir_np`; glibc has
+  that since 2.29, and with an older one a program in another directory than the process's starts none, `ENOSYS`).
+- **The search in `PATH`** (`posix_spawnp`) is the host's, by the program's own `PATH`, which it may have changed: it
+  tries one directory after the other, and what the list says is done once.
+- **Signals.** The other program has those blocked that the thread has blocked, or that the attributes say. .NET has its
+  process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is set
+  back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the process
+  ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits for it in
+  `system`. The signals that .NET needs itself are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGCHLD`, those of
+  real time).
+- **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
+  kept to what the host gives this one: it has all files and the network. It is true for a program that starts by itself
+  and for a library that does. Where it is false, and where the program has other files than the process
+  (`RootDirectory`), the answer is `EACCES`, and `Log` is told once.
+- **A library waits only for its own.** The process may have others, those of .NET's `Process` for one, and who has
+  started them is to learn of their end. So a wait for any, or for a group, asks for one after the other of those that
+  the program has started, every 1 to 16 ms; one for a certain process waits in the system. `kill` reaches no others
+  (`ESRCH`). A program that is all of its process is answered as the system does.
+
+What is not as natively:
+
+- **No handler is called** when one ends (`SIGCHLD`), and a program that ignores this signal has to wait for them
+  nevertheless.
+- **`kill(0, ...)` and `kill(-1, ...)`** reach the program and those that it has started, and no others of the group or
+  of the user.
+- **A stream that the caller has set** (`LinuxSyscallHost.StandardOutput`) is nothing that another program can have. It
+  has `/dev/null` there, and `Log` is told. On macOS another program does not have the counters, epolls and sockets of
+  this one either: their numbers are closed.
+- **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
+  since both are the whole process's.
+- **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
+
 ### Where the system is not Linux
 
 Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
 waited for beside its sockets at all. There the host has objects of its own for the descriptors (`EmulatedDescriptors`),
 and they do what Linux does:
 
-- **Pipes, counters and both ends of a `socketpair` are objects of .NET alone.** The system knows nothing of them, since
-  no other process ever has one.
+- **Counters, both ends of a `socketpair` and the pipes of Windows are objects of .NET alone.** The system knows nothing
+  of them, and no other process can have one. The pipes of macOS are the system's, since [other
+  programs](#other-programs) are to have them. What they do otherwise than Linux's stays so: 512 bytes are written
+  together whoever else writes (`PIPE_BUF`), and not 4,096.
 - **Any other socket is one of the system's**, by Winsock or the C library of macOS and not by .NET's `Socket`, which
   hides what is needed here (why a connection is over, urgent bytes, the numbers of the options). None of them ever
   waits: a call of a program that is to wait does so with `poll`, as an epoll does. `SystemSockets` is what the two
   systems have in common, and puts addresses, options, flags and errors in Linux's numbers.
-- **An epoll asks the system with `poll`** (`WSAPoll` on Windows) for all the sockets that it watches, looks at the
+- **An epoll asks the system with `poll`** (`WSAPoll` on Windows) for all that it watches of the system's, looks at the
   objects of .NET itself, and keeps what Linux keeps: what a program was told of and has not used yet (`EPOLLET`), what
   is told once (`EPOLLONESHOT`), epolls in epolls, and that what is watched is the open file and not the number. A
   thread that waits is woken by a byte to a socket of its own when another thread changes something that it waits for.
@@ -2691,9 +2755,10 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine code is
-  read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call
+  `EAGAIN`), signals, `fork` and `exec`, [other programs](#other-programs) on Windows, `timerfd`, `signalfd` and
+  `inotify`, dynamic loading, `mmap` of a file for a program with a memory of its own, exceptions of C++ and a libc++
+  that comes with the sysroot, and functions in assembly, whose machine code is read and not translated ([Machine code for
+  AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
   which the linker warns of; those of `atexit` are.
 

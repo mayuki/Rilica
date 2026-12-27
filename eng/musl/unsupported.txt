@@ -11,13 +11,11 @@
 # `[one thread]` before the reason is for the compiler (ModuleCompiler.CheckCalls), which leaves the warning out for a
 # program that can have several threads.
 
-warning: it cannot work, since a program is the only process there is
+warning: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
     unistd.h fork vfork _Fork daemon
+
+warning: it always fails, since the host does not put another program in the place of this one; posix_spawn starts one beside it
     unistd.h execv execve execvp execvpe execl execle execlp fexecve
-    spawn.h posix_spawn posix_spawnp
-    stdlib.h system
-    stdio.h popen
-    sys/wait.h wait waitpid wait3 wait4 waitid
 
 warning: [one thread] it always fails, since one thread runs this program; one whose pointers are addresses of the host starts threads (--address-model host)
     pthread.h pthread_create

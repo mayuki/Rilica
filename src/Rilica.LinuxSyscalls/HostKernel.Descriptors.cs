@@ -134,8 +134,40 @@ internal static unsafe partial class HostKernel
     public static long CreatePipe(bool nonBlocking, out SafeFileHandle read, out SafeFileHandle write)
     {
         int* ends = stackalloc int[2];
-        long answer = Answer(pipe2(ends, CloseOnExecute | (nonBlocking ? NonBlocking : 0)));
-        return TakePair(answer, ends, out read, out write);
+        if (!s_isMacOS)
+        {
+            return TakePair(Answer(pipe2(ends, CloseOnExecute | (nonBlocking ? NonBlocking : 0))), ends, out read, out write);
+        }
+
+        // (a program that is started before the ends are marked would have them, and the other end not see them closed)
+        long answer;
+        lock (s_starting)
+        {
+            answer = TakePair(Answer(pipe(ends)), ends, out read, out write);
+            if (answer >= 0)
+            {
+                CloseOnStart(read);
+                CloseOnStart(write);
+            }
+        }
+
+        if (answer >= 0 && nonBlocking)
+        {
+            SetFileFlags(read, append: false, nonBlocking);
+            SetFileFlags(write, append: false, nonBlocking);
+        }
+
+        return answer;
+    }
+
+    /// <summary>How many bytes there are to read in a pipe: 0, or an error.</summary>
+    public static long CountOf(SafeFileHandle pipe, out int count)
+    {
+        const uint OnLinux = 0x541b, OnMacOS = 0x4004667f;
+        int found = 0;
+        long answer = Answer(s_isMacOS ? ioctl((int)pipe.DangerousGetHandle(), OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
+        count = found;
+        return answer;
     }
 
     private static long TakePair(long answer, int* made, out SafeFileHandle first, out SafeFileHandle second)
@@ -383,6 +415,9 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int eventfd(uint value, int flags);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int pipe(int* ends);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int pipe2(int* ends, int flags);

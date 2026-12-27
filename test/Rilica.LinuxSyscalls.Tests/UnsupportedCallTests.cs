@@ -33,7 +33,7 @@ public sealed class UnsupportedCallTests : IDisposable
             """,
             "-g", "-fno-inline");
 
-        Assert.Matches(@"^start \(.*program\.c:8\) calls fork: .*the only process", Assert.Single(program.Warnings));
+        Assert.Matches(@"^start \(.*program\.c:8\) calls fork: .*cannot be copied", Assert.Single(program.Warnings));
         Assert.Equal(0, program.Run());
         Assert.Equal("fork: Function not implemented\n", program.Error);
     }
@@ -52,10 +52,9 @@ public sealed class UnsupportedCallTests : IDisposable
     [Fact]
     public void SaysNothingOfWhatTheLibraryCallsItself()
     {
-        // (popen's own part of the library is linked with a call through a pointer, which is no call of it, and has
-        // calls of posix_spawn and pipe2)
+        // (wordexp's own part of the library has a call of fork)
         using var program = LinuxProgram.BuildWithLibc(
-            Heading + "FILE *(*volatile start)(const char *, const char *) = popen;\nint main(void) { printf(\"%d\", start(\"a\", \"r\") == NULL); return 0; }");
+            Heading + "#include <wordexp.h>\nint main(void) { wordexp_t words; printf(\"%d\", wordexp(\"a\", &words, 0) == WRDE_NOSPACE); return 0; }");
 
         Assert.Empty(program.Warnings);
         Assert.Equal(0, program.Run());
@@ -179,7 +178,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sched.h>
         #include <semaphore.h>
         #include <signal.h>
-        #include <spawn.h>
         #include <stdarg.h>
         #include <stdio.h>
         #include <stdlib.h>
@@ -244,11 +242,6 @@ public sealed class UnsupportedCallTests : IDisposable
             FAILS(execv, "/file", arguments); FAILS(execve, "/file", arguments, environ); FAILS(execvp, "/file", arguments);
             FAILS(execvpe, "/file", arguments, environ); FAILS(execl, "/file", "file", (char *)NULL);
             FAILS(execle, "/file", "file", (char *)NULL, environ); FAILS(execlp, "/file", "file", (char *)NULL); FAILS(fexecve, file, arguments, environ);
-            GIVES_ERROR(posix_spawn, &process, "/file", NULL, NULL, arguments, environ);
-            GIVES_ERROR(posix_spawnp, &process, "/file", NULL, NULL, arguments, environ);
-            FAILS(system, "true"); GIVES_NOTHING(popen, "true", "r");
-            LEAVES_ERROR(wait, &status); LEAVES_ERROR(waitpid, -1, &status, WNOHANG); LEAVES_ERROR(wait3, &status, WNOHANG, NULL);
-            LEAVES_ERROR(wait4, -1, &status, WNOHANG, NULL); LEAVES_ERROR(waitid, P_ALL, 0, &information, WEXITED | WNOHANG);
 
             errno = 0;
             say("pthread_create", pthread_create(&thread, NULL, of_thread, NULL) == EAGAIN);

@@ -371,8 +371,14 @@ public sealed partial class LinuxSyscallHost
         return errno;
     }
 
-    private long Open(long directory, long path, long flags, long permissions)
+    private long Open(long directory, long path, long flags, long permissions) =>
+        Open(directory, path, flags, permissions, out var opened) is < 0 and var error ? error
+        : Allocate(opened!, (flags & OpenCloseOnExecute) != 0);
+
+    /// <summary>Opens a file or a directory, which has no number of the program's yet: 0, or an error.</summary>
+    private long Open(long directory, long path, long flags, long permissions, out Descriptor? opened)
     {
+        opened = null;
         string[] parts;
         string hostPath;
         var end = PathEnd.Name;
@@ -401,13 +407,16 @@ public sealed partial class LinuxSyscallHost
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
         }
 
-        bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
         if (IsDirectory(hostPath))
         {
-            return create && exclusive ? Error(LinuxErrno.Exists)
-                : write || create || truncate ? Error(LinuxErrno.IsDirectory)
-                : Allocate(new DirectoryDescriptor(parts), closeOnExecute);
+            if (write || create || truncate)
+            {
+                return Error(create && exclusive ? LinuxErrno.Exists : LinuxErrno.IsDirectory);
+            }
+
+            opened = new DirectoryDescriptor(parts);
+            return 0;
         }
 
         bool exists = File.Exists(hostPath);
@@ -475,7 +484,8 @@ public sealed partial class LinuxSyscallHost
             file.SetFlags(OpenAppend);
         }
 
-        return Allocate(file, closeOnExecute);
+        opened = file;
+        return 0;
     }
 
     /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>

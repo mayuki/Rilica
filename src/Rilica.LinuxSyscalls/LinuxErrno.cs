@@ -11,6 +11,7 @@ public enum LinuxErrno
     IO = 5,
     NoDeviceOrAddress = 6,
     BadDescriptor = 9,
+    NoChild = 10,
     Again = 11,
     NoMemory = 12,
     Access = 13,

@@ -12,7 +12,7 @@ namespace Rilica.LinuxSyscalls;
 public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
-/// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
+/// What a program built for Linux on AArch64 asks of its kernel, as a process that does not fork needs it: its arguments
 /// and environment, memory, files under one directory of the host, sockets, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
@@ -23,8 +23,9 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// A program starts no process, and there are no signals: a handler is taken and never called. A system call that is not
-/// here answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// There are no signals: a handler is taken and never called. A program can start others where
+/// <see cref="StartsProcesses"/> says so, but not a copy of itself (<c>fork</c>). A system call that is not here answers
+/// <c>ENOSYS</c> and is told to <see cref="Log"/>.
 /// </para>
 /// <para>
 /// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
@@ -275,7 +276,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             (HasOwners, _user) = (true, HostKernel.GetUser());
         }
 
-        HasNetwork = HasSurroundings = true;
+        HasNetwork = HasSurroundings = StartsProcesses = true;
         RootDirectory = FileSystemRoot;
         try
         {
@@ -410,6 +411,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
+        ForgetChildren();
         foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
         {
             descriptor?.Dispose();
@@ -686,10 +688,21 @@ public sealed partial class LinuxSyscallHost : IDisposable
         if (changed is not null)
         {
             _signalActions[signal] = changed;
+            if (IsTheProcess)
+            {
+                // What the process ignores is ignored by the programs that it starts, too
+                HostKernel.Ignore((int)signal, HandlerOf(signal) == IgnoreSignal);
+            }
         }
 
         return 0;
     }
+
+    /// <summary>In place of a handler: that nothing is done with a signal (<c>SIG_IGN</c>).</summary>
+    private const long IgnoreSignal = 1;
+
+    /// <summary>The program's handler of a signal, or 0 where it has set none.</summary>
+    private long HandlerOf(long signal) => _signalActions[signal] is { } action ? BinaryPrimitives.ReadInt64LittleEndian(action) : 0;
 
     private long SetSignalMask(long how, long mask, long previous, long maskSize)
     {
@@ -733,7 +746,6 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private long Kill(long signal)
     {
-        const long Ignore = 1;
         const long Child = 17, Continue = 18, Urgent = 23, WindowChange = 28;
         const long Stop = 19, TerminalStop = 20, TerminalInput = 21, TerminalOutput = 22;
         if (signal is < 0 or > SignalCount)
@@ -741,8 +753,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        long handler = signal != 0 && _signalActions[signal] is { } action ? BinaryPrimitives.ReadInt64LittleEndian(action) : 0;
-        if (signal == 0 || handler == Ignore)
+        long handler = HandlerOf(signal);
+        if (signal == 0 || handler == IgnoreSignal)
         {
             return 0;
         }

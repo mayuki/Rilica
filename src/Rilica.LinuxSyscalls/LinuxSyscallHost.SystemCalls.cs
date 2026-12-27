@@ -6,9 +6,10 @@ public sealed partial class LinuxSyscallHost
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
     /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), where the thread's stack is (<c>RILICA_STACK_BOUNDS</c>),
-    /// and to start a thread (<c>RILICA_START_THREAD</c>).
+    /// to start a thread (<c>RILICA_START_THREAD</c>), and to start another program (<c>RILICA_START_PROGRAM</c>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3,
+        NewProgram = long.MinValue + 8;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
@@ -45,6 +46,12 @@ public sealed partial class LinuxSyscallHost
                 return GetStackBounds(a);
             case NewThread:
                 return StartThread(a, b, c);
+            case NewProgram:
+                return StartProgram(a);
+            case 95: // waitid
+                return WaitForNews(a, b, c, d);
+            case 260: // wait4
+                return WaitForProcess(a, b, c, d);
         }
 
         if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
@@ -254,7 +261,7 @@ public sealed partial class LinuxSyscallHost
             case 96: // set_tid_address
                 return ThreadId;
             case 173: // getppid
-                return 0;
+                return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : 0;
             case 158: // getgroups
                 return GetGroups(a, b);
             case 174: // getuid
@@ -265,8 +272,12 @@ public sealed partial class LinuxSyscallHost
                 return _user.Group;
             case 177: // getegid
                 return _user.EffectiveGroup;
-            case 129: // kill (0 and -1: every process of the program's, which is it)
-                return a is 0 or -1 || a == _processId ? Kill(b) : Error(LinuxErrno.NoProcess);
+            case 129: // kill
+                return SendSignal(a, b) ?? Kill(b);
+            case 155 when HostKernel.HasProcesses: // getpgid
+                return Of(a, HostKernel.GetGroup);
+            case 156 when HostKernel.HasProcesses: // getsid
+                return Of(a, HostKernel.GetSession);
             case 134: // rt_sigaction
                 return SetSignalAction(a, b, c, d);
             case 135: // rt_sigprocmask
