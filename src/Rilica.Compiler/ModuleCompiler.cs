@@ -702,6 +702,7 @@ internal sealed partial class ModuleCompiler
                     ChecksumLoops.Run(this, target.Function);
                     SteppedProducts.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
+                    ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
 
                     // Again where the method has more locals than are good for it, and where it is past what the JIT
