@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
@@ -7,9 +9,10 @@ namespace Rilica.LinuxSyscalls;
 /// <remarks>
 /// The program's <c>/</c> holds the drives (<c>/C:/Users</c>), the shares of other machines (<c>/UNC/server/share</c>),
 /// and <c>/tmp</c>, the directory for temporary files, which C libraries know by that name. A path as Windows writes it is
-/// taken as well, since the callers of a library have no other: a name that is a drive begins the path anew wherever it
-/// stands, so that <c>C:\data</c> is the same whether the program passes it on as it is or has put the current directory
-/// before it, as it does with a path that does not begin with a <c>/</c>.
+/// taken as well, since a user and the caller of a library have no other. But what a server is asked for, or an archive
+/// has in it, may look the same: a program for Linux has made sure that it leaves no directory as Linux has them, where
+/// <c>C:</c> and <c>..\x</c> are names. So a path is read as on Windows only as far as it is known who wrote it
+/// (<see cref="WindowsUser.FindIn"/>, <see cref="FindOfCSharp"/>), and there is no file by such a name otherwise.
 /// </remarks>
 internal static class WindowsPaths
 {
@@ -19,31 +22,94 @@ internal static class WindowsPaths
     /// </summary>
     public const string Root = @"\\?\";
 
-    private const string Shares = "UNC", Temporary = "tmp";
+    /// <summary>The directory in the program's root that holds the shares of other machines.</summary>
+    public const string Shares = "UNC";
 
-    private static readonly char[] s_separators = ['/', '\\'];
+    private const string Temporary = "tmp";
+
+    /// <summary>What no name of a file has in it: Windows would read more into the path, or a pattern.</summary>
+    private static readonly SearchValues<char> s_notInNames = SearchValues.Create(
+        [.. Enumerable.Range(0, 32).Select(static control => (char)control), '<', '>', ':', '"', '/', '\\', '|', '?', '*']);
+
+    /// <summary>
+    /// Whether no file can have a name. One of <c>.</c> and spaces alone is none either: Windows leaves these out at the
+    /// end of a path, and may be left with the directory or the one that it is in.
+    /// </summary>
+    public static bool IsNoName(ReadOnlySpan<char> name) => name.ContainsAny(s_notInNames) || !name.ContainsAnyExcept('.', ' ');
+
+    /// <summary>Whether a text begins with the root of a drive, as Windows writes it or with Linux's separator.</summary>
+    public static bool BeginsWithDrive(ReadOnlySpan<char> text) =>
+        text is [var drive, ':', .. var rest] && char.IsAsciiLetter(drive) && rest is [] or ['\\' or '/', ..];
+
+    /// <summary>
+    /// The part of a library's path that is written as on Windows. Its caller is C# code, which joins paths by a <c>\</c>
+    /// (<c>data/db\x.db</c>), so that is all of it; but behind a <c>/</c> no <c>..\</c> is C#'s, which a library that
+    /// serves files would not know for a way out of their directory. As a program does, a library may put its directory
+    /// before a path of its caller's (<c>/C:/Users/x/C:\data</c>).
+    /// </summary>
+    public static (int Start, int End) FindOfCSharp(string path, string currentDirectory)
+    {
+        string before = currentDirectory.TrimEnd('/') + "/";
+        int start = path.StartsWith(before, StringComparison.Ordinal) ? before.Length : 0;
+        for (int slash = path.IndexOf('/', start); slash >= 0;)
+        {
+            int next = path.IndexOf('/', slash + 1);
+            string name = path[(slash + 1)..(next < 0 ? path.Length : next)];
+            if (name != ".." && name.Split('\\').Contains(".."))
+            {
+                return (start, slash);
+            }
+
+            slash = next;
+        }
+
+        return (start, path.Length);
+    }
 
     /// <summary>Follows a path name by name from a directory of the program's.</summary>
-    public static LinuxErrno Follow(string[] from, string path, out string[] parts)
+    /// <param name="written">The part of the path that is written as on Windows.</param>
+    /// <returns><see cref="LinuxErrno.Invalid"/> where no file can have a name in it.</returns>
+    public static LinuxErrno Follow(string[] from, string path, (int Start, int End) written, out string[] parts)
     {
         parts = [];
-        List<string> names = path[0] is '/' or '\\' ? [] : [.. from];
-        if (path.StartsWith(Root, StringComparison.Ordinal))
+        List<string> names = path[0] == '/' ? [] : [.. from];
+        for (int start = 0, next; start <= path.Length; start = next)
         {
-            path = path[Root.Length..];
-        }
-        else if (path.StartsWith(@"\\", StringComparison.Ordinal))
-        {
-            // (with the separators of Windows alone: two of Linux's are one, which a program may well write)
-            names.Add(Shares);
-        }
+            if (start == written.Start)
+            {
+                // A whole path of Windows' is one wherever it stands
+                var text = path.AsSpan(start, written.End - start);
+                if (text.StartsWith(@"\\.\"))
+                {
+                    return LinuxErrno.Invalid;
+                }
 
-        foreach (string name in path.Split(s_separators))
-        {
+                bool isAsItIs = text.StartsWith(Root), isShare = !isAsItIs && text.StartsWith(@"\\");
+                if (isAsItIs || text is ['\\', ..] || BeginsWithDrive(text))
+                {
+                    // (with the separators of Windows alone: two of Linux's are one, which a program may well write)
+                    names = isShare ? [Shares] : [];
+                }
+
+                start += isAsItIs ? Root.Length : 0;
+            }
+
+            int end = start;
+            while (end < path.Length && path[end] != '/' && (path[end] != '\\' || end < written.Start || end >= written.End))
+            {
+                end++;
+            }
+
+            next = end + 1;
+            string name = path[start..end];
             switch (name)
             {
                 case "" or ".":
                     break;
+
+                // (a way up that only its reader knows for one: to the program it is the end of a longer name)
+                case ".." when end > written.End && start > 0 && path[start - 1] == '\\':
+                    return LinuxErrno.Invalid;
 
                 case "..":
                     if (names.Count == 0)
@@ -54,13 +120,14 @@ internal static class WindowsPaths
                     names.RemoveAt(names.Count - 1);
                     break;
 
-                case [var drive, ':'] when char.IsAsciiLetter(drive):
-                    names = [$"{char.ToUpperInvariant(drive)}:"];
+                case [var drive, ':'] when char.IsAsciiLetter(drive) && names.Count == 0:
+                    names.Add($"{char.ToUpperInvariant(drive)}:");
                     break;
 
                 default:
-                    // (a stream of a file, or a path from a drive's current directory: neither is a file's name)
-                    if (name.Contains(':'))
+                    // (a drive that is not in the root, a stream of a file, a path from a drive's current directory, or
+                    // one of Windows that nobody wrote who is known)
+                    if (IsNoName(name))
                     {
                         return LinuxErrno.Invalid;
                     }

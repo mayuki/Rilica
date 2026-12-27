@@ -333,7 +333,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
         try
         {
-            start(WriteInitialBlock());
+            start(WriteInitialBlock(TakeUser()));
             first.Group.End(0);
         }
         catch (Exception exception) when (LeavesTogether(first, exception))
@@ -384,6 +384,17 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     internal bool IsTheProcess { get; set; }
 
+    /// <summary>Whether a library has this host, whose paths C# code writes, and not a program.</summary>
+    private bool _isLibrary;
+
+    /// <summary>What a program with all files of Windows can know for a path as its user writes them, and otherwise null.</summary>
+    private WindowsUser? _windowsUser;
+
+    private WindowsUser? TakeUser() => _windowsUser = !HasDrives || _isLibrary ? null : new WindowsUser(_currentDirectory, parts =>
+        parts is [[var letter, ':']] ? Environment.GetLogicalDrives().Any(drive => drive[0] == letter) ? true : null
+        : HostPathOf(parts) is var path && !IsOfTheProgramAlone(path) && Path.Exists(path) ? Directory.Exists(path)
+        : null, EnvironmentVariables.ContainsKey("GATEWAY_INTERFACE"));
+
     /// <summary>
     /// Starts a library, a program without <c>main</c>: calls the exported <c>_initialize</c> of <c>crt1-reactor.o</c>
     /// with this host as the thread's, which makes the C library ready and runs the constructors. After it the
@@ -399,7 +410,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     public void Initialize(Action<long> initialize)
     {
         using var scope = Enter();
-        initialize(WriteInitialBlock());
+        _isLibrary = true;
+        initialize(WriteInitialBlock(null));
     }
 
     /// <summary>
@@ -486,7 +498,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// Writes what Linux leaves on a new process's stack, in pages of its own: the number of arguments, the pointers
     /// to them and to the environment, each list ended by a null, and the auxiliary vector.
     /// </summary>
-    private long WriteInitialBlock()
+    /// <param name="user">What tells a program of arguments and variables that are paths as Windows writes them.</param>
+    private long WriteInitialBlock(WindowsUser? user)
     {
         const long PageSizeEntry = 6, UserEntry = 11, EffectiveUserEntry = 12, GroupEntry = 13, EffectiveGroupEntry = 14, CapabilitiesEntry = 16, RandomEntry = 25,
             MoreCapabilitiesEntry = 26;
@@ -495,8 +508,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         const long ThreadsEntry = 0x10000;
         const int RandomSize = 16;
 
-        byte[][] arguments = [.. Arguments.Select(HostProcess.BytesOf)];
-        byte[][] environment = [.. EnvironmentVariables.Select(static v => Encoding.UTF8.GetBytes($"{v.Key}={v.Value}\0"))];
+        byte[][] arguments = [.. (user?.TakeArguments(Arguments) ?? Arguments.AsEnumerable()).Select(HostProcess.BytesOf)];
+        byte[][] environment = [.. EnvironmentVariables.Select(v => Encoding.UTF8.GetBytes($"{v.Key}={user?.TakeVariable(v.Value) ?? v.Value}\0"))];
         (long Type, long Value)[] auxiliary =
         [
             (PageSizeEntry, PageSize), (UserEntry, _user.User), (EffectiveUserEntry, _user.EffectiveUser),
