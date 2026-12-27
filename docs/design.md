@@ -2674,8 +2674,8 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   process ignore `SIGPIPE`, and the other program would have that from it (`yes | head -1` would not end): it is set
   back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the process
   ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits for it in
-  `system`. The signals that .NET needs itself are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGCHLD`, those of
-  real time).
+  `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET needs itself are left
+  alone (`SIGSEGV` and its like, `SIGCONT`, those of real time).
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
   kept to what the host gives this one: it has all files and the network. It is true for a program that starts by itself
   and for a library that does. Where it is false, and where the program has other files than the process
@@ -2687,8 +2687,7 @@ start the program (`LinuxSyscallHost.Processes.cs`).
 
 What is not as natively:
 
-- **No handler is called** when one ends (`SIGCHLD`), and a program that ignores this signal has to wait for them
-  nevertheless.
+- **No handler is called** when one ends (`SIGCHLD`).
 - **`kill(0, ...)` and `kill(-1, ...)`** reach the program and those that it has started, and no others of the group or
   of the user.
 - **A stream that the caller has set** (`LinuxSyscallHost.StandardOutput`) is nothing that another program can have. It

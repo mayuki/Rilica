@@ -36,6 +36,37 @@ public sealed partial class ExecutableTests
     public void WaitsForThoseThatItHasStarted(string model) =>
         CheckProcesses(model, ProcessPrograms.Waits, "", ProcessPrograms.OutputOfWaits);
 
+    [Fact]
+    public void HasNothingToWaitForWhereItIgnoresTheirEnd()
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <signal.h>
+            #include <spawn.h>
+            #include <stdio.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+            extern char **environ;
+            int main(void)
+            {
+                char *arguments[] = { "sh", "-c", "exit 3", 0 };
+                for (int i = 0; i < 3; i++)
+                {
+                    pid_t child; int status = 0;
+                    signal(SIGCHLD, i == 1 ? SIG_IGN : SIG_DFL);
+                    posix_spawnp(&child, "sh", 0, 0, arguments, environ);
+                    int result = waitpid(child, &status, 0), error = errno;
+                    printf("%d %x", result == child, status);
+                    if (result < 0) printf(" %d", error);
+                    puts("");
+                }
+                return 0;
+            }
+            """;
+        CheckProcesses("host", Source, "", "1 300\n0 0 10\n1 300");
+    }
+
     /// <summary>What it was told not to end by while it waited for a command ends it again after that.</summary>
     [Fact]
     public void EndsByWhatIsTypedOnceItsCommandIsOver()
