@@ -4,7 +4,8 @@ namespace Rilica.LinuxSyscalls;
 public sealed partial class LinuxSyscallHost
 {
     private const long PageSize = ProgramMemory.PageSize;
-    private const long MapShared = 1, MapPrivate = 2, MapKind = 0xf, MapFixed = 0x10, MapAnonymous = 0x20, MapFixedNoReplace = 0x100000;
+    private const long MapShared = 1, MapPrivate = 2, MapKind = 0xf, MapFixed = 0x10, MapAnonymous = 0x20;
+    private const long MapHuge = 0x40000, MapFixedNoReplace = 0x100000;
     private const long AdviceDontNeed = 4;
 
     /// <summary>What a program may do with its memory: it runs none of it.</summary>
@@ -34,10 +35,14 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Invalid);
             }
         }
-        else if (kind != MapPrivate)
+        else if (kind is not (MapShared or MapPrivate))
         {
-            // Memory that is another process's too
-            return Error(LinuxErrno.NoDevice);
+            return Error(LinuxErrno.Invalid);
+        }
+        else if ((flags & MapHuge) != 0)
+        {
+            // What a system says that has no huge pages set aside, as few have: a program goes on with others
+            return Error(LinuxErrno.NoMemory);
         }
 
         if ((flags & (MapFixed | MapFixedNoReplace)) != 0)
@@ -58,7 +63,23 @@ public sealed partial class LinuxSyscallHost
         length = ProgramMemory.PageUp(length);
         return isFile
             ? _memory.MapFile(((FileDescriptor)Get(descriptor)!).Handle, length, (int)(protection & ProtectionReadWrite), kind == MapShared, offset)
+            : kind == MapShared ? _memory.MapShared(length, (int)(protection & ProtectionReadWrite))
             : _memory.Map(length) ?? Error(LinuxErrno.NoMemory);
+    }
+
+    // ---- Segments that have a key (shmget) ----
+
+    /// <summary>The system's where the program is a part of what is around it, and otherwise the host's own.</summary>
+    private SharedSegments Segments => _segments ??= HostKernel.HasSegments && HasSurroundings ? new SystemSegments(_memory) : new OwnSegments(_memory, this);
+
+    private SharedSegments? _segments;
+
+    private long AttachSegment(long segment, long address, long flags)
+    {
+        const long ReadOnly = 0x1000;
+
+        // (none at an address that the program names, as with mmap)
+        return address != 0 ? Error(LinuxErrno.Invalid) : Segments.Attach((int)segment, (flags & ReadOnly) != 0);
     }
 
     private long Unmap(long address, long length)
@@ -90,8 +111,9 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// What the program says it does with a range of its memory. It counts for pages of a file, which are as they were
-    /// asked for; all other memory can be read and written, whatever the program says of it.
+    /// What the program says it does with a range of its memory. It counts for pages that are the system's own mapping, of a
+    /// file or for several processes, which are as they were asked for; all other memory can be read and written, whatever
+    /// the program says of it.
     /// </summary>
     private long Protect(long address, long length, long protection) =>
         address < 0 || length < 0 || length > long.MaxValue - address - PageSize
