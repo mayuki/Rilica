@@ -55,7 +55,17 @@ internal sealed partial class FunctionLowering
         s_neon.Contains(FunctionCompiler.BaseName(intrinsic)["aarch64.neon.".Length..]);
 
     /// <summary>The leaves of what such an intrinsic computes, and nothing for one that stores.</summary>
-    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code) => ComputeNeon(call, name, MapAll(call.Operands), code);
+    private Value[] LowerNeon(CallInst call, string name, List<Instruction> code)
+    {
+        // Neither clang nor an optimizer writes these, and LLVM has no code for them. What follows takes each operand for one
+        // vector of the runtime, which wider ones may not be
+        if (Array.Exists(call.Operands, static operand => operand.Type is VectorType { Size: > 16 }))
+        {
+            throw new CompileException($"the intrinsic '{name}' of vectors that have more than 128 bits is not supported");
+        }
+
+        return ComputeNeon(call, name, MapAll(call.Operands), code);
+    }
 
     private Value[] ComputeNeon(CallInst call, string name, Value[] operands, List<Instruction> code)
     {
@@ -344,25 +354,16 @@ internal sealed partial class FunctionLowering
             }
         }
 
-        // A count for all elements is computed once, and shifts them all by one instruction, which has no count of all
-        // the bits: two shifts then make that. Where each element has its own, a shift gives what a count of all the bits
-        // or more leaves (Rilica.Runtime.Ops.VectorShiftLeft and those after it)
-        bool isUniform = value.Type is not VectorType || FunctionCompiler.IsSplat(by);
-        var counts = by.Type is VectorType && isUniform ? on.ElementOf(by, 0) : by;
-        var type = counts.Type;
+        if (value.Type is VectorType)
+        {
+            return on.Call(FusedOperations.Neon + operation + (FunctionCompiler.IsSplat(by) ? FusedOperations.OfSame : ""), value, by);
+        }
+
+        var (counts, type) = (by, by.Type);
         if (bits > 8)
         {
             var rest = on.Number(type, (uint)bits - 8);
             counts = on.Do(Opcode.AShr, on.Do(Opcode.Shl, counts, rest), rest);
-        }
-
-        // A negative count is one of more than all the bits to a shift, which leaves nothing: that of the opposite count
-        // is the result then, and nothing itself otherwise (or the sign)
-        if (!isUniform && !saturates && !rounds)
-        {
-            var toLeft = on.Do(Opcode.Shl, value, counts);
-            var toRight = on.Do(isSigned ? Opcode.AShr : Opcode.LShr, value, on.Do(Opcode.Sub, on.Number(type, 0), counts));
-            return isSigned ? on.If(IntPredicate.Slt, counts, on.Number(type, 0), toRight, toLeft) : on.Do(Opcode.Or, toLeft, toRight);
         }
 
         // One of the two is zero, and shifts nothing. More than one bit further than all of them is no different
@@ -377,26 +378,18 @@ internal sealed partial class FunctionLowering
             // (the highest bit that is lost, where there is one)
             var isRight = on.If(IntPredicate.Eq, right, zero, zero, on.Number(type, 1));
             var lost = Shift(Opcode.LShr, value, on.Do(Opcode.Sub, right, isRight));
-            shifted = on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, isUniform ? ForAll(isRight) : isRight));
+            shifted = on.Do(Opcode.Add, shifted, on.Do(Opcode.And, lost, isRight));
         }
 
         var result = Shift(Opcode.Shl, shifted, left);
         return saturates ? Saturated(result, Shift(isSigned ? Opcode.AShr : Opcode.LShr, result, left), shifted) : result;
 
-        Value ForAll(Value count) => value.Type is VectorType ? on.Splat(count, value.Type) : count;
-
+        // (one shift has no count of all the bits, two then make that)
         Value Shift(Opcode shift, Value of, Value count)
         {
-            if (!isUniform)
-            {
-                return on.Do(shift, of, count);
-            }
-
             var first = on.Call("umin", count, on.Number(type, (uint)bits - 1));
-            var made = on.Do(shift, of, ForAll(first));
-            return shift == Opcode.AShr
-                ? made
-                : on.Do(shift, made, ForAll(on.Call("umin", on.Do(Opcode.Sub, count, first), on.Number(type, (uint)bits - 1))));
+            var made = on.Do(shift, of, first);
+            return shift == Opcode.AShr ? made : on.Do(shift, made, on.Call("umin", on.Do(Opcode.Sub, count, first), on.Number(type, (uint)bits - 1)));
         }
 
         // What was shifted to the left, where shifting it back gives what it was, and otherwise the furthest number there is

@@ -773,6 +773,11 @@ internal sealed unsafe partial class EmulatedDescriptors
 
                     // (one of files whose receiver has no room says so on macOS, and can be written to all the same)
                     case LinuxErrno.NoBufferSpace when Family == SystemSockets.FamilyUnix && waits && deadline.Left != TimeSpan.Zero:
+                        if (!SystemWait.GoesOn)
+                        {
+                            return -(long)LinuxErrno.Interrupted;
+                        }
+
                         Thread.Sleep(1);
                         continue;
                     case LinuxErrno.NoBufferSpace when Family == SystemSockets.FamilyUnix:

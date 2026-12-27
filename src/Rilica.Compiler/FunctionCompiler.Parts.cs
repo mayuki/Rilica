@@ -195,6 +195,8 @@ internal sealed partial class FunctionCompiler
             var attributes = _function.ReturnAttributes;
             var type = CilTypes.Of(instruction.Operands[0].Type);
             EmitHandedAddress(ReturnedPlace, type);
+
+            // (what compared the elements gives them as wide as those were, and the function's type does not)
             EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
@@ -670,8 +672,15 @@ internal sealed partial class FunctionCompiler
                 EmitTake(signature.Return);
             }
 
-            EmitFrameRelease();
-            _il.Emit(ILOpCode.Ret);
+            if (KeepsMachineStack)
+            {
+                EmitLeave(signature.Return, _machineStackReturn);
+            }
+            else
+            {
+                EmitFrameRelease();
+                _il.Emit(ILOpCode.Ret);
+            }
         }
         else
         {
@@ -690,13 +699,13 @@ internal sealed partial class FunctionCompiler
     /// Looks at the methods that were made, and says how to compile the function again where one of them is past
     /// what the JIT optimizes (<see cref="NextPlan"/>).
     /// </summary>
-    private void PlanNext(MethodDef method, int blocksEnd)
+    /// <param name="moved">By how much the positions of the blocks are others since the prologue was put in front of them.</param>
+    private void PlanNext(MethodDef method, int blocksEnd, int moved)
     {
         var limits = _module.Options.MethodLimits;
         // (an assembly for Rulidot's host says of itself that its functions are whole)
-        // (and a function that a jump goes back to is the one method that catches it, as one that begins with the machine's
-        // stack is the one that gives it back)
-        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps || _entersMachineStack || HasNoFrame)
+        // (and a function that a jump goes back to is the one method that catches it)
+        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps || HasNoFrame)
         {
             return;
         }
@@ -709,8 +718,7 @@ internal sealed partial class FunctionCompiler
                 return;
             }
 
-            // (the positions of the blocks are from before the prologue was put in front of them)
-            int count = _function.Blocks.Count, moved = _il.Count - blocksEnd;
+            int count = _function.Blocks.Count;
             var costs = new ILMeasure[count];
             for (int b = 0; b < count; b++)
             {

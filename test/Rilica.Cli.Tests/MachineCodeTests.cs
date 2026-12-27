@@ -104,15 +104,15 @@ public sealed class MachineCodeTests : IDisposable
 
     private const string Added = ".globl added\nadded: add x0, x0, x1\nret";
 
-    /// <summary>A function that C calls, and one that is not translated: it reads the counter of the processor's cycles.</summary>
+    /// <summary>A function that C calls, and one that is not translated: it asks for the level of its privileges, as only a kernel may.</summary>
     private const string Unfinished =
         """
-            .globl added, cycles
+            .globl added, level
         added:
             add x0, x0, x1
             ret
-        cycles:
-            mrs x0, pmccntr_el0
+        level:
+            mrs x0, currentel
             ret
         """;
 
@@ -183,7 +183,7 @@ public sealed class MachineCodeTests : IDisposable
     [Fact]
     public void ALinkerCommandKeepsWhatIsAskedOfMachineCode()
     {
-        string c = Write("c.o", Compile(Caller + " long cycles(void); long other(void) { return cycles(); }"));
+        string c = Write("c.o", Compile(Caller + " long level(void); long other(void) { return level(); }"));
         string assembly = Write("added.o", Assemble(Unfinished));
         string bundle = Path.Combine(_directory, "linked");
 
@@ -214,7 +214,7 @@ public sealed class MachineCodeTests : IDisposable
         {
             var request = new LinkRequest { MachineCode = MachineCodeMode.Lift, MissingMachineCode = missing, AddressModel = AddressModel.Host };
             request.Exports.AddRange(["twice", "other"]);
-            request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller + " long cycles(void); long other(void) { return cycles(); }"))]));
+            request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller + " long level(void); long other(void) { return level(); }"))]));
             request.Inputs.Add(new InputSource("added.o", IsArchive: false, WholeArchive: true, [new InputMember("added.o", Assemble(Unfinished))]));
             return request;
         }

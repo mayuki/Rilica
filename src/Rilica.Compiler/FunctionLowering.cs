@@ -483,7 +483,7 @@ internal sealed partial class FunctionLowering
                 }
 
                 var count = Append(code, call, IntrinsicOf("cttz", bits, [truths, new ConstantInt { Type = _int1, Value = UInt128.Zero }]));
-                return [Resize(code, call, count, (IntType)call.Type, isSigned: false)];
+                return [WordArithmetic.Resize(code, call, count, (IntType)call.Type, isSigned: false)];
             }
 
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
@@ -879,6 +879,7 @@ internal sealed partial class FunctionLowering
 
     private Value[] LoadLeaves(List<Instruction> code, Instruction at, IRType type, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         var values = new Value[leaves.Count];
         for (int i = 0; i < values.Length; i++)
@@ -891,10 +892,19 @@ internal sealed partial class FunctionLowering
 
     private void StoreLeaves(List<Instruction> code, Instruction at, IRType type, Value[] values, Value address, long offset, int align, bool isVolatile)
     {
+        CheckInMemory(at, type);
         var leaves = _aggregates.LeavesOf(type);
         for (int i = 0; i < values.Length; i++)
         {
             Store(code, at, values[i], address, offset + leaves[i].Offset, AlignAt(align, leaves[i].Offset), isVolatile);
+        }
+    }
+
+    private void CheckInMemory(Instruction at, IRType type)
+    {
+        if (Aggregates.IsPacked(type))
+        {
+            _module.Report(_function, $"a load or a store of {type} is not supported", at.Line);
         }
     }
 
@@ -930,7 +940,7 @@ internal sealed partial class FunctionLowering
 
     /// <summary>Adds an instruction to what stands in another's place, as of its block and its line.</summary>
     [return: NotNull]
-    private static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
+    internal static T Append<T>(List<Instruction> code, Instruction at, [NotNull] T instruction) where T : Instruction
     {
         code.Add(At(at, instruction));
         return instruction;
