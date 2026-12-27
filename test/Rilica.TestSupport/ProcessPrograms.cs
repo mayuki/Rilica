@@ -809,9 +809,13 @@ public static class ProcessPrograms
         #include <unistd.h>
 
         extern char **environ;
-        static volatile int count;
+        static volatile int count, told = -1;
 
-        static void note(int signal) { count++; }
+        static void note(int signal)
+        {
+            count++;
+            if (told >= 0) write(told, "\n", 1);
+        }
 
         static void handle(int signal, int flags)
         {
@@ -827,14 +831,15 @@ public static class ProcessPrograms
             return process;
         }
 
-        static void ring(void)
+        /* Again and again: on a busy machine the first can come before the wait that it is to end */
+        static void ring(int microseconds)
         {
-            struct itimerval time = { .it_value.tv_usec = 50000 };
-            count = 0;
+            struct itimerval time = { { 0, microseconds }, { 0, microseconds } };
+            if (microseconds) count = 0;
             setitimer(ITIMER_REAL, &time, 0);
         }
 
-        #define say(what, result, status) do { long result_ = (result); printf("%s %ld %x %d\n", what, result_, (int)(status), count); fflush(stdout); } while (0)
+        #define say(what, result, status) do { long result_ = (result); int status_ = (status); ring(0); printf("%s %ld %x %d\n", what, result_, status_, count > 0); fflush(stdout); } while (0)
 
         int main(void)
         {
@@ -861,24 +866,30 @@ public static class ProcessPrograms
             snprintf(script, sizeof script, "read x <&%d; exit 7", gate[0]);
             pid_t child = start(script);
             handle(SIGALRM, 0);
-            ring();
+            ring(50000);
             errno = 0;
             say("one", waitpid(child, &status, 0), errno);
 
             /* What the host wakes a thread by stays the host's, whatever the program says of it */
             signal(SIGSTKFLT, SIG_IGN);
-            ring();
+            ring(50000);
             errno = 0;
             say("any", wait(&status), errno);
-            ring();
+            ring(50000);
             errno = 0;
             say("news", waitid(P_ALL, 0, &info, WEXITED), errno);
 
-            /* A wait that a handler lets go on */
+            /* A wait that a handler lets go on, for one that ends after the handler was called */
+            int next[2];
+            pipe(next);
+            fcntl(next[1], F_SETFD, FD_CLOEXEC);
+            snprintf(script, sizeof script, "read x <&%d; exit 3", next[0]);
+            pid_t other = start(script);
             handle(SIGALRM, SA_RESTART);
-            ring();
-            pid_t other = start("sleep 0.3; exit 3");
+            told = next[1];
+            ring(50000);
             say("again", waitpid(other, &status, 0) == other, status);
+            told = -1;
             write(gate[1], "x\n", 2);
             say("one", waitpid(child, &status, 0) == child, status);
 
@@ -891,7 +902,7 @@ public static class ProcessPrograms
             int both = open(path, O_RDWR);
             unlink(path);
             handle(SIGALRM, 0);
-            ring();
+            ring(50000);
             errno = 0;
             say("pipe", read(both, script, 1), errno);
             return 0;
