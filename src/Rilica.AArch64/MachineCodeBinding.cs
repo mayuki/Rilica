@@ -295,22 +295,8 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
 
     // ---- Code ----
 
-    private void Translate(Version version)
-    {
-        // (the first of the two that are made shows what the registers have, and is thrown away)
-        bool isSecond = false;
-        FunctionLifter.Lift(new Context(this, version.Source.Module), version.Source, version.Place, () =>
-        {
-            var function = version.Function;
-            if (isSecond)
-            {
-                return function;
-            }
-
-            isSecond = true;
-            return Shell(function.Name!, function.Linkage, function.FunctionType, [.. function.Arguments.Select(static argument => argument.Attributes)]);
-        });
-    }
+    private void Translate(Version version) =>
+        FunctionLifter.Lift(new Context(this, version.Source.Module), version.Source, version.Place, version.Function);
 
     private sealed class Context(MachineCodeBinding binding, Module module) : ILiftingContext
     {

@@ -90,15 +90,24 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>Translates the function at a place.</summary>
-    /// <param name="make">Makes the function without content. It is asked twice, and the last is the one that is given back.</param>
-    public static Function Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Func<Function> make)
+    /// <param name="function">The function, which gets the content.</param>
+    public static void Lift(ILiftingContext context, MachineCodeObject source, CodePlace entry, Function function)
     {
-        // (Registers says why twice)
+        // (Registers says why twice, and why it may be more often)
         var graph = CodeGraph.Of(source, entry);
-        var first = new FunctionLifter(context, source, graph, make(), new HashSet<(int, int)>());
-        var second = new FunctionLifter(context, source, graph, make(), first.Run());
-        second.Run();
-        return second._function;
+        var joinsNothing = new FunctionLifter(context, source, graph, function, new HashSet<(int, int)>()).Run();
+        while (true)
+        {
+            function.Blocks.Clear();
+            var lifter = new FunctionLifter(context, source, graph, function, joinsNothing);
+            lifter.Run();
+            if (lifter._registers.Mistaken.Count == 0)
+            {
+                return;
+            }
+
+            joinsNothing.ExceptWith(lifter._registers.Mistaken);
+        }
     }
 
     private HashSet<(int Block, int Register)> Run()

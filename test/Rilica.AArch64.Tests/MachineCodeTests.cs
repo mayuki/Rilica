@@ -293,6 +293,64 @@ public sealed class MachineCodeTests
 
     [Theory]
     [MemberData(nameof(Models))]
+    public void AnAddressIsTheSameByEveryWayThatItIsCopiedOn(AddressModel model) => Check(
+        """
+            .globl moved, turned, masked, summed, in_a_loop, different
+            // The address is one that a block above has, to which two ways lead: that it is the same by both is known only
+            // when all of the function has been looked at
+            .macro by_two_ways name, first, second
+        \name:
+            adrp x10, of_c
+            add x10, x10, :lo12:of_c
+            mov x11, #-1
+            tbz w1, #0, 1f
+            mov x9, x2
+        1:  tbz w1, #0, 2f
+            \first
+            b 3f
+        2:  \second
+        3:  mov x0, x8
+            ret
+            .endm
+
+            by_two_ways moved, "mov x8, x10", "mov x8, x10"
+            by_two_ways turned, "eor x8, xzr, x10", "eor x8, x10, xzr"
+            by_two_ways masked, "and x8, x11, x10", "and x8, x10, x11"
+            by_two_ways summed, "add x8, xzr, x10", "sub x8, x10, xzr"
+            by_two_ways different, "mov x8, x10", "add x8, x10, #4"
+        in_a_loop:
+            adrp x10, of_c
+            add x10, x10, :lo12:of_c
+            mov x8, x10
+        1:  tbz w1, #0, 2f
+            mov x8, x10
+        2:  subs w1, w1, #1
+            b.gt 1b
+            mov x0, x8
+            ret
+        """,
+        """
+        int of_c[4];
+        void *moved(int, int, long), *turned(int, int, long), *masked(int, int, long), *summed(int, int, long), *in_a_loop(int, int), *different(int, int, long);
+        int check(void)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                CHECK(moved(0, i, 5) == of_c);
+                CHECK(turned(0, i, 5) == of_c);
+                CHECK(masked(0, i, 5) == of_c);
+                CHECK(summed(0, i, 5) == of_c);
+                CHECK(in_a_loop(0, i) == of_c);
+                CHECK(different(0, i, 5) == of_c + 1 - i % 2);
+            }
+
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models))]
     public void CodeFindsTheVariablesOfTheProgram(AddressModel model) => Check(
         """
             .globl by_page, with_distance, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
