@@ -141,7 +141,7 @@ internal sealed partial class FunctionLifter
     private CallSummary Summary() => new(
         Taken().Aggregate(UInt128.Zero, static (uses, taken) => uses | (UInt128.One << taken.Register)),
         _changes,
-        _stackUse != StackUse.None,
+        _stackUse != StackUse.None && !_isOffStack,
         _stacksGiven.TrueForAll(stack => ReferenceEquals(Known(stack), _atEntry[Registers.StackPointer])),
         _isComplete);
 
@@ -225,6 +225,7 @@ internal sealed partial class FunctionLifter
         if (summary.UsesStack)
         {
             _ = ReadStack();
+            _handsStackOn = true;
         }
 
         SetStack();

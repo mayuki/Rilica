@@ -66,7 +66,7 @@ public static class MachineCpu
     /// </summary>
     [DoesNotReturn]
     public static void Refuse() => throw new TrapException(
-        $"machine code came to an illegal instruction: one of those for ciphers that this processor is said not to have (the setting {SettingName}, '+{Crypto}' has them all), or none that there is");
+        $"machine code came to an instruction that is none, or that the processor which the program finds does not have. For those for ciphers the setting {SettingName} says so ('+{Crypto}' has them all); of others there was a warning when the program was compiled");
 
     /// <summary>
     /// What a register has by which a processor says what it is and has, as Linux answers a program that reads it: of those

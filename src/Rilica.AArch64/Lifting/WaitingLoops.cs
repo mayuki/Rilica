@@ -27,8 +27,8 @@ internal static class WaitingLoops
 
     /// <summary>Makes the loads volatile that are to be done in each round of a loop.</summary>
     /// <param name="function">The function.</param>
-    /// <param name="block">Where functions hand it registers, if any do: no other thread stores there.</param>
-    public static void KeepLoads(Function function, Value? block)
+    /// <param name="own">The variables of functions where no other thread stores: that with the registers for others, and the frame.</param>
+    public static void KeepLoads(Function function, ReadOnlySpan<Value?> own)
     {
         var predecessors = function.Blocks.ToDictionary(static block => block, static _ => new List<BasicBlock>());
         var storing = function.Blocks.Where(static block => block.Instructions.Exists(Stores)).ToHashSet();
@@ -36,22 +36,30 @@ internal static class WaitingLoops
         {
             if (LoopOf(first, last, predecessors, storing) is { } loop)
             {
-                LoadsAtTheSame(loop, block).ForEach(static load => load.IsVolatile = true);
+                LoadsAtTheSame(loop, own).ForEach(static load => load.IsVolatile = true);
             }
         }
 
-        if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks], block) is { Count: <= Few } loads)
+        if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks], own) is { Count: <= Few } loads)
         {
             loads.ForEach(static load => load.IsVolatile = true);
         }
     }
 
     /// <summary>The loads of a loop from an address that is the same in each round.</summary>
-    private static List<LoadInst> LoadsAtTheSame(HashSet<BasicBlock> loop, Value? registers) =>
-    [
-        .. loop.SelectMany(static block => block.Instructions).OfType<LoadInst>().Where(load =>
-            (load.Operands[0] is GetElementPtrInst { Operands: [var from, ..] } ? from : load.Operands[0]) != registers && IsTheSame(load.Operands[0], loop)),
-    ];
+    private static List<LoadInst> LoadsAtTheSame(HashSet<BasicBlock> loop, ReadOnlySpan<Value?> own)
+    {
+        var loads = new List<LoadInst>();
+        foreach (var load in loop.SelectMany(static block => block.Instructions).OfType<LoadInst>())
+        {
+            if (!own.Contains(load.Operands[0] is GetElementPtrInst { Operands: [var from, ..] } ? from : load.Operands[0]) && IsTheSame(load.Operands[0], loop))
+            {
+                loads.Add(load);
+            }
+        }
+
+        return loads;
+    }
 
     /// <summary>
     /// The branches that lead back to a block on the way to them, from the block and to it. Notes for each block those that
@@ -85,7 +93,7 @@ internal static class WaitingLoops
         return found;
     }
 
-    private static IEnumerable<BasicBlock> Successors(BasicBlock block) => block.Terminator switch
+    public static IEnumerable<BasicBlock> Successors(BasicBlock block) => block.Terminator switch
     {
         BranchInst { FalseTarget: { } other } branch => [branch.TrueTarget, other],
         BranchInst branch => [branch.TrueTarget],

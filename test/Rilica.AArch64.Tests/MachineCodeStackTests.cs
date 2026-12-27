@@ -283,14 +283,20 @@ public sealed class MachineCodeStackTests
             bl leaves
             ret x15
         leaves:
-            stp x29, x30, [sp, #-16]!
-            sub sp, sp, #4080
+            // (how much a function takes that has it from others is a matter of the machine's stack)
+            stp x29, x30, [sp, #-32]!
+            str x19, [sp, #16]
+            mov x19, x0
+            sub sp, sp, x19
             bl jump
-            add sp, sp, #4080
-            ldp x29, x30, [sp], #16
+            add sp, sp, x19
+            ldr x19, [sp, #16]
+            ldp x29, x30, [sp], #32
             ret
         depth:
+            sub sp, sp, x1
             mov x9, sp
+            add sp, sp, x1
             str x9, [x0]
             ret
         """,
@@ -298,17 +304,19 @@ public sealed class MachineCodeStackTests
         typedef u64 jmp_buf[32];
         int setjmp(jmp_buf);
         _Noreturn void longjmp(jmp_buf, int);
-        void leaves(void), leaves_by(void), depth(u64 *);
+        void leaves(long), leaves_by(long), depth(u64 *, long);
         static jmp_buf back;
         void jump(void) { longjmp(back, 1); }
 
         int check(void)
         {
             u64 before, after;
-            depth(&before);
-            for (volatile int i = 0; i < 1000; i++) { if (setjmp(back)) continue; if (i % 2) leaves(); else leaves_by(); }
-            depth(&after);
+            depth(&before, 0);
+            for (volatile int i = 0; i < 1000; i++) { if (setjmp(back)) continue; if (i % 2) leaves(4080); else leaves_by(4080); }
+            depth(&after, 0);
             CHECK(before == after);
+            depth(&after, 16);
+            CHECK(before == after + 16);
             return 0;
         }
         """,
@@ -437,6 +445,11 @@ public sealed class MachineCodeStackTests
                 str x21, [sp, #32]
                 str xzr, [sp, #40]
                 stp d8, d9, [sp, #48]
+                mov x29, sp
+
+                // (0, which only the caller knows: else it would be no matter of the machine's stack)
+                and x9, x2, #16
+                sub sp, sp, x9
                 mov x19, x0
                 mov x20, x1
                 mov x21, #0
@@ -444,9 +457,10 @@ public sealed class MachineCodeStackTests
                 b.eq 2f
                 b.gt 3f
             {Way(1, returns)}
-            {Way(2, "    mov x0, x21\n    ldr d0, [sp, #40]\n    ldp d8, d9, [sp, #48]\n    ldr x21, [sp, #32]\n    ldp x19, x20, [sp, #16]\n    ldp x29, x30, [sp], #64\n    ret")}
+            {Way(2, "    mov x0, x21\n    mov sp, x29\n    ldr d0, [sp, #40]\n    ldp d8, d9, [sp, #48]\n    ldr x21, [sp, #32]\n    ldp x19, x20, [sp, #16]\n    ldp x29, x30, [sp], #64\n    ret")}
             {Way(3, returns)}
             9:  mov x0, x21
+                mov sp, x29
                 ldr d0, [sp, #40]
                 ldp d8, d9, [sp, #48]
                 ldr x21, [sp, #32]
