@@ -931,6 +931,24 @@ one that is within 4 KiB of its start. The variables that loops use are there no
 
 Fewer of these instructions are less time than of others: a processor makes such a number beside the rest.
 
+**Choices in loops.** The JIT makes a jump of each choice between two values that is in a loop, which data decides in the
+compressors, so that a processor predicts many of them wrongly. Some are computed without a jump now
+([design.md](design.md#where-values-are-held), A choice in a loop). On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.edges` | 0.928 | 0.69 to 0.64 | 0.938 | 0.68 to 0.64 |
+| `zstd.compress.1` | 0.957 | 1.19 to 1.13 | 0.953 | 1.19 to 1.13 |
+| `zstd.compress.9` | 0.959 | 1.31 to 1.26 | 0.954 | 1.32 to 1.25 |
+| `lz4.compress` | 0.961 | 1.22 to 1.17 | 0.968 | 1.21 to 1.17 |
+| `zstd.compress.3` | 0.969 | 1.25 to 1.21 | 0.977 | 1.24 to 1.21 |
+| `lz4.compress.9` | 0.970 | 1.19 to 1.15 | 0.981 | 1.18 to 1.16 |
+| `webp.lossy.encode` | 0.984 | 1.17 to 1.15 | 0.995 | 1.14 to 1.13 |
+| `sqlite.scan` | 1.002 | 1.23 to 1.23 | 1.013 | 1.06 to 1.07 |
+| all 36 paths | 0.994 | 1.155 to 1.148 | 0.994 | 1.134 to 1.127 |
+
+`sqlite.scan` and `sqlite.lookup` (1.012) take longer as Native AOT and not with the JIT. Why has not been looked for.
+
 What is left there, by how much more it runs:
 
 - **Addresses.** The address of an array on the stack is computed at each access.
