@@ -171,13 +171,22 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
     {
         foreach (string name in request.Exports)
         {
-            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is { } entry && !HasType(entry))
+            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is not { } entry ||
+                (_named.TryGetValue(entry, out var named) && named.Type is not null))
+            {
+                continue;
+            }
+
+            if (_versions.TryGetValue(_entries[entry], out var versions) && versions.Find(static version => version.Type is not null) is { } ofOtherName)
+            {
+                // (C knows the same place by another name)
+                _named[entry] = ofOtherName;
+            }
+            else
             {
                 _problems.Add($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does");
             }
         }
-
-        bool HasType(Function entry) => _versions.TryGetValue(_entries[entry], out var versions) && versions[0].Type is not null;
     }
 
     // ---- Versions ----
