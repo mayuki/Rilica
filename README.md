@@ -51,8 +51,8 @@ from.
   that called `setjmp` catches, which takes microseconds
   ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
   (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals that a program
-  sends itself and its timer (`setitimer`) have their handlers called at its next system call
-  ([docs/design.md](docs/design.md#signals)). Processes do not work yet, and a program that starts one is told so when it
+  sends itself and its timer (`setitimer`) have their handlers called at its next system call, or are read from a
+  descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Processes do not work yet, and a program that starts one is told so when it
   is compiled. C++ without exceptions
   works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library

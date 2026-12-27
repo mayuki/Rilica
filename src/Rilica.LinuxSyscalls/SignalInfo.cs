@@ -43,6 +43,28 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
         BinaryPrimitives.WriteInt64LittleEndian(to[ValueAt..], Value);
     }
 
+    /// <summary>As a program reads it from a descriptor (<c>struct signalfd_siginfo</c>), of as many bytes.</summary>
+    public void WriteForDescriptor(Span<byte> to)
+    {
+        to.Clear();
+        BinaryPrimitives.WriteInt32LittleEndian(to, Number);
+        BinaryPrimitives.WriteInt32LittleEndian(to[8..], Code);
+        if (IsFault)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(to[72..], Value);
+            return;
+        }
+
+        BinaryPrimitives.WriteInt32LittleEndian(to[12..], Process);
+        BinaryPrimitives.WriteUInt32LittleEndian(to[16..], User);
+        if (Code is not (ByUser or ByKernel))
+        {
+            // (a number, and the pointer that is in its place)
+            BinaryPrimitives.WriteInt32LittleEndian(to[44..], (int)Value);
+            BinaryPrimitives.WriteInt64LittleEndian(to[48..], Value);
+        }
+    }
+
     /// <summary>Whether an instruction of the program's is what it is about.</summary>
     private bool IsFault => Code is > 0 and < ByKernel && Number is 4 or 5 or 7 or 8 or 11; // SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV
 }

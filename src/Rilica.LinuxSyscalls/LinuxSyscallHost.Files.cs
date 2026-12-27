@@ -502,7 +502,12 @@ public sealed partial class LinuxSyscallHost
         }
 
         long result = system.Underlying.Duplicate(out var made);
-        another = new SystemDescriptor(made, system.Name);
+        if (result >= 0)
+        {
+            system.Signals?.Add();
+        }
+
+        another = new SystemDescriptor(made, system.Name, system.Signals);
         return result;
     }
 
@@ -665,7 +670,7 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.BadDescriptor);
             }
 
-            if (source is not FileDescriptor open || target is FileDescriptor { Append: true })
+            if (source is not FileDescriptor open || target is FileDescriptor { Append: true } or SystemDescriptor { Signals: not null })
             {
                 return Error(LinuxErrno.Invalid);
             }

@@ -123,6 +123,8 @@ public sealed partial class LinuxSyscallHost
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
                 return WaitInSystem(number, a, b, c, d, e, f);
 
+            case 74: // signalfd4
+                return MakeSignalDescriptor(a, b, c, d);
             case 19: // eventfd2
                 return MakeCounter(a, b);
             case 20: // epoll_create1

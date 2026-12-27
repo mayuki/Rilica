@@ -170,6 +170,15 @@ public sealed unsafe partial class LinuxSyscallHost
             }
         }
 
+        /// <summary>Whether one of some signals has come to the program or to one of its threads, which nobody has taken.</summary>
+        public bool HasCome(ulong signals)
+        {
+            lock (_threads)
+            {
+                return (Pending.Set & signals) != 0 || AllSignals().Any(thread => (thread.Pending.Set & signals) != 0);
+            }
+        }
+
         /// <summary>Forgets a signal that has come to the program or to one of its threads, and says how often it had.</summary>
         public int Forget(int signal)
         {
