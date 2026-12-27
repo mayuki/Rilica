@@ -851,10 +851,39 @@ median of nine runs by turns), of native code's time:
 Nearly all of it is `FTransform_NEON`, which took 5.89 ms of a pass as Native AOT and takes 3.32, where native code takes 2.17.
 No other program of the benchmark has such code.
 
+**Choices.** A choice between two values left the chosen one on the stack of CIL behind a jump, where the JIT stores and loads
+it for each way, and conditions that are asked together (`a || b`) were a jump each. A choice assigns the value's own local
+now, and the conditions are one number ([design.md](design.md#values)). On Arm64 LZ4 runs 0.952 of the
+instructions, `image.mean` 0.865, and SQLite, zlib, Zstandard and libwebp 0.995 to 0.998. On the Apple M4 (medians of nine
+runs by turns, `new` divided by `before`, and by `native`'s):
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.mean` | 0.809 | 1.26 to 1.02 | 0.813 | 1.26 to 1.02 |
+| `image.edges` | 0.916 | 0.75 to 0.69 | 0.925 | 0.75 to 0.70 |
+| `webp.lossy.encode` | 0.978 | 1.21 to 1.18 | 0.967 | 1.18 to 1.14 |
+| `webp.lossless.encode` | 0.997 | 1.15 to 1.15 | 0.986 | 1.14 to 1.12 |
+| `lz4.compress.9` | 0.987 | 1.24 to 1.23 | 0.989 | 1.24 to 1.23 |
+| `sqlite.change` | 1.007 | 1.21 to 1.22 | 1.014 | 1.07 to 1.09 |
+| `bzip2.decompress` | 1.014 | 1.17 to 1.18 | 1.020 | 1.17 to 1.19 |
+| all 36 paths of the libraries and `image` | 0.992 | 1.180 to 1.170 | 0.992 | 1.159 to 1.150 |
+
+`image.mean` and `image.edges` widen the upper halves of vectors where they are; in `webp.lossy.encode` it is the question
+whether any of 16 coefficients is large, which data decides. The two before the last row lose most. `BZ2_decompress` runs 0.7%
+fewer instructions than before, but one value of its inner loops that had a register is on the stack now: which one
+that is the JIT decides anew for each change of the code.
+
+**Products of a counter.** `image.turn` reads the points of a row and writes those of a column, and computed both places from
+its counter at each turn, one by a product. That is a variable now which goes up by the length of a line
+([design.md](design.md#values)). It runs 0.65 of the instructions on Arm64, 11 a turn for 9 of machine code; SQLite runs
+0.14% more, and the others as many as before. On the M4, measured as above, it takes 0.95 of the time (1.31 to 1.25 of native
+code's, JIT and Native AOT alike), and `image.resize`, 0.90 (1.27 to 1.14): as many instructions, but one of the 18 products
+of its turn is an addition. The mean of all 36 paths is 0.995 under the JIT and 0.998 as Native AOT. `webp.scale` takes 1.085
+as Native AOT and 1.001 under the JIT, by the same instructions as before: its loops lie 32 bytes further on.
+
 What is left there, by how much more it runs:
 
-- **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the
-  assembly, 17 instructions for 9. The address of an array on the stack is computed at each access.
+- **Addresses.** The address of an array on the stack is computed at each access.
 - **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
 
 ### The compressors and SQLite
