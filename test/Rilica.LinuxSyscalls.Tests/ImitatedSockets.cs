@@ -115,7 +115,7 @@ internal unsafe class LinuxSockets : SystemSockets
 }
 
 /// <summary>Sockets that are waited for as macOS does it (XNU's <c>poll</c>, which is made of its <c>kqueue</c>).</summary>
-internal sealed class MacOSLikeSockets : LinuxSockets
+internal sealed unsafe class MacOSLikeSockets : LinuxSockets
 {
     private const int Reading = HostKernel.PollInput | HostKernel.PollPriority | HostKernel.PollHangUp;
 
@@ -151,6 +151,17 @@ internal sealed class MacOSLikeSockets : LinuxSockets
                     sendsNoMore || takesNoMore ? HostKernel.PollHangUp | (sendsNoMore ? entry.Asked & Reading : 0)
                     : entry.Found & entry.Asked);
             });
+    }
+
+    /// <summary>Sends, and says of a socket of files whose receiver has no room for the message that there is none, and not to try again.</summary>
+    public override long Send(SafeHandle socket, ref HostKernel.Message message, int flags)
+    {
+        const int SocketLevel = 1, SocketType = 3, SocketFamily = 39;
+        long result = base.Send(socket, ref message, flags);
+        int type = 0, family = 0, length = sizeof(int);
+        return result == -(long)LinuxErrno.Again
+            && GetOption(socket, SocketLevel, SocketType, &type, ref length) >= 0 && type == Datagram
+            && GetOption(socket, SocketLevel, SocketFamily, &family, ref length) >= 0 && family == FamilyUnix ? -(long)LinuxErrno.NoBufferSpace : result;
     }
 
     /// <summary>Whether it is a pipe, of which nobody reading any more is no error there.</summary>

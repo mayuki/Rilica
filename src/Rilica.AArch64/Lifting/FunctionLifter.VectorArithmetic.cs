@@ -20,7 +20,7 @@ internal sealed partial class FunctionLifter
     private Value Neon(string name, IRType result, params Value[] arguments)
     {
         string types = IRTypes.NameOf(result);
-        if (Array.Find(arguments, argument => argument.Type is VectorType && !IRTypes.AreSame(argument.Type, result)) is { } other)
+        if (Array.Find(arguments, argument => argument.Type is VectorType or FloatType && !IRTypes.AreSame(argument.Type, result)) is { } other)
         {
             types += $".{IRTypes.NameOf(other.Type)}";
         }
@@ -34,7 +34,7 @@ internal sealed partial class FunctionLifter
     /// <summary>Whether an instruction is for a number by itself, which is the lowest element of its registers.</summary>
     private static bool IsOfOneNumber(A64Instruction instruction) =>
         instruction.Group is A64Group.asisdsame or A64Group.asisdmisc or A64Group.asisdshf or A64Group.asisdelem or A64Group.asisddiff or A64Group.asisdsame2 or
-            A64Group.asisdpair;
+            A64Group.asisdpair or A64Group.asisdsamefp16 or A64Group.asisdmiscfp16;
 
     /// <summary>Writes what was computed: all of it, or the lowest element where the instruction is for one.</summary>
     private void WriteComputed(A64Instruction instruction, Value value)
@@ -55,11 +55,21 @@ internal sealed partial class FunctionLifter
     /// <summary>The element of the second register that an instruction takes for all of the first's, in each place of a vector.</summary>
     private Value ReadForAll(A64Instruction instruction, VectorType type)
     {
-        int bits = type.Element.IntegerBits;
-        (uint register, int index) = bits == 16
-            ? (instruction.Rm, (int)((instruction.H << 2) | (instruction.L << 1) | instruction.M))
-            : ((instruction.M << 4) | instruction.Rm, (int)((instruction.H << 1) | instruction.L));
-        return _build.Shuffle(ReadVector(register, IRTypes.VectorOf(bits, 16)), null, [.. Enumerable.Repeat(index, type.Count)]);
+        var (all, index) = ElementOfSecond(instruction, type.Element);
+        return _build.Shuffle(all, null, [.. Enumerable.Repeat(index, type.Count)]);
+    }
+
+    /// <summary>The second register of an instruction that takes one element of it, and which that is.</summary>
+    private (Value All, int Index) ElementOfSecond(A64Instruction instruction, IRType element)
+    {
+        // (the larger an element is, the fewer bits say which, and the more are left for the register)
+        var (register, index) = element.Size switch
+        {
+            2 => (instruction.Rm, (instruction.H << 2) | (instruction.L << 1) | instruction.M),
+            4 => ((instruction.M << 4) | instruction.Rm, (instruction.H << 1) | instruction.L),
+            _ => ((instruction.M << 4) | instruction.Rm, instruction.H),
+        };
+        return (ReadVector(register, IRTypes.Vector(element, (int)(16 / element.Size))), (int)index);
     }
 
     // ---- As wide as what it is computed from ----

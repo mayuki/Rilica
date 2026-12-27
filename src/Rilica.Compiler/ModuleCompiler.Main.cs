@@ -14,7 +14,10 @@ internal sealed partial class ModuleCompiler
     private MethodDef? _main;
 
     /// <summary>Whether an export is the start that <c>Main</c> gives the host, which nobody else is to call.</summary>
-    private bool IsMain(FunctionExport export) => Options.Main is not null && export.Name == ProgramTargets.StartOf(Program.Target);
+    private bool IsMain(FunctionExport export) => Options.Main is not null && IsStartOfProgram(export);
+
+    /// <summary>Whether an export is what the C library starts a program with <c>main</c> by.</summary>
+    private bool IsStartOfProgram(FunctionExport export) => export.Name == ProgramTargets.StartOf(Program.Target);
 
     /// <summary>Whether the assembly can be a program: its host is given a function that this program has.</summary>
     private void CheckMain()
@@ -34,11 +37,22 @@ internal sealed partial class ModuleCompiler
             throw new CompileException(refused);
         }
 
+        CheckStartOfProgram(main.TypeName);
+        if (ReferenceTo(main) is { } reference && reference.FunctionsOf(main.TypeName)?.Contains(RunName) != true)
+        {
+            throw new CompileException($"{reference.Path} has no public type {main.TypeName} with a public static method '{RunName}', which is to run the program");
+        }
+    }
+
+    /// <summary>Whether the program has the start that its C library has for one with <c>main</c>.</summary>
+    /// <param name="caller">The type that is to run it.</param>
+    private void CheckStartOfProgram(string caller)
+    {
         string start = ProgramTargets.StartOf(Program.Target);
-        if (Program.FunctionExports.FirstOrDefault(IsMain) is not { } export)
+        if (Program.FunctionExports.FirstOrDefault(IsStartOfProgram) is not { } export)
         {
             string startFile = Program.Target == ProgramTarget.AArch64Linux ? "crt1.o" : "crt1-command.o";
-            throw new CompileException($"the program exports no function '{start}', which {main.TypeName} is to run: a program with a C library is linked with its {startFile}");
+            throw new CompileException($"the program exports no function '{start}', which {caller} is to run: a program with a C library is linked with its {startFile}");
         }
 
         // (what crt1.o takes is the address of the arguments, the environment and the auxiliary vector)
@@ -46,12 +60,7 @@ internal sealed partial class ModuleCompiler
         bool isStart = Program.Target == ProgramTarget.AArch64Linux ? type.Params is [IR.PointerType] : type.Params is [];
         if (type.IsVarArg || type.Return is not VoidType || !isStart)
         {
-            throw new CompileException($"'{start}' is not a function that {main.TypeName} can run: it is {type}");
-        }
-
-        if (ReferenceTo(main) is { } reference && reference.FunctionsOf(main.TypeName)?.Contains(RunName) != true)
-        {
-            throw new CompileException($"{reference.Path} has no public type {main.TypeName} with a public static method '{RunName}', which is to run the program");
+            throw new CompileException($"'{start}' is not a function that {caller} can run: it is {type}");
         }
     }
 

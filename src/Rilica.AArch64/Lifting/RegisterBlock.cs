@@ -24,20 +24,7 @@ internal static class RegisterBlock
 
     /// <summary>Gives a function a block among its variables.</summary>
     /// <param name="entry">The function's first block, which begins with it then.</param>
-    public static Value Allocate(BasicBlock entry)
-    {
-        var variable = new AllocaInst
-        {
-            Op = Opcode.Alloca,
-            Type = IRTypes.Pointer,
-            AllocatedType = Type,
-            Align = Align,
-            Operands = [InstructionBuilder.Constant(IRTypes.I32, 1)],
-            Parent = entry,
-        };
-        entry.Instructions.Insert(0, variable);
-        return variable;
-    }
+    public static Value Allocate(BasicBlock entry) => InstructionBuilder.Allocate(entry, Type, Align);
 
     private static int OffsetOf(int register) => register switch
     {
@@ -46,13 +33,13 @@ internal static class RegisterBlock
         _ => register * sizeof(ulong),
     };
 
-    public static Value Load(InstructionBuilder build, Value block, int register)
+    public static Instruction Load(InstructionBuilder build, Value block, int register)
     {
         var type = Registers.TypeOf(register);
         var place = build.Step(block, OffsetOf(register));
 
         // (a flag is a byte, 0 or 1)
-        return type == IRTypes.I1 ? build.Truncate(build.LoadAligned(IRTypes.I8, place, align: 1), IRTypes.I1) : build.LoadAligned(type, place, type.Align);
+        return (Instruction)(type == IRTypes.I1 ? build.Truncate(build.LoadAligned(IRTypes.I8, place, align: 1), IRTypes.I1) : build.LoadAligned(type, place, type.Align));
     }
 
     public static Instruction Store(InstructionBuilder build, Value block, int register, Value value)

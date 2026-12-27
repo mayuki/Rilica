@@ -11,6 +11,9 @@ internal interface ILiftingContext
     /// </summary>
     bool MissingTraps { get; }
 
+    /// <summary>Whether any function may have memory of its own, which does not lie on the machine's stack.</summary>
+    bool HasFrames { get; }
+
     /// <summary>The function by a name that LLVM or the compiler gives a meaning to.</summary>
     Function Builtin(string name, FunctionType type);
 
@@ -41,8 +44,24 @@ internal interface ILiftingContext
     /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
     Function? Fault { get; }
 
+    /// <summary>The function that does a system call: with its number and six arguments.</summary>
+    Function SystemCall { get; }
+
+    /// <summary>
+    /// The function that does an exclusive store of a number of bits where it does not show when the code is translated whether
+    /// the load before it was from the same address: it takes the address, that of the load, the value of the load, and the one
+    /// to be stored, and gives whether it was not stored.
+    /// </summary>
+    Function StoreWhereReserved(int bits);
+
     /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
     void NoteTable(ElfSection section, long offset, bool isOfCall);
+
+    /// <summary>
+    /// Notes what a function that was translated hands to others in the block of registers: what it takes when it begins, what
+    /// it gives when it returns, and its calls.
+    /// </summary>
+    void NotePassed(Function function, IEnumerable<(int Register, Instruction Value)> taken, IEnumerable<(int Register, Instruction Store)> given, IEnumerable<CallWithRegisters> calls);
 
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
     void NoteLacking(string function, string features);
@@ -64,6 +83,9 @@ internal sealed partial class FunctionLifter
     private readonly CodeGraph _graph;
     private readonly Function _function;
     private readonly List<PassedScalar>? _result;
+
+    /// <summary>A variable for a result for which there are not enough registers, and where the scalars are in it.</summary>
+    private (Value Place, List<(int[] Path, IRType Type, long Offset)> Scalars)? _resultInMemory;
     private readonly Registers _registers;
     private readonly InstructionBuilder _build;
     private readonly BasicBlock _entry;
@@ -79,6 +101,9 @@ internal sealed partial class FunctionLifter
 
     /// <summary>What the start of a page is of, or a number of 64 bits of which a part is there (<c>FunctionLifter.Addresses.cs</c>).</summary>
     private readonly Dictionary<Value, PartOfAddress> _parts = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Whether nothing in the function is what is not translated.</summary>
+    private bool _isComplete = true;
 
     // Of the instruction that is translated: where it is, and its relocation until that has been taken into account
     private CodePlace _place;
@@ -153,8 +178,8 @@ internal sealed partial class FunctionLifter
     {
         // Where a jump goes shows once the function is translated, and there may be more of it then
         Dictionary<CodePlace, List<CodePlace>> jumps = [], calls = [];
-        var callsOfAny = new HashSet<CodePlace>();
-        var graph = CodeGraph.Of(source, entry, jumps, calls);
+        HashSet<CodePlace> callsOfAny = [], parts = [];
+        var graph = CodeGraph.Of(source, entry, jumps, calls, parts);
         var findings = Findings.None;
         while (true)
         {
@@ -172,7 +197,7 @@ internal sealed partial class FunctionLifter
 
             if (isMistaken || lifter.FindJumps(jumps) | lifter.FindCallees(calls, callsOfAny))
             {
-                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls), Findings.None);
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
                 continue;
             }
 
@@ -190,8 +215,14 @@ internal sealed partial class FunctionLifter
                     found.Stack > findings.Stack ? found.Stack : findings.Stack,
                     findings.Problems.UnionBy(found.Problems, static problem => problem.Key).ToDictionary());
             }
+            else if (lifter.FindParts(parts))
+            {
+                (graph, findings) = (CodeGraph.Of(source, entry, jumps, calls, parts), Findings.None);
+            }
             else
             {
+                WaitingLoops.KeepLoads(function, [lifter._block, lifter._ownFrame]);
+                context.NotePassed(function, lifter.Taken(), lifter._given.Select(static given => (given.Register, given.Store)), lifter._calls);
                 return lifter.Summary();
             }
         }
@@ -241,6 +272,7 @@ internal sealed partial class FunctionLifter
         GiveRegisters();
         var joinNothing = _registers.Finish(_replaced);
         JumpWithin();
+        TakeFrame();
         DropWhatIsKept();
         CleanUp();
         return new Findings(joinNothing, _stackUse, FindProblems());
@@ -279,7 +311,14 @@ internal sealed partial class FunctionLifter
         }
 
         _registers.Begin(_entry, LinkRegister, s_wayBack);
-        if (_result is null)
+        BeginWithoutReservation();
+        if (_result is null && CallingConvention.ResultInMemory(_function.FunctionType.Return) is { } scalars)
+        {
+            var type = _function.FunctionType.Return;
+            _resultInMemory = (InstructionBuilder.Allocate(_entry, type, type.Align), scalars);
+            _registers.Begin(_entry, CallingConvention.StructResultRegister, _build.NumberOf(_resultInMemory.Value.Place));
+        }
+        else if (_result is null)
         {
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
@@ -307,6 +346,18 @@ internal sealed partial class FunctionLifter
             return;
         }
 
+        if (_resultInMemory is var (place, scalars))
+        {
+            Value result = InstructionBuilder.Undefined(_function.FunctionType.Return);
+            foreach (var (path, type, offset) in scalars)
+            {
+                result = _build.InsertLeaf(result, _build.Load(type, _build.Step(place, offset)), path);
+            }
+
+            _build.Return(result);
+            return;
+        }
+
         if (_result is null or [])
         {
             _build.Return(_function.FunctionType.Return.IsVoid ? null : InstructionBuilder.Undefined(_function.FunctionType.Return));
@@ -323,6 +374,7 @@ internal sealed partial class FunctionLifter
     /// <param name="note">What there is to say of this one.</param>
     private void Missing(string description, string? note = null)
     {
+        _isComplete = false;
         if (_context.MissingTraps)
         {
             _build.Call("llvm.trap", IRTypes.Void);
@@ -457,7 +509,7 @@ internal sealed partial class FunctionLifter
         {
             if (instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef))
             {
-                _context.NoteLacking(_function.Name!, instruction.Requirement.ToString());
+                _context.NoteLacking(_function.Name!, A64Processor.RequirementOf(instruction));
             }
 
             // (whatever address was to be put into it)
@@ -531,11 +583,46 @@ internal sealed partial class FunctionLifter
             case A64Group.ldstpair_off or A64Group.ldstpair_pre or A64Group.ldstpair_post or A64Group.ldstnapair_offs:
                 TransferPair(instruction);
                 break;
+            case A64Group.ldstord:
+                TransferInOrder(instruction);
+                break;
+            case A64Group.ldstexclr:
+                TransferExclusively(instruction);
+                break;
+            case A64Group.ldstexclp:
+                TransferPairExclusively(instruction);
+                break;
+            case A64Group.comswap:
+                CompareAndSwap(instruction);
+                break;
+            case A64Group.comswappr:
+                CompareAndSwapPair(instruction);
+                break;
+            case A64Group.memop:
+                ChangeInMemory(instruction);
+                break;
             case A64Group.asisdlse or A64Group.asisdlsep:
                 TransferStructures(instruction);
                 break;
             case A64Group.asisdlso or A64Group.asisdlsop:
                 TransferElements(instruction);
+                break;
+            case A64Group.asimdsame or A64Group.asisdsame when IsOfPoints(instruction):
+            case A64Group.asimdsamefp16 or A64Group.asisdsamefp16:
+                ComputePoints(instruction);
+                break;
+            case A64Group.asimdmisc or A64Group.asisdmisc when IsOfPoints(instruction):
+            case A64Group.asimdmiscfp16 or A64Group.asisdmiscfp16:
+                ComputePointsOfOne(instruction);
+                break;
+            case A64Group.asimdelem or A64Group.asisdelem when IsOfPoints(instruction):
+                ComputePointsWithElement(instruction);
+                break;
+            case A64Group.asimdshf or A64Group.asisdshf when IsOfPoints(instruction):
+                ConvertWithDigits(instruction);
+                break;
+            case A64Group.asimdall or A64Group.asisdpair when IsOfPoints(instruction):
+                ReducePoints(instruction);
                 break;
             case A64Group.asimdsame or A64Group.asisdsame:
                 ComputeVector(instruction);
@@ -579,8 +666,29 @@ internal sealed partial class FunctionLifter
             case A64Group.floatdp1:
                 ComputeNumberOfOne(instruction);
                 break;
+            case A64Group.floatdp2:
+                ComputeNumberOfTwo(instruction);
+                break;
+            case A64Group.floatdp3:
+                MultiplyAndAddNumbers(instruction);
+                break;
+            case A64Group.floatimm:
+                WriteVector(instruction.Rd, InstructionBuilder.PointOf(TypeOfPoint(instruction), PointOf(instruction.imm8, TypeOfPoint(instruction).Bits))!);
+                break;
+            case A64Group.floatcmp:
+                CompareNumbers(instruction);
+                break;
+            case A64Group.floatccmp:
+                CompareNumbersWhere(instruction);
+                break;
+            case A64Group.floatsel:
+                SelectNumber(instruction);
+                break;
             case A64Group.float2int:
                 MoveBetweenKinds(instruction);
+                break;
+            case A64Group.float2fix:
+                ConvertBetweenKinds(instruction, digits: 64 - (int)instruction.scale);
                 break;
             case A64Group.branch_imm or A64Group.branch_reg or A64Group.condbranch or A64Group.compbranch or A64Group.testbranch:
                 Branch(instruction, block);
@@ -596,6 +704,9 @@ internal sealed partial class FunctionLifter
                 break;
             case A64Group.systemmove:
                 MoveSystemRegister(instruction);
+                break;
+            case A64Group.systeminstrs:
+                OperateSystem(instruction);
                 break;
             default:
                 Missing(instruction);
@@ -692,51 +803,14 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private void CleanUp()
     {
-        var used = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<Instruction>();
-        foreach (var block in _function.Blocks)
+        foreach (var instruction in _function.Blocks.SelectMany(static block => block.Instructions))
         {
-            foreach (var instruction in block.Instructions)
+            for (int i = 0; i < instruction.Operands.Length; i++)
             {
-                for (int i = 0; i < instruction.Operands.Length; i++)
-                {
-                    instruction.Operands[i] = Known(instruction.Operands[i]);
-                }
-
-                if (_dropped.Contains(instruction))
-                {
-                    continue;
-                }
-
-                if (HasEffect(instruction) && used.Add(instruction))
-                {
-                    pending.Push(instruction);
-                }
+                instruction.Operands[i] = Known(instruction.Operands[i]);
             }
         }
 
-        while (pending.TryPop(out var user))
-        {
-            foreach (var operand in user.Operands)
-            {
-                if (operand is Instruction made && used.Add(made))
-                {
-                    pending.Push(made);
-                }
-            }
-        }
-
-        foreach (var block in _function.Blocks)
-        {
-            block.Instructions.RemoveAll(instruction => !used.Contains(instruction));
-        }
+        UnusedInstructions.Drop(_function, _dropped);
     }
-
-    /// <summary>
-    /// Whether an instruction does more than give a value. (A load does not: one whose value nobody uses need not be done.)
-    /// Entering the stack does: it has the function give back what others that it calls take, also where it takes none.
-    /// </summary>
-    private static bool HasEffect(Instruction instruction) =>
-        instruction.IsTerminator || instruction.Type.IsVoid ||
-        instruction is CallInst { Callee: not Function { IsBuiltin: true } or Function { Name: MachineCodeFunctions.EnterStack } };
 }
