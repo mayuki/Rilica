@@ -639,6 +639,16 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        // What && and || of C are where the second half may be computed whatever the first is: the bits themselves
+        if (select.Type is IntType { Bits: 1 } && (whenTrue is ConstantInt { IsZero: false } || whenFalse is ConstantInt { IsZero: true }))
+        {
+            bool isEither = whenTrue is ConstantInt { IsZero: false };
+            EmitValue(isEither ? whenFalse : whenTrue);
+            EmitValue(select.Operands[0], Extension.Zero);
+            _il.Emit(isEither ? ILOpCode.Or : ILOpCode.And);
+            return;
+        }
+
         // One value, and the other in its place where the condition holds: the JIT makes a conditional move of
         // that outside a loop and a jump over a move inside one, which is what it makes of a helper that it has
         // inlined. No helper is called for it, since a method that has come to the JIT's limit of locals has
@@ -672,6 +682,139 @@ internal sealed partial class FunctionCompiler
         _il.LoadLocal(result);
         ReturnScratch(type, result);
     }
+
+    /// <summary>
+    /// Emits a select, the lesser or the greater of two numbers right in the local of its value: one value is assigned, and the
+    /// other over it where that is the one. Where the local has one of the two already (a variable that is assigned under a
+    /// condition), there is one assignment alone.
+    /// </summary>
+    private bool TryEmitChoice(Instruction instruction)
+    {
+        int local = SlotsOf(instruction)[0];
+        var type = CilTypes.Of(instruction.Type);
+        var end = _il.DefineLabel();
+        if (instruction is CallInst call)
+        {
+            string operation = BaseName(call.IntrinsicName!);
+            var extension = operation[0] == 'u' ? Extension.Zero : Extension.Sign;
+            bool least = operation.EndsWith("min", StringComparison.Ordinal);
+            var (first, second) = (call.Operands[0], call.Operands[1]);
+            if (IsHeldIn(second, local) || (first is Constant && second is not Constant && !IsInlined(second)))
+            {
+                (first, second) = (second, first);
+            }
+
+            if (IsHeldIn(second, local) || Reads(second, local))
+            {
+                return false;
+            }
+
+            EmitValue(first, extension);
+            _il.StoreLocal(local);
+            int kept = Keep(second, type, extension);
+            Load(second, kept, extension);
+            _il.LoadLocal(local);
+            _il.Branch((operation[0] == 'u', least) switch
+            {
+                (true, true) => ILOpCode.Bge_un,
+                (true, false) => ILOpCode.Ble_un,
+                (false, true) => ILOpCode.Bge,
+                (false, false) => ILOpCode.Ble,
+            }, end);
+            Load(second, kept, extension);
+            Return(kept, type);
+        }
+        else
+        {
+            var (condition, whenTrue, whenFalse) = (instruction.Operands[0], instruction.Operands[1], instruction.Operands[2]);
+            bool isTrueThere = IsHeldIn(whenTrue, local), isFalseThere = IsHeldIn(whenFalse, local);
+            if (!isTrueThere && !isFalseThere && (Reads(whenTrue, local) || Reads(condition, local)))
+            {
+                return false;
+            }
+
+            var other = isTrueThere ? whenFalse : whenTrue;
+            int kept = Keep(other, type, Extension.Any);
+            if (!isTrueThere && !isFalseThere)
+            {
+                EmitValue(whenFalse);
+                _il.StoreLocal(local);
+            }
+
+            EmitValue(condition, Extension.Zero);
+            _il.Branch(isTrueThere ? ILOpCode.Brtrue : ILOpCode.Brfalse, end);
+            Load(other, kept, Extension.Any);
+            Return(kept, type);
+        }
+
+        _il.StoreLocal(local);
+        _il.MarkLabel(end);
+        return true;
+
+        // (all are computed, before the jump: one that is computed here may be a call)
+        int Keep(Value value, CilType type, Extension extension)
+        {
+            if (!IsInlined(value))
+            {
+                return -1;
+            }
+
+            int kept = RentScratch(type);
+            EmitValue(value, extension);
+            _il.StoreLocal(kept);
+            return kept;
+        }
+
+        void Load(Value value, int kept, Extension extension)
+        {
+            if (kept >= 0)
+            {
+                _il.LoadLocal(kept);
+            }
+            else
+            {
+                EmitValue(value, extension);
+            }
+        }
+
+        void Return(int kept, CilType type)
+        {
+            if (kept >= 0)
+            {
+                ReturnScratch(type, kept);
+            }
+        }
+    }
+
+    /// <summary>Whether a value is held in a local, which has it already then.</summary>
+    private bool IsHeldIn(Value value, int local) => value is Instruction instruction && !IsInlined(value) && IsOneOf(instruction, local);
+
+    /// <summary>Whether the code that computes a value here, or takes it from where it is held, reads a local.</summary>
+    private bool Reads(Value value, int local)
+    {
+        if (value is not Instruction instruction)
+        {
+            return false;
+        }
+
+        if (!IsInlined(value))
+        {
+            return IsOneOf(instruction, local);
+        }
+
+        for (int i = 0; i < instruction.Operands.Length; i++)
+        {
+            // (an access reads the pointer that its address is computed from, which may not be its operand)
+            if (Reads(OperandOf(instruction, i), local))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsOneOf(Instruction instruction, int local) => _slots.TryGetValue(instruction, out int[]? slots) && Array.IndexOf(slots, local) >= 0;
 
     private void EmitGetElementPtr(GetElementPtrInst gep)
     {

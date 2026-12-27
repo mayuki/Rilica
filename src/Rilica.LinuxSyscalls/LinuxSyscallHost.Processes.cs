@@ -449,7 +449,7 @@ public sealed partial class LinuxSyscallHost
             if (end >= 0)
             {
                 length += end;
-                return (byte*)_memory.PointerTo(address, length + 1);
+                return (byte*)_memory.PointerTo(address, length + 1, writes: false);
             }
 
             length = checked(length + bytes.Length);
@@ -509,8 +509,8 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NoChild);
         }
 
-        int* told = status == 0 ? null : (int*)_memory.PointerTo(status, sizeof(int));
-        void* used = usage == 0 ? null : _memory.PointerTo(usage, UsageSize);
+        int* told = status == 0 ? null : (int*)_memory.PointerTo(status, sizeof(int), writes: true);
+        void* used = usage == 0 ? null : _memory.PointerTo(usage, UsageSize, writes: true);
         return WaitForChild((int)process, (options & NoHang) != 0, (child, waits) =>
         {
             long result = HostKernel.Wait(child, (int)(waits ? options & ~NoHang : options | NoHang), out int found, used);
@@ -559,7 +559,7 @@ public sealed partial class LinuxSyscallHost
 
         // (the group 1, which would be any process as wait4 has it, has one of the program's where that is in it itself)
         const int NoGroup = int.MinValue;
-        var told = news == 0 ? null : (HostKernel.ProcessNews*)_memory.PointerTo(news, sizeof(HostKernel.ProcessNews));
+        var told = news == 0 ? null : (HostKernel.ProcessNews*)_memory.PointerTo(news, sizeof(HostKernel.ProcessNews), writes: true);
         int asked = kind == Any ? -1 : kind == Process ? (int)number
             : (int)number != 1 ? -(int)number : HostKernel.GetGroup(0) == 1 ? 0 : NoGroup;
         long result = WaitForChild(asked, (options & NoHang) != 0, (child, waits) =>

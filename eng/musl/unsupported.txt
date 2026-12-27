@@ -34,7 +34,6 @@ warning: it always fails, since the host does not make descriptors for these eve
 
 warning: it always fails, since the host does not have the system call
     unistd.h fchdir copy_file_range
-    fcntl.h posix_fallocate fallocate
     sys/statfs.h statfs fstatfs
     sys/statvfs.h statvfs fstatvfs
 
@@ -71,5 +70,5 @@ warning: it always fails, since there is no other process to share it with
     sys/msg.h msgget
     mqueue.h mq_open
 
-warning: it fails where files are not mapped, and nothing that another process does with the semaphore ends a wait
+warning: nothing that another process does with the semaphore ends a wait, and it fails where files are not mapped (Windows, in a program with a memory of its own)
     semaphore.h sem_open
