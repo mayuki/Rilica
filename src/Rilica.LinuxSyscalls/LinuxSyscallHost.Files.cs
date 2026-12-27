@@ -258,8 +258,8 @@ public sealed partial class LinuxSyscallHost
             return true;
         }
 
-        int count = parts is ["dev", "fd", _, ..] ? 2 : parts.Length > 3 && AreDescriptors(parts[..3]) ? 3 : 0;
-        if (count == 0)
+        int count = parts is ["dev", "fd", ..] ? 2 : parts is ["proc", _, "fd", ..] ? 3 : parts is ["proc", _, "task", _, "fd", ..] ? 5 : 0;
+        if (count == 0 || parts.Length == count || !AreDescriptors(parts.AsSpan(0, count)))
         {
             return false;
         }
@@ -270,9 +270,39 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Whether names are those of a directory that has the descriptors of the process that asks.</summary>
-    private bool AreDescriptors(string[] parts) => !HasDrives && _root == FileSystemRoot
-        && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux() && parts is ["proc", var process, "fd"]
-            && (process is "self" or "thread-self" || process == Environment.ProcessId.ToString())));
+    private bool AreDescriptors(ReadOnlySpan<string> parts)
+    {
+        return !HasDrives && _root == FileSystemRoot && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux()
+            && (parts is ["proc", var process, "fd"] ? process is "self" or "thread-self" || IsThread(process)
+                : parts is ["proc", var one, "task", var thread, "fd"] && (one is "self" or "thread-self" || IsThread(one)) && IsThread(thread))));
+
+        // (one of this process, whose own number is that of its first)
+        static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
+    }
+
+    /// <summary>
+    /// Finds the names by which a link has a descriptor of the program's (<c>access.log</c> that leads to
+    /// <c>/dev/stdout</c>, as images of containers have it), which the system would follow to one of the process's.
+    /// </summary>
+    private bool IsLinkToDescriptor(string[] parts, out string[] names)
+    {
+        const int MostLinks = 40;
+        names = parts;
+        for (int links = 0; !HasDrives && _root == FileSystemRoot && names.Length > 0 && links <= MostLinks; links++)
+        {
+            if (FindDescriptor(names, out _, out _))
+            {
+                return links > 0;
+            }
+
+            if (new FileInfo(HostPathOf(names)).LinkTarget is not { } target || Follow(names[..^1], target, out names) != LinuxErrno.None)
+            {
+                break;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
     private static string DescriptorsOfTheSystem => OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
@@ -287,6 +317,20 @@ public sealed partial class LinuxSyscallHost
         _ when rest.Length > 0 => "/dev/null/none",
         { } open => NumberOfTheSystem(open) is { } own ? DescriptorsOfTheSystem + own : OwnDevice + number,
     };
+
+    /// <summary>
+    /// The same as <see cref="HostPathOf(string[])"/>, where the names are to be used again: a directory of a number is
+    /// known by its own names from here on, since the number may be another's by then.
+    /// </summary>
+    private string HostPathOf(ref string[] parts)
+    {
+        if (FindDescriptor(parts, out int number, out string[] rest) && DirectoryOf(number) is { } open)
+        {
+            parts = [.. open, .. rest];
+        }
+
+        return HostPathOf(parts);
+    }
 
     /// <summary>The number that a descriptor of the program's has in the process, or null for one that the host alone has.</summary>
     private static int? NumberOfTheSystem(Descriptor open) => open switch
@@ -534,13 +578,7 @@ public sealed partial class LinuxSyscallHost
         var errno = Follow(directory, text, out parts);
         if (errno == LinuxErrno.None)
         {
-            if (FindDescriptor(parts, out int number, out string[] rest) && DirectoryOf(number) is { } open)
-            {
-                // (by its own names from here on: the number may be another's when they are used again)
-                parts = [.. open, .. rest];
-            }
-
-            hostPath = HostPathOf(parts);
+            hostPath = HostPathOf(ref parts);
             if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath)
                 && WindowsPaths.OfOtherPrograms(hostPath) is null && !Path.Exists(hostPath))
             {
@@ -645,6 +683,12 @@ public sealed partial class LinuxSyscallHost
         if (!followsLink && IsLink(hostPath))
         {
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
+        }
+
+        if (followsLink && !(create && exclusive) && IsLinkToDescriptor(parts, out string[] names))
+        {
+            parts = names;
+            hostPath = HostPathOf(ref parts);
         }
 
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;

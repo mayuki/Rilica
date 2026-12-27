@@ -55,11 +55,12 @@ public sealed class DescriptorPathTests : IDisposable
             dup2(file, 1);
             int errors = put("/dev/stdout", "output\n") | put(path(directory, 1), "by number\n") | put(path(directory, file), "own\n");
             int same = is("/dev/stdout", file) & is(path(directory, 1), file) & is(path(directory, file), file);
+            errors |= put("link", "by a link\n");
             dup2(before, 1);
             same &= readlink("/dev/stdout", text, sizeof text) > 0 || errno == EINVAL;
             printf("%d %d %d", errors, same, is(path(directory, before), before));
             fflush(stdout);
-            printf("%d\n", put("/dev/stdout", " to the stream "));
+            printf("%d\n", put("/dev/stdout", " to the stream ") | put("link to link", "by links "));
             lseek(file, 0, SEEK_SET);
             printf("%.*s", (int)read(file, text, sizeof text), text);
 
@@ -87,6 +88,9 @@ public sealed class DescriptorPathTests : IDisposable
 
         int main(int count, char **arguments)
         {
+            // (as images of containers have a server's log lead to its output)
+            symlink("/dev/stdout", "link");
+            symlink("link", "link to link");
             for (int i = 1; i < count; i++) look(arguments[i]);
             return 0;
         }
@@ -95,10 +99,11 @@ public sealed class DescriptorPathTests : IDisposable
     private const string Output =
         """
         3 4 5
-        0 1 1 to the stream 0
+        0 1 1 to the stream by links 0
         output
         by number
         own
+        by a link
         -2 -2 2 -2 -20
         1 1 /folder /file
         0 1 2 3 4 5 6 
@@ -116,7 +121,7 @@ public sealed class DescriptorPathTests : IDisposable
         using var program = LinuxProgram.BuildWithLibc(Program, model);
         program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
         program.Host.CurrentDirectory = _directory;
-        string[] names = OperatingSystem.IsLinux() ? ["/dev/fd", "/proc/self/fd", $"/proc/{Environment.ProcessId}/fd"] : ["/dev/fd"];
+        string[] names = OperatingSystem.IsLinux() ? ["/dev/fd", "/proc/self/fd", $"/proc/{Environment.ProcessId}/fd", $"/proc/self/task/{Environment.ProcessId}/fd"] : ["/dev/fd"];
         foreach (string name in names)
         {
             program.Host.Arguments.Add(name);
@@ -124,5 +129,40 @@ public sealed class DescriptorPathTests : IDisposable
 
         int code = program.Run();
         Assert.Equal((string.Concat(names.Select(static _ => Output)), "", 0), (program.Output, program.Error, code));
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AreOfNothingUnderADirectory(AddressModel model)
+    {
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            int main(int count, char **arguments)
+            {
+                for (int i = 1; i < count; i++) {
+                    char text[4096];
+                    int opened = open(arguments[i], O_RDONLY) < 0 ? errno : 0, read = readlink(arguments[i], text, sizeof text) < 0 ? errno : 0;
+                    int linked = symlink(arguments[i], "link") ? errno : 0;
+                    printf("%d %d %d %d\n", opened, read, linked, open("link", O_RDONLY) < 0 ? errno : 0);
+                }
+                return 0;
+            }
+            """,
+            model);
+        program.Host.RootDirectory = _directory;
+        string[] paths = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", $"/proc/self/task/{Environment.ProcessId}/fd/0", "/proc/self/root/proc/self/fd/0", "/proc/self/cwd"];
+        foreach (string path in paths)
+        {
+            program.Host.Arguments.Add(path);
+        }
+
+        int code = program.Run();
+        Assert.Equal((string.Concat(paths.Select(static _ => "2 2 1 2\n")), "", 0), (program.Output, program.Error, code));
     }
 }
