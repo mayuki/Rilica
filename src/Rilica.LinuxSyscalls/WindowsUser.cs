@@ -7,98 +7,206 @@ namespace Rilica.LinuxSyscalls;
 /// environment variables that the program starts with. Nothing that comes to it later says who wrote it.
 /// </summary>
 /// <remarks>
-/// The host's lock is held where this is asked or told of anything.
+/// As much of it as can be is told to the program as Linux has it, and need not be known then. For what is known may be
+/// asked for by somebody else as well: who starts a server with <c>--key ..\tls\key.pem</c> does not mean that anybody
+/// may have <c>/..\tls\key.pem</c>. The host's lock is held where any of this is asked.
 /// </remarks>
-internal sealed class WindowsUser
+/// <param name="start">The directory that the program starts in.</param>
+/// <param name="look">Tells whether a directory (true), a file (false) or nothing (null) of the host's is at a path.</param>
+/// <param name="isOfAClient">Whether a web server starts the program for somebody (CGI), whose words are among all these.</param>
+internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bool isOfAClient = false)
 {
-    /// <summary>What a path may be behind in an argument (<c>--file=C:\x</c>, <c>@C:\x</c>), and what may be behind it there.</summary>
+    /// <summary>What a path may be behind in an argument (<c>if=C:\x</c>), and what may be behind it there.</summary>
     private static readonly SearchValues<char> s_before = SearchValues.Create("=@:,;|\"'"), s_behind = SearchValues.Create(",;|\"'");
 
-    /// <summary>Where a path may begin in the arguments that the program has as they are.</summary>
-    private readonly List<(string Argument, int Start)> _texts = [];
-
-    /// <summary>The program's directories, as it was told them.</summary>
-    private readonly HashSet<string> _directories = [];
-
-    private readonly HashSet<string> _servers = new(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>
-    /// Takes an argument, and tells it as the program is to have it: a whole path as Linux has it, by which the program
-    /// knows it for one (<c>C:\data</c> is <c>/C:/data</c>), and any other text as it is. That may be a path from the
-    /// current directory (<c>..\x</c>), have a path in it (<c>--file=C:\x</c>), or be none at all (<c>\d+</c>): only
-    /// where the program opens a file by it is that known.
+    /// The paths that the program was given as they are, and whether each is all of an argument, or of the value of an
+    /// option, so that the program may make other names of it.
     /// </summary>
-    public string TakeArgument(string argument)
+    private readonly Dictionary<string, bool> _texts = [];
+
+    private readonly HashSet<string> _servers = new(start is [WindowsPaths.Shares, var server, ..] ? [server] : [], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Takes the arguments, and tells them as the program is to have them.</summary>
+    /// <remarks>
+    /// A whole path is one as Linux has it, by which the program knows it for one (<c>C:\data</c> is <c>/C:/data</c>). So
+    /// is one from a directory if something is there (<c>..\data</c> is <c>../data</c>), or may well be made: else it may
+    /// be an expression (<c>.\d</c>). All other text stays as it is, since nobody can tell what it is for: the program may
+    /// take a path out of it (<c>if=C:\data</c>), or send it to somebody.
+    /// </remarks>
+    public string[] TakeArguments(IEnumerable<string> arguments)
     {
-        string taken = TakeVariable(argument);
-        if (!ReferenceEquals(taken, argument))
+        string[] taken = [.. arguments.Select(argument => Take(argument, TakeWhole) ?? argument)];
+        if (isOfAClient)
         {
             return taken;
         }
 
-        int last = argument.LastIndexOf('\\');
-        for (int start = 0; start < argument.Length; start++)
+        // (a program may look for one file in the directory that another argument names: "-p C:\www -c conf\x")
+        string[][] directories = !taken.Any(static argument => argument.Contains('\\')) ? [] :
+            [start, .. taken.SelectMany(static argument => StartsOf(argument).Select(at => argument[at..])).Select(DirectoryAt).OfType<string[]>()];
+        for (int i = 0; i < taken.Length; i++)
         {
-            // ("-oC:\x" is an option of one letter and its value)
-            bool mayBegin = start == 0 || s_before.Contains(argument[start - 1]) || (start == 2 && argument[0] == '-' && argument[1] != '-');
-            var text = argument.AsSpan(start);
-            if (mayBegin && (start <= last || WindowsPaths.BeginsWithDrive(text)))
+            if (Take(taken[i], value => TakeRelative(value, directories)) is { } argument)
             {
-                _texts.Add((argument, start));
-                if (text.StartsWith(@"\\") && WindowsPaths.Follow([], argument[start..], (0, text.Length), out string[] parts) == LinuxErrno.None)
-                {
-                    TakeServerOf(parts);
-                }
+                taken[i] = argument;
+            }
+            else
+            {
+                Remember(taken[i]);
             }
         }
 
-        return argument;
+        return taken;
+
+        string[]? DirectoryAt(string path) => LookAt(path, start, out string[] parts) == true ? parts : null;
     }
 
     /// <summary>
-    /// The same of an environment variable. One that is no whole path (<c>PATH</c>, a list) is not known again: it is
-    /// seldom the user's, and there are always some.
+    /// Takes the value of an environment variable, and tells it as the program is to have it. A list (<c>PATH</c>) stays
+    /// as it is, and so does a path from a directory.
     /// </summary>
-    public string TakeVariable(string value)
+    public string TakeVariable(string value) => TakeWhole(value) ?? value;
+
+    /// <summary>
+    /// Where a path may begin that is all of an argument, or of the value of an option in it (<c>-oC:\x</c>,
+    /// <c>--file=C:\x</c>), or the file that an argument is in (<c>@C:\x</c>).
+    /// </summary>
+    private static IEnumerable<int> StartsOf(string argument)
     {
-        string path = value.StartsWith(WindowsPaths.Root, StringComparison.Ordinal) ? value[WindowsPaths.Root.Length..] : value;
-        string? shares = path.StartsWith(@"\\", StringComparison.Ordinal) ? path[2..]
-            : path.Length < value.Length && path.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase) ? path[4..]
-            : null;
-        string names = shares ?? (WindowsPaths.BeginsWithDrive(path) && path.Length > 2 ? path[2..] : "");
-        if (names.Length == 0 || names.Contains(';') || names.Split('\\', '/').Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name)))
+        yield return 0;
+        if (argument is ['@', _, ..])
         {
-            return value;
+            yield return 1;
+        }
+        else if (argument is ['-', not '-', _, ..])
+        {
+            yield return 2;
         }
 
-        if (shares is null)
+        if (argument is ['-', ..] && argument.IndexOf('=') is > 0 and var equals)
+        {
+            yield return equals + 1;
+        }
+    }
+
+    /// <summary>Has a path in an argument written otherwise, or tells null.</summary>
+    private static string? Take(string argument, Func<string, string?> write) =>
+        StartsOf(argument).Select(at => write(argument[at..]) is { } path ? argument[..at] + path : null).FirstOrDefault(static each => each is not null);
+
+    /// <summary>A whole path as Linux has it, or null for any other text.</summary>
+    private string? TakeWhole(string text)
+    {
+        const string RootOfShares = $@"{WindowsPaths.Root}{WindowsPaths.Shares}\";
+        string path = text.StartsWith(RootOfShares, StringComparison.Ordinal) ? @"\\" + text[RootOfShares.Length..]
+            : text.StartsWith(WindowsPaths.Root, StringComparison.Ordinal) ? text[WindowsPaths.Root.Length..] : text;
+        if (!IsWhole(path) || !IsPath(path))
+        {
+            return null;
+        }
+
+        if (WindowsPaths.BeginsWithDrive(path))
         {
             return "/" + path.Replace('\\', '/');
         }
 
-        // (a server and a share. "\\.\pipe" is neither, and no "\\\\" of an expression)
-        if (shares.Split('\\', '/') is not [var server, not "", ..] || server is "" or ".")
+        string share = path[2..].Replace('\\', '/');
+        if (!isOfAClient)
         {
-            return value;
+            _servers.Add(share[..share.IndexOf('/')]);
         }
 
-        _servers.Add(server);
-        return $"/{WindowsPaths.Shares}/{shares.Replace('\\', '/')}";
+        return $"/{WindowsPaths.Shares}/{share}";
     }
 
-    /// <summary>Takes a directory that the program is told it is in, which it may put before a path of the user's.</summary>
-    public void TakeDirectory(string directory)
+    /// <summary>A path from one of some directories as Linux has it, or null for any other text, and where nothing is there.</summary>
+    private string? TakeRelative(string text, string[][] directories)
     {
-        if (_texts.Count > 0)
+        if (!text.Contains('\\') || !IsPath(text) || IsWhole(text))
         {
-            _directories.Add(directory);
+            return null;
         }
+
+        int end = text.LastIndexOfAny(['\\', '/']) + 1;
+        bool isToBeMade = MayBeMade(text[..end], text[end..]);
+        return directories.Any(directory => LookAt(text, directory, out _) is not null || (isToBeMade && LookAt(text[..end], directory, out _) == true))
+            ? text.Replace('\\', '/') : null;
+
+        // What is in a directory that is there may be no path as well (@"src\.c", "tmp\nx"). But these are to be told from an
+        // expression: what leaves the directory, which it is best not to know, and many files (@"frames\%03d.png"), which
+        // the program opens by other names
+        static bool MayBeMade(string directory, string name) =>
+            name.ContainsAny('%', '#') ? Path.HasExtension(name)
+            : name.Length > 1 && char.IsLetterOrDigit(name[0]) && !name.AsSpan().ContainsAny("+()[]{}^$") && (directory[0] == '.' || NamesOf(directory).Contains(".."));
+    }
+
+    /// <summary>Keeps what is a path in an argument, for where the program opens a file by it.</summary>
+    private void Remember(string argument)
+    {
+        const int LongestPath = 4096;
+        int[] starts = [.. StartsOf(argument)];
+        for (int at = 0; at < argument.Length; at++)
+        {
+            if (starts.Contains(at) || s_before.Contains(argument[at - 1]))
+            {
+                string text = argument.Substring(at, Math.Min(argument.Length - at, LongestPath));
+                Keep(text, starts.Contains(at));
+                Keep(text[..(text.IndexOfAny(s_behind) is >= 0 and var end ? end : text.Length)], false);
+            }
+        }
+
+        void Keep(string text, bool isAll)
+        {
+            // (a directory is of no use to the program, which would want what is in it, but it may be to somebody else)
+            if ((text.Contains('\\') || IsWhole(text)) && IsPath(text) && HasName(text) && LookAt(text, start, out _) != true)
+            {
+                _texts[text] = isAll || _texts.GetValueOrDefault(text);
+                TakeWhole(text);
+            }
+        }
+    }
+
+    private static string[] NamesOf(string path) => (WindowsPaths.BeginsWithDrive(path) ? path[2..] : path).Split('\\', '/');
+
+    /// <summary>Whether a path has more in it than the way to a directory: <c>..\</c> and <c>C:\</c> name nothing.</summary>
+    private static bool HasName(string path) => NamesOf(path).Any(static name => name is not ("" or "." or ".."));
+
+    /// <summary>Whether a path is from a drive or a share.</summary>
+    private static bool IsWhole(string path) =>
+        (WindowsPaths.BeginsWithDrive(path) && path.Length > 2) || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether a text can be a path, from a directory, a drive or a share. One from the root of whichever drive the process
+    /// is on (<c>\x</c>) is none here: a <c>\</c> alone begins what is quoted in an argument, too.
+    /// </summary>
+    private static bool IsPath(string text)
+    {
+        string[] names = NamesOf(text);
+        return text.Length > 0 && !text.Contains(';') && !names.Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name))
+            && (WindowsPaths.BeginsWithDrive(text) || text[0] is not ('\\' or '/')
+
+                // (with a server and a share, which "\\.\pipe" has not, nor the "\\\\" of an expression)
+                || (text.StartsWith(@"\\", StringComparison.Ordinal) && names is [_, _, not ("" or "." or ".."), not ("" or "." or ".."), ..]));
     }
 
     /// <summary>
-    /// Takes the server that a directory is of, where it is of one, for one that the program may ask. To ask any other is
-    /// more than to find no file there: Windows tells the server who the user is, and proves it.
+    /// Tells what is at a path that the user writes. Of the shares of other machines that is known only where the program
+    /// is on one: to ask may take long, and the program may not even want to know.
     /// </summary>
+    private bool? LookAt(string path, string[] from, out string[] parts)
+    {
+        parts = [];
+        return path.Length > 0 && WindowsPaths.Follow(from, path, (0, path.Length), out parts) == LinuxErrno.None
+            && (parts is not [WindowsPaths.Shares, ..] || (start is [WindowsPaths.Shares, ..] && MayAsk(parts))) ? look(parts) : null;
+    }
+
+    /// <summary>
+    /// Whether a path leads to no server that nobody named. To ask one is more than to find no file there: Windows tells
+    /// it who the user is, and proves it.
+    /// </summary>
+    public bool MayAsk(string[] parts) => parts is not [WindowsPaths.Shares, var server, ..] || _servers.Contains(server);
+
+    /// <summary>Takes the server that a link leads to, whose maker has named it.</summary>
     public void TakeServerOf(string[] parts)
     {
         if (parts is [WindowsPaths.Shares, var server, ..])
@@ -107,60 +215,51 @@ internal sealed class WindowsUser
         }
     }
 
-    public bool MayAsk(string[] parts) => parts is not [WindowsPaths.Shares, var server, ..] || _servers.Contains(server);
-
     /// <summary>
-    /// The part of a path that the user wrote, or nothing: its beginning, or what is behind a directory that the program
-    /// was told to be in. For it may put that before a path that does not begin with a <c>/</c>, since that is what one
-    /// from there is to it (<c>/C:/Users/x/C:\data</c>).
+    /// The part of a path that the user wrote, or nothing: its beginning, or what is behind the name of the directory that
+    /// the program started in. For a program may put that before a path that does not begin with a <c>/</c>, since that is
+    /// what one from there is to it (<c>/C:/Users/x/..\data</c>).
     /// </summary>
-    public (int Start, int End) FindIn(string path)
+    /// <param name="from">
+    /// The directory that the path is followed from. The user has written paths for the one that the program started in, as
+    /// long as that has not gone to any: a server goes to the one that it serves, if only to the same, and opens there
+    /// what it is asked for.
+    /// </param>
+    public (int Start, int End) FindIn(string path, string[] from)
     {
-        if (_texts.Count == 0)
+        // (the very object is the program's directory until then, and no other descriptor's)
+        if (_texts.Count == 0 || !ReferenceEquals(from, start))
         {
             return default;
         }
 
-        int length = LengthAt(path);
-        for (int slash = path[0] == '/' ? 0 : -1; length == 0 && slash >= 0; slash = path.IndexOf('/', slash + 1))
-        {
-            if (_directories.Contains(slash == 0 ? "/" : path[..slash]))
-            {
-                length = LengthAt(path.AsSpan(slash + 1));
-                if (length > 0)
-                {
-                    return (slash + 1, slash + 1 + length);
-                }
-            }
-        }
-
-        return (0, length);
+        string before = path[0] != '/' ? "" : $"/{string.Join('/', start)}".TrimEnd('/') + "/";
+        return path.StartsWith(before, StringComparison.Ordinal) && LengthAt(path.AsSpan(before.Length)) is > 0 and var length
+            ? (before.Length, before.Length + length) : default;
     }
 
-    /// <summary>
-    /// How much of a path is what the user wrote: all of a text of theirs, which something may follow, or its beginning
-    /// where that is a directory on the way to it.
-    /// </summary>
+    /// <summary>How much of a path is what the user wrote, from its beginning on.</summary>
     private int LengthAt(ReadOnlySpan<char> path)
     {
         int longest = 0;
-        foreach (var (argument, start) in _texts)
+        foreach (var (text, isAll) in _texts)
         {
-            var text = argument.AsSpan(start);
-            int length = path.CommonPrefixLength(text);
-            if (length < text.Length && !s_behind.Contains(text[length]) && !(length == path.Length && text[length] == '/'))
-            {
-                // Another file beside it, for one that names several ("frames\%d.png"). But not where that is outside of
-                // the current directory: who named "..\x" does not say that all else there is meant too.
-                var directory = text[..(text[..length].LastIndexOf('\\') + 1)];
-                length = directory.Length > 1 && directory[0] != '\\' && !WindowsPaths.BeginsWithDrive(directory) && !directory.Contains("..", StringComparison.Ordinal)
-                    ? directory.Length
-                    : 0;
-            }
+            int common = path.CommonPrefixLength(text);
+            bool isText = common == text.Length ? common == path.Length || (isAll && MayBeBehind(text, path[common..]))
 
-            longest = Math.Max(longest, length);
+                // (a directory on the way, which the program may make)
+                : isAll && common == path.Length && text[common] is '\\' or '/' && HasName(text[..common]);
+            longest = isText ? Math.Max(longest, common) : longest;
         }
 
         return longest;
     }
+
+    /// <summary>
+    /// Whether the program may have put something behind a path: the name of what is in a directory, or for a file the end
+    /// of another one's name (<c>x.db-journal</c>).
+    /// </summary>
+    private bool MayBeBehind(string text, ReadOnlySpan<char> rest) =>
+        rest[0] == '/' ? LookAt(text, start, out _) == true && !rest.ToString().Split('/').Contains("..")
+        : rest[0] is '-' or '.' or '_' or '~' && !rest.Contains('/') && text[^1] is not ('\\' or '/') && LookAt(text, start, out _) != true;
 }

@@ -2981,27 +2981,41 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   like any other. So a path is read as Windows reads it only where it is known who wrote it, and otherwise these are
   names here too, which no file has: nothing is found by them (`ENOENT`), and nothing can be made (`EINVAL`).
   - **A program** (`LinuxSyscallHost.Run`, `--executable`) knows what its user wrote by its arguments (`WindowsUser`).
-    - One that is a whole path is given to it as Linux has it, `/C:/data` for `C:\data` and `/UNC/server/share` for
-      `\\server\share`, by which the program knows it for one. So is an environment variable. `echo C:\x` writes
-      `/C:/x`.
-    - Any other argument stays as it is, for nobody can tell a path from the current directory (`..\x`) from an
-      expression (`.\d`), and one may have a path in it (`--file=C:\x`, `-d @C:\x`). Where the program then opens
-      something by just that text, it is read as on Windows. The program may put behind it what begins with no `\`
-      (`x.db-journal`), or before it a directory that `getcwd` told it, as SQLite does with all that does not begin
-      with a `/`: `/C:/Users/x/C:\data\x.db` is `C:\data\x.db`.
-    - Files beside one that is named so are found if they are in a directory below the current one, for an argument
-      that stands for many (`frames\%03d.png`). Outside of it they are not, since who starts a server by `..\index.php`
-      does not give away all of `..`: there `/` is to be written (`../frames/%03d.png`).
+    But who starts a server with `--key ..\tls\key.pem` does not mean that anybody may have `/..\tls\key.pem`. So as
+    much as can be is given to the program as Linux has it, and the host need not know it any more.
+    - This is done with an argument that is a path, with the value of an option (`--file=C:\x`, `-oC:\x`) and with what
+      is behind an `@`. A whole path is one wherever it leads: `/C:/data` for `C:\data`, `/UNC/server/share` for
+      `\\server\share`; the program knows it by that for a whole one. `echo C:\x` writes `/C:/x`. An environment
+      variable is given so too.
+    - A path from a directory (`..\x`) looks like an expression (`.\d`), so there has to be something: a file or a
+      directory of that name (`../x`), also in a directory that another argument names (`-p C:\www -c conf\my.conf`);
+      or the directory for a new one, where the path leaves the current one (`..\new.db`) or stands for many files
+      (`frames\%03d.png`), and the name looks like one.
+    - Any other argument stays as it is, for nobody can tell what the program does with it: it may take a path out of it
+      (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
+      Windows. If it is all of the argument, or of the value of an option, a program may also make other names of it:
+      `sub\x.db-journal`, or `sub\new/x` once there is such a directory.
+    - That is so only as long as the program is in the directory that it was started in, and has not gone to any
+      (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
+      directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
+    - No path is what names nothing (`\`, `C:`, `..\`), nor what begins with one `\`, which is mostly what is quoted.
+    - What is left: **a server that never goes to a directory, and serves the one that it is started in**, gives what
+      its user named with a `\` in the middle of an argument (`key=..\x`), or before there was a directory for it, if
+      it is asked for just that. A server's arguments are best written with `/`: the host then has nothing to know of
+      them.
     - What the program reads somewhere else, in a file with settings or as something typed, is not known for its
       user's. `/C:/data` is understood everywhere.
     - It asks no other servers for a share than those in its arguments and variables, and that of the directory that it
       was started in: Windows tells a server who the user is, and proves it.
+    - What a web server starts for a client (CGI, known by `GATEWAY_INTERFACE`) has that one's words in its arguments
+      and variables. So only whole paths are written as on Linux there, nothing is looked for, and no server is taken
+      from them. (The same will hold for a program that a program of this host starts, which may have looked through the
+      arguments as on Linux. Windows has no such calls here yet.)
   - **A library** has C# code for a caller, which joins paths by `\` (`Path.Combine("data/db", "x.db")`). So `\` parts
     names everywhere in its paths, but for a `..\` behind a `/`, and a path of its caller's may be behind the current
     directory. Whoever gives such a library names that others have written looks through them first, as with any C#
     code, or gives it a `RootDirectory`.
-  - **A link** (`symlink`) leads to what is written with a `/`, but for an argument of a program's: Windows would
-    follow the `..\..` of an archive.
+  - **A link** (`symlink`) leads to what is written with a `/`: Windows would follow the `..\..` of an archive.
 
   (`readlink` of a path that is written as on Windows tells the path as the program has it, as if it were a link to
   there: `realpath` goes from `/` to `/`, and would take all of it for one name.)

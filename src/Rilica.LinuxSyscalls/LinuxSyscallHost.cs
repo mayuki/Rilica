@@ -377,12 +377,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// <summary>What a program with all files of Windows can know for a path as its user writes them, and otherwise null.</summary>
     private WindowsUser? _windowsUser;
 
-    private WindowsUser? TakeUser()
-    {
-        _windowsUser = HasDrives && !_isLibrary ? new WindowsUser() : null;
-        _windowsUser?.TakeServerOf(_currentDirectory);
-        return _windowsUser;
-    }
+    private WindowsUser? TakeUser() => _windowsUser = !HasDrives || _isLibrary ? null : new WindowsUser(_currentDirectory, parts =>
+        HostPathOf(parts) is var path && IsOfTheProgramAlone(path) ? null
+        : Directory.Exists(path) ? true
+        : File.Exists(path) ? false
+        : null, EnvironmentVariables.ContainsKey("GATEWAY_INTERFACE"));
 
     /// <summary>
     /// Starts a library, a program without <c>main</c>: calls the exported <c>_initialize</c> of <c>crt1-reactor.o</c>
@@ -491,7 +490,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         const long ThreadsEntry = 0x10000;
         const int RandomSize = 16;
 
-        byte[][] arguments = [.. Arguments.Select(argument => HostProcess.BytesOf(user?.TakeArgument(argument) ?? argument))];
+        byte[][] arguments = [.. (user?.TakeArguments(Arguments) ?? Arguments.AsEnumerable()).Select(HostProcess.BytesOf)];
         byte[][] environment = [.. EnvironmentVariables.Select(v => Encoding.UTF8.GetBytes($"{v.Key}={user?.TakeVariable(v.Value) ?? v.Value}\0"))];
         (long Type, long Value)[] auxiliary =
         [

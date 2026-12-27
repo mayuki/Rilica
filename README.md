@@ -166,9 +166,10 @@ in it that the program needs of Rilica; `hello.runtimeconfig.json`, which is wri
 `dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise.
 
 On Windows the program finds the drives in its `/`: `C:\data` is `/C:/data` to it. Its user may write `C:\data` and
-`..\data` as arguments, and nowhere else: in a file with settings, or a list of files, it is `/C:/data`, since what a
-program reads may be from anybody ([The host of Linux system
-calls](docs/design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
+`..\data` as arguments, and `C:\data` in an environment variable, and nowhere else: in a file with settings, or a list
+of files, it is `/C:/data`, since what a program reads may be from anybody. A `/` does in arguments as well, and is
+better for a server's, and in the middle of one (`key=../data/x`): [The host of Linux system
+calls](docs/design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls) says why.
 
 One for WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
 

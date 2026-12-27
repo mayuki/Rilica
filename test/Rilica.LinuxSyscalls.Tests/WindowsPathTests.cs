@@ -185,8 +185,6 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData("/C:/x", null)]
     [InlineData("C:", null)]
     [InlineData("C:x", null)]
-    [InlineData(@"..\x", null)]
-    [InlineData(@"--file=C:\x", null)]
     [InlineData(@"C:\a;D:\b", null)]
     [InlineData(@"C:\a;b", null)]
     [InlineData(@"C:\\Users\\.*", null)]
@@ -199,69 +197,190 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"\\?\Volume{1}\x", null)]
     public void AnArgumentThatIsAWholePathIsOneOfLinux(string argument, string? given)
     {
-        Assert.Equal(given ?? argument, new WindowsUser().TakeArgument(argument));
-        Assert.Equal(given ?? argument, new WindowsUser().TakeVariable(argument));
+        Assert.All((bool[])[false, true], isOfAClient =>
+        {
+            Assert.Equal([given ?? argument], UserInWww(isOfAClient).TakeArguments([argument]));
+            Assert.Equal(given ?? argument, UserInWww(isOfAClient).TakeVariable(argument));
+        });
     }
 
-    /// <summary>What it leads to where the program opens what it was given, or puts its directory before that, or something behind it.</summary>
+    /// <summary>
+    /// So is one in an option, and one from a directory that something is at, or may well be made at: then nothing has to
+    /// be known of it. Anything else may be no path.
+    /// </summary>
     [Theory]
-    [InlineData(@"..\x.db", @"..\x.db", "C:|x.db")]
-    [InlineData(@"..\x.db", @"..\x.db-journal", "C:|x.db-journal")]
-    [InlineData(@"..\x.db", @"..\x.db/y", "C:|x.db|y")]
-    [InlineData(@"..\x.db", "x.db", "C:|www|x.db")]
-    [InlineData(@"..\x.db", @"..\y", null)]
-    [InlineData(@"..\x.db", @"..\x.dbz\y", null)]
-    [InlineData(@"..\x.db", @"..\x.db\..\..\y", null)]
-    [InlineData(@"..\x.db", @"..\x.db/..\..\y", null)]
-    [InlineData(@"..\x.db", @"html/..\x.db", null)]
-    [InlineData(@"..\x.db", @"..", "C:")]
-    [InlineData(@"..\", @"..\/x", "C:|x")]
-    [InlineData(@"sub\x.db", @"sub\x.db", "C:|www|sub|x.db")]
-    [InlineData(@"sub/a\x.db", @"sub/a\x.db", "C:|www|sub|a|x.db")]
-    [InlineData(@"sub\a/x.db", @"sub\a", "C:|www|sub|a")]
-    [InlineData(@"C:", "C:", "C:")]
-    [InlineData(@"C:x", "C:x", null)]
-    [InlineData(@"\x", @"\x", null)]
-    [InlineData(@"\\.\pipe\x", @"\\.\pipe\x", null)]
+    [InlineData(@"--file=C:\x", "--file=/C:/x")]
+    [InlineData(@"-oC:\x", "-o/C:/x")]
+    [InlineData(@"-file=C:\x", "-file=/C:/x")]
+    [InlineData(@"@C:\x", "@/C:/x")]
+    [InlineData(@"--root=C:\", "--root=/C:/")]
+    [InlineData(@"--drive=C:", null)]
+    [InlineData(@"..\old.db", "../old.db")]
+    [InlineData(@"--file=..\tls\key.pem", "--file=../tls/key.pem")]
+    [InlineData(@"-o..\tls\key.pem", "-o../tls/key.pem")]
+    [InlineData(@"@..\old.db", "@../old.db")]
+    [InlineData(@"..\", "../")]
+    [InlineData(@"..\..\", null)]
+    [InlineData(@".\sub", "./sub")]
+    [InlineData(@"sub\old.c", "sub/old.c")]
+    [InlineData(@"conf\my.conf", null)]
 
-    // (in an argument)
-    [InlineData(@"--file=C:\data\x.db", @"C:\data\x.db", "C:|data|x.db")]
-    [InlineData(@"--file=C:\data\x.db", @"C:\data\y.db", null)]
-    [InlineData("--file=C:/data/x.db", "C:/data/x.db", "C:|data|x.db")]
-    [InlineData(@"--file=..\x.db", @"..\x.db", "C:|x.db")]
-    [InlineData(@"--file=\\server\share\x", @"\\server\share\x", "UNC|server|share|x")]
-    [InlineData(@"--file=\\?\C:\x", @"\\?\C:\x", "C:|x")]
-    [InlineData(@"-oC:\x", @"C:\x", "C:|x")]
-    [InlineData(@"--oC:\x", @"C:\x", null)]
-    [InlineData(@"@C:\x", @"C:\x", "C:|x")]
+    // (to be made)
+    [InlineData(@"..\new.db", "../new.db")]
+    [InlineData(@"--file=..\tls\new.pem", "--file=../tls/new.pem")]
+    [InlineData(@".\new.db", "./new.db")]
+    [InlineData(@"sub\..\..\new.db", "sub/../../new.db")]
+    [InlineData(@"..\none\new.db", null)]
+    [InlineData(@"sub\new.db", null)]
+    [InlineData(@"sub\%03d.png", "sub/%03d.png")]
+    [InlineData(@"..\%03d.png", "../%03d.png")]
+    [InlineData(@"none\%03d.png", null)]
+
+    // (an expression, and what is printed)
+    [InlineData(@".\d", null)]
+    [InlineData(@"..\d+", null)]
+    [InlineData(@"..\d{2}", null)]
+    [InlineData(@"sub\.c", null)]
+    [InlineData(@"sub\nx", null)]
+    [InlineData(@"sub\n%d", null)]
+
+    // (the program may have it for data)
+    [InlineData(@"file=C:\x", null)]
+    [InlineData(@"file=..\old.db", null)]
+    [InlineData(@"{""file"":""C:\\tls\\key.pem""}", null)]
+    public void WhatAnArgumentNamesIsWrittenAsOnLinux(string argument, string? given)
+    {
+        Assert.Equal(["-x", given ?? argument], UserInWww().TakeArguments(["-x", argument]));
+        Assert.Equal(argument.StartsWith('-') || argument is ['@' or '.' or 's' or 'c', ..] ? argument : given ?? argument, UserInWww().TakeVariable(argument));
+    }
+
+    /// <summary>A program may look for one file in the directory that another argument names, which is where the user has it.</summary>
+    [Theory]
+    [InlineData(@"C:\data", @"conf\my.conf", "/C:/data", "conf/my.conf")]
+    [InlineData(@"..\data", @"conf\%03d.png", "../data", "conf/%03d.png")]
+    [InlineData(@"--prefix=C:\data", @"--file=conf\my.conf", "--prefix=/C:/data", "--file=conf/my.conf")]
+    [InlineData("C:/data", @"conf\none.conf", "/C:/data", @"conf\none.conf")]
+    public void AnArgumentMayBeInTheDirectoryOfAnother(string directory, string argument, string givenDirectory, string given) =>
+        Assert.Equal([givenDirectory, given], UserInWww().TakeArguments([directory, argument]));
+
+    /// <summary>
+    /// What is no path of Linux in the argument that the program has, and what it leads to where the program opens that, or
+    /// puts its directory before it, or something behind it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"..\none\x.db", @"..\none\x.db", "C:|none|x.db")]
+    [InlineData(@"..\none\x.db", @"..\none\x.db-journal", "C:|none|x.db-journal")]
+    [InlineData(@"..\none\x.db", @"..\none", "C:|none")]
+    [InlineData(@"..\none\x.db", @"..", "C:")]
+    [InlineData(@"..\none/x.db", @"..\none", "C:|none")]
+    [InlineData(@"..\none\x.db", @"..\none\", null)]
+    [InlineData(@"..\none\x.db", @"..\none\y.db", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.dbz", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db/y", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db-private/y", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db\y", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db/../y", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db-/..\y", null)]
+    [InlineData(@"..\none\x.db", @"html/..\none\x.db", null)]
+    [InlineData(@"none\x.db", @"none\x.db", "C:|www|none|x.db")]
+    [InlineData(@"none/a\x.db", @"none/a\x.db", "C:|www|none|a|x.db")]
+    [InlineData(@"--file=..\none\x.db", @"..\none\x.db-journal", "C:|none|x.db-journal")]
+
+    // (in an argument, and just that)
+    [InlineData(@"if=C:\data\x.db", @"C:\data\x.db", "C:|data|x.db")]
+    [InlineData(@"if=C:\data\x.db", @"C:\data\x.db-journal", null)]
+    [InlineData(@"if=C:\data\x.db", @"C:\data", null)]
+    [InlineData("if=C:/data/x.db", "C:/data/x.db", "C:|data|x.db")]
+    [InlineData(@"if=..\x.db", @"..\x.db", "C:|x.db")]
+    [InlineData(@"if=\\server\share\x", @"\\server\share\x", "UNC|server|share|x")]
     [InlineData(@"file=@C:\x;type=text/plain", @"C:\x", "C:|x")]
     [InlineData(@"file=@""C:\x"";type=text/plain", @"C:\x", "C:|x")]
     [InlineData(@"concat:C:\x|..\y", @"..\y", "C:|y")]
     [InlineData(@"concat:C:\x|..\y", @"C:\x", "C:|x")]
-    [InlineData(@"sub\..\x", @"..\x", null)]
+    [InlineData(@"none\..\x", @"..\x", null)]
 
     // (behind the program's directory)
-    [InlineData(@"--file=C:\data\x.db", @"/C:/www/C:\data\x.db", "C:|data|x.db")]
-    [InlineData(@"--file=C:\data\x.db", @"/C:/www/C:\data\x.db-journal", "C:|data|x.db-journal")]
-    [InlineData(@"--file=C:\data\x.db", @"//C:\data\x.db", "C:|data|x.db")]
-    [InlineData(@"--file=C:\data\x.db", @"/C:/www/html/C:\data\x.db", null)]
-    [InlineData(@"--file=C:\data\x.db", @"/C:/www//C:\data\x.db", null)]
-    [InlineData(@"--file=C:\data\x.db", @"/C:/wwwC:\data\x.db", null)]
-    [InlineData(@"..\x.db", @"/C:/www/..\x.db", "C:|x.db")]
-    [InlineData(@"..\x.db", @"/C:/before/dir/..\x.db", "C:|before|x.db")]
-    [InlineData(@"..\x.db", @"/C:/other/..\x.db", null)]
+    [InlineData(@"if=C:\data\x.db", @"/C:/www/C:\data\x.db", "C:|data|x.db")]
+    [InlineData(@"if=C:\data\x.db", @"/C:/www/html/C:\data\x.db", null)]
+    [InlineData(@"if=C:\data\x.db", @"/C:/www//C:\data\x.db", null)]
+    [InlineData(@"if=C:\data\x.db", @"/C:/wwwC:\data\x.db", null)]
+    [InlineData(@"..\none\x.db", @"/C:/www/..\none\x.db", "C:|none|x.db")]
+    [InlineData(@"..\none\x.db", @"/C:/other/..\none\x.db", null)]
+    public void WhatTheUserWroteIsReadAsOnWindows(string argument, string path, string? parts)
+    {
+        LeadsTo(parts, path, ["-x", argument]);
 
-    // (another file beside it, where that is in the program's directory)
-    [InlineData(@"sub\%03d.png", @"sub\001.png", "C:|www|sub|001.png")]
-    [InlineData(@"sub\a\%03d.png", @"sub\a\001.png", "C:|www|sub|a|001.png")]
-    [InlineData(@"sub\a\%03d.png", @"sub\b\001.png", null)]
-    [InlineData(@"sub\%03d.png", @"sub\..", null)]
-    [InlineData(@"sub\%03d.png", @"sub\../../x", null)]
-    [InlineData(@"sub\%03d.png", @"sub\..\..\x", null)]
-    [InlineData(@"..\sub\%03d.png", @"..\sub\001.png", null)]
-    [InlineData(@"--out=C:\sub\%03d.png", @"C:\sub\001.png", null)]
-    [InlineData(@"\%03d.png", @"\001.png", null)]
-    public void WhatTheUserWroteIsReadAsOnWindows(string argument, string path, string? parts) => LeadsTo(parts, path, ["-x", argument]);
+        // (once the program has gone to a directory, if only to the one that it was in, all may be what it is asked for)
+        LeadsTo(path == ".." ? parts : null, path, ["-x", argument], isElsewhere: true);
+    }
+
+    /// <summary>What is in a directory that a program makes by such a name, and for a file what is beside it, is known as well.</summary>
+    [Fact]
+    public void AProgramMayMakeWhatItsUserNames()
+    {
+        const string Directory = @"..\none\x", Before = "..\\none\\";
+        bool? isDirectory = null;
+        var user = new WindowsUser(s_www, parts => parts is ["C:", "none", "x"] ? isDirectory : null);
+        Assert.Equal([Directory], user.TakeArguments([Directory]));
+        Assert.Equal((0, 9), user.FindIn(Directory, s_www));
+        (bool? IsDirectory, string Path, bool IsKnown)[] asked =
+        [
+            (null, "x-journal", true), (null, "x/a", false), (false, "x-journal", true), (false, "x/a", false), (false, "x.b/a", false),
+            (true, "x/a", true), (true, "x/a/b", true), (true, "x/", true), (true, "x/../a", false), (true, "x/a/../../b", false), (true, "x-journal", false),
+        ];
+        Assert.All(asked, each =>
+        {
+            isDirectory = each.IsDirectory;
+            Assert.Equal((each, each.IsKnown ? (0, 9) : (0, 0)), (each, user.FindIn(Before + each.Path, s_www)));
+        });
+    }
+
+    /// <summary>
+    /// The user of a server names files of its own, and it is asked for what is like that, in the directory that it is
+    /// started in: that does not come to the server's files, nor to what is beside them.
+    /// </summary>
+    [Theory]
+    [InlineData(@"..\tls\key.pem", @"..\tls\key.pem")]
+    [InlineData(@"..\tls\key.pem", @"..\tls\key.pem.old")]
+    [InlineData(@"..\tls\new.pem", @"..\tls\new.pem")]
+    [InlineData(@"--key=..\tls\key.pem", @"..\tls\key.pem")]
+    [InlineData(@"--key=C:\tls\key.pem", @"C:\tls\key.pem")]
+    [InlineData(@"--root=..\www", @"..\www-private/secret.txt")]
+    [InlineData(@"--root=..\www", @"..\www/../secret.txt")]
+    [InlineData(@"--root=C:\www", @"C:\www.bak")]
+    [InlineData(@"--root=C:\", @"C:\tls/key.pem")]
+    [InlineData(@"--root=C:\", @"C:/tls/key.pem")]
+    [InlineData(@"..\", @"..\old.db")]
+    [InlineData(@"..\", @"..\/old.db")]
+    [InlineData(@"..\..\", @"..\..\/tls/key.pem")]
+    [InlineData(@"--drive=C:", "C:/tls/key.pem")]
+    [InlineData(@"--drive=C:", "C:")]
+    [InlineData(@"drive=C:\", @"C:\/tls/key.pem")]
+    [InlineData(@"mount=/x:..\tls", @"..\tls")]
+    [InlineData(@"mount=/x:..\tls", @"..\tls/key.pem")]
+    [InlineData(@"--log=""\""%r\""""", @"\C:/tls/key.pem")]
+    [InlineData(@"a|\|b", @"\C:/tls/key.pem")]
+    [InlineData(@"--sep=\", @"\C:/tls/key.pem")]
+    [InlineData(@"{""a"":""\""x\""""}", @"\C:/tls/key.pem")]
+    [InlineData(@"\C:\", @"\C:\tls/key.pem")]
+    [InlineData(@"\x", @"\x")]
+    [InlineData(@"x=\\", @"\\/C:/tls/key.pem")]
+    [InlineData(@"x=\\.\pipe\x", @"\\.\pipe\x")]
+    [InlineData(@"x=\\?\C:\x", @"\\?\C:\x")]
+    [InlineData(@"sub\%03d.png", @"sub\001.png")]
+    public void WhatIsLikeAnArgumentIsNoneOfTheUsers(string argument, string asked) =>
+        Assert.All((string[])["", "/C:/www/"], before => LeadsTo(null, before + asked, ["-x", argument]));
+
+    /// <summary>A web server hands on in arguments and variables what somebody asks it for.</summary>
+    [Fact]
+    public void WhatAWebServerHandsOnIsOfItsClient()
+    {
+        var user = UserInWww(isOfAClient: true);
+        Assert.Equal([@"..\old.db", @"..\none\x.db", "/UNC/server/share"], user.TakeArguments([@"..\old.db", @"..\none\x.db", @"\\server\share"]));
+        Assert.Equal(("/C:/www/x.php", "/UNC/server/share/x"), (user.TakeVariable(@"C:\www\x.php"), user.TakeVariable(@"\\server\share\x")));
+        Assert.Equal((0, 0), user.FindIn(@"..\none\x.db", s_www));
+        Assert.False(user.MayAsk(["UNC", "server", "share"]));
+    }
 
     /// <summary>What it leads to for a library, whose paths are its caller's: C# code writes them as Windows does, and joins them.</summary>
     [Theory]
@@ -289,19 +408,24 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"\\.\pipe\x", null)]
     public void ALibraryTakesThePathsOfItsCaller(string path, string? parts) => LeadsTo(parts, path, arguments: null);
 
-    /// <param name="arguments">Those of a program that is in <c>/C:/www</c> and was in <c>/C:/before/dir</c>, or null for a library.</param>
-    private static void LeadsTo(string? parts, string path, string[]? arguments)
-    {
-        const string Directory = "/C:/www";
-        WindowsUser? user = null;
-        if (arguments is not null)
-        {
-            user = new WindowsUser();
-            Assert.All(arguments, argument => user.TakeArgument(argument));
-            Assert.All((string[])["/", "/C:/before/dir", Directory], user.TakeDirectory);
-        }
+    private static readonly string[] s_www = ["C:", "www"];
 
-        var errno = WindowsPaths.Follow(["C:", "www"], path, user?.FindIn(path) ?? WindowsPaths.FindOfCSharp(path, Directory), out string[] found);
+    /// <summary>The user of a program that starts in <c>/C:/www</c>, among some files.</summary>
+    private static WindowsUser UserInWww(bool isOfAClient = false) => new(s_www, static parts => string.Join('|', parts) switch
+    {
+        "C:" or "C:|www" or "C:|www|sub" or "C:|tls" or "C:|data" or "C:|data|conf" => true,
+        "C:|old.db" or "C:|tls|key.pem" or "C:|www|sub|old.c" or "C:|data|conf|my.conf" => false,
+        _ => null,
+    }, isOfAClient);
+
+    /// <param name="arguments">Those of a program that is in <c>/C:/www</c>, or null for a library.</param>
+    /// <param name="isElsewhere">Whether the program has gone there, and did not start in it.</param>
+    private static void LeadsTo(string? parts, string path, string[]? arguments, bool isElsewhere = false)
+    {
+        var user = arguments is null ? null : UserInWww();
+        user?.TakeArguments(arguments!);
+        string[] from = isElsewhere ? [.. s_www] : s_www;
+        var errno = WindowsPaths.Follow(from, path, user?.FindIn(path, from) ?? WindowsPaths.FindOfCSharp(path, "/C:/www"), out string[] found);
         bool leads = errno == LinuxErrno.None && user?.MayAsk(found) != false;
         Assert.Equal((path, parts), (path, leads ? string.Join('|', found) : null));
     }
@@ -401,6 +525,69 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal([@"html\sub", @"html\sub\.env"], Directory.GetFileSystemEntries(html, "*", SearchOption.AllDirectories).Select(each => Path.GetRelativePath(_directory, each)).Order());
     }
 
+    /// <summary>
+    /// The arguments of a server name files that nobody is to have, with a <c>\</c>: none is found by asking for the same,
+    /// or for what is like it, in the directory that the server starts in, whichever way it opens what is in there.
+    /// </summary>
+    [Fact]
+    public void WhatTheArgumentsOfAServerNameIsNotServed()
+    {
+        SkipUnlessWindows();
+        using var server = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            static char asked[20][500];
+
+            static int look(int directory, const char *path)
+            {
+                int file = openat(directory, path, O_RDONLY);
+                return file < 0 ? errno : close(file);
+            }
+
+            int main(void)
+            {
+                char path[2000], from[1000];
+                for (int i = 0; scanf("%499s", asked[i]) == 1; i++) { }
+                getcwd(from, sizeof from);
+                for (int moved = 0; moved < 2; moved++) {
+                    int directory = open(".", O_RDONLY | O_DIRECTORY);
+                    for (int i = 0; *asked[i]; i++) {
+                        sprintf(path, "%s/%s", from, asked[i]);
+                        printf("%d %d %d\n", look(AT_FDCWD, asked[i]), look(directory, asked[i]), look(AT_FDCWD, path));
+                    }
+                    if (chdir(".")) return 1;
+                }
+                return 0;
+            }
+            """);
+        foreach (string directory in (string[])["www", "www-private", "tls"])
+        {
+            Directory.CreateDirectory(Path.Combine(_directory, directory));
+        }
+
+        Assert.All((string[])["secret.txt", "www.bak", @"www-private\secret.txt", @"tls\key.pem", @"www\index.txt"], name => File.WriteAllText(Path.Combine(_directory, name), ""));
+        string slashes = _directory.Replace('\\', '/');
+        string[] asked =
+        [
+            @"..\tls\key.pem", $@"{_directory}\tls\key.pem", @"..\www-private/secret.txt", @"..\www.bak", $@"{_directory}\www.bak", @"..\secret.txt",
+            @"..\/secret.txt", $@"\{slashes}/secret.txt", $"{slashes}/secret.txt", $@"{slashes[..2]}\{slashes[3..]}/secret.txt", "index.txt",
+        ];
+        server.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        server.Host.CurrentDirectory = Path.Combine(_directory, "www");
+        server.Host.Arguments.AddRange(
+        [
+            "--key", @"..\tls\key.pem", $@"--key={_directory}\tls\key.pem", @"..\www", $@"--root={_directory}\www", @"..\", $@"--root={slashes[..2]}\", $"--drive={slashes[..2]}",
+            @"--log=""\""%r\""""", @"a|\|b", @"--sep=\", @"{""a"":""\""x\""""}", @"mount=/tls:..\tls",
+        ]);
+        server.Host.StandardInput = new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', asked)));
+        Assert.Equal(0, server.Run());
+        Assert.Equal((string.Concat(Enumerable.Repeat(string.Concat(asked.Select(static each => each == "index.txt" ? "0 0 0\n" : "2 2 2\n")), 2)), ""), (server.Output, server.Error));
+    }
+
     /// <summary>A program finds the files that its user names, however it opens them.</summary>
     [Fact]
     public void AProgramFindsWhatItsUserNames()
@@ -446,14 +633,17 @@ public sealed class WindowsPathTests : IDisposable
         program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
         program.Host.CurrentDirectory = Path.Combine(_directory, "inner");
         program.Host.EnvironmentVariables["NAMED"] = whole;
-        program.Host.Arguments.AddRange([whole, slashes, @"..\file.txt", "../file.txt", @".\inner.txt", $"--file={whole}", $"--file={slashes}", @"--file=..\file.txt", @"..\none"]);
+        program.Host.Arguments.AddRange([whole, slashes, @"..\file.txt", "../file.txt", @".\inner.txt", $"--file={whole}", $"--file={slashes}", @"--file=..\file.txt", $"if={whole}", $"if={slashes}", @"if=..\file.txt", @"..\none", @"..\none\none"]);
         Assert.Equal(0, program.Run());
         Assert.Equal(
         [
             $"/{slashes} content content", $"/{slashes} content content", $"/{slashes} content content",
-            @"..\file.txt content content content", "../file.txt content content content", @".\inner.txt inside inside inside",
-            $"--file={whole} content content content", $"--file={slashes} content content content", @"--file=..\file.txt content content content",
-            @"..\none 2 2 2", "",
+            "../file.txt content content content", "../file.txt content content content", "./inner.txt inside inside inside",
+            $"--file=/{slashes} content content", $"--file=/{slashes} content content", "--file=../file.txt content content content",
+
+            // (just the text is known here, and not the directories on the way, which a C library looks at)
+            $"if={whole} content content content", $"if={slashes} content content 2", @"if=..\file.txt content content content",
+            "../none 2 2 2", @"..\none\none 2 2 2", "",
         ], program.Output.Split('\n'));
     }
 

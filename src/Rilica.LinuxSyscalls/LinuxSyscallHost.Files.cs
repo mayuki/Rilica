@@ -259,7 +259,7 @@ public sealed partial class LinuxSyscallHost
 
         if (HasDrives)
         {
-            var written = user is null ? WindowsPaths.FindOfCSharp(path, CurrentDirectory) : user.FindIn(path);
+            var written = user is null ? WindowsPaths.FindOfCSharp(path, CurrentDirectory) : user.FindIn(path, from);
             var errno = WindowsPaths.Follow(from, path, written, out parts);
             return errno == LinuxErrno.None && user?.MayAsk(parts) == false ? LinuxErrno.NoEntry : errno;
         }
@@ -1444,14 +1444,11 @@ public sealed partial class LinuxSyscallHost
 
     private long GetCurrentDirectory(long buffer, long length)
     {
-        string directory = CurrentDirectory;
-        byte[] path = Encoding.UTF8.GetBytes(directory + "\0");
+        byte[] path = Encoding.UTF8.GetBytes(CurrentDirectory + "\0");
         if (length < path.Length)
         {
             return Error(LinuxErrno.Range);
         }
-
-        _windowsUser?.TakeDirectory(directory);
 
         _memory.Write(buffer, path);
         return path.Length;
