@@ -108,7 +108,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return new LinearProgramMemory(memory, programEnd ?? memory.Size);
     }
 
-    private LinuxSyscallHost(ProgramMemory memory)
+    /// <param name="readsProcessInput">Whether the program has the standard input of the process, which is opened for that.</param>
+    private LinuxSyscallHost(ProgramMemory memory, bool readsProcessInput = true)
     {
         _memory = memory;
         _threadsOfLibraries = new ThreadGroup(this);
@@ -121,8 +122,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
             OpenProcessFile(1) ?? new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
             OpenProcessFile(2) ?? new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
-        _descriptors[0] = OpenProcessFile(0);
-        if (_descriptors[0] is null)
+        _descriptors[0] = readsProcessInput ? OpenProcessFile(0) : null;
+        if (_descriptors[0] is null && readsProcessInput)
         {
             SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected, HostKernel.HasTerminals ? new SafeFileHandle(0, ownsHandle: false) : null);
         }
@@ -319,7 +320,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     {
         using var scope = Enter();
         var previous = t_thread;
-        var first = new ProgramThread(new ThreadGroup(this), IsTheProcess ? _processId : NumberOf(Environment.CurrentManagedThreadId));
+        var first = new ProgramThread(_hosted ?? new ThreadGroup(this), IsTheProcess || _hosted is not null ? _processId : NumberOf(Environment.CurrentManagedThreadId));
         first.Signals.Mask = _blockedAtStart;
         first.Group.Add(first);
         t_thread = first;
@@ -362,7 +363,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
     {
         for (int i = 0; i < _descriptors.Count; i++)
         {
-            if (_descriptors[i] is StreamDescriptor { IsOfTheSystem: false, Stream: { CanWrite: true } stream })
+            if (_descriptors[i] is StreamDescriptor { IsOfTheSystem: false, Channel: null, Stream: { CanWrite: true } stream })
             {
                 // (another thread may be in its last write yet)
                 lock (stream)
@@ -443,6 +444,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             }
         }
 
+        EndStreams(TimeSpan.Zero);
         SystemDescriptors.Dispose();
 
         // (the memory is there for as long as a thread is that has not come to its end yet)

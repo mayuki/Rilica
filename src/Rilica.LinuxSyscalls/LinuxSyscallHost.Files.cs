@@ -70,6 +70,9 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>By what the program reads and writes the stream of an application that it runs in, or null for the stream itself.</summary>
+        public StreamChannel? Channel { get; init; }
+
         /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
         public SafeFileHandle? Handle { get; init; }
 
@@ -573,7 +576,7 @@ public sealed partial class LinuxSyscallHost
         _descriptors[(int)descriptor] = null;
         _lowestFree = Math.Min(_lowestFree, (int)descriptor);
         _closedOnExecute.Remove((int)descriptor);
-        if (open is StreamDescriptor standard && standard.Stream.CanWrite)
+        if (open is StreamDescriptor { Channel: null } standard && standard.Stream.CanWrite)
         {
             // The stream is the host's: it stays open
             standard.Stream.Flush();
@@ -815,6 +818,11 @@ public sealed partial class LinuxSyscallHost
         long total = 0;
         lock (standard.Stream)
         {
+            if (standard.Channel is { } channel)
+            {
+                return channel.Write(buffers);
+            }
+
             foreach (var buffer in buffers)
             {
                 standard.Stream.Write(new ReadOnlySpan<byte>(buffer.Start, (int)buffer.Length));
