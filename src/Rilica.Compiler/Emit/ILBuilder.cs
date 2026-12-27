@@ -87,21 +87,6 @@ internal sealed class ILBuilder
     public int Count => _instructions.Count;
 
     /// <summary>
-    /// The locals that the code reads or writes, and those it writes; null unless they are noted
-    /// (<see cref="NoteLocals"/>).
-    /// </summary>
-    public SortedSet<int>? TouchedLocals { get; private set; }
-
-    public SortedSet<int>? StoredLocals { get; private set; }
-
-    /// <summary>Notes from now on which locals the code reads and writes.</summary>
-    public void NoteLocals()
-    {
-        TouchedLocals ??= [];
-        StoredLocals ??= [];
-    }
-
-    /// <summary>
     /// What the JIT counts of the instructions from one position (<see cref="Count"/>) to before another. A block
     /// begins at an instruction that a branch goes to or that follows a branch, a return or a throw.
     /// </summary>
@@ -147,6 +132,110 @@ internal sealed class ILBuilder
         }
 
         return new(instructions, references, blocks);
+    }
+
+    /// <summary>The locals that the instructions from one position to before another write, or take the address of.</summary>
+    public SortedSet<int> WrittenIn(int from, int to)
+    {
+        var written = new SortedSet<int>();
+        for (int i = from; i < to; i++)
+        {
+            if (LocalOf(i) is ({ } local, var isStore, var isAddress) && (isStore || isAddress))
+            {
+                written.Add(local);
+            }
+        }
+
+        return written;
+    }
+
+    /// <summary>
+    /// The locals that the instructions from one position to before another may read as they were before them, and those that they
+    /// write whatever way the code goes (which is known of what comes before the first branch).
+    /// </summary>
+    public (HashSet<int> Read, HashSet<int> Written) ReadAndWrittenIn(int from, int to)
+    {
+        var read = new HashSet<int>();
+        var written = new HashSet<int>();
+        bool isCertain = true;
+        for (int i = from; i < to; i++)
+        {
+            isCertain &= _instructions[i].Kind is not (Kind.Branch or Kind.Switch);
+            var (local, isStore, _) = LocalOf(i);
+            if (local is not { } number || written.Contains(number))
+            {
+                continue;
+            }
+
+            if (!isStore)
+            {
+                read.Add(number);
+            }
+            else if (isCertain)
+            {
+                written.Add(number);
+            }
+        }
+
+        return (read, written);
+    }
+
+    /// <summary>The local of an instruction, if it is of one, whether that is written, and whether it is its address that is loaded.</summary>
+    private (int? Local, bool IsStore, bool IsAddress) LocalOf(int position)
+    {
+        var instruction = _instructions[position];
+        return instruction.Kind is Kind.Mark or Kind.Label
+            ? default
+            : instruction.Op switch
+            {
+                >= ILOpCode.Ldloc_0 and <= ILOpCode.Ldloc_3 => (instruction.Op - ILOpCode.Ldloc_0, false, false),
+                >= ILOpCode.Stloc_0 and <= ILOpCode.Stloc_3 => (instruction.Op - ILOpCode.Stloc_0, true, false),
+                ILOpCode.Ldloc_s or ILOpCode.Ldloc => ((int)instruction.Operand, false, false),
+                ILOpCode.Stloc_s or ILOpCode.Stloc => ((int)instruction.Operand, true, false),
+                ILOpCode.Ldloca_s or ILOpCode.Ldloca => ((int)instruction.Operand, false, true),
+                _ => default,
+            };
+    }
+
+    /// <summary>The arguments that the code reads or writes.</summary>
+    public SortedSet<int> Arguments()
+    {
+        var arguments = new SortedSet<int>();
+        for (int i = 0; i < _instructions.Count; i++)
+        {
+            if (ArgumentOf(i) is { } argument)
+            {
+                arguments.Add(argument);
+            }
+        }
+
+        return arguments;
+    }
+
+    /// <summary>Gives each argument that the code reads or writes its place among some, in order, as its number.</summary>
+    public void RenumberArguments(int[] arguments)
+    {
+        for (int i = 0; i < _instructions.Count; i++)
+        {
+            if (ArgumentOf(i) is { } argument)
+            {
+                int number = Array.BinarySearch(arguments, argument);
+                _instructions[i] = _instructions[i].Pop > 0 ? StoreOfArgument(number) : LoadOfArgument(number);
+            }
+        }
+    }
+
+    private int? ArgumentOf(int position)
+    {
+        var instruction = _instructions[position];
+        return instruction.Kind is Kind.Mark or Kind.Label
+            ? null
+            : instruction.Op switch
+            {
+                >= ILOpCode.Ldarg_0 and <= ILOpCode.Ldarg_3 => instruction.Op - ILOpCode.Ldarg_0,
+                ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Starg_s or ILOpCode.Starg => (int)instruction.Operand,
+                _ => null,
+            };
     }
 
     /// <summary>What the JIT counts of all the code.</summary>
@@ -313,7 +402,6 @@ internal sealed class ILBuilder
 
     public void LoadLocal(int index)
     {
-        TouchedLocals?.Add(index);
         if (index <= 3)
         {
             Add((ILOpCode)((int)ILOpCode.Ldloc_0 + index), Kind.None, 0, 0, 1);
@@ -330,8 +418,6 @@ internal sealed class ILBuilder
 
     public void StoreLocal(int index)
     {
-        TouchedLocals?.Add(index);
-        StoredLocals?.Add(index);
         if (index <= 3)
         {
             Add((ILOpCode)((int)ILOpCode.Stloc_0 + index), Kind.None, 0, 1, 0);
@@ -348,9 +434,6 @@ internal sealed class ILBuilder
 
     public void LoadLocalAddress(int index)
     {
-        // (what is done through the address is not known: it counts as both)
-        TouchedLocals?.Add(index);
-        StoredLocals?.Add(index);
         if (index <= byte.MaxValue)
         {
             Add(ILOpCode.Ldloca_s, Kind.Int8, index, 0, 1);
@@ -361,33 +444,20 @@ internal sealed class ILBuilder
         }
     }
 
-    public void LoadArgument(int index)
-    {
-        if (index <= 3)
-        {
-            Add((ILOpCode)((int)ILOpCode.Ldarg_0 + index), Kind.None, 0, 0, 1);
-        }
-        else if (index <= byte.MaxValue)
-        {
-            Add(ILOpCode.Ldarg_s, Kind.Int8, index, 0, 1);
-        }
-        else
-        {
-            Add(ILOpCode.Ldarg, Kind.UInt16, index, 0, 1);
-        }
-    }
+    public void LoadArgument(int index) => _instructions.Add(LoadOfArgument(index));
 
-    public void StoreArgument(int index)
+    public void StoreArgument(int index) => _instructions.Add(StoreOfArgument(index));
+
+    private static Instruction LoadOfArgument(int index) => index switch
     {
-        if (index <= byte.MaxValue)
-        {
-            Add(ILOpCode.Starg_s, Kind.Int8, index, 1, 0);
-        }
-        else
-        {
-            Add(ILOpCode.Starg, Kind.UInt16, index, 1, 0);
-        }
-    }
+        <= 3 => new() { Op = (ILOpCode)((int)ILOpCode.Ldarg_0 + index), Kind = Kind.None, Push = 1 },
+        <= byte.MaxValue => new() { Op = ILOpCode.Ldarg_s, Kind = Kind.Int8, Operand = index, Push = 1 },
+        _ => new() { Op = ILOpCode.Ldarg, Kind = Kind.UInt16, Operand = index, Push = 1 },
+    };
+
+    private static Instruction StoreOfArgument(int index) => index <= byte.MaxValue
+        ? new() { Op = ILOpCode.Starg_s, Kind = Kind.Int8, Operand = index, Pop = 1 }
+        : new() { Op = ILOpCode.Starg, Kind = Kind.UInt16, Operand = index, Pop = 1 };
 
     /// <summary>Emits a branch. The opcode is given in its long form; the short one is used where it reaches.</summary>
     public void Branch(ILOpCode longForm, ILLabel target)

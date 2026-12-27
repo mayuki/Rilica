@@ -241,7 +241,7 @@ internal sealed partial class FunctionCompiler
     }
 
     private int RentExposed(CilType type) =>
-        _freeExposed.TryGetValue(type, out var free) && free.Count > 0 ? free.Pop() : NewLocal(type);
+        _freeExposed.TryGetValue(type, out var free) && free.Count > 0 ? free.Pop() : NewScratch(type);
 
     private void ReturnExposed(CilType type, int local)
     {
@@ -691,6 +691,13 @@ internal sealed partial class FunctionCompiler
             case Opcode.FNeg:
                 EmitVector(operands[0], TypeOf(instruction));
                 VecCall(TypeOf(instruction), "Negate", 1);
+                break;
+
+            // (of truth values, one that is divided by the only divisor there is, which holds)
+            case Opcode.UDiv or Opcode.SDiv when IsMask(instruction.Type):
+                EmitVector(operands[0], TypeOf(instruction));
+                EmitVector(operands[1], TypeOf(instruction));
+                VecCall(TypeOf(instruction), "BitwiseAnd", 2);
                 break;
 
             case Opcode.UDiv:
@@ -2377,6 +2384,49 @@ internal sealed partial class FunctionCompiler
     private static bool IsVectorCall(CallInst call) =>
         call.Type is VectorType || Array.Exists(call.Operands, static operand => operand.Type is VectorType) || IsOnArm(call);
 
+    /// <summary>
+    /// Emits an operation of integers of one bit, if it is one. An element here has more bits, all of them the same: it
+    /// is no number that could be counted, shifted or saturated, so what the operation makes of one bit is said in logic.
+    /// </summary>
+    private bool TryEmitIntrinsicOfTruths(CallInst call, string operation)
+    {
+        // (a bit that is set is -1 where it has a sign: the least of the two numbers, and -2 is not to be had)
+        string? logic = operation switch
+        {
+            "ctpop" or "bitreverse" or "abs" or "fshl" or "fshr" => "",
+            "ctlz" or "cttz" => "OnesComplement",
+            "sadd.sat" or "uadd.sat" or "umax" or "smin" => "BitwiseOr",
+            "ssub.sat" or "usub.sat" => "AndNot",
+            "umin" or "smax" => "BitwiseAnd",
+            _ => null,
+        };
+        if (logic is null || !IsMask(call.Type))
+        {
+            return false;
+        }
+
+        // Any count of a shift is one of whole turns, after which there is the first or the second as it was. (The
+        // other operands are evaluated all the same)
+        var type = TypeOf(call);
+        int kept = operation == "fshr" ? 1 : 0;
+        int operands = operation is "fshl" or "fshr" ? 3 : logic is "" or "OnesComplement" ? 1 : 2;
+        for (int i = 0; i < operands; i++)
+        {
+            EmitVector(call.Operands[i], type);
+            if (operands == 3 && i != kept)
+            {
+                _il.Emit(ILOpCode.Pop);
+            }
+        }
+
+        if (logic.Length > 0)
+        {
+            VecCall(type, logic, operands);
+        }
+
+        return true;
+    }
+
     private void EmitVectorIntrinsic(CallInst call)
     {
         string name = call.IntrinsicName!;
@@ -2390,6 +2440,12 @@ internal sealed partial class FunctionCompiler
         if (VectorIdioms.IsIdiom(BaseName(name)))
         {
             EmitIdiom(call, BaseName(name));
+            StoreResult(call);
+            return;
+        }
+
+        if (TryEmitIntrinsicOfTruths(call, BaseName(name)))
+        {
             StoreResult(call);
             return;
         }
@@ -2963,10 +3019,15 @@ internal sealed partial class FunctionCompiler
         var result = CilTypes.Of(call.Type);
         if (IsMask(vector))
         {
-            // Of truth values: whether any holds, or all
-            if (operation is not ("or" or "and" or "umax" or "umin" or "smax" or "smin"))
+            // Of truth values: whether any holds, or all, or an odd number of them (the sum's only bit)
+            if (operation is "add" or "xor")
             {
-                throw Unsupported(call.IntrinsicName!);
+                var truths = EmitMaskBits(source);
+                Ops(truths == CilType.I8 ? "PopCount64" : "PopCount32", truths, truths);
+                EmitConvert(truths, CilType.I4, signed: false);
+                _il.LoadConstant(1);
+                _il.Emit(ILOpCode.And);
+                return;
             }
 
             // (as signed numbers a truth that holds is the lesser)

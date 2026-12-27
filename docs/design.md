@@ -1320,7 +1320,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   `ConditionalSelect` and the processor want; `PlanMaskLanes` decides the width for each such value before any
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
-  `i16`) it is `ExtractMostSignificantBits`.
+  `i16`) it is `ExtractMostSignificantBits`. An element is all ones or all zeros, whatever its width: what counts,
+  shifts, saturates or divides integers of one bit (`llvm.ctpop.v16i1`) is the logic that it comes to, not the operation
+  of the elements, and a sum of all is whether the number of those that hold is odd.
 - **Elements of any other width** come from C as well: clang reads a structure of three `uint16_t` as one `i48`, and a
   loop over such, a lookup of colours, has vectors of them, as one over `_BitInt(12)` has `<8 x i12>`. An operation of
   these is one for each element. The loop is no slower than without vectors where only some of its values are such, and
@@ -2529,7 +2531,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
   which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
-  function's code, found by liveness over the blocks; locals are given out in one pass.
+  function's code, found by liveness over the blocks; locals are given out in one pass. A value is followed from the blocks that
+  read it back to the one that defines it, and what is kept is the stretches of blocks that are entered with it (`Liveness`): most values
+  of a long function are gone after a block or two, and those that stay are in thousands of blocks one after another. A function of
+  32,000 branches takes 5 seconds so, and took 3 minutes with a bit for each value in each block. A value with a gap at each of
+  thousands of early returns has bits all the same.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
   places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
   register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it
@@ -2553,7 +2559,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   exactly where one is live at the place the other is defined, and a phi is defined where its block begins (an
   edge writes it after the block's last instruction has read, on the way to the phi's block alone); that is told
   by what the blocks carry in and out and where a block reads a value last, not by the one stretch that the
-  sharing takes for a lifetime. The values a loop carries around are united first. A function that carries
+  sharing takes for a lifetime. Only values in the same block can be in each other's way, so where both locals hold many values
+  only those that share a block are asked. The values a loop carries around are united first. A function that carries
   thirty variables through hundreds of blocks was copies for the most part before: bzip2's decoder, which can
   stop and go on at every read of its input, was 105,029 bytes of CIL with 2,086 locals and is 21,295 with 88.
 
@@ -2570,38 +2577,47 @@ bytes of CIL, 20,000 instructions, 2,000 blocks, 8,000 instructions that name a 
 several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions` leaves it one):
 
 - **A part is what one block dominates**: the blocks that every way reaches through that block, the part's
-  entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
-  blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
-  taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods.
-- **A chain of blocks**, each of which leads to all the rest, has no such parts but its last blocks, and is taken apart
+  entry. So a part is entered at one place, and it is a method that the function's method calls there. An interpreter keeps its loop
+  and what is short or likely, and what is long and less likely are methods.
+- **A part costs a call as often as it runs**, and takes its size off the function's method. How often is estimated from the function
+  alone (`BlockFrequencies`): a branch goes each way half of the time, one that leaves a loop does that an eighth as often as it stays, one to
+  where the program only ends never, a `switch` goes to each case as often as to another, and `__builtin_expect` or a profile says more
+  (`!prof`). Then size is given a worth, the least at which what is left fits (19 twentieths of each limit): of a block's part and of
+  the parts in it together those are taken that are worth more, for their size less what they cost. So where a likely
+  instruction of an interpreter has an unlikely way, that way is the part and not the instruction. A part of fewer than 96
+  instructions is not worth its call, and those that turn out to be needless stay in the function's method, the likeliest first.
+- **A chain of blocks**, each of which leads to all the rest, has no parts that fit but its last blocks, and is taken apart
   from there: the largest part is taken out, then the largest that there is without it, and so on. What several of these
   lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
   Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
   function that is one long block), the function stays one method.
-- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
-  function's arguments and, after them, the locals that its code touches and that hold something where it is
-  entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
-  on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
-  in the function's frame (so the value the function returns), and the function's method reads them after the
-  call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
-  way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other without
-  gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is split:
-  a part's own memory is gone when the part returns.
+- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the arguments of the
+  function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
+  before it has written them. It returns a number: 0 where the function returned, and otherwise in which way it did. A way is a block
+  outside it that the code goes on at, with the locals that the part wrote before it came there and that hold something at that
+  block. It writes those to a place in the function's frame (so the value the function returns), and the function's method reads
+  them after the call and jumps to the block, or calls the part that the block is the entry of. The phis of that block whose values the
+  function's method has too, constants and values from before the call, are assigned there, and not handed over. Where the
+  code leaves for one block in more than three ways, the two likeliest stay as they are, and the others are one, which hands over what
+  any of them wrote. The likeliest way of all is asked for first, by a comparison, and the others by a `switch`. Nothing is in memory
+  but on the way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other
+  without gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is
+  split: a part's own memory is gone when the part returns.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
   its phis), and of the offsets that are kept (those that the code of a block reads again, whatever takes the address: a load,
   an atomic instruction, `memset`). Of any other local (the frame's address, a
-  temporary) it is not, and such a one is handed over wherever it is touched.
+  temporary) it is not, and such a one is handed over wherever it was written or may be read; but one that only the code of a
+  single instruction writes and reads never is.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
-  again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
-  as the function with `$` and a number, and are not inlined.
+  again with smaller methods, by as much as that one was too large, and at last left whole. The parts are methods of the
+  assembly's last class, named as the function with `$` and a number, and are not inlined.
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
 memory is the method's own (`localloc`) and gone when that returns, while the function may go on to use it. So a block that
 allocates, and each block that dominates one, stays in the function's method. The loop of QuickJS's interpreter needs this
-(`JS_CallInternal`, whose stack is an `alloca` at its start): it is one method of 15,954 instructions and 37 parts, and a script of
-calls runs 2.2 times the instructions of native code on Arm64, not 26 times as many, together with
+(`JS_CallInternal`, whose stack is an `alloca` at its start): without its parts a script of calls runs 26 times the instructions of
+native code on Arm64, and 1.7 times with them, together with
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
 
 A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
@@ -2682,6 +2698,31 @@ a function is compiled:
 
 What stays more than native is the JIT's own: a `switch` compares its index with the length of the table, though the mask says
 that it is less, and its table has offsets that are added to an address: 10 instructions on Arm64 where native code has 5.
+
+### The registers of an interpreter's loop
+
+The JIT gives a local one interval for the whole method. What an interpreter carries from one instruction to the next, its
+program counter and its stack pointer, is needed after the calls that the long instructions make, so it wants one of the registers that
+calls keep (ten on Arm64, five to seven on x64), and so does everything that the loop only carries along: the context, the frame, the
+constants. With more of them than there are registers, the JIT puts what does not fit into memory and back in each
+instruction, and in QuickJS's `JS_CallInternal` those were the two that every instruction uses. LLVM splits the interval around the
+calls. `FunctionCompiler.Interpreters.cs` gives the JIT the same in CIL, for a `switch` of 16 ways or more in a loop that more than
+ten integers and pointers live through:
+
+- **What changes with each instruction is set aside around calls**: it is stored to a place in memory before a call, and loaded
+  from there after it. The local itself is needed after no call then, and may be in any register. It is not stored
+  again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
+  part (A function as several methods, below) is such a call too, unless the part hands the value back. So is what was computed for
+  the one instruction before the `switch`, its number above all, where one needs it after a call.
+- **What the loop only carries along is at rest in memory**: each use loads it.
+
+A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
+address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
+keeps it in memory, and leaves nothing of the sum in the code.
+
+Loops with fewer values stay as they are (Lua's has seven, which the JIT keeps in registers), and so do those in which more than four
+change with each instruction: SQLite's has eight, nearly all of its instructions call something, and the copies were 8%
+more instructions in its function.
 
 ### A branch on two conditions
 
@@ -3442,9 +3483,12 @@ that is new to a library does not look before its first system call: it has no s
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
 no answer (`RILICA_SIGNAL`), and musl's side (`eng/musl/src/signal/sigaction.c`) asks which handler it is, calls it with
 `rilica.call.by.registers`, says that it has returned, and then answers what the system call gave, or makes it once more.
-A program that never names `sigaction` has nothing of this but one comparison in each system call. The library says in
-`rt_sigaction` that it can do this (a fifth argument): a program that makes its system calls without musl never gets that
-answer, and a signal that it has a handler for is refused (`ENOSYS`).
+A program that never names `sigaction` has nothing of this but two comparisons in each system call. The library says in
+`rt_sigaction` that it can do this (a fifth argument), also where a program makes that call itself (`syscall`, `svc`), so
+its handler is called as well. The host takes a handler from nobody else (`ENOSYS`): a program without musl never gets that
+answer, and one that has musl but not `sigaction` has nothing that would call the handler. Naming `sigaction` anywhere is
+enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
+for signals where it is.
 
 **What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
 takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
@@ -3872,7 +3916,8 @@ What is not as on Linux there:
 - **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
 - **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
   source](#the-lines-of-the-source)); the variables and types of C are not read.
-- **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
+- **Branch weights.** `!prof` metadata of branches says which part of a large function is a method of its own ([A function as several methods](#a-function-as-several-methods))
+  and nothing else; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
   is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an

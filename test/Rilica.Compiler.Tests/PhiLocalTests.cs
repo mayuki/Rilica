@@ -175,4 +175,72 @@ public class PhiLocalTests
         Assert.Equal(36, program.Call<int>("joined", 5, 1));
         Assert.Equal(42, program.Call<int>("joined", 5, 0));
     }
+
+    /// <summary>
+    /// A variable that is assigned under one condition after the other is thousands of phis, each of which takes the one before. They
+    /// are one local all the same, and what they are is found in no more time than there are of them.
+    /// </summary>
+    [Fact]
+    public void AVariableOfThousandsOfPhisIsOneLocal()
+    {
+        const int Conditions = 20_000;
+        var code = new StringBuilder(Functions.AsSpan(0, Functions.IndexOf(';', StringComparison.Ordinal)).ToString())
+            .AppendLine("define i32 @long(i32 %a, i32 %k) {\nentry:\n%x0 = add i32 %a, 1\nbr label %b0\nb0:");
+        for (int i = 0; i < Conditions; i++)
+        {
+            code.AppendLine($"""
+                %t{i} = and i32 %k, {1 << (i % 16)}
+                %c{i} = icmp eq i32 %t{i}, 0
+                br i1 %c{i}, label %b{i + 1}, label %m{i}
+                m{i}:
+                %y{i} = mul i32 %x{i}, {(2 * i) + 3}
+                br label %b{i + 1}
+                b{i + 1}:
+                %x{i + 1} = phi i32 [ %x{i}, %b{i} ], [ %y{i}, %m{i} ]
+                """);
+        }
+
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes(code.AppendLine($"ret i32 %x{Conditions}\n}}").ToString()), "long.ll")],
+            new CompiledProgram.Options { Compile = static options => options.MethodLimits.Split = false });
+        Assert.Equal(1 + Conditions, Stores(program, "long"));
+        uint expected = 6;
+        for (int i = 0; i < Conditions; i++)
+        {
+            expected = (0x1234 & (1 << (i % 16))) == 0 ? expected : expected * (uint)((2 * i) + 3);
+        }
+
+        Assert.Equal((int)expected, program.Call<int>("long", 5, 0x1234));
+    }
+
+    [Fact]
+    public void ABlockThatNothingLeadsToMayReadAnyValue()
+    {
+        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(string.Concat(
+            Functions.AsSpan(0, Functions.IndexOf(';', StringComparison.Ordinal)),
+            """
+            define i32 @f(i32 %a, i32 %n) {
+            entry:
+              %x = mul i32 %a, 3
+              %c = icmp ugt i32 %n, 5
+              br i1 %c, label %left, label %right
+            left:
+              %l = add i32 %x, %n
+              br label %end
+            right:
+              %r = sub i32 %x, %n
+              br label %end
+            lost:
+              %z = add i32 %l, %r
+              %w = mul i32 %z, %z
+              br label %end
+            end:
+              %p = phi i32 [ %l, %left ], [ %r, %right ], [ %w, %lost ]
+              %q = xor i32 %p, %x
+              ret i32 %q
+            }
+            """)), "lost.ll")]);
+        Assert.Equal(21 ^ 15, program.Call<int>("f", 5, 6));
+        Assert.Equal(10 ^ 15, program.Call<int>("f", 5, 5));
+    }
 }
