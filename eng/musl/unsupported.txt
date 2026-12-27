@@ -69,7 +69,6 @@ warning: it always fails, since the program does not set the host's clock
     sys/time.h settimeofday
 
 warning: it always fails, since there is no other process to share it with
-    sys/shm.h shmget
     sys/sem.h semget
     sys/msg.h msgget
     mqueue.h mq_open

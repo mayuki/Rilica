@@ -127,8 +127,9 @@ public sealed unsafe class LinearMemory : IDisposable
                 return -1;
             }
 
-            long size = _size + (pages << PageShift);
-            if (!VirtualMemory.Commit(_pointer, (nuint)(((ulong)size + 65535) & ~65535UL)))
+            // (only what is new: a host may have put pages of its own over some of what is there, which are for reading)
+            long size = _size + (pages << PageShift), before = (_size + 65535) & ~65535L, after = (size + 65535) & ~65535L;
+            if (after > before && !VirtualMemory.Commit(_pointer + before, (nuint)(after - before)))
             {
                 return -1;
             }

@@ -2330,9 +2330,28 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   system's, which gets back what it gave for a request when the program has unmapped all of it; what is unmapped of it
   before that is only noted, since Windows takes no part back and a page of the system may be larger than the 4 KiB the
   program is told. There is no break: it would be one for all the libraries of the host, and each one's C library would
-  take it for its own. musl's allocator maps pages where it is refused. In both there are private pages, and none at an
-  address the program names. `mprotect` of them says yes and changes nothing; `mremap` says that it has no memory, for
-  which musl copies.
+  take it for its own. musl's allocator maps pages where it is refused. In both there are pages of the program's alone and
+  shared ones, and none at an address the program names, nor huge ones (`MAP_HUGETLB`: `ENOMEM`, as from a system that
+  has none set aside). `mprotect` counts for a file's pages, and with addresses of the host for shared ones that are the
+  system's; for all others it says yes and changes nothing. `mremap` says that it has no memory, for which musl copies.
+- **Shared pages without a file** (`mmap` with `MAP_SHARED | MAP_ANONYMOUS`) are for a program and the processes that it
+  makes, and are the system's own such pages on Linux (x64 and Arm64) and on macOS with Apple silicon, so that a process
+  made of this one has them in common with it. A program with a memory of its own has them in it: the system puts them in
+  place of the memory's own pages (`MAP_FIXED`), and those are there again when the program has given back all that it asked
+  for at once. A page of the system's may be several of the program's (16 KiB on macOS), and is shared as a whole, so
+  such a range begins and ends with one. Windows makes no process of another, so there they are pages as any others, and
+  nobody else has them. What the program does not need for now (`MADV_DONTNEED`) stays in them, as on Linux, since
+  another process may read it yet. The host knows which addresses are shared (`ProgramMemory.IsShared`); a futex at one of
+  them is still for the threads of this process alone.
+- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that has
+  what is around its process (one that starts by itself, a library that does): any process that knows the key and may do so
+  has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end. PostgreSQL
+  relies on just that to find out whether another server still uses its directory. For any other program, which is to know
+  nothing of other processes, and on Windows and macOS (which has 4 MB of them in all as it is delivered) the host keeps
+  them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
+  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. Its
+  mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written to. In
+  neither can the program say where it is to be (`EINVAL`).
 - **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux, on Windows and
   on macOS with Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program
   writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
@@ -2341,8 +2360,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
   (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
   then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of
-  its own cannot have the pages of the system in it, and is refused (`ENODEV`), and so is any program on another
-  system than those three.
+  its own is refused (`ENODEV`), and so is any program on another system than those three.
 - **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
   of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
   page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
