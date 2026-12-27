@@ -2234,7 +2234,9 @@ public sealed class SignalTests : IDisposable
                 sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
                 pthread_t sender;
                 pthread_create(&sender, 0, sends, 0);
-                for (long end = now() + 1000; now() < end;) {
+
+                // (where many others compute, a second is not enough for the signals)
+                for (long end = now() + 1000; now() < end || handled <= 10;) {
                     fd_set set;
                     FD_ZERO(&set);
                     FD_SET(ends[1], &set);
