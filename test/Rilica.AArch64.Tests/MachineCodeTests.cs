@@ -584,6 +584,33 @@ public sealed class MachineCodeTests
         Assert.Contains(error.Problems, static problem => problem is { Module: "test.o", Function: "calls", Line: 0, Place: "calls+0x4", Note: "of elsewhere" });
     }
 
+    [Fact]
+    public void NumbersAreRoundedInNoOtherWay()
+    {
+        // (one that puts back what it has read, as code does that has set it in between, changes nothing)
+        const string assembly =
+            """
+                .globl upward, same
+            upward:
+                mov w9, #0x400000
+                msr fpcr, x9
+                ret
+            same:
+                mrs x9, fpcr
+                fadd d0, d0, d1
+                msr fpcr, x9
+                mrs x0, fpsr
+                scvtf d1, x0
+                fadd d0, d0, d1
+                ret
+            """;
+        Assert.Contains(
+            "machine code that changes how numbers of floating point are rounded (msr fpcr)\n      in upward (test.o, upward+0x4)",
+            Problems(assembly, "void upward(void); void run(void) { upward(); }").Message);
+        using var program = Build(assembly, ["double same(double, double); double run(double a, double b) { return same(a, b); }"]);
+        Assert.Equal(0.1 + 0.2, program.Call<double>("run", 0.1, 0.2));
+    }
+
     [Theory]
     [InlineData("void untyped();")]
     [InlineData("extern char untyped[];")]

@@ -69,7 +69,7 @@ internal static class CallingConvention
                 continue;
             }
 
-            if (attribute.ByValType is not null || LeavesOf(parameter) is not { } leaves)
+            if (attribute.ByValType is not null || LeavesOf(parameter) is not { } leaves || leaves.Exists(leaf => IsVector(leaf.Type) != IsVector(leaves[0].Type)))
             {
                 problem ??= $"an argument of type {attribute.ByValType ?? parameter} for machine code";
                 continue;
@@ -114,7 +114,11 @@ internal static class CallingConvention
 
     public static long AlignUp(long value, int align) => (value + align - 1) & -align;
 
-    /// <summary>Finds the registers of the result; null for a type that no function of C returns.</summary>
+    /// <summary>
+    /// Finds the registers of the result; null for a type that is returned in none. A structure of numbers of both kinds is no
+    /// result of C's. Assembly in C has such, if it has one operand of each kind, and LLVM counts the registers of each by
+    /// themselves.
+    /// </summary>
     public static List<PassedScalar>? Result(IRType type)
     {
         var result = new List<PassedScalar>();
@@ -128,23 +132,30 @@ internal static class CallingConvention
             return null;
         }
 
-        int next = 0;
+        int general = 0, vectors = 0;
         foreach (var (path, leaf) in leaves)
         {
-            result.Add(new PassedScalar(path, leaf, next + (IsVector(leaf) ? Registers.FirstVector : 0)));
-            next += leaf is IntType { Bits: 128 } ? 2 : 1;
+            if (IsVector(leaf))
+            {
+                result.Add(new PassedScalar(path, leaf, Registers.FirstVector + vectors++));
+            }
+            else
+            {
+                result.Add(new PassedScalar(path, leaf, general));
+                general += leaf is IntType { Bits: 128 } ? 2 : 1;
+            }
         }
 
-        return next <= ArgumentRegisters ? result : null;
+        return Math.Max(general, vectors) <= ArgumentRegisters ? result : null;
     }
 
     private static bool IsVector(IRType type) => type is FloatType or VectorType;
 
-    /// <summary>The scalars of a type, which are all of one kind of register; null for a type that is passed in none.</summary>
+    /// <summary>The scalars of a type; null for one that is passed in no registers.</summary>
     private static List<(int[] Path, IRType Type)>? LeavesOf(IRType type)
     {
         var leaves = new List<(int[] Path, IRType Type)>();
-        return Add(type, []) && leaves.Count > 0 && leaves.TrueForAll(leaf => IsVector(leaf.Type) == IsVector(leaves[0].Type)) ? leaves : null;
+        return Add(type, []) && leaves.Count > 0 ? leaves : null;
 
         bool Add(IRType of, int[] path)
         {

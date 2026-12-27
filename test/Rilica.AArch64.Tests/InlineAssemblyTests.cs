@@ -102,6 +102,49 @@ public sealed class InlineAssemblyTests
 
     [Theory]
     [MemberData(nameof(Models))]
+    public void OperandsOfFloatingPointAreInTheRegistersForVectors(AddressModel model) => Check(
+        """
+        typedef float f32x4 __attribute__((vector_size(16)));
+
+        static double root(double v) { double r; __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(v)); return r; }
+        static float sum(float a, float b, float c) { float r; __asm__("fmadd %s0, %s1, %s2, %s3" : "=w"(r) : "w"(a), "w"(b), "w"(c)); return r; }
+        static long nearest(double v) { long r; __asm__("fcvtns %0, %d1" : "=r"(r) : "w"(v)); return r; }
+        static double of(int v) { double r; __asm__("scvtf %d0, %w1" : "=w"(r) : "r"(v)); return r; }
+        static float half(float v) { float r; __asm__("fcvt %h0, %s1\n\tfcvt %s0, %h0" : "=w"(r) : "w"(v)); return r; }
+
+        // Vectors, of which one element is a factor for all, and a register that is destroyed
+        static f32x4 scaled(f32x4 a, f32x4 b, f32x4 by) {
+            __asm__("mov v16.16b, %1.16b\n\tfmla %0.4s, v16.4s, %2.s[1]" : "+w"(a) : "w"(b), "w"(by) : "v16");
+            return a;
+        }
+
+        static int is_less(double a, double b) { int less; __asm__("fcmp %d1, %d2" : "=@ccmi"(less) : "w"(a), "w"(b)); return less; }
+        static double greatest(const double *p, long n) {
+            double r;
+            __asm__("ldr %d0, [%1], #8\n1:\tsubs %2, %2, #1\n\tb.eq 2f\n\tldr d5, [%1], #8\n\tfcmp d5, %d0\n\tfcsel %d0, d5, %d0, gt\n\tb 1b\n2:"
+                : "=&w"(r), "+r"(p), "+r"(n) : : "d5", "cc", "memory");
+            return r;
+        }
+
+        int check(void)
+        {
+            CHECK(root(2.25) == 1.5);
+            CHECK(sum(3, 4, 0.5f) == 12.5f);
+            CHECK(nearest(2.5) == 2 && nearest(-3.5) == -4 && nearest(1e300) == 0x7fffffffffffffff);
+            CHECK(of(-7) == -7.0);
+            CHECK(half(1.0f / 3) == 0.333251953125f);
+            f32x4 r = scaled((f32x4){ 1, 2, 3, 4 }, (f32x4){ 1, 10, 100, 1000 }, (f32x4){ 9, 2, 9, 9 });
+            CHECK(r[0] == 3 && r[1] == 22 && r[2] == 203 && r[3] == 2004);
+            CHECK(is_less(-1, 1) && !is_less(1, 1) && !is_less(__builtin_nan(""), 1));
+            double numbers[] = { -5, 3.5, 9.25, -100 };
+            CHECK(greatest(numbers, 4) == 9.25 && greatest(numbers, 1) == -5);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models))]
     public void AssemblyMaySaveRegistersAndCall(AddressModel model) => Check(
         """
         // (what it destroys and C keeps is saved around it)
