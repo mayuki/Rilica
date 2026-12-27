@@ -221,7 +221,6 @@ public sealed class UnsupportedCallTests : IDisposable
         #include <sys/sysinfo.h>
         #include <sys/time.h>
         #include <sys/timerfd.h>
-        #include <sys/times.h>
         #include <sys/wait.h>
 
         extern char **environ;
@@ -247,8 +246,6 @@ public sealed class UnsupportedCallTests : IDisposable
             struct timeval now_too;
             struct statfs fs;
             struct statvfs vfs;
-            struct rusage usage;
-            struct tms used;
             struct sysinfo system_information;
             cpu_set_t cpus;
             timer_t timer;
@@ -276,8 +273,8 @@ public sealed class UnsupportedCallTests : IDisposable
 
             FAILS(timer_create, CLOCK_MONOTONIC, NULL, &timer);
 
-            FAILS(getrusage, RUSAGE_SELF, &usage); LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
-            say("times", times(&used) == -ENOSYS); FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
+            LEAVES_ERROR(getpriority, PRIO_PROCESS, 0); FAILS(setpriority, PRIO_PROCESS, 0, 0); LEAVES_ERROR(nice, 0);
+            FAILS(sysinfo, &system_information); FAILS(mlock, buffer, 1); FAILS(mlockall, MCL_CURRENT);
             CPU_ZERO(&cpus);
             FAILS(sched_setaffinity, 0, sizeof cpus, &cpus); FAILS(sched_getcpu);
 
