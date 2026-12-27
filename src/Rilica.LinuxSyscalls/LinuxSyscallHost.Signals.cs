@@ -852,8 +852,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var timer = CurrentSignals.Group.Timer;
-        var before = timer.Set(first, interval);
+        var before = CurrentSignals.Group.SetTimer(first, interval);
         if (previous != 0)
         {
             WriteTimer(previous, before);

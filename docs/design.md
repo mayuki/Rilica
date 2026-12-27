@@ -3574,6 +3574,10 @@ What is not as with a process:
 - **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
   process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
   is given what strangers send it belongs into a process of its own.
+- **A write to an application's stream is not given up.** How much a `Stream` has taken of what it was given is not
+  known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
+  thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
+  end of the program does end the wait.
 - **Locks on a file** (`fcntl`) are the process's on Linux and macOS: two runs that lock the same file do not keep
   each other out, and one that closes the file ends the other's locks. Those of `flock` are each run's own.
 
@@ -3659,7 +3663,8 @@ What is not as on Linux there:
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have.
+  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
+  object too, do have their own.)
 - **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
