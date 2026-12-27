@@ -14,11 +14,18 @@ namespace Rilica.Runtime;
 /// </remarks>
 public static unsafe class MachineStack
 {
-    /// <summary>The bytes that a thread has: what machine code keeps there is registers, and rows of a picture at most.</summary>
-    public const int Size = 1 << 20;
+    /// <summary>
+    /// The bytes that a thread has, as many as a thread of Linux has for all its functions. The system gives memory only for
+    /// what is used of it, which is little mostly: registers, and rows of a picture.
+    /// </summary>
+    public const int Size = 1 << 23;
 
-    // (no access is allowed to what is below: more than this at once nobody takes. A multiple of any platform's page)
-    private const int Guard = 1 << 16;
+    // (no access is allowed to what is below and above: more than this at once nobody takes. A multiple of any platform's page)
+    private const int Guard = 1 << 20;
+
+    // What is above the first position. On a processor the frame of the caller is there, and some code reads of it without
+    // use for it: more arguments than it was given, or as many bytes as a register has
+    private const int Above = 1 << 12;
 
     [ThreadStatic]
     private static long t_position;
@@ -50,23 +57,28 @@ public static unsafe class MachineStack
 
     private sealed class Area
     {
+        private const int Committed = Size + Above, Reserved = Guard + Committed + Guard;
+
+        // (what a thread may be thought to have used, so that those of ended threads are not kept too long)
+        private const int Pressure = 1 << 18;
+
         private readonly byte* _reserved;
 
         public Area()
         {
-            byte* reserved = VirtualMemory.Reserve(Guard + Size);
-            if (reserved is not null && !VirtualMemory.Commit(reserved + Guard, Size))
+            byte* reserved = VirtualMemory.Reserve(Reserved);
+            if (reserved is not null && !VirtualMemory.Commit(reserved + Guard, Committed))
             {
-                VirtualMemory.Release(reserved, Guard + Size);
+                VirtualMemory.Release(reserved, Reserved);
                 reserved = null;
             }
 
             // (a platform may have no memory without access: nothing tells of a stack that is too small there)
             _reserved = reserved;
-            Address = reserved is not null ? reserved + Guard : (byte*)NativeMemory.AlignedAlloc(Size, 16);
+            Address = reserved is not null ? reserved + Guard : (byte*)NativeMemory.AlignedAlloc(Committed, 16);
 
             // The collector sees none of it
-            GC.AddMemoryPressure(Size);
+            GC.AddMemoryPressure(Pressure);
         }
 
         ~Area()
@@ -82,10 +94,10 @@ public static unsafe class MachineStack
             }
             else
             {
-                VirtualMemory.Release(_reserved, Guard + Size);
+                VirtualMemory.Release(_reserved, Reserved);
             }
 
-            GC.RemoveMemoryPressure(Size);
+            GC.RemoveMemoryPressure(Pressure);
         }
 
         public byte* Address { get; }

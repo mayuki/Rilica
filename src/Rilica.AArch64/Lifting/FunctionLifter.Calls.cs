@@ -40,8 +40,8 @@ internal sealed partial class FunctionLifter
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
     private UInt128 _changedByOthers, _changes;
 
-    /// <summary>Branches to other functions, with the way back that they are given.</summary>
-    private readonly List<(CodePlace Place, Value WayBack)> _waysBack = [];
+    /// <summary>Returns and branches to other functions, with the way back that they go by, and whether that is in its own register.</summary>
+    private readonly List<(CodePlace Place, Value WayBack, bool IsOwn)> _waysBack = [];
 
     private static bool IsWayBack(Value value) => value is ConstantInt { Bits: 64 } number && number.Value == s_wayBack.Value;
 
@@ -290,7 +290,7 @@ internal sealed partial class FunctionLifter
     /// <summary>A branch to another function, which returns to this one's caller: a call, and a return.</summary>
     private void LeaveFor(Callee callee)
     {
-        _waysBack.Add((_place, Read64(LinkRegister)));
+        _waysBack.Add((_place, Read64(LinkRegister), IsOwn: true));
         Call(callee);
         Return();
     }

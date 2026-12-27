@@ -11,7 +11,7 @@ public sealed class MachineCodeJumpTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void AJumpGoesByATable(AddressModel model) => Check(
         """
-            .globl by_words, by_addresses, by_bytes, by_halves, backwards, by_offsets, to_function, in_steps, one_table_for_two, chosen, inner, further
+            .globl by_words, by_addresses, by_bytes, by_halves, backwards, by_offsets, to_function, in_steps, one_table_for_two, chosen, inner, further, chosen_in_a_loop
         by_words:
             // Distances from the table, in the section of constants
             cmp w0, #3
@@ -230,9 +230,23 @@ public sealed class MachineCodeJumpTests
             ret
             mov x0, #2
             ret
+
+        chosen_in_a_loop:
+            // The choice is made again and again, and may leave it at what it was
+            adr x9, 1f
+            adr x10, 2f
+        3:  cmp x0, x1
+            csel x9, x10, x9, eq
+            subs x0, x0, #1
+            b.gt 3b
+            br x9
+        1:  mov x0, #1
+            ret
+        2:  mov x0, #2
+            ret
         """,
         """
-        long one_table_for_two(long, long), chosen(long, long), inner(long), further(long);
+        long one_table_for_two(long, long), chosen(long, long), inner(long), further(long), chosen_in_a_loop(long, long);
         int by_words(int), by_bytes(long);
         long by_addresses(long), by_halves(int, long), backwards(long), by_offsets(long), to_function(long), in_steps(long, long);
         long elsewhere(long x) { return x * 3; }
@@ -251,6 +265,7 @@ public sealed class MachineCodeJumpTests
             CHECK(chosen(1, 0) == 6 && chosen(1, 1) == 7 && chosen(1, 2) == 6 && chosen(2, 0) == 6 && chosen(2, 1) == 6 && chosen(2, 2) == 7);
             CHECK(inner(2) == 18);
             CHECK(further(0) == 2 && further(1) == 2);
+            CHECK(chosen_in_a_loop(5, 3) == 2 && chosen_in_a_loop(5, 1) == 2 && chosen_in_a_loop(5, 7) == 1);
             return 0;
         }
         """,
