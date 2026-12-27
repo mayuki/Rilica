@@ -421,9 +421,10 @@ code.
   has small numbers flushed to zero for speed has to be built without that.
 
 OpenBLAS (its kernels for Neoverse N1) passes its tests of the C interface, and FFmpeg's functions for sound and its
-transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits. The
-products of matrices are not: each of those functions has all sizes of blocks unrolled, some 2,400 instructions, and is past
-the size up to which [the JIT optimizes](#the-jits-tiers).
+transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits, and
+products of matrices take 1.1 to 1.3 times as long. Each of those functions has all sizes of blocks unrolled, some 2,400
+instructions, and is [several methods](#a-function-as-several-methods): as one it is more than the JIT optimizes, and took 4 to
+9 times as long.
 
 ### The processor that a program finds
 
@@ -2355,7 +2356,10 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
 
 A function with a frame whose size is known only when it runs (a variable-length array) is not split, nor is one that
 [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp), and neither is any function of an assembly for Rulidot's
-host, which says of itself that its functions are whole.
+host, which says of itself that its functions are whole. A function of [machine code](#machine-code-for-aarch64-rilicaaarch64)
+that C calls is split like any other: its first method notes where the machine's stack is and gives it back, and its parts,
+which it calls in between, go on with that stack. One that only machine code calls is not where the program has a memory of its
+own, since it has no frame that the values could be handed over in.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths

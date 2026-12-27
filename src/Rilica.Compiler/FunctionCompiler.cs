@@ -61,6 +61,9 @@ internal sealed partial class FunctionCompiler
     private long _frameSize;
     private int _frameAlign;
     private bool _needsEntryStack;
+
+    // Whether the frame is not all of what the function takes of the stack
+    private bool _movesStack;
     private bool _callsOut;
 
     private readonly bool _sharesLocals;
@@ -231,13 +234,13 @@ internal sealed partial class FunctionCompiler
 
         CheckKeptOffsets();
         EndJumps();
-        EndMachineStack();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
             EndParts(method);
         }
 
+        EndMachineStack();
         EmitPrologue();
         byte[]? locals = null, partLocals = null;
         if (_locals.Count > 0)
@@ -437,22 +440,24 @@ internal sealed partial class FunctionCompiler
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
         // the former is an address that is rounded, and nothing is given back)
-        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
+        _movesStack = _frameAlign > 16 && !_module.UsesHostAddresses;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
             {
                 if (instruction is AllocaInst alloca && !_frameOffsets.ContainsKey(alloca))
                 {
-                    _needsEntryStack = true;
+                    _movesStack = true;
                 }
                 else if (instruction is CallInst { IntrinsicName: { } name } && name.StartsWith("llvm.stackrestore", StringComparison.Ordinal))
                 {
-                    _needsEntryStack = true;
+                    _movesStack = true;
                 }
             }
         }
 
+        // (what was machine code moves it by its own instructions)
+        _needsEntryStack = _movesStack || (_entersMachineStack && !_module.UsesHostAddresses);
         CheckFrame();
     }
 

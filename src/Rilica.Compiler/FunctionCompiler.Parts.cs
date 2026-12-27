@@ -440,6 +440,12 @@ internal sealed partial class FunctionCompiler
                 EmitTake(signature.Return);
             }
 
+            if (KeepsMachineStack)
+            {
+                EmitLeave(signature.Return, _machineStackReturn);
+                return;
+            }
+
             EmitFrameRelease();
             _il.Emit(ILOpCode.Ret);
         }
@@ -457,9 +463,8 @@ internal sealed partial class FunctionCompiler
     {
         var limits = _module.Options.MethodLimits;
         // (an assembly for Rulidot's host says of itself that its functions are whole)
-        // (and a function that a jump goes back to is the one method that catches it, as one that begins with the machine's
-        // stack is the one that gives it back)
-        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps || _entersMachineStack || HasNoFrame)
+        // (and a function that a jump goes back to is the one method that catches it)
+        if (!limits.Split || _plan == MethodPlan.Whole || _module.Options.Host == HostKind.Rulidot || HasJumps || HasNoFrame)
         {
             return;
         }
@@ -467,7 +472,7 @@ internal sealed partial class FunctionCompiler
         if (_plan is null)
         {
             var whole = _il.Measure();
-            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length) || _needsEntryStack)
+            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length) || _movesStack)
             {
                 return;
             }
