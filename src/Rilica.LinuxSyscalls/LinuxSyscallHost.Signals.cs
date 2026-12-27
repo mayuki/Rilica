@@ -440,7 +440,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Whether Linux makes a call once more that a signal has interrupted, where the handler is of that kind (<c>SA_RESTART</c>).</summary>
     private bool IsMadeAgain(long number, long a, long d) => number switch
     {
-        25 or 32 => true, // fcntl, flock
+        25 or 32 or 95 or 260 => true, // fcntl, flock, waitid, wait4
         98 => d == 0, // futex, without a time (its argument after the value)
         63 or 65 or 202 or 207 or 212 or 242 or 243 => !HasTimeLimit(a, ofSending: false), // read, readv, accept, recvfrom, recvmsg, accept4, recvmmsg
         64 or 66 or 71 or 203 or 206 or 211 => !HasTimeLimit(a, ofSending: true), // write, writev, sendfile, connect, sendto, sendmsg
@@ -707,6 +707,12 @@ public sealed partial class LinuxSyscallHost
                     // (what has come and is ignored now is not told of either, if there is a handler later)
                     _signals -= thread.Group.Forget(number);
                 }
+            }
+
+            if (IsTheProcess)
+            {
+                // (what the process ignores is ignored by the programs that it starts, too)
+                HostKernel.Ignore(number, set.IsIgnored);
             }
 
             TellSignalQueues();

@@ -96,6 +96,11 @@ public sealed partial class LinuxSyscallHost
         public bool CanWrite { get; } = (access & FileAccess.Write) != 0;
         public override bool StaysOpen => StandardStream is not null;
 
+        /// <summary>Whether a read or a write may have to wait for somebody else: what has no place in it is a pipe among the files.</summary>
+        public bool MayWait => _mayWait ??= HostKernel.Seek(Handle, 0, HostKernel.FromHere) < 0;
+
+        private bool? _mayWait;
+
         /// <summary>Of the flags of an open file, those that a program can change (<c>O_APPEND</c>, <c>O_NONBLOCK</c>).</summary>
         public long GetFlags()
         {
@@ -324,10 +329,12 @@ public sealed partial class LinuxSyscallHost
             return LinuxErrno.None;
         }
 
-        // (.NET says of a link that leads nowhere that there is a file)
-        bool isThere = HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
-        return isThere ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
+        return IsThere(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
     }
+
+    /// <summary>Whether there is a file, also at the end of a link. (.NET says so of a link that leads nowhere.)</summary>
+    private static bool IsThere(string hostPath) =>
+        HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
 
     /// <summary>
     /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
@@ -374,8 +381,14 @@ public sealed partial class LinuxSyscallHost
         return errno;
     }
 
-    private long Open(long directory, long path, long flags, long permissions)
+    private long Open(long directory, long path, long flags, long permissions) =>
+        Open(directory, path, flags, permissions, out var opened) is < 0 and var error ? error
+        : Allocate(opened!, (flags & OpenCloseOnExecute) != 0);
+
+    /// <summary>Opens a file or a directory, which has no number of the program's yet: 0, or an error.</summary>
+    private long Open(long directory, long path, long flags, long permissions, out Descriptor? opened)
     {
+        opened = null;
         string[] parts;
         string hostPath;
         var end = PathEnd.Name;
@@ -404,13 +417,16 @@ public sealed partial class LinuxSyscallHost
             return Error(create && exclusive ? LinuxErrno.Exists : (flags & OpenDirectory) != 0 ? LinuxErrno.NotDirectory : LinuxErrno.TooManyLinks);
         }
 
-        bool closeOnExecute = (flags & OpenCloseOnExecute) != 0;
         bool write = (flags & OpenAccessMode) != 0, read = (flags & OpenAccessMode) != OpenWriteOnly;
         if (IsDirectory(hostPath))
         {
-            return create && exclusive ? Error(LinuxErrno.Exists)
-                : write || create || truncate ? Error(LinuxErrno.IsDirectory)
-                : Allocate(new DirectoryDescriptor(parts), closeOnExecute);
+            if (write || create || truncate)
+            {
+                return Error(create && exclusive ? LinuxErrno.Exists : LinuxErrno.IsDirectory);
+            }
+
+            opened = new DirectoryDescriptor(parts);
+            return 0;
         }
 
         bool exists = File.Exists(hostPath);
@@ -478,7 +494,8 @@ public sealed partial class LinuxSyscallHost
             file.SetFlags(OpenAppend);
         }
 
-        return Allocate(file, closeOnExecute);
+        opened = file;
+        return 0;
     }
 
     /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
@@ -657,6 +674,12 @@ public sealed partial class LinuxSyscallHost
             return TransferCopies(file, buffers, at, write);
         }
 
+        using var wait = file.MayWait ? CurrentSignals.Enter() : default;
+        if (file.MayWait && !SystemWait.GoesOn)
+        {
+            return Error(LinuxErrno.Interrupted);
+        }
+
         long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);
         if (write)
         {
@@ -818,6 +841,17 @@ public sealed partial class LinuxSyscallHost
 
         return sent;
     }
+
+    /// <summary>
+    /// What a program says of how it will read a file (<c>posix_fadvise</c>). It changes nothing but the time that takes,
+    /// and the system reads ahead without being told.
+    /// </summary>
+    private long AdviseOnFile(long descriptor, long length, long advice) => Get(descriptor) switch
+    {
+        null => Error(LinuxErrno.BadDescriptor),
+        StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe } => Error(LinuxErrno.NotSeekable),
+        _ => length < 0 || advice is < 0 or > 5 ? Error(LinuxErrno.Invalid) : 0,
+    };
 
     private long Seek(long descriptor, long offset, long whence)
     {

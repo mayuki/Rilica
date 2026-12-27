@@ -31,8 +31,10 @@ internal abstract unsafe class SystemSockets
         OperatingSystem.IsWindows() && Environment.Is64BitProcess ? new WindowsSockets() :
         OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? new MacOSSockets() : null;
 
-    /// <summary>Whether a standard stream of the process's can be waited for by its number, as a socket can.</summary>
-    public virtual bool WaitsForStandardStreams => true;
+    /// <summary>
+    /// Whether what is no socket can be waited for by its number too: a standard stream of the process's, and a pipe.
+    /// </summary>
+    public virtual bool WaitsForOthers => true;
 
     public abstract long Open(int family, int type, int protocol, out SafeHandle socket);
 
