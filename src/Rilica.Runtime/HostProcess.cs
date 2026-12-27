@@ -19,7 +19,7 @@ internal static unsafe partial class HostProcess
     /// frames are larger than a C compiler's, and a program with a memory of its own has its variables there besides. So a
     /// program that recurses as deep as it may natively would end here. What is not used of it takes addresses and no memory.
     /// </summary>
-    private const int StackSize = 64 << 20;
+    private const int StackSize = 256 << 20;
 
     /// <summary>
     /// The name that the process was started by, as a native program has it in <c>argv[0]</c>: a program that is several
