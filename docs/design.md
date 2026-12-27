@@ -117,13 +117,17 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their
-builds make ELF objects of it, beside the bitcode of the C. Those objects are read and their instructions are decoded;
-**they are not translated yet**. A link leaves them out as before, says of each how many functions it has, and a function
-that is only there is undefined. `rilica inspect` counts the instructions of such objects by the names of their encodings,
-and the features that they need, so that one can see what a translation of a library has to know.
+builds make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate
+them (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
+and a function that is only there is undefined. **What is translated so far is code with integers that uses no stack and
+calls nothing** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect`
+counts the instructions of such objects by the names of their encodings, and the features that they need, so that one can
+see what a library asks for.
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
+
+### Reading it
 
 - **Reading an object** (`ElfObject`): its sections, symbols and relocations, with the names that the ELF supplement for
   AArch64 has for them. A damaged file is an `ElfException` that says what is wrong. So are relocations in the forms
@@ -137,11 +141,12 @@ conditions are the assembler's work, which a build has done already.
 **The table of the encodings is made from Arm's own.** `eng/aarch64/encodings.sh` writes `A64Encodings.g.cs` from Arm's
 machine readable description of the instruction set (AARCHMRS, whose open source edition is under the BSD license; its
 notice is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)). For each of the 4,485 encodings it has the bits that
-are fixed, the fields, and the features that a processor needs to have it. The description has 118 MB and is fetched by
-the script; what the script writes is in the repository, so a build needs neither it nor a network.
+are fixed and the features that a processor needs to have it, and for all but those of SVE and SME, which are only
+named, the fields. The description has 118 MB and is fetched by the script; what the script writes is in the repository,
+so a build needs neither it nor a network.
 
 That edition does not say what the instructions do, and so lacks what Arm says in those parts: which values of the fields
-are reserved, and which features only some values need (`scvtf` of half floats). `eng/aarch64/encodings/omitted.txt` has
+are reserved, and which features only some values need (`scvtf` of half floats, `smstart` as a value of `msr`). `eng/aarch64/encodings/omitted.txt` has
 these, written by hand, for the instructions of the processor that programs are to find:
 
 | | |
@@ -157,6 +162,63 @@ instruction. It makes no difference: the processor has neither.
 encoding and two million of any kind have to be the same instruction for both, or none for both. The few kinds of words
 where LLVM is the one that is less strict are named in the test (`IsLessStrict`), as are loads and stores whose registers
 overlap, of which Arm leaves open what they do.
+
+### Machine code as a part of a program
+
+An object of machine code becomes a module like any other (`MachineCodeObject`): its data are variables, its names are
+symbols, and its functions are there without content. What the linker does with archives, weak definitions and aliases
+goes for it as for the rest. Nothing that is not supported is an error at that point, since most members of a library's
+archive are in no program.
+
+**Its functions are translated within the link** (`MachineCodeBinder`, which the linker is given as
+`LinkOptions.MachineCode` and calls when the symbols are resolved and before the table of functions is built). Not
+earlier, because machine code has no types: which registers have the arguments, and whether there is a result, only the
+declarations of the C that calls it say. And not later, because the compiler reads the table.
+
+- A function is translated to IR, once for **each type that C has for it**. The arguments are where AAPCS64 puts what the
+  type says, and the result is taken from there; the function that C calls has C's type, and so nothing stands between a
+  caller and it. For a declaration without a prototype (`int f();`) the types are those of the calls.
+- **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
+  is translated with each of them.
+- **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
+  where ways meet a register that differs is a phi. A function is translated twice for it: what a register has in a loop
+  is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
+  said of it, not that it is a constant or half of an address. The second pass knows from the first which they are, and
+  looks at the end whether it is so in what it wrote; if not, it is done once more with a phi there.
+- **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
+  them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
+  a carry that is added), and what nothing uses is not written.
+- **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
+  address are followed instead, through what is between them, and are one constant that names the variable. The address of
+  a function is that function, as in C. Data that holds distances to code (jump tables) has zeros in the place of them,
+  as code has no place in memory, and a warning says so.
+- **What an instruction does** is written by hand from what Arm documents of it. No code of an emulator was used for it.
+
+A function that uses what is not translated yet is one that is not compiled, if it is in the program: the error names each
+kind of instruction once, with the functions that have it and the first place in each (`memchr+0x18`).
+`--machine-code-missing trap` makes such instructions ones at which the program ends, for a program that has the function
+and does not call it. An instruction of a feature that [the processor](#reading-it) does not have is
+that in either case, with a warning: libraries have code for processors that they ask for first.
+
+### What is translated of it
+
+Loads and stores of general registers (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
+products and quotients, conditions, branches, barriers, the CRC32 instructions, and the relocations of addresses,
+literals and branches. Not yet: calls and jumps to an address in a register (tables of a `switch`), the stack, vectors
+and floating point, atomic instructions, system calls, and the lines of the source (`.debug_line`).
+
+Some of it is as it is because of what a program here is:
+
+- A function that only another object of machine code names has no type, and is an error when something takes its address.
+- `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
+  addresses of the host are not known when the program is linked.
+- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
+  and zero with a warning for code of the same object.
+
+`Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
+`Instructions/IntegerInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what
+they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host
+that is one) it compares with the record of such a run.
 
 ## The linker (`Rilica.Linker`)
 
@@ -3048,10 +3110,10 @@ What is not as on Linux there:
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
   `EAGAIN`), signals from other processes, `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`,
-  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine
-  code is read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler
-  tells a call of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks
-  `destructor` are not called at the end, which the linker warns of; those of `atexit` are.
+  dynamic loading, exceptions of C++ and a libc++ that comes with the sysroot, and most functions in assembly: of their
+  machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
+  of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
+  called at the end, which the linker warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

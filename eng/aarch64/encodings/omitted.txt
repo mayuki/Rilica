@@ -6,6 +6,7 @@
 #
 #   reserved GROUP FIELD=BITS[&FIELD=BITS]... [MNEMONIC...]             no instruction, with these values
 #   requires FEATURE GROUP FIELD=BITS[&FIELD=BITS]... [MNEMONIC...]     this feature as well, with these values
+#   optional GROUP MNEMONIC...                                          no feature: without it the instruction does nothing
 #
 # Without mnemonics a line is for the whole group. An x stands for either bit. A line that says nothing new of an
 # instruction it names is an error, so that a wrong name does not go unnoticed.
@@ -32,7 +33,23 @@ reserved addsub_shift shift=11
 reserved addsub_ext imm3=101
 reserved addsub_ext imm3=11x
 
+# ---- System ----
+
+# Bits of the processor's state that came with a feature each. (A program that is run by an operating system may set those
+# of op1=011, and has them where it is told so; SPSel, DAIFSet and DAIFClr are as old as the instruction.)
+requires UAO pstate op1=000&op2=011 MSR
+requires PAN pstate op1=000&op2=100 MSR
+requires NMI pstate op1=001&op2=000&CRm=000x MSR
+requires EBEP pstate op1=001&op2=000&CRm=001x MSR
+requires SSBS pstate op1=011&op2=001 MSR
+requires DIT pstate op1=011&op2=010 MSR
+requires SME pstate op1=011&op2=011 MSR
+requires MTE pstate op1=011&op2=100 MSR
+
 # ---- Loads and stores ----
+
+# A prefetch of a range is one of the hints that prfm has numbers for
+optional ldst_regoff RPRFM
 
 # An index is of 32 or 64 bits
 reserved ldst_regoff option=x0x

@@ -406,13 +406,15 @@ internal sealed partial class ModuleCompiler
     /// Notes something of a function that is not compiled. The program is looked at to its end all the same, and
     /// everything that was noted is what the compilation fails with (<see cref="CompileException.Problems"/>).
     /// </summary>
-    public void Report(Function function, string message, int line = 0)
+    /// <param name="place">Where it is in an object of machine code (<see cref="CompileProblem.Place"/>).</param>
+    /// <param name="note">What there is to say of this one alone (<see cref="CompileProblem.Note"/>).</param>
+    public void Report(Function function, string message, int line = 0, string? place = null, string? note = null)
     {
         lock (_lock)
         {
             if (_reported.Add((function, message)))
             {
-                _problems.Add(new CompileProblem(function.SourceFile ?? function.Parent.Name, function.Name ?? "", message, line));
+                _problems.Add(new CompileProblem(function.SourceFile ?? function.Parent.Name, function.Name ?? "", message, line, place, note));
             }
         }
     }

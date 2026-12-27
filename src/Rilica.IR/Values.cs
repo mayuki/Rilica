@@ -410,6 +410,13 @@ public sealed class Module
     /// <summary>The module's pointer type of address space 0.</summary>
     public required PointerType PointerType { get; init; }
 
+    /// <summary>
+    /// The machine code of a module that was read from an object of it, which is translated when the program is linked; null
+    /// for every other. What it is only its reader and its translator know. The module's functions stand for the names of
+    /// the code until then, and have nothing in them.
+    /// </summary>
+    public object? MachineCode { get; init; }
+
     public void Add(GlobalValue value)
     {
         value.Parent = this;

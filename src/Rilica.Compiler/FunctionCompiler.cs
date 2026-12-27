@@ -316,6 +316,14 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var instruction in block.Instructions)
             {
+                if (instruction is UnsupportedInst { Place: { } place } ofMachineCode)
+                {
+                    // (what it is says it all: it is no instruction of the IR)
+                    _module.Report(_function, ofMachineCode.Description, instruction.Line, place, ofMachineCode.Note);
+                    ok = false;
+                    continue;
+                }
+
                 if (instruction is UnsupportedInst unsupported)
                 {
                     Report($"the instruction '{unsupported.Description}' is not supported", instruction);

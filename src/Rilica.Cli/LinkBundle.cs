@@ -1,4 +1,5 @@
 using System.Text;
+using Rilica.AArch64;
 using Rilica.IR;
 using Rilica.Linker;
 
@@ -46,6 +47,16 @@ internal static class LinkBundle
         if (request.ExportAll)
         {
             manifest.Append("export-all\n");
+        }
+
+        if (request.MachineCode == MachineCodeMode.Lift)
+        {
+            manifest.Append("machine-code lift\n");
+        }
+
+        if (request.MissingMachineCode == MissingMachineCode.Trap)
+        {
+            manifest.Append("machine-code-missing trap\n");
         }
 
         foreach (string export in request.Exports)
@@ -127,6 +138,12 @@ internal static class LinkBundle
                     break;
                 case "export-all":
                     request.ExportAll = true;
+                    break;
+                case "machine-code" when LinkRequest.TryParse(rest, out MachineCodeMode mode):
+                    request.MachineCode = mode;
+                    break;
+                case "machine-code-missing" when LinkRequest.TryParse(rest, out MissingMachineCode missing):
+                    request.MissingMachineCode = missing;
                     break;
                 case "export":
                     request.Exports.Add(rest);

@@ -1,0 +1,457 @@
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using Rilica.AArch64.Lifting;
+using Rilica.IR;
+
+namespace Rilica.AArch64;
+
+/// <summary>A place in the code of an object.</summary>
+public readonly record struct CodePlace(ElfSection Section, int Offset);
+
+/// <summary>What an object's code or data refers to.</summary>
+/// <param name="Value">The variable or the function, or the constant that is a number; null for a place in the object's own code.</param>
+/// <param name="Offset">The distance from it.</param>
+/// <param name="Code">The place in the object's own code.</param>
+internal readonly record struct Reference(Constant? Value, long Offset, CodePlace Code)
+{
+    [MemberNotNullWhen(false, nameof(Value))]
+    public bool IsCode => Value is null;
+}
+
+/// <summary>
+/// An object of machine code as a module of a program: its data as variables of the IR, its names as symbols, and its
+/// code as it is in the object, for which there is a function without content for each name.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Machine code has no types. As what an entry is called, and what the names are that it refers to, is only known when
+/// the program is linked, so the code is translated then (<see cref="MachineCodeBinder"/>), and only what is needed of it.
+/// </para>
+/// <para>
+/// Nothing that is not supported is an error here. Every member of an archive is read, and most of a library's are in no
+/// program: what is not supported is told when the object is part of one (<see cref="Problems"/>).
+/// </para>
+/// </remarks>
+public sealed class MachineCodeObject
+{
+    /// <summary>
+    /// The triple of the modules. An object does not say which C library it is for, nor does it matter to a function in
+    /// machine code.
+    /// </summary>
+    private const string Triple = "aarch64-unknown-linux";
+
+    private readonly Dictionary<ElfSection, GlobalVariable> _sections = [];
+    private readonly Dictionary<ElfSection, MachineCodeSection> _code = [];
+    private readonly Dictionary<ElfSection, List<(MachineCodeRange Range, GlobalVariable Variable)>> _dataInCode = [];
+    private readonly Dictionary<ElfSection, Dictionary<int, ElfRelocation>> _codeRelocations = [];
+
+    /// <summary>Where the variables of data that is never written are from.</summary>
+    private readonly Dictionary<GlobalVariable, (ElfSection Section, int Start)> _constants = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ElfSymbol, GlobalValue> _symbols = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Function, CodePlace> _entries = new(ReferenceEqualityComparer.Instance);
+    private readonly List<string> _problems = [];
+
+    private MachineCodeObject(string name, MachineCode code)
+    {
+        Code = code;
+        Module = new Module { Name = name, TargetTriple = Triple, PointerType = IRTypes.Pointer, MachineCode = this };
+    }
+
+    public MachineCode Code { get; }
+
+    /// <summary>The module that the linker gets.</summary>
+    public Module Module { get; }
+
+    /// <summary>The functions without content that stand for the names of code, with where that is.</summary>
+    internal IReadOnlyDictionary<Function, CodePlace> Entries => _entries;
+
+    /// <summary>What the object as a whole has that is not supported.</summary>
+    internal IReadOnlyList<string> Problems => _problems;
+
+    /// <summary>Reads an object into a module.</summary>
+    /// <exception cref="ElfException">The object is damaged.</exception>
+    public static Module Read(ReadOnlyMemory<byte> data, string name)
+    {
+        var result = new MachineCodeObject(name, MachineCode.Of(ElfObject.Read(data)));
+        result.CheckSections();
+        result.DeclareSections();
+        result.DeclareSymbols();
+        return result.Module;
+    }
+
+    // ---- Sections ----
+
+    /// <summary>Whether a section is data of the program: it has a place in memory and is not code.</summary>
+    private static bool IsData(ElfSection section) =>
+        (section.Flags & ElfSectionFlags.Allocate) != 0 && (section.Flags & ElfSectionFlags.Execute) == 0 &&
+        section.Type is ElfSectionType.ProgBits or ElfSectionType.NoBits && !IsForUnwinding(section);
+
+    /// <summary>
+    /// The description of the frames, which only what unwinds a stack of machine code reads. It refers to all code of the
+    /// object, by distances.
+    /// </summary>
+    private static bool IsForUnwinding(ElfSection section) => section.Name == ".eh_frame";
+
+    /// <summary>Notes the sections that mean something to a linker which is not done here.</summary>
+    private void CheckSections()
+    {
+        foreach (var section in Code.Object.Sections)
+        {
+            bool isAllocated = (section.Flags & ElfSectionFlags.Allocate) != 0;
+            string? problem =
+                section.Type is ElfSectionType.InitArray or ElfSectionType.FiniArray or ElfSectionType.PreinitArray ||
+                (isAllocated && section.Name is ".init" or ".fini" or ".ctors" or ".dtors") ? "functions that run at the start or the end of the program"
+                : section.Type == ElfSectionType.Group ? "a group of which a program has one (COMDAT)"
+                : isAllocated && (section.Flags & ElfSectionFlags.ThreadLocal) != 0 ? "variables of each thread"
+                : null;
+            if (problem is not null && section.Size > 0)
+            {
+                _problems.Add($"the section {section.Name}: {problem}");
+            }
+        }
+    }
+
+    private void DeclareSections()
+    {
+        foreach (var section in Code.Object.Sections)
+        {
+            if (IsData(section))
+            {
+                _sections.Add(section, Declare(section, $"{section.Name}.{section.Index}", section.Data, (long)section.Size, section.Name, 0));
+            }
+        }
+
+        foreach (var code in Code.Sections)
+        {
+            var section = code.Section;
+            _code.Add(section, code);
+            var relocations = new Dictionary<int, ElfRelocation>();
+            foreach (var relocation in section.Relocations)
+            {
+                if (relocation.Type != ElfRelocationType.NONE && !relocations.TryAdd((int)relocation.Offset, relocation))
+                {
+                    _problems.Add($"two relocations at one place ({Describe(new CodePlace(section, (int)relocation.Offset))})");
+                }
+            }
+
+            _codeRelocations.Add(section, relocations);
+            var data = new List<(MachineCodeRange, GlobalVariable)>();
+            foreach (var range in code.Ranges)
+            {
+                if (!range.IsCode)
+                {
+                    // (as aligned as it was in the code)
+                    data.Add((range, Declare(
+                        section, $"{section.Name}.{section.Index}.{range.Start}", section.Data[range.Start..range.End], range.End - range.Start, ".rodata" + section.Name, range.Start)));
+                }
+            }
+
+            _dataInCode.Add(section, data);
+        }
+    }
+
+    private GlobalVariable Declare(ElfSection section, string name, ReadOnlyMemory<byte> data, long size, string inSection, int start)
+    {
+        ulong align = start == 0 ? section.Alignment : Math.Min(section.Alignment, (ulong)(start & -start));
+        var type = IRTypes.Bytes(size);
+        var variable = new GlobalVariable
+        {
+            Type = IRTypes.Pointer,
+            Name = name,
+            ValueType = type,
+            Linkage = Linkage.Private,
+            Align = (int)Math.Min(align, 1 << 16),
+            Section = inSection,
+            IsConstant = (section.Flags & ElfSectionFlags.Write) == 0,
+
+            // What is relocated in it is put there when the program is linked
+            Initializer = section.Type == ElfSectionType.NoBits ? new ConstantZero { Type = type } : new ConstantBytes { Type = type, Data = data.ToArray() },
+        };
+        Module.Add(variable);
+        if (variable.IsConstant && section.Type != ElfSectionType.NoBits)
+        {
+            _constants.Add(variable, (section, start));
+        }
+
+        return variable;
+    }
+
+    // ---- Symbols ----
+
+    private static Linkage LinkageOf(ElfSymbol symbol) =>
+        symbol.Binding != ElfBinding.Weak ? Linkage.External
+        : symbol.Place == ElfSymbolPlace.Undefined ? Linkage.ExternalWeak
+        : Linkage.WeakAny;
+
+    private void DeclareSymbols()
+    {
+        var called = Code.Sections
+            .SelectMany(static section => section.Section.Relocations)
+            .Where(static relocation => relocation.Type is ElfRelocationType.CALL26 or ElfRelocationType.JUMP26 or ElfRelocationType.CONDBR19 or ElfRelocationType.TSTBR14)
+            .Select(static relocation => relocation.Symbol)
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var symbol in Code.Object.Symbols)
+        {
+            if (symbol.Binding == ElfBinding.Local || symbol.Name.Length == 0)
+            {
+                continue;
+            }
+
+            if (symbol.Type == ElfSymbolType.IndirectFunction)
+            {
+                _problems.Add($"{symbol.Name}: a function that is chosen when the program is loaded (IFUNC)");
+            }
+
+            GlobalValue? value = symbol.Place switch
+            {
+                ElfSymbolPlace.Undefined => called.Contains(symbol) ? DeclareFunction(symbol) : DeclareVariable(symbol),
+                ElfSymbolPlace.Common => DeclareCommon(symbol),
+                ElfSymbolPlace.Absolute => DeclareName(symbol, new ConstantExpr
+                {
+                    Type = IRTypes.Pointer,
+                    Op = Opcode.IntToPtr,
+                    Operands = [IRTypes.Constant(IRTypes.I64, symbol.Value)],
+                }),
+                _ => DeclareDefinition(symbol),
+            };
+            if (value is not null)
+            {
+                Module.Add(value);
+                _symbols.Add(symbol, value);
+            }
+        }
+    }
+
+    /// <summary>A function of another object. What it takes is not known, as with one that C declares without a prototype.</summary>
+    private static Function DeclareFunction(ElfSymbol symbol)
+    {
+        var function = new Function
+        {
+            Type = IRTypes.Pointer,
+            Name = symbol.Name,
+            FunctionType = new FunctionType { Return = IRTypes.Void, Params = [], IsVarArg = true },
+            Linkage = LinkageOf(symbol),
+        };
+        function.Attributes["no-prototype"] = "";
+        return function;
+    }
+
+    private static GlobalVariable DeclareVariable(ElfSymbol symbol) =>
+        new() { Type = IRTypes.Pointer, Name = symbol.Name, ValueType = IRTypes.I8, Linkage = LinkageOf(symbol) };
+
+    private static GlobalVariable DeclareCommon(ElfSymbol symbol)
+    {
+        var type = IRTypes.Bytes((long)symbol.Size);
+        return new GlobalVariable
+        {
+            Type = IRTypes.Pointer,
+            Name = symbol.Name,
+            ValueType = type,
+            Linkage = Linkage.Common,
+            Align = (int)Math.Clamp(symbol.Value, 1, 1 << 16),
+            Initializer = new ConstantZero { Type = type },
+        };
+    }
+
+    private static GlobalAlias DeclareName(ElfSymbol symbol, Constant place) =>
+        new() { Type = IRTypes.Pointer, Name = symbol.Name, Linkage = LinkageOf(symbol), Aliasee = place };
+
+    private GlobalValue? DeclareDefinition(ElfSymbol symbol)
+    {
+        var place = PlaceIn(symbol.Section!, (long)symbol.Value);
+        if (place is null)
+        {
+            return null;
+        }
+
+        if (!place.Value.IsCode)
+        {
+            return DeclareName(symbol, IRTypes.Place(place.Value.Value, place.Value.Offset));
+        }
+
+        var function = new Function
+        {
+            Type = IRTypes.Pointer,
+            Name = symbol.Name,
+            FunctionType = new FunctionType { Return = IRTypes.Void, Params = [] },
+            Linkage = LinkageOf(symbol),
+        };
+        var block = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+        block.Instructions.Add(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void, Parent = block });
+        _entries.Add(function, place.Value.Code);
+        return function;
+    }
+
+    // ---- What refers to what ----
+
+    /// <summary>What is at a place of a section; null for a section that is no part of the program.</summary>
+    private Reference? PlaceIn(ElfSection section, long offset)
+    {
+        if (_sections.TryGetValue(section, out var variable))
+        {
+            return new Reference(variable, offset, default);
+        }
+
+        if (!_code.TryGetValue(section, out var code))
+        {
+            return null;
+        }
+
+        // (outside the section there is no code either)
+        int length = section.Data.Length, place = offset >= 0 && offset < length ? (int)offset : length;
+        if (place < length && !code.IsCodeAt((ulong)place))
+        {
+            var (range, inCode) = _dataInCode[section].Find(data => place >= data.Range.Start && place < data.Range.End);
+            return new Reference(inCode, place - range.Start, default);
+        }
+
+        return new Reference(null, 0, new CodePlace(section, place));
+    }
+
+    /// <summary>What a relocation refers to; null for what is no part of the program.</summary>
+    internal Reference? ReferenceOf(ElfRelocation relocation)
+    {
+        var symbol = relocation.Symbol;
+        if (symbol is null)
+        {
+            return new Reference(new ConstantNull { Type = IRTypes.Pointer }, relocation.Addend, default);
+        }
+
+        // A name that another object may define instead goes by the name; the others are where they are
+        if (symbol is { Place: ElfSymbolPlace.Section, Section: { } section } && (symbol.Binding != ElfBinding.Weak || !_symbols.ContainsKey(symbol)))
+        {
+            return PlaceIn(section, (long)symbol.Value + relocation.Addend);
+        }
+
+        if (_symbols.TryGetValue(symbol, out var value))
+        {
+            // (of a program that is linked it is known which of them it is)
+            return value is Function function && _entries.TryGetValue(function, out var own)
+                ? function.Resolved is null || function.Resolved == function
+                    ? PlaceIn(own.Section, own.Offset + relocation.Addend)
+                    : new Reference(function.Resolved, relocation.Addend, default)
+                : new Reference(value, relocation.Addend, default);
+        }
+
+        return symbol.Place == ElfSymbolPlace.Absolute ? new Reference(new ConstantNull { Type = IRTypes.Pointer }, (long)symbol.Value + relocation.Addend, default)
+            : null;
+    }
+
+    /// <summary>
+    /// Where an instruction leads or points that has a distance in it: a place in this object's code, or else what a
+    /// relocation names (null for what is no part of the program).
+    /// </summary>
+    internal (CodePlace? Place, Reference? Other) DestinationOf(CodePlace at, A64Instruction instruction)
+    {
+        var reference = RelocationAt(at) is { } relocation ? ReferenceOf(relocation) : ReferenceFrom(at, instruction.Distance);
+        return reference is { IsCode: true } inCode ? (inCode.Code, null) : (null, reference);
+    }
+
+    /// <summary>What is at a distance from an instruction, as one without a relocation says it.</summary>
+    internal Reference? ReferenceFrom(CodePlace place, long distance) => PlaceIn(place.Section, place.Offset + distance);
+
+    internal ElfRelocation? RelocationAt(CodePlace place) =>
+        _codeRelocations[place.Section].TryGetValue(place.Offset, out var relocation) ? relocation : null;
+
+    /// <summary>The instruction at a place, or null where there is none: data, or the end of the section.</summary>
+    internal A64Instruction? InstructionAt(CodePlace place)
+    {
+        var section = place.Section;
+        const int last = A64Instruction.Size - 1;
+        if (place.Offset % A64Instruction.Size != 0 || !_code[section].IsCodeAt((ulong)place.Offset) || !_code[section].IsCodeAt((ulong)(place.Offset + last)))
+        {
+            return null;
+        }
+
+        return new A64Instruction(BinaryPrimitives.ReadUInt32LittleEndian(section.Data.Span[place.Offset..]));
+    }
+
+    /// <summary>
+    /// What a load of up to 8 bytes gives where nothing writes: a number, or an address that is put there when the program
+    /// is linked; null where that is not known.
+    /// </summary>
+    internal (ulong Number, Reference? Address)? ConstantAt(Reference place, long size)
+    {
+        if (place.Value is not GlobalVariable variable || !_constants.TryGetValue(variable, out var from))
+        {
+            return null;
+        }
+
+        var (section, start) = from;
+        long at = start + place.Offset;
+        if (at < start || at + size > section.Data.Length)
+        {
+            return null;
+        }
+
+        foreach (var relocation in RelocationsIn(section, (int)at, (int)(at + size)))
+        {
+            return relocation.Type == ElfRelocationType.ABS64 && relocation.Offset == (ulong)at && size == sizeof(ulong) && ReferenceOf(relocation) is { } address
+                ? (0, address)
+                : null;
+        }
+
+        Span<byte> bytes = stackalloc byte[sizeof(ulong)];
+        section.Data.Span.Slice((int)at, (int)size).CopyTo(bytes);
+        return (BinaryPrimitives.ReadUInt64LittleEndian(bytes), null);
+    }
+
+    /// <summary>The relocations that change bytes from one offset of a section up to another.</summary>
+    private static IEnumerable<ElfRelocation> RelocationsIn(ElfSection section, int start, int end) =>
+        section.Relocations.Where(relocation =>
+            relocation.Type != ElfRelocationType.NONE && relocation.Offset < (ulong)end && relocation.Offset + (ulong)SizeOf(relocation.Type) > (ulong)start);
+
+    /// <summary>The bytes that a relocation of data changes; those of code change an instruction.</summary>
+    private static int SizeOf(ElfRelocationType type) => type switch
+    {
+        ElfRelocationType.ABS64 or ElfRelocationType.PREL64 => 8,
+        ElfRelocationType.ABS16 or ElfRelocationType.PREL16 => 2,
+        _ => 4,
+    };
+
+    /// <summary>
+    /// The name of a place for a message: the symbol that is the nearest before it, and the distance
+    /// (<c>memcpy+0x48</c>).
+    /// </summary>
+    internal string Describe(CodePlace place)
+    {
+        ElfSymbol? nearest = null;
+        foreach (var symbol in Code.Object.Symbols)
+        {
+            if (ReferenceEquals(symbol.Section, place.Section) && symbol.Name.Length > 0 && symbol.Name[0] != '$' && symbol.Value <= (ulong)place.Offset &&
+                (nearest is null || symbol.Value > nearest.Value || (symbol.Value == nearest.Value && nearest.Binding == ElfBinding.Local)))
+            {
+                nearest = symbol;
+            }
+        }
+
+        string name = nearest?.Name ?? place.Section.Name;
+        int distance = place.Offset - (int)(nearest?.Value ?? 0);
+        return distance == 0 ? name : $"{name}+0x{distance:x}";
+    }
+
+    // ---- Data ----
+
+    /// <summary>The variables that have relocations in them, with where each is in its section.</summary>
+    internal IEnumerable<(GlobalVariable Variable, ElfSection Section, int Start, int End)> RelocatedData()
+    {
+        foreach (var (section, variable) in _sections)
+        {
+            if (section.Relocations.Count > 0)
+            {
+                yield return (variable, section, 0, section.Data.Length);
+            }
+        }
+
+        foreach (var (section, data) in _dataInCode)
+        {
+            foreach (var (range, variable) in data)
+            {
+                if (section.Relocations.Any(relocation => relocation.Offset >= (ulong)range.Start && relocation.Offset < (ulong)range.End))
+                {
+                    yield return (variable, section, range.Start, range.End);
+                }
+            }
+        }
+    }
+}

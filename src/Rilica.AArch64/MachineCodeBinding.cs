@@ -1,0 +1,556 @@
+using Microsoft.Extensions.Logging;
+using Rilica.AArch64.Lifting;
+using Rilica.IR;
+using Rilica.Linker;
+
+namespace Rilica.AArch64;
+
+/// <summary>The translation of the machine code of one program (<see cref="MachineCodeBinder"/>).</summary>
+internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMachineCode missing)
+{
+    /// <summary>The functions named in a message before the rest are only counted.</summary>
+    private const int FunctionsNamed = 6;
+
+    /// <summary>A function in machine code as the program has it, for one type.</summary>
+    /// <param name="Type">The type and what is said of its parameters; null for one that only its address is known of.</param>
+    private sealed record Version(MachineCodeObject Source, CodePlace Place, string? Type, Function Function);
+
+    private readonly MissingMachineCode _missing = missing;
+    private readonly List<MachineCodeObject> _objects = [.. request.Modules.Select(static module => module.MachineCode).OfType<MachineCodeObject>()];
+
+    /// <summary>The functions without content that stand for the names of code, with where that is.</summary>
+    private readonly Dictionary<Function, (MachineCodeObject Source, CodePlace Place)> _entries = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The versions of each function, in the order in which they were asked for.</summary>
+    private readonly Dictionary<(MachineCodeObject Source, CodePlace Place), List<Version>> _versions = [];
+
+    /// <summary>The version that a name stands for: the first that was asked for by it.</summary>
+    private readonly Dictionary<Function, Version> _named = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The version that a function which C declares, or a weak one that it defines, stands for.</summary>
+    private readonly Dictionary<Function, Version> _declared = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The functions without a type of which C has the address.</summary>
+    private readonly HashSet<Function> _addressed = new(ReferenceEqualityComparer.Instance);
+
+    private readonly Dictionary<(Module Module, string Name), Function> _builtins = [];
+    private readonly List<string> _problems = [];
+
+    /// <summary>The functions that have instructions which the processor lacks, by what these need.</summary>
+    private readonly SortedDictionary<string, SortedSet<string>> _lacking = new(StringComparer.Ordinal);
+
+    /// <summary>The places in data of distances to code, by the object: they are zero here.</summary>
+    private readonly SortedDictionary<string, List<string>> _distancesToCode = new(StringComparer.Ordinal);
+
+    public BoundMachineCode Run()
+    {
+        foreach (var source in _objects)
+        {
+            _problems.AddRange(source.Problems.Select(problem => $"{source.Module.Name}: {problem}"));
+            foreach (var (function, place) in source.Entries)
+            {
+                _entries.Add(function, (source, place));
+            }
+        }
+
+        FindTypes();
+        FindAddresses();
+        CheckExports();
+        RelocateData();
+        if (_problems.Count > 0)
+        {
+            throw new LinkException("the program has machine code with what is not supported:\n  " + string.Join("\n  ", _problems.Distinct()));
+        }
+
+        // (a function may be the first that takes the address of another, but that one is not translated)
+        foreach (var version in _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is not null).ToList())
+        {
+            Translate(version);
+        }
+
+        var definitions = ReplaceFunctions();
+        TellLacking();
+        TellDistancesToCode();
+        return new BoundMachineCode(
+            definitions,
+            _declared.Where(pair => pair.Value.Function != definitions[(Function)pair.Key.Resolved!]).ToDictionary(static pair => pair.Key, static pair => pair.Value.Function));
+    }
+
+    // ---- What the program asks for ----
+
+    private static bool HasPrototype(Function function) => function.FunctionType is not { IsVarArg: true, Params: [] };
+
+    /// <summary>The name of machine code that a symbol of another module stands for, or null.</summary>
+    private Function? EntryOf(GlobalValue value) => value.Resolved is Function function && _entries.ContainsKey(function) ? function : null;
+
+    private IEnumerable<Module> ModulesOfC => request.Modules.Where(static module => module.MachineCode is null);
+
+    /// <summary>Finds the types with which C declares and calls the functions.</summary>
+    private void FindTypes()
+    {
+        foreach (var module in ModulesOfC)
+        {
+            var withoutPrototype = new Dictionary<Function, Function>(ReferenceEqualityComparer.Instance);
+            foreach (var function in module.Functions)
+            {
+                if (EntryOf(function) is not { } entry)
+                {
+                    continue;
+                }
+
+                if (HasPrototype(function))
+                {
+                    _declared.Add(function, VersionOf(entry, function.FunctionType, [.. function.Arguments.Select(static argument => argument.Attributes)]));
+                }
+                else
+                {
+                    withoutPrototype.Add(function, entry);
+                }
+            }
+
+            if (withoutPrototype.Count > 0)
+            {
+                FindTypesOfCalls(module, withoutPrototype);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), which are those of its calls. Of
+    /// more than one, each has a declaration of its own.
+    /// </summary>
+    private void FindTypesOfCalls(Module module, Dictionary<Function, Function> entries)
+    {
+        var calls = module.Functions
+            .SelectMany(static function => function.Blocks)
+            .SelectMany(static block => block.Instructions)
+            .OfType<CallInst>()
+            .Where(call => call.Callee is Function callee && entries.ContainsKey(callee))
+            .ToList();
+        var others = new Dictionary<(Function Function, Version Version), Function>();
+        foreach (var call in calls)
+        {
+            var function = (Function)call.Callee;
+            var version = VersionOf(entries[function], call.FunctionType, call.ArgumentAttributes);
+            if (_declared.TryAdd(function, version) || _declared[function] == version)
+            {
+                continue;
+            }
+
+            if (!others.TryGetValue((function, version), out var other))
+            {
+                other = new Function { Type = function.Type, Name = function.Name, FunctionType = call.FunctionType, Linkage = function.Linkage, Resolved = function.Resolved };
+                others.Add((function, version), other);
+                module.Add(other);
+                _declared.Add(other, version);
+            }
+
+            call.Callee = other;
+        }
+    }
+
+    /// <summary>
+    /// Finds the functions of which C has the address and no type: a declaration without a prototype that is not called,
+    /// or one of a variable.
+    /// </summary>
+    private void FindAddresses()
+    {
+        foreach (var module in ModulesOfC)
+        {
+            foreach (var value in module.Functions.Concat<GlobalValue>(module.Globals))
+            {
+                if (EntryOf(value) is { } entry && !(value is Function function && _declared.ContainsKey(function)))
+                {
+                    _addressed.Add(Name(entry).Function);
+                }
+            }
+        }
+    }
+
+    private void CheckExports()
+    {
+        foreach (string name in request.Exports)
+        {
+            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is { } entry && !HasType(entry))
+            {
+                _problems.Add($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does");
+            }
+        }
+
+        bool HasType(Function entry) => _versions.TryGetValue(_entries[entry], out var versions) && versions[0].Type is not null;
+    }
+
+    // ---- Versions ----
+
+    /// <summary>The version of a function for a type.</summary>
+    private Version VersionOf(Function entry, FunctionType type, ParameterAttributes[] attributes)
+    {
+        // (what else is said of a parameter changes nothing of where it is)
+        string key = $"{Describe(type)} {string.Concat(attributes.Select(static of => of.IsStructReturn ? 'r' : of.ByValType is not null ? 'v' : of.SignExtend ? 's' : '-'))}";
+        var version = _versions.GetValueOrDefault(_entries[entry])?.Find(version => version.Type == key);
+        if (version is null)
+        {
+            // Another type's has the same name, by which nothing else finds it
+            var (source, place) = _entries[entry];
+            bool isFirst = !_versions.TryGetValue((source, place), out var others) || !others.Exists(other => other.Function.Name == entry.Name);
+            version = Add(source, place, key, Shell(entry.Name!, isFirst ? entry.Linkage : Linkage.Internal, type, attributes));
+        }
+
+        _named.TryAdd(entry, version);
+        return version;
+    }
+
+    private Version Add(MachineCodeObject source, CodePlace place, string? type, Function function)
+    {
+        var version = new Version(source, place, type, function);
+        if (!_versions.TryGetValue((source, place), out var versions))
+        {
+            _versions.Add((source, place), versions = []);
+        }
+
+        versions.Add(version);
+        return version;
+    }
+
+    /// <summary>A type with all that is in it: two modules may have different structures of one name.</summary>
+    private static string Describe(IRType type) => type switch
+    {
+        StructType structure => $"{{{string.Join(',', structure.Elements.Select(Describe))}}}",
+        ArrayType array => $"[{array.Count}x{Describe(array.Element)}]",
+        FunctionType function => $"{Describe(function.Return)}({string.Join(',', function.Params.Select(Describe))}{(function.IsVarArg ? ",..." : "")})",
+        _ => type.ToString()!,
+    };
+
+    private static Function Shell(string name, Linkage linkage, FunctionType type, ParameterAttributes[] attributes) => new()
+    {
+        Type = IRTypes.Pointer,
+        Name = name,
+        FunctionType = type,
+        Linkage = linkage,
+        Arguments = [.. type.Params.Select((parameter, i) => new Argument { Type = parameter, Index = i, Attributes = i < attributes.Length ? attributes[i] : default })],
+    };
+
+    /// <summary>The function whose address is that of a place in the code: one for a type that C has, if there is one.</summary>
+    private Version AddressedVersion(MachineCodeObject source, CodePlace place)
+    {
+        if (_versions.TryGetValue((source, place), out var versions))
+        {
+            return versions[0];
+        }
+
+        // It is known to be called from somewhere, and not how
+        var function = Shell(source.Describe(place), Linkage.Internal, new FunctionType { Return = IRTypes.Void, Params = [] }, []);
+        var block = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+        var build = new InstructionBuilder((name, type) => BuiltinOf(source.Module, name, type)) { Block = block };
+        if (_missing == MissingMachineCode.Error)
+        {
+            build.Unsupported("the address of machine code that no C declares, which is not supported yet", source.Describe(place), note: null);
+        }
+
+        build.Trap();
+        return Add(source, place, type: null, function);
+    }
+
+    /// <summary>The version that a name stands for, whether a type was found for it or not.</summary>
+    private Version Name(Function entry)
+    {
+        if (!_named.TryGetValue(entry, out var version))
+        {
+            var (source, place) = _entries[entry];
+            _named.Add(entry, version = AddressedVersion(source, place));
+        }
+
+        return version;
+    }
+
+    /// <summary>The value whose address is that of what machine code refers to.</summary>
+    private Constant AddressOf(MachineCodeObject source, Reference reference)
+    {
+        if (reference.IsCode)
+        {
+            return AddressedVersion(source, reference.Code).Function;
+        }
+
+        switch (reference.Value)
+        {
+            // A name of this object that another one has a definition of which goes before
+            case Function function when _entries.TryGetValue(function, out var own):
+                return AddressedVersion(own.Source, own.Place).Function;
+
+            case GlobalValue value when EntryOf(value) is { } entry:
+                Name(entry);
+                break;
+        }
+
+        return reference.Value;
+    }
+
+    private Function BuiltinOf(Module module, string name, FunctionType type)
+    {
+        if (!_builtins.TryGetValue((module, name), out var function))
+        {
+            _builtins.Add((module, name), function = Shell(name, Linkage.External, type, []));
+        }
+
+        return function;
+    }
+
+    // ---- Code ----
+
+    private void Translate(Version version) =>
+        FunctionLifter.Lift(new Context(this, version.Source.Module), version.Source, version.Place, version.Function);
+
+    private sealed class Context(MachineCodeBinding binding, Module module) : ILiftingContext
+    {
+        public bool MissingTraps => binding._missing == MissingMachineCode.Trap;
+
+        public Function Builtin(string name, FunctionType type) => binding.BuiltinOf(module, name, type);
+
+        public Constant AddressOf(MachineCodeObject source, Reference reference) => binding.AddressOf(source, reference);
+
+        public void NoteLacking(string function, A64Requirement requirement)
+        {
+            string name = requirement.ToString();
+            if (!binding._lacking.TryGetValue(name, out var functions))
+            {
+                binding._lacking.Add(name, functions = new SortedSet<string>(StringComparer.Ordinal));
+            }
+
+            functions.Add(function);
+        }
+    }
+
+    /// <summary>
+    /// Puts what was translated in the modules, in place of what stood for it, and takes out the names of others that no
+    /// function which is translated uses: a program is not wrong for what is missing to one that it does not need.
+    /// </summary>
+    /// <returns>What each name stands for, or null.</returns>
+    private Dictionary<Function, Function?> ReplaceFunctions()
+    {
+        foreach (var source in _objects)
+        {
+            source.Module.Functions.RemoveAll(_entries.ContainsKey);
+        }
+
+        // From what is certainly of the program to all that it names. (A function without a type may have been asked for by
+        // something that fell away since.)
+        var used = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
+        var untyped = _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is null).ToDictionary(static version => version.Function);
+        foreach (var version in _versions.Values.SelectMany(static versions => versions).Where(static version => version.Type is not null))
+        {
+            Take(version);
+        }
+
+        foreach (var function in _addressed)
+        {
+            Use(function);
+        }
+
+        foreach (var initializer in _objects.SelectMany(static source => source.Module.Globals).Select(static variable => variable.Initializer).OfType<Constant>())
+        {
+            Use(initializer);
+        }
+
+        foreach (var source in _objects)
+        {
+            source.Module.Functions.RemoveAll(function => function.IsDeclaration && !used.Contains(function));
+            source.Module.Globals.RemoveAll(variable => variable.IsDeclaration && !used.Contains(variable));
+        }
+
+        foreach (var ((module, _), function) in _builtins)
+        {
+            if (used.Contains(function))
+            {
+                module.Add(function);
+            }
+        }
+
+        return _entries.Keys.ToDictionary(
+            static entry => entry,
+            entry => _named.TryGetValue(entry, out var version) && (version.Type is not null || used.Contains(version.Function)) ? version.Function : null);
+
+        void Take(Version version)
+        {
+            version.Source.Module.Add(version.Function);
+            foreach (var instruction in version.Function.Blocks.SelectMany(static block => block.Instructions))
+            {
+                foreach (var constant in instruction.Operands.OfType<Constant>())
+                {
+                    Use(constant);
+                }
+
+                if (instruction is CallInst { Callee: Constant callee })
+                {
+                    Use(callee);
+                }
+            }
+        }
+
+        void Use(Constant constant)
+        {
+            if (!used.Add(constant))
+            {
+                return;
+            }
+
+            switch (constant)
+            {
+                case ConstantExpr expression:
+                    Array.ForEach(expression.Operands, Use);
+                    break;
+                case ConstantAggregate aggregate:
+                    Array.ForEach(aggregate.Elements, Use);
+                    break;
+                case Function function when untyped.TryGetValue(function, out var version):
+                    Take(version);
+                    break;
+                case GlobalValue value when EntryOf(value) is { } entry && _named.TryGetValue(entry, out var named):
+                    Use(named.Function);
+                    break;
+            }
+        }
+    }
+
+    // ---- Data ----
+
+    /// <summary>
+    /// Makes the initial values of the variables that have relocations: the bytes of the object with constants between them
+    /// where something is to be put.
+    /// </summary>
+    private void RelocateData()
+    {
+        foreach (var source in _objects)
+        {
+            foreach (var (variable, section, start, end) in source.RelocatedData())
+            {
+                var elements = new List<Constant>();
+                int written = start;
+                foreach (var relocation in section.Relocations
+                    .Where(relocation => relocation.Type != ElfRelocationType.NONE && relocation.Offset >= (ulong)start && relocation.Offset < (ulong)end)
+                    .OrderBy(static relocation => relocation.Offset))
+                {
+                    int at = (int)relocation.Offset;
+                    string? problem = null;
+                    var value = Relocated(source, section, relocation, IRTypes.Place(variable, at - start), ref problem);
+                    if (value is not null && (at < written || at + value.Type.Size > end))
+                    {
+                        problem = at < written ? "two relocations that write to one place" : "a relocation that writes after the end of the section";
+                    }
+
+                    if (problem is not null || value is null)
+                    {
+                        _problems.Add($"{source.Module.Name}: {problem} (at {section.Name}+0x{at:x})");
+                        continue;
+                    }
+
+                    AddBytes(written, at);
+                    elements.Add(value);
+                    written = at + (int)value.Type.Size;
+                }
+
+                AddBytes(written, end);
+                variable.Initializer = new ConstantAggregate { Type = IRTypes.Packed([.. elements.Select(static element => element.Type)]), Elements = [.. elements] };
+
+                void AddBytes(int from, int to)
+                {
+                    if (to > from)
+                    {
+                        elements.Add(new ConstantBytes { Type = IRTypes.Bytes(to - from), Data = section.Data[from..to].ToArray() });
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>What a relocation puts into data, or null for what is not supported.</summary>
+    private Constant? Relocated(MachineCodeObject source, ElfSection section, ElfRelocation relocation, Constant place, ref string? problem)
+    {
+        (int bits, bool isDistance) = relocation.Type switch
+        {
+            ElfRelocationType.ABS64 => (64, false),
+            ElfRelocationType.ABS32 => (32, false),
+            ElfRelocationType.ABS16 => (16, false),
+            ElfRelocationType.PREL64 => (64, true),
+            ElfRelocationType.PREL32 => (32, true),
+            ElfRelocationType.PREL16 => (16, true),
+            _ => (0, false),
+        };
+        if (bits == 0)
+        {
+            problem = $"a relocation of a kind that is not supported in data ({FunctionLifter.NameOf(relocation.Type)})";
+            return null;
+        }
+
+        if (source.ReferenceOf(relocation) is not { } reference)
+        {
+            problem = "the address of something in machine code that is no part of the program (a section for a debugger or for unwinding)";
+            return null;
+        }
+
+        var type = IRTypes.OfBits(bits);
+        if (isDistance && reference.IsCode)
+        {
+            // Code has no place in memory from which a distance could be
+            if (!_distancesToCode.TryGetValue(source.Module.Name, out var places))
+            {
+                _distancesToCode.Add(source.Module.Name, places = []);
+            }
+
+            places.Add($"{section.Name}+0x{relocation.Offset:x}");
+            return IRTypes.Constant(type, 0);
+        }
+
+        if (isDistance && reference.Value is GlobalValue { Resolved: { } resolved } && IsFunction(resolved))
+        {
+            problem = $"the distance to the function {resolved.Name}, which has no place in memory";
+            return null;
+        }
+
+        var address = IRTypes.Place(AddressOf(source, reference), reference.Offset);
+        if (bits == 64 && !isDistance)
+        {
+            return address;
+        }
+
+        Constant number = IRTypes.Number(address);
+        if (isDistance)
+        {
+            number = new ConstantExpr { Type = IRTypes.I64, Op = Opcode.Sub, Operands = [number, IRTypes.Number(place)] };
+        }
+
+        return bits == 64 ? number : new ConstantExpr { Type = type, Op = Opcode.Trunc, Operands = [number] };
+    }
+
+    private static bool IsFunction(GlobalValue value)
+    {
+        var at = value;
+        for (int depth = 0; at is GlobalAlias { Aliasee: GlobalValue { Resolved: { } next } } && depth < 16; depth++)
+        {
+            at = next;
+        }
+
+        return at is Function;
+    }
+
+    // ---- What there is to tell ----
+
+    private void TellLacking()
+    {
+        foreach (var (requirement, functions) in _lacking)
+        {
+            request.Logger.LogWarning(
+                "{Count} function(s) in machine code need {Requirement}, which the processor that the program finds does not have: the program ends if it comes to such an instruction ({Functions}{More})",
+                functions.Count, requirement, string.Join(", ", functions.Take(FunctionsNamed)), functions.Count > FunctionsNamed ? ", ..." : "");
+        }
+    }
+
+    private void TellDistancesToCode()
+    {
+        foreach (var (name, places) in _distancesToCode)
+        {
+            request.Logger.LogWarning(
+                "{Object}: {Count} distance(s) in its data are to code, which has no place in memory: the program finds zero there ({Places}{More})",
+                name, places.Count, string.Join(", ", places.Take(FunctionsNamed)), places.Count > FunctionsNamed ? ", ..." : "");
+        }
+    }
+}
