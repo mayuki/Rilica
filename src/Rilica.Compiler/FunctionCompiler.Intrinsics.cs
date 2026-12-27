@@ -458,6 +458,16 @@ internal sealed partial class FunctionCompiler
                 EmitWithOverflow(call, BaseName(name));
                 return;
 
+            case IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct:
+                EmitProductOfWords(call, isSigned: BaseName(name) == IntegersOfTwoWords.SignedProduct);
+                return;
+
+            case IntegersOfTwoWords.Joined:
+                EmitValue(arguments[1]);
+                EmitValue(arguments[0]);
+                Ops("Create128", CilType.I128, CilType.I8, CilType.I8);
+                break;
+
             case "modf":
                 EmitParts(call);
                 return;
@@ -814,6 +824,22 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitConvert(CilType.I8, type, signed: false);
+    }
+
+    /// <summary>
+    /// The product of two words as two (<see cref="IntegersOfTwoWords"/>). .NET's method is an instruction or two of the processor:
+    /// it is called in place, since each method around it is one more for the JIT to inline.
+    /// </summary>
+    private void EmitProductOfWords(CallInst call, bool isSigned)
+    {
+        var word = isSigned ? SigType.Int64 : SigType.UInt64;
+        int[] slots = SlotsOf(call);
+        EmitValue(call.Operands[0]);
+        EmitValue(call.Operands[1]);
+        _il.LoadLocalAddress(slots[0]);
+        _il.EmitToken(
+            ILOpCode.Call, _module.Writer.GetMemberReference(_module.MathType, "BigMul", Signature.Method(word, [word, word, SigType.ByRef(word)])), 3, 1);
+        _il.StoreLocal(slots[1]);
     }
 
     /// <summary>
