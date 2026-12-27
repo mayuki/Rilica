@@ -379,7 +379,9 @@ internal sealed class FusedOperations : FunctionRewriting
             ShuffleVectorInst shuffle => ("{0}n", CutBy(shuffle)),
             _ => (null, null),
         };
-        if (kind is null || values is null || SizeOf(type) > 16 || values[0].Type.Size > 16 || !Array.TrueForAll(values, value => _uses[value] == 1) ||
+
+        // (of two vectors the instruction takes all of both registers: each has to be one of 128 bits)
+        if (kind is null || values is null || SizeOf(type) > 16 || values[0].Type.Size > 16 || (values.Length > 1 && values[0].Type.Size != 16) || !Array.TrueForAll(values, value => _uses[value] == 1) ||
             ShiftOf(values[0]) is not { } shift || FunctionCompiler.ElementBits(((VectorType)shift.Value.Type).Element) != 2 * FunctionCompiler.ElementBits(type.Element))
         {
             return null;

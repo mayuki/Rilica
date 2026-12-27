@@ -341,6 +341,38 @@ public abstract unsafe class FusedOperationTests(int widest)
         }
     }
 
+    /// <summary>
+    /// The same of two vectors of less than 128 bits, whose elements are not one half each of what the instruction for two
+    /// vectors gives.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 16)]
+    [InlineData(4, 16)]
+    [InlineData(2, 32)]
+    public void ShiftedElementsOfSmallVectorsAreCut(int count, int bits)
+    {
+        int half = bits / 2;
+        string type = $"<{count} x i{bits}>", cut = $"<{2 * count} x i{half}>";
+        string All(BigInteger number) => $"<{string.Join(", ", Enumerable.Repeat($"i{bits} {number}", count))}>";
+        string places = string.Join(", ", Enumerable.Range(0, 2 * count).Select(static i => $"i32 {2 * i}"));
+        foreach (int by in (int[])[1, half - 1, half, half + 1])
+        {
+            foreach (string shift in (string[])["lshr", "ashr"])
+            {
+                Run(
+                    count, bits, 2 * count, half, half,
+                    $"""
+                    %s = {shift} {type} %a, {All(by)}
+                    %t = {shift} {type} %b, {All(by)}
+                    %x = bitcast {type} %s to {cut}
+                    %y = bitcast {type} %t to {cut}
+                    %r = shufflevector {cut} %x, {cut} %y, <{2 * count} x i32> <{places}>
+                    """,
+                    (i, a, b, _) => (i < count ? a(i) : b(i - count)) >> by, shift == "ashr");
+            }
+        }
+    }
+
     [Theory]
     [InlineData(8, false)]
     [InlineData(8, true)]
