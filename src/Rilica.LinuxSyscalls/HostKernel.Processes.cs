@@ -152,6 +152,36 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>
+    /// What the calling thread blocks, a bit for each signal. A thread has that from the one that started it, and the first
+    /// from whoever started the process.
+    /// </summary>
+    public static ulong FindBlocked()
+    {
+        // (sigset_t, which glibc has the most of)
+        ulong* set = stackalloc ulong[16];
+        if (!HasProcesses || pthread_sigmask(0, null, set) != 0)
+        {
+            return 0;
+        }
+
+        if (!s_isMacOS)
+        {
+            return *set;
+        }
+
+        ulong found = 0;
+        for (int signal = 1; signal < FirstOfRealTime; signal++)
+        {
+            if (MacOS.SignalOf(signal) is > 0 and var number && (*(uint*)set >> (number - 1) & 1) != 0)
+            {
+                found |= SignalSet.Of(signal);
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>
     /// Has the process ignore a signal, and with it whatever program it starts, or do again what it did before. The
     /// signals that the runtime needs for itself stay as they are.
     /// </summary>
@@ -443,6 +473,9 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int sigaction(int signal, void* action, void* before);
+
+    [LibraryImport("libc")]
+    private static partial int pthread_sigmask(int how, void* set, void* before);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int wait4(int process, int* status, int options, void* usage);

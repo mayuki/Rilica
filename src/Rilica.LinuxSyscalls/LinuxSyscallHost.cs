@@ -320,6 +320,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         using var scope = Enter();
         var previous = t_thread;
         var first = new ProgramThread(new ThreadGroup(this), IsTheProcess ? _processId : NumberOf(Environment.CurrentManagedThreadId));
+        first.Signals.Mask = _blockedAtStart;
         first.Group.Add(first);
         t_thread = first;
         try

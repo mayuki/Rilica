@@ -669,12 +669,16 @@ public sealed partial class LinuxSyscallHost
 
     // ---- What a program says of its signals ----
 
+    /// <summary>What the program's first thread blocks from the start.</summary>
+    private ulong _blockedAtStart;
+
     /// <summary>
     /// Has the program ignore what its process was started to ignore (<c>nohup</c>, or a shell's <c>&amp;</c>), which it
-    /// asks for before it sets a handler, and can end.
+    /// asks for before it sets a handler, and can end. The same of what the process was started to block.
     /// </summary>
-    internal void TakeIgnoredSignals()
+    internal void TakeSignalsOfTheProcess()
     {
+        _blockedAtStart = HostKernel.FindBlocked() & ~SignalSet.Unblockable;
         ulong ignored = HostKernel.FindIgnored();
         for (int signal = 1; signal <= SignalSet.Count; signal++)
         {
@@ -724,12 +728,13 @@ public sealed partial class LinuxSyscallHost
                     // (what has come and is ignored now is not told of either, if there is a handler later)
                     _signals -= thread.Group.Forget(number);
                 }
-            }
 
-            if (IsTheProcess)
-            {
-                // (what the process ignores is ignored by the programs that it starts, too)
-                HostKernel.Ignore(number, set.IsIgnored);
+                if (IsTheProcess)
+                {
+                    // (what the process ignores is ignored by the programs that it starts, too. With the lock, so that of two
+                    // threads the one that comes last is so for both)
+                    HostKernel.Ignore(number, set.IsIgnored);
+                }
             }
 
             TellSignalQueues();
