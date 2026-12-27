@@ -1,4 +1,7 @@
+using Rilica.Compiler;
+using Rilica.IR;
 using Rilica.Linker;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
 
@@ -453,6 +456,160 @@ public sealed class MachineCodeCallTests
         }
         """,
         model);
+
+    /// <summary>
+    /// C calls what a pointer is that machine code has given it, as its type says, also where the function has no name in C. (So
+    /// OpenSSL chooses the function for a processor.)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ModelsAndModes), MemberType = typeof(MachineCodeProgram))]
+    public void CCallsFunctionsThatItDoesNotDeclare(AddressModel model, StateMode mode) => Check(
+        """
+            .globl choose
+        choose:
+            // choose(number, place): the place has the address of one of the functions then
+            adr x9, sum
+            adr x10, last
+            adr x11, large
+            adr x12, two
+            cmp x0, #1
+            csel x9, x9, x10, lt
+            csel x9, x9, x11, le
+            cmp x0, #2
+            csel x9, x9, x12, lt
+            b.lt 1f
+            adrp x10, places
+            add x10, x10, :lo12:places
+            ldr x9, [x10, x0, lsl #3]
+        1:  str x9, [x1]
+            ret
+        sum:
+            add x0, x0, x1
+            ret
+        last:
+            // The ninth and the tenth argument, with registers that have to be kept, and a call of a function of C
+            stp x29, x30, [sp, #-32]!
+            stp x19, x20, [sp, #16]
+            ldr x19, [sp, #32]
+            ldrb w20, [sp, #40]
+            mov x0, x19
+            bl twice
+            add x0, x0, x20
+            ldp x19, x20, [sp, #16]
+            ldp x29, x30, [sp], #32
+            ret
+        large:
+            stp x0, x1, [x8]
+            str x2, [x8, #16]
+            ret
+        two:
+            // (a pair, a pointer, a number of 128 bits, one that is extended with its sign)
+            add x0, x0, x1
+            ldr x9, [x2]
+            add x0, x0, x9
+            adds x1, x4, x5
+            sxtw x6, w6
+            add x1, x1, x6
+            ret
+        leaves:
+            sub sp, sp, #4080
+            bl jump
+            ret
+        nothing:
+            mov x9, #77
+            str x9, [x0]
+            ret
+        stores:
+            stp x1, x2, [x0]
+            str x3, [x0, #16]
+            ret
+            .section .rodata
+            .p2align 3
+        places:
+            .quad sum, last, large, two, leaves, nothing, stores
+        """,
+        """
+        typedef u64 jmp_buf[32];
+        int setjmp(jmp_buf);
+        _Noreturn void longjmp(jmp_buf, int);
+        struct three { u64 a, b, c; };
+        struct two { u64 a, b; };
+        void choose(long, void *);
+        static jmp_buf back;
+        void jump(void) { longjmp(back, 1); }
+        u64 twice(u64 x) { return x * 2; }
+        static long of_c(long a, long b) { return a - b; }
+        static int narrow(int a, int b) { return a - b; }
+
+        typedef long sums(long, long);
+        static sums *volatile passed;
+        __attribute__((noinline)) static long passes_on(long a, long b) { __attribute__((musttail)) return passed(a, b); }
+        static long passes(sums *function, long a, long b) { return function(a, b) + 1; }
+
+        int check(void)
+        {
+            sums *sum;
+            choose(0, &sum);
+            CHECK(sum(20, 22) == 42);
+            CHECK(passes(sum, 1, 2) == 4 && passes(of_c, 1, 2) == 0);
+            u64 (*last)(int, int, int, int, int, int, int, int, u64, unsigned char);
+            choose(1, &last);
+            CHECK(last(1, 2, 3, 4, 5, 6, 7, 8, 1000, 9) == 2009);
+            struct three (*large)(u64, u64, u64);
+            choose(2, &large);
+            struct three three = large(4, 5, 6);
+            CHECK(three.a == 4 && three.b == 5 && three.c == 6);
+            struct two (*two)(struct two, u64 *, unsigned __int128, int);
+            choose(3, &two);
+            u64 number = 100;
+            struct two pair = two((struct two){ 1, 2 }, &number, ((unsigned __int128)30 << 64) | 20, -7);
+            CHECK(pair.a == 103 && pair.b == 43);
+            void (*leaves)(void);
+            choose(4, &leaves);
+            for (volatile int i = 0; i < 1000; i++) if (!setjmp(back)) leaves();
+            void (*nothing)(u64 *);
+            choose(5, &nothing);
+            nothing(&number);
+            CHECK(number == 77);
+            // (its first argument is an address as that of the result of the other is, and in another register)
+            void (*stores)(struct three *, u64, u64, u64);
+            choose(6, &stores);
+            stores(&three, 7, 8, 9);
+            CHECK(three.a == 7 && three.b == 8 && three.c == 9);
+            return 0;
+        }
+
+        long wrong(int i) { passed = i == 0 ? (sums *)narrow : (sums *)12345; return passed(1, 2); }
+        long tail(void)
+        {
+            choose(0, (void *)&passed);
+            long sum = passes_on(1, 2);
+            passed = of_c;
+            return sum + passes_on(30, 10);
+        }
+        """,
+        model,
+        mode,
+        static program =>
+        {
+            Assert.Equal(23, program.Call<long>("tail"));
+            // (these are of no machine code)
+            Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 0));
+            Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 1));
+        });
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("void *there = hidden;", true)]
+    public void OnlyAProgramWithAPointerToMachineCodeLooksForIt(string variable, bool isThere)
+    {
+        using var program = Build(
+            ".globl shown, hidden\nshown: b hidden\nhidden: ret",
+            [$"void shown(void); void hidden(); void *known = shown; {variable} void run(void (*function)(void)) {{ function(); }}"]);
+        var call = Assert.Single(program.Linked.Modules.SelectMany(static module => module.Functions).Where(static function => function.Name == "run")
+            .SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<CallInst>());
+        Assert.Equal(isThere, call.ForMachineCode is not null);
+    }
 
     [Fact]
     public void APointerThatIsOfNoFunctionEndsTheProgram()

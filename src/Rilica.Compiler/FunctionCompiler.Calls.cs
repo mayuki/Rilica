@@ -146,22 +146,59 @@ internal sealed partial class FunctionCompiler
         int typeId = _module.TypeId(signature);
         EmitArguments(call, _module.Lowered(call.FunctionType));
         EmitStateArgument();
-        EmitTableEntry(call.Callee, typeId);
+        ILLabel? machineCode = call.ForMachineCode is null ? null : _il.DefineLabel();
+        EmitTableEntry(call.Callee, typeId, machineCode);
         _il.Emit(ILOpCode.Ldind_i);
         int calli = _module.CalliToken(signature), pops = _module.ArgumentCount(signature) + 1, pushes = signature.Return == CilType.Void ? 0 : 1;
         if (IsTailCall(call))
         {
             _module.NoteTailCall();
             EmitTailCall(ILOpCode.Calli, calli, pops, pushes);
+            if (machineCode is { } returning)
+            {
+                EmitCallOfMachineCode(call.ForMachineCode!, returning);
+                _il.Emit(ILOpCode.Ret);
+            }
+
             return;
         }
 
         _il.EmitToken(ILOpCode.Calli, calli, pops, pushes);
+        if (machineCode is { } way)
+        {
+            var end = _il.DefineLabel();
+            _il.Branch(ILOpCode.Br, end);
+            EmitCallOfMachineCode(call.ForMachineCode!, way);
+            _il.MarkLabel(end);
+        }
+
         EmitCallResult(call, signature.Return);
     }
 
+    /// <summary>
+    /// The way of a call whose pointer is of machine code, which has no type: calls what gives it the arguments in registers.
+    /// On the stack are those of the call, and the entry of the table.
+    /// </summary>
+    private void EmitCallOfMachineCode(Function function, ILLabel way)
+    {
+        var target = (DefinedFunction)_program.ResolveFunction(function)!;
+        var signature = _module.LowerStrictly(target.Type);
+        _il.MarkLabel(way);
+        _il.Emit(ILOpCode.Pop);
+        if (_module.HasStateArgument)
+        {
+            // (the state is after the number)
+            _il.Emit(ILOpCode.Pop);
+        }
+
+        _il.LoadLocal(_indexLocal);
+        EmitStateArgument();
+        _il.EmitToken(ILOpCode.Call, _module.MethodToken(target), _module.ArgumentCount(signature), signature.Return == CilType.Void ? 0 : 1);
+    }
+
     /// <summary>Pushes the address of the function table's entry that a pointer is of. One that has no function of the type is a trap.</summary>
-    private void EmitTableEntry(Value pointer, int typeId)
+    /// <param name="machineCode">Where to go on if the function is machine code (<see cref="CallInst.ForMachineCode"/>), or null if that is a trap too.</param>
+    private void EmitTableEntry(Value pointer, int typeId, ILLabel? machineCode = null)
     {
         // The pointer is a number in the function table: the entry it names must hold a function of the type called
         if (_indexLocal < 0)
@@ -191,6 +228,15 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Ldind_i4);
         _il.LoadConstant(typeId);
         _il.Branch(ILOpCode.Beq, ok);
+        if (machineCode is { } way)
+        {
+            _il.Emit(ILOpCode.Dup);
+            _il.LoadConstant(8);
+            _il.Emit(ILOpCode.Add);
+            _il.Emit(ILOpCode.Ldind_i4);
+            _il.LoadConstant(_module.TypeId(_module.RegistersSignature));
+            _il.Branch(ILOpCode.Beq, way);
+        }
 
         _il.MarkLabel(fail);
         _il.Emit(ILOpCode.Pop);

@@ -537,13 +537,13 @@ public sealed class MachineCodeTests
     [Theory]
     [InlineData("void untyped();")]
     [InlineData("extern char untyped[];")]
-    public void AnAddressOfWhichNoCSaysHowItIsCalledIsOneThatCCannotCall(string declaration)
+    public void AnAddressOfWhichNoCSaysHowItIsCalledIsThatOfAFunction(string declaration)
     {
-        const string assembly = ".globl untyped\nuntyped: ret";
-        string source = declaration + " void *where(void) { return (void *)untyped; } void run(void) { void *volatile at = where(); ((void (*)(void))at)(); }";
+        const string assembly = ".globl untyped\nuntyped: add w0, w0, #7\nret";
+        string source = declaration + " void *where(void) { return (void *)untyped; } int run(int x) { void *volatile at = where(); return ((int (*)(int))at)(x); }";
         using var program = Build(assembly, [source]);
         Assert.NotEqual(0L, program.Call<long>("where"));
-        Assert.ThrowsAny<Exception>(() => program.Call("run"));
+        Assert.Equal(12, program.Call<int>("run", 5));
     }
 
     [Fact]

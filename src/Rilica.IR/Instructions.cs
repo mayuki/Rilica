@@ -252,6 +252,13 @@ public sealed class CallInst : Instruction
     /// </summary>
     public bool IsMustTail { get; init; }
 
+    /// <summary>
+    /// What a call through a pointer calls if the pointer is of a function that takes the registers of a machine
+    /// (<see cref="Function.TakesRegisters"/>), and that no type fits therefore: a function with the arguments of this call, and
+    /// the pointer as a number after them. Null in a program that has no pointer to such a function.
+    /// </summary>
+    public Function? ForMachineCode { get; set; }
+
     /// <summary>The name of the intrinsic called (<c>llvm.memcpy.p0.p0.i64</c>), or null.</summary>
     public string? IntrinsicName => Callee is Function { IsIntrinsic: true } f ? f.Name : null;
 }

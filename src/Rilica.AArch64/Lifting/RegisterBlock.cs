@@ -22,6 +22,23 @@ internal static class RegisterBlock
 
     public static ArrayType Type { get; } = IRTypes.Bytes(Size);
 
+    /// <summary>Gives a function a block among its variables.</summary>
+    /// <param name="entry">The function's first block, which begins with it then.</param>
+    public static Value Allocate(BasicBlock entry)
+    {
+        var variable = new AllocaInst
+        {
+            Op = Opcode.Alloca,
+            Type = IRTypes.Pointer,
+            AllocatedType = Type,
+            Align = Align,
+            Operands = [InstructionBuilder.Constant(IRTypes.I32, 1)],
+            Parent = entry,
+        };
+        entry.Instructions.Insert(0, variable);
+        return variable;
+    }
+
     private static int OffsetOf(int register) =>
         register < Registers.Negative ? register * sizeof(ulong) : Flags + (register - Registers.Negative);
 
