@@ -700,6 +700,10 @@ internal sealed partial class ModuleCompiler
                     SubtractionPacking.Run(this, target.Function);
                     ChecksumSums.Run(target.Function);
                     ChecksumLoops.Run(this, target.Function);
+                    BlockTables.Run(target.Function);
+                    WaysToSwitches.Run(target.Function);
+                    PhisApart.Run(target.Function);
+                    ValuesKnownOnWays.Run(target.Function);
                     SteppedProducts.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
