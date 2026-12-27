@@ -2328,6 +2328,119 @@ public sealed class SignalTests : IDisposable
         }
     }
 
+    // What the kernel has for struct sigaction
+    private const string OwnCalls =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <sys/syscall.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        struct action { void *handler; unsigned long flags; void *restorer; unsigned long mask; };
+        static volatile sig_atomic_t calls, is_own;
+
+        static long set(int signal, void *handler, unsigned long flags, struct action *before)
+        {
+            struct action action = { handler, flags };
+            return syscall(SYS_rt_sigaction, signal, &action, before, 8);
+        }
+
+        """;
+
+    /// <summary>
+    /// A program that sets a handler by the system call itself has it called as one that is set by <c>sigaction</c>, where
+    /// it has that function too: what calls handlers is part of it.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AHandlerThatIsSetByTheSystemCallItselfIsCalled(AddressModel model)
+    {
+        const string Source = OwnCalls +
+            """
+            static void handler(int signal, siginfo_t *info, void *context) { calls = signal; is_own = info->si_pid == getpid(); }
+            static void another(int signal) { calls = -signal; }
+            static void soon(void) { calls = 0; setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 5000 }, { 0, 5000 } }, 0); }
+
+            int main(void)
+            {
+                struct action before = { 0 };
+                struct sigaction found;
+                long result = set(SIGUSR1, handler, SA_SIGINFO, &before);
+                kill(getpid(), SIGUSR1);
+                printf("%ld %d %d %d\n", result, before.handler == 0, calls == SIGUSR1, is_own);
+
+                // The library and the program tell each other
+                signal(SIGUSR2, another);
+                sigaction(SIGUSR1, 0, &found);
+                result = syscall(SYS_rt_sigaction, SIGUSR2, 0, &before, 8);
+                printf("%ld %d %d\n", result, found.sa_sigaction == handler && found.sa_flags & SA_SIGINFO, before.handler == another);
+
+                // It ends a wait, and is called while the program computes
+                set(SIGALRM, handler, SA_SIGINFO, 0);
+                soon();
+                result = pause();
+                printf("%ld %d %d\n", result, errno == EINTR, calls == SIGALRM);
+                soon();
+                while (!calls) { }
+                printf("%d\n", calls == SIGALRM);
+                set(SIGALRM, SIG_IGN, 0, 0);
+
+                // One comes as another one is set: what was before is told as it was
+                sigset_t mask;
+                sigemptyset(&mask);
+                sigaddset(&mask, SIGUSR1);
+                sigprocmask(SIG_BLOCK, &mask, 0);
+                kill(getpid(), SIGUSR1);
+                result = set(SIGUSR1, another, 0, &before);
+                sigprocmask(SIG_UNBLOCK, &mask, 0);
+                printf("%ld %d %d\n", result, before.handler == handler, calls == -SIGUSR1);
+
+                // What is wrong is an error
+                result = syscall(SYS_rt_sigaction, SIGKILL, &before, 0, 8);
+                printf("%ld %d", result, errno == EINVAL);
+                result = syscall(SYS_rt_sigaction, SIGUSR1, &before, 0, 4);
+                printf(" %ld %d\n", result, errno == EINVAL);
+            }
+            """;
+        using var program = Build(Source, model);
+        Check(program, "0 1 1 1\n0 1 1\n-1 1 1\n1\n0 1 1\n-1 1 -1 1\n");
+    }
+
+    /// <summary>Without <c>sigaction</c> there is nobody who would call it, and the program is told so when it sets it.</summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void AHandlerThatNothingWouldCallIsNotSet(AddressModel model)
+    {
+        const string Source = OwnCalls +
+            """
+            static void handler(int signal) { calls++; }
+
+            int main(void)
+            {
+                struct action before = { 0 };
+                long result = set(SIGUSR1, handler, 0, &before);
+                printf("%ld %d %d\n", result, errno == ENOSYS, before.handler == 0);
+
+                // The rest of it works
+                result = set(SIGUSR1, SIG_IGN, 0, &before);
+                printf("%ld %d %d\n", result, before.handler == SIG_DFL, kill(getpid(), SIGUSR1));
+                result = set(SIGUSR1, SIG_DFL, 0, &before);
+                printf("%ld %d %d\n", result, before.handler == SIG_IGN, calls);
+                fflush(stdout);
+                kill(getpid(), SIGUSR1);
+            }
+            """;
+        using var program = Build(Source, model);
+        Assert.Equal(128 + 10, RunInTime(program));
+        Assert.Equal("-1 1 1\n0 1 0\n0 1 0\n", program.Output);
+        Assert.Contains("sigaction", Assert.Single(program.Logged));
+    }
+
     /// <summary>
     /// What wakes a thread from a call of the system's comes in no other call: one that has left the wait by itself just
     /// then finds that its next calls are what they are (each of them would end with <c>EINTR</c>).

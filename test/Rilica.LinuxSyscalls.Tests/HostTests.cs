@@ -524,8 +524,10 @@ public abstract class HostTests(AddressModel model) : IDisposable
             {
                 void *before;
                 if (self(0) || self(17) || set(6, (void (*)(int))1, &before) || before || self(6)) CALL(94, 1, 0, 0, 0, 0);
-                if (set(6, handler, &before) || before != (void *)1 || self(6) != -38) CALL(94, 2, 0, 0, 0, 0);
-                if (set(6, 0, &before) || before != (void *)handler || set(9, handler, &before) != -22) CALL(94, 3, 0, 0, 0, 0);
+
+                // (the C library calls handlers, and this program has none)
+                if (set(6, handler, &before) != -38 || self(6)) CALL(94, 2, 0, 0, 0, 0);
+                if (set(6, 0, &before) || before != (void *)1 || set(9, handler, &before) != -22) CALL(94, 3, 0, 0, 0, 0);
                 if (CALL(129, 55, 6, 0, 0, 0) != -3) CALL(94, 4, 0, 0, 0, 0);
                 self(6);
                 CALL(94, 5, 0, 0, 0, 0);
