@@ -22,6 +22,7 @@ public abstract class SharedMemoryTests(AddressModel model)
         long synchronize(long from, long length) { return CALL(227, at + from, length, 4, 0, 0); }
         long put(long place, long value) { return at[place] = (char)value; }
         long get(long place) { return at[place]; }
+        long get_at(long address) { return *(char *)address; }
         long where(void) { return (long)at; }
 
         long segment_of(long key, long size, long flags) { return CALL(194, key, size, flags, 0, 0); }
@@ -81,9 +82,10 @@ public abstract class SharedMemoryTests(AddressModel model)
     private LinuxProgram Build() => LinuxProgram.BuildFreestanding(Source, model);
 
     /// <summary>
-    /// What Linux says of the page at an address of the program's: whether it is shared (<c>s</c>) or not (<c>p</c>).
+    /// What Linux says of the page at an address of the program's: what may be done with it, and whether it is shared
+    /// (<c>rw-s</c>, or <c>rw-p</c> if not).
     /// </summary>
-    private char KindAt(LinuxProgram program, long address)
+    private string PageAt(LinuxProgram program, long address)
     {
         long place = address + (model == AddressModel.Host ? 0 : program.Program.Memory.Pointer);
         foreach (string line in File.ReadLines("/proc/self/maps"))
@@ -91,11 +93,11 @@ public abstract class SharedMemoryTests(AddressModel model)
             string[] parts = line.Split(' ', 3), range = parts[0].Split('-');
             if (Convert.ToInt64(range[0], 16) <= place && place < Convert.ToInt64(range[1], 16))
             {
-                return parts[1][3];
+                return parts[1];
             }
         }
 
-        return '-';
+        return "";
     }
 
     [Fact]
@@ -137,19 +139,21 @@ public abstract class SharedMemoryTests(AddressModel model)
         using var program = Build();
         Assert.Equal(0, program.Call<long>("map_as", 2 * Page, Shared));
         long shared = program.Call<long>("where");
-        Assert.Equal(('s', 's'), (KindAt(program, shared), KindAt(program, shared + Page)));
+        Assert.Equal(("rw-s", "rw-s"), (PageAt(program, shared), PageAt(program, shared + Page)));
         Assert.True(program.Host.Memory.IsShared(shared + Page + 5));
 
         Assert.Equal(0, program.Call<long>("map_as", Page, Private));
         long own = program.Call<long>("where");
-        Assert.Equal('p', KindAt(program, own));
+        Assert.Equal("rw-p", PageAt(program, own));
         Assert.False(program.Host.Memory.IsShared(own));
 
         // What is given back is nobody's: a memory of the program's own has a page of its own there again
-        Assert.Equal(0, program.Call<long>("map_as", 2 * Page, Shared));
+        Assert.Equal(0, program.Call<long>("map_as", 2 * Large, Shared));
         long other = program.Call<long>("where");
-        Assert.Equal(0, program.Call<long>("give_back", 0L, 2 * Page));
-        Assert.Equal(model == AddressModel.Host ? '-' : 'p', KindAt(program, other));
+        Assert.Equal(0, program.Call<long>("protect", 0L, Large, 1L));
+        Assert.Equal(("r--s", "rw-s"), (PageAt(program, other), PageAt(program, other + Large)));
+        Assert.Equal(0, program.Call<long>("give_back", 0L, 2 * Large));
+        Assert.Equal(model == AddressModel.Host ? "" : "rw-p", PageAt(program, other));
         Assert.False(program.Host.Memory.IsShared(other));
     }
 
@@ -270,6 +274,133 @@ public abstract class SharedMemoryTests(AddressModel model)
         {
             program.Call<long>("remove_segment", one);
             program.Call<long>("remove_segment", other);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASegmentStaysWhenItIsUnmappedAsPagesAre(bool ofTheSystem)
+    {
+        // (munmap in place of shmdt: whoever maps pages after that has others than those of the segment)
+        using var program = BuildFor(ofTheSystem);
+        long id = program.Call<long>("segment_of", 0L, 2 * Large, 0x180L);
+        try
+        {
+            Assert.Equal(0, program.Call<long>("attach", id, 0L));
+            long segment = program.Call<long>("where");
+            program.Call<long>("put", 7L, 70L);
+            program.Call<long>("put", Large + 7, 71L);
+            Assert.Equal(0, program.Call<long>("give_back", 0L, Large));
+            Assert.Equal(71, program.Call<long>("get", Large + 7));
+            Assert.Equal(0, program.Call<long>("give_back", Large, Large));
+            Assert.Equal(0, program.Call<long>("tell", id));
+            Assert.Equal(0, program.Call<long>("told_count"));
+            Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("detach", segment));
+
+            Assert.Equal(0, program.Call<long>("map_as", 2 * Large, Private));
+            long own = program.Call<long>("where");
+            Assert.Equal(0, program.Call<long>("get", 7L));
+            program.Call<long>("put", 7L, 1L);
+            Assert.Equal(0, program.Call<long>("attach", id, 0L));
+            segment = program.Call<long>("where");
+            Assert.NotEqual(own, segment);
+            Assert.Equal((70, 71), (program.Call<long>("get", 7L), program.Call<long>("get", Large + 7)));
+
+            // The end of the segment is none of the other pages
+            Assert.Equal(0, program.Call<long>("remove_segment", id));
+            Assert.Equal(0, program.Call<long>("detach", segment));
+            Assert.Equal(1, program.Call<long>("get_at", own + 7));
+            Assert.Equal(0, program.Call<long>("mixed"));
+            Assert.Equal(1, program.Call<long>("get_at", own + 7));
+        }
+        finally
+        {
+            program.Call<long>("remove_segment", id);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASegmentIsUnmappedAsOftenAsItWasAttached(bool ofTheSystem)
+    {
+        using var program = BuildFor(ofTheSystem);
+        long id = program.Call<long>("segment_of", 0L, Large, 0x180L);
+        Assert.Equal(0, program.Call<long>("attach", id, 0L));
+        long first = program.Call<long>("where");
+        program.Call<long>("put", 7L, 70L);
+        Assert.Equal(0, program.Call<long>("attach", id, 0L));
+        Assert.Equal(0, program.Call<long>("remove_segment", id));
+        Assert.Equal(0, program.Call<long>("give_back", 0L, Large));
+        Assert.Equal(70, program.Call<long>("get_at", first + 7));
+        Assert.Equal(0, program.Call<long>("tell", id));
+        Assert.Equal(1, program.Call<long>("told_count"));
+        Assert.Equal(0, program.Call<long>("detach", first));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("tell", id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASegmentIsAskedForAsLinuxHasIt(bool ofTheSystem)
+    {
+        const long Remap = 0x4000;
+        using var program = BuildFor(ofTheSystem);
+        long key = Random.Shared.Next(1, int.MaxValue);
+        long id = program.Call<long>("segment_of", key, 10L, Create | 0x180);
+        try
+        {
+            Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("segment_of", key, -1L, 0L));
+            Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("segment_of", 0L, -1L, 0x180L));
+            Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("attach", id, Remap));
+        }
+        finally
+        {
+            program.Call<long>("remove_segment", id);
+        }
+    }
+
+    [Fact]
+    public void ASegmentIsForWhomItsModeSays()
+    {
+        // (the host's own, whose program is a user without rights over others)
+        using var program = Build();
+        long key = Random.Shared.Next(1, int.MaxValue);
+        long id = program.Call<long>("segment_of", key, 10L, Create | 0x100);
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("attach", id, 0L));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("segment_of", key, 10L, 0x180L));
+        Assert.Equal(id, program.Call<long>("segment_of", key, 10L, 0x100L));
+        Assert.Equal(0, program.Call<long>("attach", id, ReadOnly));
+        Assert.Equal(0, program.Call<long>("tell", id));
+
+        // Its owner says anew who may do what, also where that is nobody now
+        Assert.Equal(0, program.Call<long>("set_mode", id, 0L));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("tell", id));
+        Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("attach", id, ReadOnly));
+        Assert.Equal(0, program.Call<long>("set_mode", id, 0x180L));
+        Assert.Equal(0, program.Call<long>("attach", id, 0L));
+    }
+
+    [Fact]
+    public void ASegmentIsGivenBackWithItsHost()
+    {
+        using var program = BuildFor(ofTheSystem: true);
+        long id = program.Call<long>("segment_of", 0L, Page, 0x180L);
+        using var other = Build();
+        other.Host.TakeSurroundings();
+        try
+        {
+            Assert.Equal(0, program.Call<long>("attach", id, 0L));
+            Assert.Equal(0, other.Call<long>("tell", id));
+            Assert.Equal(1, other.Call<long>("told_count"));
+            program.Host.Dispose();
+            Assert.Equal(0, other.Call<long>("tell", id));
+            Assert.Equal(0, other.Call<long>("told_count"));
+        }
+        finally
+        {
+            other.Call<long>("remove_segment", id);
         }
     }
 

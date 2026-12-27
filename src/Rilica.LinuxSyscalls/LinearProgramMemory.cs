@@ -40,7 +40,7 @@ internal sealed class LinearProgramMemory : ProgramMemory
         public long? Segment { get; init; }
 
         /// <summary>The ranges that the program has not given back, by address.</summary>
-        public List<(long Start, long End)> Mapped { get; } = [given];
+        public List<(long Start, long End)> Mapped { get; } = given.Start < given.End ? [given] : [];
     }
 
     /// <summary>All of them, by address.</summary>
@@ -201,25 +201,32 @@ internal sealed class LinearProgramMemory : ProgramMemory
 
         long end = start + ((before + length + page - 1) & -page), given = start + before;
         long result = map(_memory.Pointer + start, end - start);
+        var pages = new SystemPages(_memory.Pointer + given, _memory.Pointer + given + length, protection, shared, isFile);
         if (result < 0)
         {
-            Uncover(start, end);
+            Uncover(new Overlay(start, end, (start, start), pages));
             return result;
         }
 
-        var pages = new SystemPages(_memory.Pointer + given, _memory.Pointer + given + length, protection, shared, isFile);
         _overlays.Insert(FirstAfter(start), new Overlay(start, end, (given, given + length), pages) { Segment = isSegment ? given : null });
         return given;
     }
 
-    /// <summary>Has the memory's own pages be there again in place of the system's, and be given out again.</summary>
-    private void Uncover(long start, long end)
+    /// <summary>
+    /// Has the memory's own pages be there again in place of an overlay, which <see cref="_overlays"/> does not have any more,
+    /// and be given out again. Where the system has none to put there, the overlay stays noted, and is looked at again when
+    /// the program unmaps something there.
+    /// </summary>
+    private bool Uncover(Overlay overlay)
     {
-        // (where the system has none to put there, what is there is not used again)
-        if (HostKernel.MapOwn(_memory.Pointer + start, end - start) >= 0)
+        if (overlay.Pages is not null && HostKernel.MapOwn(_memory.Pointer + overlay.Start, overlay.End - overlay.Start) < 0)
         {
-            Free(start, end);
+            _overlays.Insert(FirstAfter(overlay.Start), overlay);
+            return false;
         }
+
+        Free(overlay.Start, overlay.End);
+        return true;
     }
 
     /// <summary>The first of <see cref="_overlays"/> that ends after an address.</summary>
@@ -279,14 +286,7 @@ internal sealed class LinearProgramMemory : ProgramMemory
             }
 
             _overlays.RemoveAt(i);
-            if (overlay.Pages is not null)
-            {
-                Uncover(overlay.Start, overlay.End);
-            }
-            else
-            {
-                Free(overlay.Start, overlay.End);
-            }
+            i += Uncover(overlay) ? 0 : 1;
         }
 
         Free(start, end);
