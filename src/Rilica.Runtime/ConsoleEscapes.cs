@@ -17,8 +17,8 @@ internal sealed class ConsoleEscapes(Func<nint, uint?> getMode, Func<nint, uint,
 
     private readonly Lock _lock = new();
 
-    /// <summary>The consoles that were changed, with the modes that they had.</summary>
-    private readonly List<(nint Console, uint Mode)> _changed = [];
+    /// <summary>The consoles that were changed, with what was set there and was not before.</summary>
+    private readonly Dictionary<nint, uint> _changed = [];
     private bool _isOver;
 
     /// <summary>Sees to it that a console takes the sequences of a text that is written to it next.</summary>
@@ -36,22 +36,26 @@ internal sealed class ConsoleEscapes(Func<nint, uint?> getMode, Func<nint, uint,
         lock (_lock)
         {
             if (!_isOver && getMode(console) is { } mode && (mode & TerminalSequences) == 0
-                && setMode(console, mode | ControlCharacters | TerminalSequences) && !_changed.Exists(changed => changed.Console == console))
+                && setMode(console, mode | ControlCharacters | TerminalSequences))
             {
-                _changed.Add((console, mode));
+                _changed[console] = _changed.GetValueOrDefault(console) | (~mode & (ControlCharacters | TerminalSequences));
             }
         }
     }
 
-    /// <summary>Puts the consoles back as they were, for good: a thread that still writes changes them no more.</summary>
+    /// <summary>Takes from the consoles what was set, for good: a thread that still writes changes them no more.</summary>
+    /// <remarks>The rest of their modes stays as it is now. Another program may have changed that in the meantime.</remarks>
     public void PutBack()
     {
         lock (_lock)
         {
             _isOver = true;
-            foreach (var (console, mode) in _changed)
+            foreach (var (console, set) in _changed)
             {
-                setMode(console, mode);
+                if (getMode(console) is { } mode)
+                {
+                    setMode(console, mode & ~set);
+                }
             }
 
             _changed.Clear();
