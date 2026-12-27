@@ -118,8 +118,8 @@ internal sealed partial class FunctionCompiler
         }
     }
 
-    /// <summary>A return: out of the <c>try</c>, to the code that returns.</summary>
-    private void EmitReturnAfterJumps(Instruction instruction)
+    /// <summary>A return: out of the <c>try</c> that the function's blocks are in, to the code that returns.</summary>
+    private void EmitReturnFromTry(Instruction instruction, ILLabel end)
     {
         if (instruction.Operands.Length == 1)
         {
@@ -135,7 +135,7 @@ internal sealed partial class FunctionCompiler
             _il.StoreLocal(_returnLocal);
         }
 
-        _il.Branch(ILOpCode.Leave, _jumpsReturn);
+        _il.Branch(ILOpCode.Leave, end);
     }
 
     /// <summary>

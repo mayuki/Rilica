@@ -221,9 +221,18 @@ internal sealed partial class FunctionCompiler
             case "frameaddress" when arguments[0] is ConstantInt { IsZero: true }:
                 // A program compares it with the addresses of variables and of other frames, to end a recursion before the
                 // stack does: it is a place on the stack that the program's variables are on
-                if (_module.UsesHostAddresses)
+                // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                if (_module.UsesHostAddresses && IsSplit)
                 {
-                    // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                    // In the function's frame: the method of a part ends before the function does
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.LoadConstant(0L);
+                    EmitHand(CilType.I8);
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+                else if (_module.UsesHostAddresses)
+                {
                     int place = NewLocal(CilType.I8);
                     _il.LoadConstant(0L);
                     _il.StoreLocal(place);
@@ -393,12 +402,12 @@ internal sealed partial class FunctionCompiler
                     arguments[2] is ConstantInt { Value: var constant } && (int)(constant % (UInt128)bits) is > 0 and var by)
                 {
                     // By a constant: two shifts and an or, for which nothing is called
-                    EmitValue(arguments[left ? 0 : 1]);
+                    EmitValue(arguments[0]);
                     _il.LoadConstant(left ? by : bits - by);
-                    _il.Emit(left ? ILOpCode.Shl : ILOpCode.Shr_un);
-                    EmitValue(arguments[left ? 1 : 0]);
+                    _il.Emit(ILOpCode.Shl);
+                    EmitValue(arguments[1]);
                     _il.LoadConstant(left ? bits - by : by);
-                    _il.Emit(left ? ILOpCode.Shr_un : ILOpCode.Shl);
+                    _il.Emit(ILOpCode.Shr_un);
                     _il.Emit(ILOpCode.Or);
                     break;
                 }

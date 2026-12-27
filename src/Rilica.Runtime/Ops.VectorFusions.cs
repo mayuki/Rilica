@@ -15,7 +15,9 @@ public static unsafe partial class Ops
     // ---- Elements that are widened, and added to others or taken from them ----
     // (of two that are both widened, the lower ones take two instructions and not one: for AddWideningLower and
     // SubtractWideningLower of two Vector64 the JIT of .NET 11.0 takes away their GetLower and then, by the operands' type,
-    // the instruction of AddWideningLower(Vector128, Vector64): LowerHWIntrinsic of lowerarmarch.cpp, genHWIntrinsic)
+    // the instruction of AddWideningLower(Vector128, Vector64): LowerHWIntrinsic of lowerarmarch.cpp, genHWIntrinsic. The other
+    // way round a Vector64 that is made a Vector128 only for the sum of VectorAddWidened gives that of two Vector64: the
+    // compiler does not call it for such, FusedOperations.IsOfHalf)
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<ushort> VectorAddWidened(Vector128<ushort> sum, Vector128<byte> value) =>

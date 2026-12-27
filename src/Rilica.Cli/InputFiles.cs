@@ -1,3 +1,4 @@
+using Rilica.AArch64;
 using Rilica.IR;
 using Rilica.Linker;
 using Rilica.Llvm;
@@ -48,6 +49,29 @@ internal static class InputFiles
     /// <summary>The name of the one module that LLVM links the modules of a program into.</summary>
     public const string LinkedModuleName = "lto.o";
 
+    /// <summary>Has the runtime unwind the stack for the first time while there is one thread.</summary>
+    /// <remarks>
+    /// The .NET of a Linux distribution may use the system's libunwind, and that of Ubuntu 26.04 does. From 1.8 on, that library
+    /// opens a pipe when it first checks an address, and has no lock there (<c>_write_validate</c> of
+    /// <c>src/mi/Gaddress_validator.c</c>, 1.8.3): of two threads that come to it at once, one can close the pipe that the other
+    /// is about to use. The other's step fails, which ends the process with "Internal CLR error. (0x80131506)". The runtime
+    /// unwinds for an exception, and to go on in optimized code in the middle of a loop, which several threads soon do here
+    /// after they start. It was one compilation in about 900.
+    /// </remarks>
+    private static void UnwindOnce()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+    }
+
     /// <summary>Reads the members of all inputs on several threads, and gives them back in the order given.</summary>
     /// <param name="sources">The inputs.</param>
     /// <param name="linkedPasses">
@@ -57,7 +81,10 @@ internal static class InputFiles
     /// A member of another archive is of the program only if the link finds a use for it, which is the linker's to
     /// find; and an object of assembly is no IR.
     /// </param>
-    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources, string? linkedPasses = null)
+    /// <param name="machineCode">What is done with objects of AArch64's machine code.</param>
+    /// <param name="assembly">What is to become of the assembly in modules of IR; null: it stays as it is.</param>
+    public static List<LoadedInput> Load(
+        IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null)
     {
         // Each parse has an LLVM context of its own, so all members can be parsed at once
         var members = new List<(int Input, InputMember Member)>();
@@ -84,6 +111,7 @@ internal static class InputFiles
             isLinked[n] = true;
         }
 
+        UnwindOnce();
         Parallel.For(0, members.Count, n =>
         {
             if (isLinked[n])
@@ -104,12 +132,21 @@ internal static class InputFiles
                 }
                 else if (IsIR(data.Span))
                 {
-                    modules[n] = ModuleLoader.Load(data.Span, name);
+                    modules[n] = ModuleLoader.Load(data.Span, name, assembly);
+                    MachineCodeObject.ReadAssembly(modules[n]!);
+                }
+                else if (machineCode == MachineCodeMode.Lift && ElfObject.Identify(data.Span) is { IsAArch64Object: true })
+                {
+                    modules[n] = MachineCodeObject.Read(data, name);
                 }
                 else
                 {
                     leftOut[n] = LeftOutMember.Of(name, data);
                 }
+            }
+            catch (ElfException e)
+            {
+                errors[n] = new LinkException($"{name} cannot be read: {e.Message}");
             }
             catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
             {
@@ -132,7 +169,8 @@ internal static class InputFiles
                 parts[i] = new ModuleSource(members[linked[i]].Member.Name, members[linked[i]].Member.Data);
             }
 
-            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses);
+            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly);
+            MachineCodeObject.ReadAssembly(modules[linked[0]]!);
         }
 
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();

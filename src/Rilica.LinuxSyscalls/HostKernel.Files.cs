@@ -1,0 +1,148 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using Rilica.Runtime;
+
+namespace Rilica.LinuxSyscalls;
+
+// Reading and writing files: at the place that the system has for an open file, which whoever else has it open shares
+// (another process that was started with it), and never at one that this library counts for itself.
+internal static unsafe partial class HostKernel
+{
+    /// <summary>What a place is counted from (<see cref="Seek"/>).</summary>
+    public const int FromStart = 0, FromHere = 1;
+
+    /// <summary>Whether the system keeps for an open file that it is written behind its end (<see cref="SetFileFlags"/>).</summary>
+    public static bool HasFileFlags => !OperatingSystem.IsWindows();
+
+    /// <summary>The numbers of <c>O_APPEND</c> and <c>O_NONBLOCK</c>, which are of the system and not of the processor.</summary>
+    private static readonly (int Append, int NonBlocking) s_fileFlags = OperatingSystem.IsLinux() ? (0x400, NonBlocking) : (8, 4);
+
+    /// <summary>The number of <c>O_NOFOLLOW</c>, which on Linux some processors have of their own.</summary>
+    private static readonly int s_noFollow = !OperatingSystem.IsLinux() ? 0x100
+        : RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm or Architecture.Armv6 or Architecture.Ppc64le ? 0x8000
+        : 0x20000;
+
+    /// <summary>
+    /// Whether a place in a file is of 64 bits only for calls of another name, as with glibc where an address is of 32.
+    /// (With musl it always is, and newer ones do not have those names.)
+    /// </summary>
+    private static readonly bool s_hasNamesOf64Bits = OperatingSystem.IsLinux() && !Environment.Is64BitProcess
+        && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "lseek64", out _);
+
+    /// <summary>
+    /// The file that a standard stream of the process's is, or null for one that is anything else (a terminal, a pipe). It
+    /// stays open when what this returns is closed.
+    /// </summary>
+    public static SafeFileHandle? OpenStandardFile(int number)
+    {
+        const int Kind = 0xf000, RegularFile = 0x8000;
+        if (!HasStatus || StandardStreams.FileHandleOf(number) is not { } handle)
+        {
+            return null;
+        }
+
+        // (what has no place, which most streams have not, is asked for no more)
+        var file = new SafeFileHandle(handle, ownsHandle: false);
+        return Seek(file, 0, FromHere) >= 0 && GetStatus(file, out var status) == 0 && (status.Mode & Kind) == RegularFile ? file : null;
+    }
+
+    /// <summary>What an open file can be used for.</summary>
+    public static FileAccess GetAccess(SafeFileHandle file)
+    {
+        const int GetStatusFlags = 3, AccessMode = 3;
+        return s_isWindows ? Windows.GetAccess(file)
+            : (fcntl(file, GetStatusFlags, 0) & AccessMode) switch { 0 => FileAccess.Read, 1 => FileAccess.Write, _ => FileAccess.ReadWrite };
+    }
+
+    /// <summary>Whether what is written goes behind the end, and whether nothing waits (which a pipe among the files does).</summary>
+    public static long GetFileFlags(SafeFileHandle file, out bool append, out bool nonBlocking)
+    {
+        const int GetStatusFlags = 3;
+        int flags = fcntl(file, GetStatusFlags, 0);
+        (append, nonBlocking) = ((flags & s_fileFlags.Append) != 0, (flags & s_fileFlags.NonBlocking) != 0);
+        return Math.Min(Answer(flags), 0);
+    }
+
+    /// <inheritdoc cref="GetFileFlags"/>
+    public static long SetFileFlags(SafeFileHandle file, bool append, bool nonBlocking)
+    {
+        const int GetStatusFlags = 3, SetStatusFlags = 4;
+        int flags = fcntl(file, GetStatusFlags, 0);
+        if (flags < 0)
+        {
+            return Answer(flags);
+        }
+
+        // (others are the business of whoever opened the file before the program had it)
+        flags = (flags & ~(s_fileFlags.Append | s_fileFlags.NonBlocking)) | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0);
+        return Answer(s_isMacOS ? MacOS.SetFlags(file, SetStatusFlags, flags) : fcntl(file, SetStatusFlags, flags));
+    }
+
+    /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
+    public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
+        buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Read(file, buffers) : Read(file, buffers);
+
+    /// <summary>Writes at the place that the file has.</summary>
+    /// <param name="append">Whether to write behind the end, where the system does not keep that (<see cref="HasFileFlags"/>).</param>
+    public static long WriteFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, bool append) =>
+        buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Write(file, buffers, append) : Write(file, buffers);
+
+    /// <summary>Reads or writes at a place of the call's own, and leaves the file's where it is.</summary>
+    public static long TransferAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write) =>
+        buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.TransferAt(file, buffers, place, write) : AskAt(file, buffers, place, write);
+
+    private static long AskAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write)
+    {
+        fixed (Buffer* first = buffers)
+        {
+            // (not RandomAccess, which reads and writes a pipe among the files as if the call had named no place)
+            nint result;
+            do
+            {
+                result = (write, s_hasNamesOf64Bits) switch
+                {
+                    (false, false) => preadv(file, first, buffers.Length, place),
+                    (false, true) => preadv64(file, first, buffers.Length, place),
+                    (true, false) => pwritev(file, first, buffers.Length, place),
+                    (true, true) => pwritev64(file, first, buffers.Length, place),
+                };
+            }
+            while (IsInterrupted(result) && SystemWait.GoesOn);
+
+            return AnswerOf(result);
+        }
+    }
+
+    /// <summary>Moves the place in a file, and answers where it is.</summary>
+    /// <param name="from">From where: 0 for the file's start, 1 for the place as it is, 2 for the end.</param>
+    public static long Seek(SafeFileHandle file, long offset, int from)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Windows.Seek(file, offset, from);
+        }
+
+        long place = s_hasNamesOf64Bits ? lseek64(file, offset, from) : lseek(file, offset, from);
+        return place == -1 ? Answer(-1) : place;
+    }
+
+#pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial long lseek(SafeFileHandle file, long offset, int from);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial long lseek64(SafeFileHandle file, long offset, int from);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial nint preadv(SafeFileHandle file, Buffer* buffers, int count, long place);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial nint preadv64(SafeFileHandle file, Buffer* buffers, int count, long place);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial nint pwritev(SafeFileHandle file, Buffer* buffers, int count, long place);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial nint pwritev64(SafeFileHandle file, Buffer* buffers, int count, long place);
+#pragma warning restore IDE1006
+}
