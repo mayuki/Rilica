@@ -14,8 +14,15 @@ public sealed partial class LinuxSyscallHost
     /// Makes those of a program, and waits for them: they are the operating system's own where it is Linux, and are made
     /// here elsewhere.
     /// </summary>
-    internal HostDescriptors SystemDescriptors { get; set; } =
-        HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
+    internal HostDescriptors SystemDescriptors
+    {
+        get;
+        set
+        {
+            value.StandardInput = field.StandardInput;
+            field = value;
+        }
+    } = HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
 
     /// <summary>
     /// A descriptor of what is no file. Each of the program's numbers has one of its own, also where several are of one
@@ -161,7 +168,8 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Reads from a standard stream, which may wait for whoever types it: only other threads that read the same stream do
-    /// so meanwhile.
+    /// so meanwhile, and are told to come again (<c>EAGAIN</c>) if the program asked not to wait. What has come is given at
+    /// once: no buffer is waited for when one before it has something.
     /// </summary>
     private unsafe long Read(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
@@ -170,25 +178,51 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        lock (standard)
+        bool mayWait = !standard.IsOfTheSystem || !standard.IsNonBlocking;
+        long total = 0;
+        if (mayWait)
         {
-            if (standard is { IsNonBlocking: true, IsOfTheSystem: true } && !IsReadable(standard.Number))
-            {
-                return Error(LinuxErrno.Again);
-            }
+            Monitor.Enter(standard);
+        }
+        else if (!Monitor.TryEnter(standard))
+        {
+            return Error(LinuxErrno.Again);
+        }
 
-            long total = 0;
+        try
+        {
             foreach (var buffer in buffers)
             {
-                int done = buffer.Length == 0 ? 0 : standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
+                if (buffer.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!mayWait && !IsReadable(standard.Number))
+                {
+                    return total == 0 ? Error(LinuxErrno.Again) : total;
+                }
+
+                int done = standard.Stream.Read(new Span<byte>(buffer.Start, (int)buffer.Length));
                 total += done;
                 if (done < (int)buffer.Length)
                 {
                     break;
                 }
+
+                // (of a stream that the caller has set nothing tells whether it has more)
+                mayWait = !standard.IsOfTheSystem;
             }
 
             return total;
+        }
+        finally
+        {
+            Monitor.Exit(standard);
+            if (standard.IsOfTheSystem)
+            {
+                SystemDescriptors.HasReadStandardInput();
+            }
         }
     }
 

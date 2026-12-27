@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -102,6 +103,17 @@ internal abstract unsafe class HostDescriptor(SystemKind kind)
 /// <summary>Makes what a program has besides files, and waits for several at once.</summary>
 internal abstract class HostDescriptors : IDisposable
 {
+    /// <summary>
+    /// The process's own standard input, for where the system cannot be asked whether it has something: a
+    /// <see cref="WatchedInputStream"/> tells, and any other never waits.
+    /// </summary>
+    public Stream? StandardInput { get; set; }
+
+    /// <summary>Tells that the program has read that input, or tried to: what an epoll has told of it may come anew (<c>EPOLLET</c>).</summary>
+    public virtual void HasReadStandardInput()
+    {
+    }
+
     /// <summary>Gives back what was needed to wait. The descriptors that were made are closed by who has them.</summary>
     public virtual void Dispose()
     {

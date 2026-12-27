@@ -207,6 +207,73 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(134, Run().ExitCode);
     }
 
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void KnowsWhetherItsInputHasSomething(string model)
+    {
+        const string Source =
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <poll.h>
+            #include <stdio.h>
+            #include <sys/select.h>
+            #include <sys/uio.h>
+            #include <unistd.h>
+            static char c;
+            static int has(int milliseconds)
+            {
+                struct pollfd p = { 0, POLLIN, 0 };
+                return poll(&p, 1, milliseconds) == 1 && (p.revents & (POLLIN | POLLHUP));
+            }
+            static void say(const char *what) { puts(what); fflush(stdout); }
+            int main(void)
+            {
+                /* A program that looks for a key now and then, as ffmpeg does, does not stop for that */
+                fd_set set;
+                struct timeval none = { 0, 0 };
+                FD_ZERO(&set);
+                FD_SET(0, &set);
+                if (has(0) || has(30) || select(1, &set, 0, 0, &none)) return 1;
+                if (fcntl(0, F_SETFL, O_NONBLOCK) || read(0, &c, 1) != -1 || errno != EAGAIN || fcntl(0, F_SETFL, 0)) return 2;
+                say("type");
+                if (!has(-1) || read(0, &c, 1) != 1 || c != 'a' || !has(0) || read(0, &c, 1) != 1 || c != 'b' || has(0)) return 3;
+                /* What has come is given at once, also where there is room for more */
+                char many[3];
+                struct iovec two[2] = { { many, 2 }, { many + 2, 1 } };
+                say("again");
+                if (readv(0, two, 2) != 2 || many[0] != 'a' || many[1] != 'b') return 4;
+                say("again");
+                if (!has(-1) || fcntl(0, F_SETFL, O_NONBLOCK) || readv(0, two, 2) != 2 || readv(0, two, 2) != -1 || errno != EAGAIN) return 5;
+                say("close");
+                return !has(-1) || read(0, &c, 1) != 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable", "--address-model", model));
+        using var process = Process.Start(new ProcessStartInfo(Dotnet, [At("program.dll")]) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            // (it has ended where it says nothing, or waits for what nobody gives it)
+            string? Said() => process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            Assert.Equal("type", Said());
+            foreach (string next in (string[])["again", "again", "close"])
+            {
+                process.StandardInput.Write("ab");
+                process.StandardInput.Flush();
+                Assert.Equal(next, Said());
+            }
+
+            process.StandardInput.Close();
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(30)), "The program is not told that its input is closed.");
+            Assert.Equal(0, process.ExitCode);
+        }
+        finally
+        {
+            process.Kill();
+        }
+    }
+
     /// <summary>Starts <c>program.dll</c>, reads the beginning of what it writes, and closes the pipe.</summary>
     private (int ExitCode, string Error) RunAndStopReading()
     {

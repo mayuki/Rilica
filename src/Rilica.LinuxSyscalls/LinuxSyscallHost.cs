@@ -110,10 +110,11 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _started = _time.GetTimestamp();
         _descriptors =
         [
-            new StreamDescriptor(0, OpenStandardInput(), !Console.IsInputRedirected, isOfTheSystem: true),
+            null,
             new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true),
             new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true),
         ];
+        SetProcessInput(OpenStandardInput(), !Console.IsInputRedirected);
         if (HostProcess.ClosedStreams != 0)
         {
             CloseStreams(HostProcess.ClosedStreams);
@@ -136,11 +137,18 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
     }
 
+    /// <summary>Has the program read a stream as the process's own standard input, which is waited for where it has nothing.</summary>
+    internal void SetProcessInput(Stream stream, bool isTerminal)
+    {
+        _descriptors[0] = new StreamDescriptor(0, stream, isTerminal, isOfTheSystem: true);
+        SystemDescriptors.StandardInput = stream;
+    }
+
     /// <summary>
     /// The process's standard input. Of a terminal .NET reads a line and keeps what it was not asked for: a program that
     /// reads one character and waits for the next (<c>poll</c>) would not be told of it.
     /// </summary>
-    private static Stream OpenStandardInput() => HostKernel.WaitsForStandardInput && !Console.IsInputRedirected
+    private static Stream OpenStandardInput() => HostKernel.HasTerminals && !Console.IsInputRedirected
         ? new FileStream(new SafeFileHandle(0, ownsHandle: false), FileAccess.Read, bufferSize: 0)
         : StandardStreams.OpenInput();
 
