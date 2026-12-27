@@ -3118,9 +3118,9 @@ makes an aligned block larger, and `_msize` of `ucrtbase.dll` on Windows. On Lin
 process as a whole, so an allocator that is preloaded in the place of the library's answers for its own blocks. Of an
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
 `NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.) A program that counts its memory asks at each
-`malloc` and `free`, as QuickJS does, and the answer takes less time than to tell the garbage collector that the thread is away and back:
-but for Windows, where the function may wait for the heap's lock, it is called without that (`SuppressGCTransition`). QuickJS takes a tenth less
-time to put strings together.
+`malloc` and `free`, as QuickJS does, and on Linux the answer takes less time than to tell the garbage collector that the thread is away and
+back: glibc's function and musl's read a few words and take no lock, so they are called without that (`SuppressGCTransition`). QuickJS takes a tenth
+less time to put strings together. Windows' `_msize` and, for a large block, macOS' `malloc_size` take a lock of the heap, and are called in the ordinary way.
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself

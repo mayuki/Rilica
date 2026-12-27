@@ -132,12 +132,12 @@ internal static unsafe class HostAllocator
                 "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program with malloc-musl.o (musl's own malloc), or have it not ask.");
         }
 
-        // The function reads a few words beside the block. A program that keeps count of its memory (QuickJS) asks at each malloc and free, and
-        // to tell the garbage collector each time that this thread is away takes longer than the answer. Windows's may wait for the
-        // heap's lock, and the runtime stops threads there wherever they are: one that is not away must not have that lock then
-        return (long)(OperatingSystem.IsWindows()
-            ? ((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block)
-            : ((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block));
+        // Linux's function reads a few words beside the block. A program that keeps count of its memory (QuickJS) asks at each malloc and
+        // free, and to tell the garbage collector each time that this thread is away takes longer than the answer. Windows' and macOS' may
+        // wait for a lock of the heap, and a thread that is not away must not: the collector would wait for it
+        return (long)(OperatingSystem.IsLinux()
+            ? ((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block)
+            : ((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block));
     }
 
     /// <summary>

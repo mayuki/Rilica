@@ -357,12 +357,18 @@ public sealed class HostMallocTests : IDisposable
         long[] sizes = [24, 5000, 300_000, 5_000_000];
         var threads = Enumerable.Range(0, results.Length).Select(i => new Thread(() => results[i] = library.Call<long>("ask", sizes[i])) { IsBackground = true }).ToArray();
         Array.ForEach(threads, static thread => thread.Start());
-        for (var timer = Stopwatch.StartNew(); timer.ElapsedMilliseconds < 500;)
-        {
-            GC.Collect();
-            Thread.Sleep(1);
-        }
 
+        // (on a thread of its own, which would wait for one that did not stop)
+        var collector = new Thread(static () =>
+        {
+            for (var timer = Stopwatch.StartNew(); timer.ElapsedMilliseconds < 500;)
+            {
+                GC.Collect();
+                Thread.Sleep(1);
+            }
+        }) { IsBackground = true };
+        collector.Start();
+        Assert.True(collector.Join(TimeSpan.FromSeconds(60)));
         library.Call("stop");
         Assert.All(threads, static thread => Assert.True(thread.Join(TimeSpan.FromSeconds(60))));
         Assert.All(results, static result => Assert.InRange(result, 1, long.MaxValue));
