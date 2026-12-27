@@ -547,6 +547,57 @@ public sealed partial class LinuxSyscallHost : IDisposable
         return 0;
     }
 
+    /// <summary>
+    /// What the process, the thread that asks or the children of the process have used (<c>struct rusage</c>). With a clock
+    /// of the host's own that is the clock's time and nothing else: all the rest differs from one run to the next.
+    /// </summary>
+    private void ReadUsage(int of, Span<long> usage)
+    {
+        usage.Clear();
+        if (_time == TimeProvider.System)
+        {
+            HostKernel.GetUsage(of, usage);
+        }
+        else if (of != HostKernel.UsageOfChildren && Now(2) is { } now)
+        {
+            (usage[0], usage[1]) = (now / NanosecondsPerSecond, now % NanosecondsPerSecond / 1000);
+        }
+    }
+
+    private long GetUsage(long of, long usage)
+    {
+        if (of is < HostKernel.UsageOfChildren or > HostKernel.UsageOfThread)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        Span<long> values = stackalloc long[HostKernel.UsageFields];
+        ReadUsage((int)of, values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            _memory.WriteInt64(usage + i * sizeof(long), values[i]);
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// For how long processors have worked for the process and for its children, by code of their own and by the system's
+    /// (<c>struct tms</c>), and what a clock says that goes on by itself: all in hundredths of a second.
+    /// </summary>
+    private long GetTimes(long times)
+    {
+        Span<long> usage = stackalloc long[HostKernel.UsageFields];
+        for (int i = 0; times != 0 && i < 4; i += 2)
+        {
+            ReadUsage(i == 0 ? HostKernel.UsageOfProcess : HostKernel.UsageOfChildren, usage);
+            _memory.WriteInt64(times + i * sizeof(long), usage[0] * 100 + usage[1] / 10_000);
+            _memory.WriteInt64(times + (i + 1) * sizeof(long), usage[2] * 100 + usage[3] / 10_000);
+        }
+
+        return Now(1)!.Value / (NanosecondsPerSecond / 100);
+    }
+
     private long GetClockResolution(long clock, long resolution)
     {
         if (Now(ClockOf(clock)) is null)
