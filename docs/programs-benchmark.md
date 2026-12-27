@@ -21,6 +21,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
 | QuickJS | 2024-01-13 | its interpreter over programs of JavaScript: calls, loops of integers, a sort that calls back, strings and regular expressions, typed arrays, objects of a class |
+| Opus | 1.5.2 | two seconds of stereo sound encoded and decoded, as music (a transform and numbers of floating point) and as speech (predictions, and integers that stop at the ends of their type) |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -40,7 +41,7 @@ function of the library is called many times in a pass, and a runtime with tiers
 the warm-up. Their input is the tar file of Zstandard's release followed by wasi-libc's archive of objects:
 11.8 MB of C, text and code. The slowest levels are given the first megabytes of it (zlib 9 and bzip2 four,
 Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numbers and touches no file. The image of
-`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise.
+`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise. So is the sound of `opus`: two voices that glide, and noise.
 
 The libraries are not in the repository. The script fetches each as its release and checks the archive's SHA-256,
 and what it fetched and what clang made of it stays in `artifacts/bench/programs`.
@@ -1121,6 +1122,23 @@ changes of this section and after them:
 
 `musl` and Native AOT are with addresses of the host again, but for the columns that say isolated. A value of QuickJS's is 8 bytes on a
 machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
+
+### Sound
+
+Opus was the first program here with many sums that stop at the ends of their type and with sums of floating point in order, and
+each of those was a call of the runtime's. They are computed in place now, as are divisions of vectors
+([design.md](design.md#values), and [there](design.md#vectors) for vectors). Instructions on Arm64 of `native`'s, in the program's own functions, with addresses of the host and the JIT:
+
+| | Before | Now |
+|---|---:|---:|
+| `opus.music.encode` | 1.60 | 1.35 |
+| `opus.music.decode` | 1.54 | 1.43 |
+| `opus.speech.encode` | 1.80 | 1.37 |
+| `opus.speech.decode` | 1.75 | 1.36 |
+
+The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
+two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with
+`-ffp-contract=off`, without which clang makes one operation of a product and a sum where the processor has it.
 
 ### Compiled ahead with a measured profile
 
