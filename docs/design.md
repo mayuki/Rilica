@@ -1878,6 +1878,11 @@ its ordering:
 | `fence seq_cst` | An atomic operation that changes nothing, on a word of the state (`Ops.FullBarrier`): each instance has its own | 5 ns |
 | `fence acquire`, `release`, `acq_rel` | `Volatile.ReadBarrier()`, `WriteBarrier()` or both: loads stay before it, stores after it | nothing: the processor orders them so itself |
 
+An atomic load is a volatile one of CIL. One whose value nothing uses is there for its order alone (a program that has read
+a number without an order reads it once more with one, in place of a fence), and the JIT does not keep that: on Arm64 it makes
+the plain `ldr wzr` of it, and not `ldapr`. So a load with an order whose value is dropped has the barrier of `fence acquire`
+after it (`StoreResult`).
+
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
 
@@ -1897,6 +1902,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
   write, a barrier lets nothing across.
+- **Nowhere.** An instruction that nothing uses and that only computes a value is not emitted, nor is what is computed in
+  its place. That must not be a call, a volatile load or an atomic one, which are there for more than their value: it stays
+  where it is, and its value is dropped. The same goes for the few operands that an instruction has no use for (`LeavesOut`):
+  the condition of a branch whose two ways are one, an index of elements that have no size. Optimized IR has next to none
+  of them. Clang's `-O0` has many: `(void)!write(…)` is a comparison that nothing uses.
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
   of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
   number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a

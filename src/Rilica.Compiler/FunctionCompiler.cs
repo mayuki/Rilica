@@ -599,6 +599,12 @@ internal sealed partial class FunctionCompiler
         else
         {
             _il.Emit(ILOpCode.Pop);
+            if (instruction is LoadInst { Ordering: AtomicOrdering.Acquire or AtomicOrdering.SequentiallyConsistent })
+            {
+                // Of a load whose value is dropped the JIT keeps only that the address is touched: on Arm64 it is then no
+                // load that later ones wait for (seen with .NET 11.0.1)
+                EmitFence(AtomicOrdering.Acquire);
+            }
         }
     }
 
