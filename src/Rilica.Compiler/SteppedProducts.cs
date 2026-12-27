@@ -54,50 +54,17 @@ internal sealed class SteppedProducts
 
     private void Run()
     {
-        var latches = new Dictionary<int, List<int>>();
-        foreach (int b in _dominators.Order)
+        var loops = _dominators.Loops().ToArray();
+        foreach (var (header, latches, blocks) in loops)
         {
-            foreach (int header in _dominators.Successors[b])
-            {
-                if (_dominators.IsDominatedBy(b, header))
-                {
-                    (latches.TryGetValue(header, out var known) ? known : latches[header] = []).Add(b);
-                }
-            }
-        }
-
-        foreach (var (header, from) in latches)
-        {
-            if (from is [var latch] && BlocksOf(header, latch) is var blocks && !blocks.Any(b => b != header && latches.ContainsKey(b)))
+            if (latches is [var latch] && !loops.Any(loop => loop.Header != header && blocks.Contains(loop.Header)))
             {
                 Step(_function.Blocks[header], _function.Blocks[latch], blocks);
             }
         }
     }
 
-    /// <summary>The blocks of a loop: those from which its end is reached without its start.</summary>
-    private HashSet<int> BlocksOf(int header, int latch)
-    {
-        var blocks = new HashSet<int> { header };
-        var next = new Stack<int>([latch]);
-        while (next.TryPop(out int b))
-        {
-            if (blocks.Add(b))
-            {
-                foreach (int before in _dominators.Order)
-                {
-                    if (Array.IndexOf(_dominators.Successors[before], b) >= 0)
-                    {
-                        next.Push(before);
-                    }
-                }
-            }
-        }
-
-        return blocks;
-    }
-
-    private void Step(BasicBlock header, BasicBlock latch, HashSet<int> blocks)
+    private void Step(BasicBlock header, BasicBlock latch, IReadOnlySet<int> blocks)
     {
         var inLoop = new List<Instruction>();
         foreach (int b in _dominators.Order)
