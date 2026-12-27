@@ -311,7 +311,7 @@ and looks like such a place only makes the function larger.
 **An instruction that the processor does not have** tells the program, if it can be told: a function `void
 __rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find
 out what a processor has by trying it, and leave the handler of the signal by a `longjmp`. Without such a function, or
-when it returns, the program ends.
+when it returns, the program ends, and the exception says why.
 
 ### Assembly in C
 
@@ -419,7 +419,9 @@ added before and zero for its own, and `aese` with an `aesmc` after it, which is
 one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
 that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
 computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
-the key. That is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes to it that asks before.
+the key. (That holds where the processor has vectors for .NET at all, as all of x64 and Arm64 have. Without them .NET
+compares element by element, and may branch.) It is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes
+to it that asks before.
 
 **Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
 the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what
@@ -3064,8 +3066,8 @@ taken.
 
 **A failing instruction** is a signal natively. `__rilica_fault(signal, code)` of the library is that for one that is known
 to fail when the program is compiled: the handler runs there and then, and a program that asks what the processor has
-jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, it is a trap. An access to
-an address that is not there stays an exception of .NET's.
+jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, the program ends with an
+exception that says so. An access to an address that is not there stays an exception of .NET's.
 
 **What is not so.**
 
