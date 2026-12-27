@@ -28,6 +28,14 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
     private readonly Dictionary<BasicBlock, List<(IReadOnlySet<int> Blocks, BasicBlock Before)>> _loops = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(Opcode, Value, Value?, BasicBlock), Value> _before = [];
 
+    // The choices between two pointers of which only the address of a place in what they lead to is taken, and by that address what they
+    // were made of: the other pointer, and what is added to it where the condition holds
+    private readonly Dictionary<Instruction, Instruction> _places = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Instruction, (Value Other, Value More)> _parts = new(ReferenceEqualityComparer.Instance);
+
+    // By the condition: the blocks that have a mask of it
+    private readonly Dictionary<Value, List<BasicBlock>> _masked = new(ReferenceEqualityComparer.Instance);
+
     private ChoicesWithoutJumps(Function function) : base(function)
     {
         _dominators = new Dominators(function);
@@ -54,6 +62,21 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         {
             loops.Sort(static (a, b) => b.Blocks.Count.CompareTo(a.Blocks.Count));
         }
+
+        var several = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
+        foreach (var user in Instructions)
+        {
+            foreach (var operand in user is CallInst call ? user.Operands.Append(call.Callee) : user.Operands)
+            {
+                if (operand is Instruction { Op: Opcode.Select, Type: PointerType } choice && !several.Contains(choice) && !(IsPlace(user, choice) && _places.TryAdd(choice, user)))
+                {
+                    several.Add(choice);
+                    _places.Remove(choice);
+                }
+            }
+        }
+
+        static bool IsPlace(Instruction user, Instruction choice) => user is GetElementPtrInst { Type: PointerType, SourceElementType: IntType { Bits: 8 }, Operands: [var pointer, not Constant] } && pointer == choice;
     }
 
     public static void Run(ModuleCompiler module, Function function)
@@ -83,6 +106,15 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
 
     private Value? Replace(Instruction instruction, List<Instruction> code)
     {
+        // The place in the other is computed beside the choice, and not after it: one addition fewer waits for another
+        if (_parts.TryGetValue(instruction, out var parts))
+        {
+            return AddressOf(AddressOf(parts.Other, instruction.Operands[1]), parts.More);
+
+            Instruction AddressOf(Value pointer, Value offset) =>
+                Append(code, new GetElementPtrInst { Type = instruction.Type, Op = Opcode.GetElementPtr, Operands = [pointer, offset], SourceElementType = FunctionLowering.IntegerOf(8) });
+        }
+
         if (!IsOfAKind(instruction) || !_loops.ContainsKey(instruction.Parent))
         {
             return null;
@@ -112,6 +144,7 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         if (IsZero(one))
         {
             (one, other, isInverted) = (other, one, !isInverted);
+            (then, otherwise) = (otherwise, then);
         }
 
         mask = ((IntType)mask.Type).Bits.CompareTo(type.Bits) switch
@@ -126,7 +159,15 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
         }
 
         // The other, and where the condition holds what the one is more
-        Value result = IsZero(other) ? Make(code, Opcode.And, type, one, mask) : Make(code, Opcode.Add, type, other, Make(code, Opcode.And, type, Apart(), mask));
+        Value more = Make(code, Opcode.And, type, IsZero(other) ? one : Apart(), mask);
+        if (!IsZero(other) && _places.TryGetValue(instruction, out var place))
+        {
+            // (nothing else takes what stands for the choice)
+            _parts[place] = (otherwise, more);
+            return more;
+        }
+
+        var result = IsZero(other) ? more : Make(code, Opcode.Add, type, other, more);
         return instruction.Type is PointerType ? Make(code, Opcode.IntToPtr, instruction.Type, result) : result;
 
         Value Apart() => one is ConstantInt first && other is ConstantInt second
@@ -167,8 +208,16 @@ internal sealed class ChoicesWithoutJumps : FunctionRewriting
             (left, right) = (right, left);
         }
 
+        // (All bits from the 33rd on are the sign. Each block takes another of them for the same condition: of two shifts by one count the JIT
+        // makes one, and keeps it from block to block, where Arm64 has the shift in the instruction that takes it.)
         var less = Make(code, Opcode.Sub, s_long, Wide(left), Wide(right));
-        return (Make(code, Opcode.AShr, s_long, less, Of(63, s_long)), predicate is IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Uge or IntPredicate.Sge);
+        var blocks = _masked.TryGetValue(condition, out var known) ? known : _masked[condition] = [];
+        if (!blocks.Contains(block))
+        {
+            blocks.Add(block);
+        }
+
+        return (Make(code, Opcode.AShr, s_long, less, Of(Math.Max(33, 63 - blocks.IndexOf(block)), s_long)), predicate is IntPredicate.Ule or IntPredicate.Sle or IntPredicate.Uge or IntPredicate.Sge);
 
         Value Wide(Value value) => value is ConstantInt number
             ? Of(widening == Opcode.ZExt ? (long)number.ZExtValue : number.SExtValue, s_long)

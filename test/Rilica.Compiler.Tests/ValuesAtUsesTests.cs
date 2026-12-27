@@ -115,6 +115,33 @@ public unsafe class ValuesAtUsesTests
           ret i64 %n
         }
 
+        ; A pointer as a number and a number as a pointer, each used at several places
+        define i64 @casts(ptr %p, i64 %n) {
+          %number = ptrtoint ptr %p to i64
+          %place = add i64 %number, 4
+          %pointer = inttoptr i64 %place to ptr
+          %a = load i32, ptr %pointer, align 4
+          %is = icmp ugt i32 %a, 9
+          br i1 %is, label %more, label %end
+        more:
+          %q = getelementptr inbounds i32, ptr %pointer, i64 %n
+          %b = load i32, ptr %q, align 4
+          %over = and i64 %number, 3
+          br label %end
+        end:
+          %x = phi i32 [ %a, %0 ], [ %b, %more ]
+          %y = phi i64 [ %number, %0 ], [ %over, %more ]
+          %c = load i32, ptr %pointer, align 4
+          %w = zext i32 %x to i64
+          %z = zext i32 %c to i64
+          %back = sub i64 %y, %number
+          %r1 = add i64 %w, %z
+          %r2 = select i1 %is, i64 %number, i64 0
+          %r3 = add i64 %back, %r2
+          %r = add i64 %r1, %r3
+          ret i64 %r
+        }
+
         ; One value for two ways into a block, and twice in one instruction
         define i32 @ways(i64 %a, i32 %which) {
           %low = trunc i64 %a to i32
@@ -229,6 +256,26 @@ public unsafe class ValuesAtUsesTests
             for (int i = 0; i < expected.Length; i++)
             {
                 Assert.Equal(expected[i], program.Call<int>("row", (nint)p, (nint)(p + i)));
+            }
+        }
+    }
+
+    [Fact]
+    public void APointerIsTheNumberThatItIs()
+    {
+        // The number is the argument wherever it is used, and the pointer the number that is made of it
+        using var program = Build();
+        var code = MethodCode.Of(program, "casts");
+        Assert.Equal(5, code.CountOf(OpCodes.Ldarg_0));
+        Assert.Equal(2, code.CountOf(OpCodes.Ldloc_0, OpCodes.Conv_U));
+        int[] numbers = [100, 20, 7, 3];
+        fixed (int* p = numbers)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                bool isMore = numbers[i + 1] > 9;
+                long place = (long)(p + i), expected = isMore ? numbers[i + 2] + numbers[i + 1] + (place & 3) : 2 * numbers[i + 1];
+                Assert.Equal(expected, program.Call<long>("casts", (nint)(p + i), 1L));
             }
         }
     }

@@ -1936,24 +1936,45 @@ internal sealed partial class FunctionCompiler
         EmitValue(value, Extension.Zero);
         _il.StoreLocal(scrutinee);
 
-        var cases = new List<(ulong Value, ILLabel Label)>();
-        foreach (var (caseValue, target) in instruction.Cases)
+        // Cases that follow each other and go to one place are one run of values
+        var labels = instruction.Cases.Select(c => (Value: c.Value.ZExtValue, Label: EdgeLabel(block, c.Target, stubs))).ToArray();
+        Array.Sort(labels, static (a, b) => a.Value.CompareTo(b.Value));
+        var runs = new List<SwitchRun>();
+        foreach (var (at, label) in labels)
         {
-            cases.Add((caseValue.ZExtValue, EdgeLabel(block, target, stubs)));
+            if (runs is [.., var last] && last.High + 1 == at && last.Label.Equals(label))
+            {
+                runs[^1] = last with { High = at };
+            }
+            else
+            {
+                runs.Add(new SwitchRun(at, at, label));
+            }
         }
 
-        cases.Sort(static (a, b) => a.Value.CompareTo(b.Value));
         var defaultLabel = EdgeLabel(block, instruction.DefaultTarget, stubs);
-        EmitSwitchRange(scrutinee, type, cases, 0, cases.Count, defaultLabel);
+        bool isWhole = instruction.DefaultTarget.Instructions is [{ Op: Opcode.Unreachable }];
+        EmitSwitchRuns(scrutinee, type, runs, 0, runs.Count, 0, value.Type is IntType { Bits: < 64 and var bits } ? (1UL << bits) - 1 : ulong.MaxValue, defaultLabel, isWhole);
         _il.Branch(ILOpCode.Br, defaultLabel);
         EmitEdgeStubs(block, stubs);
     }
 
+    /// <summary>Values that follow each other, and where a <c>switch</c> goes with any of them.</summary>
+    private readonly record struct SwitchRun(ulong Low, ulong High, ILLabel Label);
+
     /// <summary>
-    /// Emits the dispatch for a sorted run of cases: a jump table where they are dense, comparisons where they are
-    /// few, and otherwise a comparison that halves the run. A value that matches no case falls through.
+    /// How many runs of values a jump table is made for. It is a comparison, a load and a jump to an address, nine instructions on Arm64
+    /// and seven on x64, and its jump has one prediction for all ways. Up to there comparisons that halve what is left are fewer:
+    /// LLVM makes a table on AArch64 from as many on.
     /// </summary>
-    private void EmitSwitchRange(int scrutinee, CilType type, List<(ulong Value, ILLabel Label)> cases, int from, int to, ILLabel defaultLabel)
+    private const int LeastOfTable = 10;
+
+    /// <summary>
+    /// Emits the dispatch for some of a switch's runs: a jump table where they are many and dense, comparisons where they are few, and
+    /// otherwise a comparison that halves them. A value that is in none falls through. (<paramref name="least"/> and
+    /// <paramref name="greatest"/> are what the comparisons before leave of the value.)
+    /// </summary>
+    private void EmitSwitchRuns(int scrutinee, CilType type, List<SwitchRun> runs, int from, int to, ulong least, ulong greatest, ILLabel defaultLabel, bool isWhole)
     {
         int count = to - from;
         if (count == 0)
@@ -1961,15 +1982,15 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        ulong low = cases[from].Value, high = cases[to - 1].Value;
+        ulong low = runs[from].Low, high = runs[to - 1].High;
         ulong span = high - low;
-        if (count >= 4 && span < (ulong)count * 4 + 8)
+        if (count >= LeastOfTable && span < (ulong)count * 4 + 8)
         {
             var targets = new ILLabel[span + 1];
             Array.Fill(targets, defaultLabel);
             for (int i = from; i < to; i++)
             {
-                targets[cases[i].Value - low] = cases[i].Label;
+                Array.Fill(targets, runs[i].Label, (int)(runs[i].Low - low), (int)(runs[i].High - runs[i].Low + 1));
             }
 
             _il.LoadLocal(scrutinee);
@@ -1997,13 +2018,42 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (count <= 4)
+        if (count <= 3)
         {
             for (int i = from; i < to; i++)
             {
+                var (first, last, label) = runs[i];
+                if ((first == least && last == greatest) || (isWhole && i == to - 1))
+                {
+                    _il.Branch(ILOpCode.Br, label);
+                    return;
+                }
+
                 _il.LoadLocal(scrutinee);
-                EmitInteger(cases[i].Value, type);
-                _il.Branch(ILOpCode.Beq, cases[i].Label);
+                if (first == last)
+                {
+                    EmitInteger(first, type);
+                    _il.Branch(ILOpCode.Beq, label);
+                }
+                else if (last == greatest)
+                {
+                    EmitInteger(first, type);
+                    _il.Branch(ILOpCode.Bge_un, label);
+                }
+                else
+                {
+                    if (first != least)
+                    {
+                        EmitInteger(first, type);
+                        _il.Emit(ILOpCode.Sub);
+                    }
+
+                    EmitInteger(first != least ? last - first : last, type);
+                    _il.Branch(ILOpCode.Ble_un, label);
+                }
+
+                // (what is left begins behind this one, if nothing is before it)
+                least = first == least ? last + 1 : least;
             }
 
             return;
@@ -2013,12 +2063,12 @@ internal sealed partial class FunctionCompiler
         var upper = _il.DefineLabel();
         var done = _il.DefineLabel();
         _il.LoadLocal(scrutinee);
-        EmitInteger(cases[middle].Value, type);
+        EmitInteger(runs[middle].Low, type);
         _il.Branch(ILOpCode.Bge_un, upper);
-        EmitSwitchRange(scrutinee, type, cases, from, middle, defaultLabel);
+        EmitSwitchRuns(scrutinee, type, runs, from, middle, least, runs[middle].Low - 1, defaultLabel, isWhole);
         _il.Branch(ILOpCode.Br, done);
         _il.MarkLabel(upper);
-        EmitSwitchRange(scrutinee, type, cases, middle, to, defaultLabel);
+        EmitSwitchRuns(scrutinee, type, runs, middle, to, runs[middle].Low, greatest, defaultLabel, isWhole);
         _il.MarkLabel(done);
     }
 
