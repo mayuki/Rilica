@@ -411,6 +411,23 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     public Value ExtractLeaf(Value aggregate, int[] path, IRType type) =>
         path.Length == 0 ? aggregate : Append(new ExtractValueInst { Op = Opcode.ExtractValue, Type = type, Operands = [aggregate], Indices = path });
 
+    /// <summary>Gives a function a variable.</summary>
+    /// <param name="entry">The function's first block, which begins with it then.</param>
+    public static Value Allocate(BasicBlock entry, IRType type, int align)
+    {
+        var variable = new AllocaInst
+        {
+            Op = Opcode.Alloca,
+            Type = IRTypes.Pointer,
+            AllocatedType = type,
+            Align = align,
+            Operands = [Constant(IRTypes.I32, 1)],
+            Parent = entry,
+        };
+        entry.Instructions.Insert(0, variable);
+        return variable;
+    }
+
     public Value InsertLeaf(Value aggregate, Value leaf, int[] path) =>
         path.Length == 0 ? leaf : Append(new InsertValueInst { Op = Opcode.InsertValue, Type = aggregate.Type, Operands = [aggregate, leaf], Indices = path });
 

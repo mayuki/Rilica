@@ -322,8 +322,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
   module calls that function. What the text means depends on the registers that the operands get, by their constraints,
   and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
-  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
-  those that put something in another section, which is a variable of each.
+  has its arguments and results where AAPCS64 puts them. (Results may be more than any of C's: numbers in both kinds of
+  registers, or more than eight of a kind. They are where LLVM puts them then, the first in the registers of each kind,
+  the second all in memory, whose address the function gets in `x8`.) Pieces that are the same in a module are one function,
+  but for those that put something in another section, which is a variable of each.
 - **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
   for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
   with another number is another function.

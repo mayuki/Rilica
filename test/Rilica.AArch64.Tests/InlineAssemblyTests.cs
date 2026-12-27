@@ -126,8 +126,22 @@ public sealed class InlineAssemblyTests
             return r;
         }
 
+        // More results than there are registers for them, and others in between
+        static u64 many(const unsigned char *p, double *more) {
+            u64 a, b, c, d, e, f, g, h;
+            u32 i;
+            double x, y;
+            __asm__("ldrb %w0, [%8], #1\n\tldrb %w1, [%8], #1\n\tldrb %w2, [%8], #1\n\tldrb %w3, [%8], #1\n\tldrb %w4, [%8], #1\n\t"
+                    "ldrb %w5, [%8], #1\n\tldrb %w6, [%8], #1\n\tldrb %w7, [%8], #1\n\tldrb %w9, [%8], #1\n\tfmov %d10, #0.5\n\tscvtf %d11, %w9"
+                : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d), "=&r"(e), "=&r"(f), "=&r"(g), "=&r"(h), "+&r"(p), "=&r"(i), "=&w"(x), "=w"(y) : : "x8", "memory");
+            *more = x + y;
+            return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 100000 * *p;
+        }
+
         int check(void)
         {
+            double more;
+            CHECK(many((const unsigned char[]){ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, &more) == 1000285 && more == 9.5);
             CHECK(root(2.25) == 1.5);
             CHECK(sum(3, 4, 0.5f) == 12.5f);
             CHECK(nearest(2.5) == 2 && nearest(-3.5) == -4 && nearest(1e300) == 0x7fffffffffffffff);

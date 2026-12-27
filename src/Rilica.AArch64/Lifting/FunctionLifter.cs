@@ -64,6 +64,9 @@ internal sealed partial class FunctionLifter
     private readonly CodeGraph _graph;
     private readonly Function _function;
     private readonly List<PassedScalar>? _result;
+
+    /// <summary>A variable for a result for which there are not enough registers, and where the scalars are in it.</summary>
+    private (Value Place, List<(int[] Path, IRType Type, long Offset)> Scalars)? _resultInMemory;
     private readonly Registers _registers;
     private readonly InstructionBuilder _build;
     private readonly BasicBlock _entry;
@@ -279,7 +282,13 @@ internal sealed partial class FunctionLifter
         }
 
         _registers.Begin(_entry, LinkRegister, s_wayBack);
-        if (_result is null)
+        if (_result is null && CallingConvention.ResultInMemory(_function.FunctionType.Return) is { } scalars)
+        {
+            var type = _function.FunctionType.Return;
+            _resultInMemory = (InstructionBuilder.Allocate(_entry, type, type.Align), scalars);
+            _registers.Begin(_entry, CallingConvention.StructResultRegister, _build.NumberOf(_resultInMemory.Value.Place));
+        }
+        else if (_result is null)
         {
             Missing($"a result of type {_function.FunctionType.Return} from machine code");
         }
@@ -304,6 +313,18 @@ internal sealed partial class FunctionLifter
         {
             _returns.Add(_build.Block);
             _build.Return(null);
+            return;
+        }
+
+        if (_resultInMemory is var (place, scalars))
+        {
+            Value result = InstructionBuilder.Undefined(_function.FunctionType.Return);
+            foreach (var (path, type, offset) in scalars)
+            {
+                result = _build.InsertLeaf(result, _build.Load(type, _build.Step(place, offset)), path);
+            }
+
+            _build.Return(result);
             return;
         }
 
