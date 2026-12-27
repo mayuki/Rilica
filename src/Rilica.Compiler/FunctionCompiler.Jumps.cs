@@ -190,14 +190,11 @@ internal sealed partial class FunctionCompiler
     /// Has every value that the function's first block is entered with keep its local: it is one of those that are
     /// used after a jump, and a jump may come while any other value is live.
     /// </summary>
-    private static void KeepForJumps(BitArray kept, int[] start, int[] end)
+    private static void KeepForJumps(IEnumerable<int> kept, int[] start, int[] end)
     {
-        for (int v = 0; v < kept.Length; v++)
+        foreach (int v in kept)
         {
-            if (kept[v])
-            {
-                (start[v], end[v]) = (int.MinValue, int.MaxValue);
-            }
+            (start[v], end[v]) = (int.MinValue, int.MaxValue);
         }
     }
 }

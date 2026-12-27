@@ -2311,7 +2311,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
   which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
-  function's code, found by liveness over the blocks; locals are given out in one pass.
+  function's code, found by liveness over the blocks; locals are given out in one pass. A value is followed from the blocks that
+  read it back to the one that defines it, and what is kept is the stretches of blocks that are entered with it (`Liveness`): most values
+  of a long function are gone after a block or two, and those that stay are in thousands of blocks one after another. A function of
+  32,000 branches takes 5 seconds so, and took 3 minutes with a bit for each value in each block.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
   places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
   register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it
@@ -2335,7 +2338,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   exactly where one is live at the place the other is defined, and a phi is defined where its block begins (an
   edge writes it after the block's last instruction has read, on the way to the phi's block alone); that is told
   by what the blocks carry in and out and where a block reads a value last, not by the one stretch that the
-  sharing takes for a lifetime. The values a loop carries around are united first. A function that carries
+  sharing takes for a lifetime. Only values in the same block can be in each other's way, so where both locals hold many values
+  only those that share a block are asked. The values a loop carries around are united first. A function that carries
   thirty variables through hundreds of blocks was copies for the most part before: bzip2's decoder, which can
   stop and go on at every read of its input, was 105,029 bytes of CIL with 2,086 locals and is 21,295 with 88.
 

@@ -428,4 +428,24 @@ internal sealed partial class FunctionCompiler
             _keepingAccessesLeft--;
         }
     }
+
+    private static BitArray Not(BitArray bits, int length)
+    {
+        var result = new BitArray(bits);
+        result.Not();
+        return result;
+    }
+
+    private static bool Same(BitArray a, BitArray b)
+    {
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
