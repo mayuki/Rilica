@@ -21,8 +21,8 @@ namespace Rilica.Compiler;
 /// </para>
 /// <para>
 /// What a local holds at a block is known of the locals that values share by their lifetimes (the values that are
-/// live into the block, and its phis). Of every other local it is not, and such a local is handed over wherever it
-/// is touched.
+/// live into the block, and its phis), and of the offsets that are kept. Of every other local it is not, and such a
+/// local is handed over wherever it is touched.
 /// </para>
 /// </remarks>
 internal sealed partial class FunctionCompiler
@@ -298,7 +298,7 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
-            if (!_sharedLocals.Contains(local) || live.Contains(local))
+            if (OffsetHeldAt(block, local) ?? (!_sharedLocals.Contains(local) || live.Contains(local)))
             {
                 held.Add(local);
             }

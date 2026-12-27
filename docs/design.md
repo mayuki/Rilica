@@ -1993,8 +1993,8 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
   way between two methods: inside a method a local is a register wherever the JIT has one.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
-  its phis). Of any other local (the frame's address, an offset that is kept, a temporary) it is not, and such a
-  one is handed over wherever it is touched.
+  its phis), and of the offsets that are kept (those that are read again). Of any other local (the frame's address, a
+  temporary) it is not, and such a one is handed over wherever it is touched.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
   again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
   as the function with `$` and a number, and are not inlined.

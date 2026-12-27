@@ -46,6 +46,11 @@ internal sealed partial class FunctionCompiler
     private BitArray[] _offsetsKeptInto = [];
     private int[] _keepingAccesses = [];
 
+    // By the block: the offsets that its accesses go by, and those whose locals it or a block after it reads as they are where
+    // it begins (made once that is asked for, OffsetHeldAt)
+    private BitArray[] _offsetsAccessed = [];
+    private BitArray[]? _offsetsReadAfter;
+
     // While a block is emitted: what is kept now, and how many of its keeping accesses are still to come
     private BitArray? _offsetsKeptNow;
     private int _keepingAccessesLeft;
@@ -221,6 +226,17 @@ internal sealed partial class FunctionCompiler
         _keepsOffset = new bool[count];
         _keepingAccesses = new int[blocks];
         _offsetsKeptInto = entered;
+        _offsetsAccessed = new BitArray[blocks];
+        for (int b = 0; b < blocks; b++)
+        {
+            _offsetsAccessed[b] = new BitArray(n);
+        }
+
+        foreach (var (b, number) in through.Keys)
+        {
+            _offsetsAccessed[b][number] = true;
+        }
+
         foreach (var block in _function.Blocks)
         {
             entered[block.Index].And(Not(defined[block.Index], n));
@@ -234,6 +250,54 @@ internal sealed partial class FunctionCompiler
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the local of a kept offset holds one at the start of a block that is read from it there or later; null for a local
+    /// that is of no kept offset.
+    /// </summary>
+    private bool? OffsetHeldAt(BasicBlock block, int local)
+    {
+        int number = Array.IndexOf(_offsetLocals, local);
+        if (number < 0)
+        {
+            return null;
+        }
+
+        if (_offsetsReadAfter is null)
+        {
+            int count = _function.Blocks.Count;
+            _offsetsReadAfter = new BitArray[count];
+            for (int b = 0; b < count; b++)
+            {
+                _offsetsReadAfter[b] = new BitArray(_offsetLocals.Length);
+            }
+
+            var read = new BitArray(_offsetLocals.Length);
+            for (bool changed = true; changed;)
+            {
+                changed = false;
+                for (int b = count - 1; b >= 0; b--)
+                {
+                    read.SetAll(false);
+                    read.Or(_offsetsAccessed[b]);
+                    foreach (var successor in Successors(_function.Blocks[b].Terminator))
+                    {
+                        read.Or(_offsetsReadAfter[successor.Index]);
+                    }
+
+                    read.And(_offsetsKeptInto[b]);
+                    if (!Same(read, _offsetsReadAfter[b]))
+                    {
+                        _offsetsReadAfter[b].SetAll(false);
+                        _offsetsReadAfter[b].Or(read);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        return _offsetsReadAfter[block.Index][number];
     }
 
     /// <summary>Marks an instruction that is emitted, and what its code computes in place of its operands.</summary>
