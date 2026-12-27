@@ -48,7 +48,7 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
     protected override int SystemFamilyInternet6 => 23;
 
     // (a console and a pipe of the process's are no sockets)
-    public override bool WaitsForStandardStreams => false;
+    public override bool WaitsForOthers => false;
 
     private static LinuxErrno LastError() => ErrnoOfSystem(Marshal.GetLastPInvokeError());
 
