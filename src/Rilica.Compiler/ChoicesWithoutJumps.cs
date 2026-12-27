@@ -15,8 +15,8 @@ namespace Rilica.Compiler;
 /// numbers, for one, is nearly always the same of them. It is for the kinds that are few instructions and that programs decide
 /// by data: the amount of a number, a value or 0, one of two constants, and of two pointers of which the loop does not change
 /// one (the two halves of a compressor's window, by whether a match is in the first). What the pointers are apart is computed
-/// before the loop. Of two pointers that both change it is not known there; LZ4's best compression, which predicts those, ran
-/// longer with them.</para>
+/// before the loop, or in it if the other one changes there. LZ4's best compression, which predicts choices between two that
+/// both change, ran longer with those.</para>
 /// </remarks>
 internal sealed class ChoicesWithoutJumps : FunctionRewriting
 {
