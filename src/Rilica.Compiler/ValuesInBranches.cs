@@ -192,7 +192,8 @@ internal sealed class ValuesInBranches
 
         void Add(Value operand, int at)
         {
-            if (operand is Instruction)
+            // (a phi may name a block that nothing leads to, which is on no way)
+            if (operand is Instruction && _dominators[at] >= 0)
             {
                 if (!_uses.TryGetValue(operand, out var uses))
                 {

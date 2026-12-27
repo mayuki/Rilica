@@ -30,7 +30,7 @@ internal static unsafe partial class VirtualMemory
         return null;
     }
 
-    /// <summary>Makes the first bytes of a reservation readable and writable, zeroed.</summary>
+    /// <summary>Makes pages of a reservation, which no access was allowed to yet, readable and writable, zeroed.</summary>
     public static bool Commit(byte* address, nuint size)
     {
         if (OperatingSystem.IsWindows())

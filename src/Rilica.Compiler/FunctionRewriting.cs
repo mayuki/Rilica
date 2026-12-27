@@ -76,6 +76,11 @@ internal abstract class FunctionRewriting(Function function)
             {
                 instruction.Operands = Array.ConvertAll(instruction.Operands, Now);
             }
+
+            if (instruction is CallInst call)
+            {
+                call.Callee = Now(call.Callee);
+            }
         }
 
         foreach (var block in function.Blocks)
