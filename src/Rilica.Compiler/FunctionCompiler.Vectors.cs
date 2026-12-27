@@ -145,6 +145,27 @@ internal sealed partial class FunctionCompiler
     private void VecMethod(int width, string name, SigType returns, SigType[] parameters, params SigType[] typeArguments) =>
         _il.EmitToken(ILOpCode.Call, _module.VectorMethod(width, name, returns, parameters, typeArguments), parameters.Length, 1);
 
+    /// <summary>
+    /// The first element of the vector on the stack. An integer is taken out by a helper and not by <c>ToScalar</c>, which .NET 10
+    /// compiles wrongly for a vector whose first element was read as floating point (<c>Ops.VectorFirst</c>).
+    /// </summary>
+    private void EmitFirst(int width, Lane lane, bool signed = false)
+    {
+        var element = Elem(lane, signed);
+        if (CilTypes.IsFloat(lane))
+        {
+            VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], element);
+            return;
+        }
+
+        for (; width > 128; width /= 2)
+        {
+            VecMethod(width, "GetLower", VSig(width / 2, s_t0), [VSig(width, s_t0)], element);
+        }
+
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorFirst", element, VSig(128, element)), 1, 1);
+    }
+
     /// <summary>Calls a generic method that takes vectors of one type and returns one of the same.</summary>
     private void VecCall(CilType type, string name, int operands, bool signed = false)
     {
@@ -851,7 +872,7 @@ internal sealed partial class FunctionCompiler
         else
         {
             EmitVector(count, type);
-            VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], Elem(lane));
+            EmitFirst(width, lane);
             if (lane == Lane.U64)
             {
                 _il.Emit(ILOpCode.Conv_i4);
@@ -1266,7 +1287,7 @@ internal sealed partial class FunctionCompiler
 
             var lane = CilTypes.IntegerOf(size);
             EmitAs(128, CilTypes.LaneOf(have), false, lane, false);
-            VecMethod(128, "ToScalar", s_t0, [VSig(128, s_t0)], Elem(lane));
+            EmitFirst(128, lane);
             if (scalar == CilType.R4)
             {
                 Ops("Int32BitsToSingle", CilType.R4, CilType.I4);
@@ -1368,8 +1389,15 @@ internal sealed partial class FunctionCompiler
         int width = CilTypes.WidthOf(type);
         EmitVector(source, type);
         EmitSigned(type, signed);
-        EmitElementIndex(extract.Operands[1]);
-        VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(CilTypes.LaneOf(type), signed));
+        if (extract.Operands[1] is ConstantInt { IsZero: true })
+        {
+            EmitFirst(width, CilTypes.LaneOf(type), signed);
+        }
+        else
+        {
+            EmitElementIndex(extract.Operands[1]);
+            VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(CilTypes.LaneOf(type), signed));
+        }
 
         // (a truth value of an element of 64 bits)
         if (CilTypes.LaneOf(type) == Lane.U64 && CilTypes.Of(extract.Type) == CilType.I4)
@@ -1465,7 +1493,13 @@ internal sealed partial class FunctionCompiler
         void Element(int index)
         {
             EmitVector(index < count ? first : second, sourceType);
-            _il.LoadConstant(index < count ? index : index - count);
+            if (index % count == 0)
+            {
+                EmitFirst(sourceWidth, lane);
+                return;
+            }
+
+            _il.LoadConstant(index % count);
             VecMethod(sourceWidth, "GetElement", s_t0, [VSig(sourceWidth, s_t0), SigType.Int32], Elem(lane));
         }
 
@@ -2129,7 +2163,7 @@ internal sealed partial class FunctionCompiler
 
             var scalar = IntegerLaneOf(size);
             EmitAs(width, lane, false, scalar, false);
-            VecMethod(width, "ToScalar", s_t0, [VSig(width, s_t0)], Elem(scalar));
+            EmitFirst(width, scalar);
             EmitAccessPrefixes(1, size, isVolatile);
             _il.Emit(StoreOf(size));
             return;
@@ -2178,8 +2212,16 @@ internal sealed partial class FunctionCompiler
                     }
 
                     EmitAs(wide, lane, false, element, false);
-                    _il.LoadConstant(done / piece);
-                    VecMethod(wide, "GetElement", s_t0, [VSig(wide, s_t0), SigType.Int32], Elem(element));
+                    if (done == 0)
+                    {
+                        EmitFirst(wide, element);
+                    }
+                    else
+                    {
+                        _il.LoadConstant(done / piece);
+                        VecMethod(wide, "GetElement", s_t0, [VSig(wide, s_t0), SigType.Int32], Elem(element));
+                    }
+
                     EmitAccessPrefixes(1, piece, isVolatile);
                     _il.Emit(StoreOf(piece));
                     done += piece;
@@ -2912,7 +2954,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        VecMethod(CilTypes.WidthOf(type), "ToScalar", s_t0, [VSig(CilTypes.WidthOf(type), s_t0)], Elem(CilTypes.LaneOf(type)));
+        EmitFirst(CilTypes.WidthOf(type), CilTypes.LaneOf(type));
     }
 
     private void EmitVectorReduceFloat(CallInst call, Value source, Value? start, VectorOperation operation)
