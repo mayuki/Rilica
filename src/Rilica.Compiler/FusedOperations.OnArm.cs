@@ -66,7 +66,7 @@ internal sealed partial class FusedOperations
 
     /// <summary>What is a product or has one: which it is by AArch64's names, and the factors.</summary>
     /// <param name="IsUpper">Whether the factors are vectors of 128 bits of which the upper halves are multiplied.</param>
-    private readonly record struct Product(string Kind, bool IsSigned, bool IsUpper, Value? Sum, Value Left, Value Right);
+    private readonly record struct WideProduct(string Kind, bool IsSigned, bool IsUpper, Value? Sum, Value Left, Value Right);
 
     /// <summary>A product by one element of a vector, or one of upper halves, that no method of the runtime is for.</summary>
     private (string Method, Value[] Operands)? ProductOnArm(Instruction instruction, CallInst? found)
@@ -123,7 +123,7 @@ internal sealed partial class FusedOperations
         return ($"{sign}.{method}", product.Sum is { } sum ? [sum, .. factors] : factors);
     }
 
-    private Product? ProductIn(Instruction instruction, CallInst? found)
+    private WideProduct? ProductIn(Instruction instruction, CallInst? found)
     {
         if ((found ?? instruction as CallInst) is { IntrinsicName: { } intrinsic, Operands: var operands })
         {
@@ -190,7 +190,7 @@ internal sealed partial class FusedOperations
             _ => null,
         };
 
-        Product? SumOf(Value sum, Value value, string kind) =>
+        WideProduct? SumOf(Value sum, Value value, string kind) =>
             sum is not Constant && _uses[value] == 1 && value is CallInst { IntrinsicName: not null } product && ProductIn(product, null) is { Kind: "mull" } factors
                 ? factors with { Kind = kind, Sum = sum }
                 : null;

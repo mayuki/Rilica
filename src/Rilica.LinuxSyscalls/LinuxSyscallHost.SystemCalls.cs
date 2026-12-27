@@ -141,6 +141,8 @@ public sealed partial class LinuxSyscallHost
             case 70: // pwritev
                 return TransferVector(Find(a), b, c, at: d, write: true);
 
+            case 56: // openat
+                return Open(a, b, c, d);
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
                 return WaitInSystem(number, a, b, c, d, e, f);
@@ -255,8 +257,6 @@ public sealed partial class LinuxSyscallHost
                 return ChangeOwner(a, b, (uint)c, (uint)d, e);
             case 55: // fchown
                 return ChangeOwner(a, (uint)b, (uint)c);
-            case 56: // openat
-                return Open(a, b, c, d);
             case 57: // close
                 return Close(a);
             case 61: // getdents64

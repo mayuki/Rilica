@@ -178,14 +178,13 @@ internal sealed partial class FunctionLifter
             return;
         }
 
+        var from = TakeRelocation(ElfRelocationType.LD_PREL_LO19) is { } relocation ? _source.ReferenceOf(relocation) : _source.ReferenceFrom(_place, instruction.Distance);
         if (instruction.VR != 0)
         {
-            _relocation = null;
-            Missing(instruction);
+            LoadVectorLiteral(instruction, from);
             return;
         }
 
-        var from = TakeRelocation(ElfRelocationType.LD_PREL_LO19) is { } relocation ? _source.ReferenceOf(relocation) : _source.ReferenceFrom(_place, instruction.Distance);
         var type = instruction.opc == 1 ? IRTypes.I64 : IRTypes.I32;
         var value = from is { } place && _source.ConstantAt(place, type.Size) is var (number, address)
             ? address is { } known ? NumberOf(known) : InstructionBuilder.Constant(type, number)

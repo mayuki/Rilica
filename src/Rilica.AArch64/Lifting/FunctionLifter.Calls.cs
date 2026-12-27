@@ -38,7 +38,7 @@ internal sealed partial class FunctionLifter
     private readonly List<(int Register, Value Value)> _passed = [];
 
     private readonly HashSet<Instruction> _dropped = new(ReferenceEqualityComparer.Instance);
-    private ulong _changedByOthers, _changes;
+    private UInt128 _changedByOthers, _changes;
 
     /// <summary>Returns and branches to other functions, with the way back that they go by, and whether that is in its own register.</summary>
     private readonly List<(CodePlace Place, Value WayBack, bool IsOwn)> _waysBack = [];
@@ -69,8 +69,8 @@ internal sealed partial class FunctionLifter
     /// <summary>Writes the registers at the returns, once it is known which of them anything writes at all.</summary>
     private void GiveRegisters()
     {
-        const ulong others = (1UL << LinkRegister) | (1UL << Registers.StackPointer) | (1UL << Registers.StackPosition);
-        ulong written = _registers.Written & ~others;
+        var others = (UInt128.One << LinkRegister) | (UInt128.One << Registers.StackPointer) | (UInt128.One << Registers.StackPosition);
+        var written = _registers.Written & ~others;
         foreach (var block in _returns)
         {
             var end = block.Instructions[^1];
@@ -96,14 +96,14 @@ internal sealed partial class FunctionLifter
         {
             if (!ReferenceEquals(Known(value), _atEntry[register]))
             {
-                _changes |= 1UL << register;
+                _changes |= UInt128.One << register;
             }
         }
 
         foreach (var (register, value, store) in _given)
         {
             // (nor is there anything to write of one that holds whatever a function of C left there)
-            if ((_changes & (1UL << register)) == 0 || Known(value) is ConstantUndef)
+            if ((_changes & (UInt128.One << register)) == UInt128.Zero || Known(value) is ConstantUndef)
             {
                 _dropped.Add(store);
             }
@@ -114,12 +114,12 @@ internal sealed partial class FunctionLifter
     private CallSummary Summary()
     {
         var kept = new HashSet<Instruction>(_function.Blocks[0].Instructions, ReferenceEqualityComparer.Instance);
-        ulong uses = 0;
+        var uses = UInt128.Zero;
         for (int register = 0; register < Registers.Count; register++)
         {
             if (register != Registers.StackPointer && _atEntry[register] is Instruction value && kept.Contains(value))
             {
-                uses |= 1UL << register;
+                uses |= UInt128.One << register;
             }
         }
 
@@ -152,16 +152,44 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>A call of what an address in a register is (<c>blr</c>).</summary>
-    private void CallThrough(Value address)
+    private void CallThrough(Value address, CodeBlock block)
     {
+        if (_callsOf.TryGetValue(block, out var calls) && _place == block.PlaceOf(block.Instructions.Count - 1))
+        {
+            CallOneOf(address, calls, block);
+            return;
+        }
+
         if (ReferenceOf(address) is { } known)
         {
             Call(_context.CalleeOf(_source, known));
             return;
         }
 
+        _callsOfAny.Add((_place, address));
+        CallPointer(address);
+    }
+
+    /// <summary>A call of whatever an address is, by the program's table of functions.</summary>
+    private void CallPointer(Value address)
+    {
         var function = _context.PointerCall;
         CallWithRegisters(CallSummary.Anything, block => _build.Call(function, function.FunctionType, [], [block, address]));
+    }
+
+    /// <summary>
+    /// A call of one of several functions that are known, as by a table: each has a block of its own, and which of them it is
+    /// to be is written with the jumps by tables (<see cref="JumpWithin"/>).
+    /// </summary>
+    private void CallOneOf(Value address, (CodePlace Place, BasicBlock Block)[] calls, CodeBlock block)
+    {
+        _jumpsWithin.Add((_build.Block, _place, address, calls, IsCall: true));
+        foreach (var (place, call) in calls)
+        {
+            _build.Block = call;
+            Call(_context.CalleeOf(_source, new Reference(null, 0, place)));
+            Leave(block);
+        }
     }
 
     private void CallWithRegisters(CallSummary summary, Action<Value> call)
@@ -237,7 +265,7 @@ internal sealed partial class FunctionLifter
                 .Select(register => (register, RegisterBlock.Load(_build, block, register)))];
             foreach (var (register, _) in results)
             {
-                _changedByOthers |= 1UL << register;
+                _changedByOthers |= UInt128.One << register;
             }
         }
         else
@@ -255,14 +283,9 @@ internal sealed partial class FunctionLifter
     /// <summary>After a call of a function of C: what it need not keep has whatever it left there.</summary>
     private void ForgetWhatCLoses()
     {
-        for (int register = 0; register < CallingConvention.LostRegisters; register++)
+        foreach (int register in CallingConvention.LostRegisters)
         {
-            _registers.Write(_build.Block, register, InstructionBuilder.Undefined(IRTypes.I64));
-        }
-
-        for (int flag = Registers.Negative; flag <= Registers.Overflow; flag++)
-        {
-            _registers.Write(_build.Block, flag, InstructionBuilder.Undefined(IRTypes.I1));
+            _registers.Write(_build.Block, register, InstructionBuilder.Undefined(Registers.TypeOf(register)));
         }
 
         _registers.Write(_build.Block, LinkRegister, s_wayBack);

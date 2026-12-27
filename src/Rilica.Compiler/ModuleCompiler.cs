@@ -349,6 +349,13 @@ internal sealed partial class ModuleCompiler
         return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineStack"), name, Signature.Method(returns, parameters));
     }
 
+    /// <summary>The token of a method of <c>Rilica.Runtime.MachineCpu</c>, for a call of it.</summary>
+    public int MachineCpu(string name, SigType returns)
+    {
+        NoteHelperCall();
+        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineCpu"), name, Signature.Method(returns, []));
+    }
+
     /// <summary>The token of the method of the function table that gives what was noted of a function (<see cref="Function.CallShape"/>).</summary>
     public int ShapeOfTable => Writer.GetMemberReference(TableType, "GetShape", Signature.Method(SigType.Int32, [SigType.Int64], hasThis: true));
 

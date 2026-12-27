@@ -175,6 +175,7 @@ public sealed partial class LinuxSyscallHost
         Span<byte> bytes = stackalloc byte[SignalInfo.Size];
         for (bool isTold = false; ;)
         {
+            bool hasSenders = thread.Group.HasSenders;
             long done = 0;
             try
             {
@@ -204,10 +205,10 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.Again);
             }
 
-            if (!thread.Group.HasSenders)
+            if (!hasSenders)
             {
-                // Nothing would ever end it: the program is told that this does not work
-                return Error(LinuxErrno.NotImplemented);
+                // Nothing would ever end it but a handler for what is there: the program is told that this does not work
+                return Error(HasSignals && TakeHandler(thread, endsWait: true) ? LinuxErrno.Interrupted : LinuxErrno.NotImplemented);
             }
 
             // What has come may be for another thread alone, which has not taken it yet: the counter has something then, and
