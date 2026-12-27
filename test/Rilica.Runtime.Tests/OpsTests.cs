@@ -189,4 +189,36 @@ public unsafe class OpsTests
             }
         }
     }
+
+    [Fact]
+    public void ComparesBlocksAsMemcmpDoes()
+    {
+        // At the end of a memory, behind which a byte that is read is a fault. (The runs are at other places of a word.)
+        using var memory = LinearMemory.TryAllocateGuarded(65536) ?? throw new InvalidOperationException("no guarded memory on this host");
+        byte* end = (byte*)memory.Pointer + 65536, other = end - 20_000;
+        foreach (int count in Enumerable.Range(0, 100).Concat([255, 256, 257, 5000]))
+        {
+            byte* left = end - count, right = other - count;
+            for (int i = 0; i < count; i++)
+            {
+                left[i] = right[i] = (byte)(i * 37);
+            }
+
+            Assert.Equal(0, Ops.CompareBlocks((nint)left, (nint)right, count));
+            Assert.Equal(0, Ops.MemoryCompare((nint)right, (nint)left, count));
+            foreach (int at in count < 100 ? Enumerable.Range(0, count) : [0, 7, 8, 63, count - 9, count - 1])
+            {
+                // The byte is greater without a sign and less with one, and what comes after it says the other
+                (byte byteThere, byte last) = (right[at], right[count - 1]);
+                right[count - 1] = (byte)(last - 1);
+                (left[at], right[at]) = (0x7F, 0x80);
+                Assert.InRange(Ops.CompareBlocks((nint)left, (nint)right, count), int.MinValue, -1);
+                Assert.InRange(Ops.MemoryCompare((nint)right, (nint)left, count), 1, int.MaxValue);
+                (left[at], right[at]) = (byteThere, byteThere);
+                right[count - 1] = last;
+            }
+        }
+
+        Assert.Throws<TrapException>(() => Ops.MemoryCompare(memory.Pointer, memory.Pointer, (1L << 32) + 1));
+    }
 }
