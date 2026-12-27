@@ -13,6 +13,7 @@ public sealed class InstructionTests
         ["calls"] = new InstructionGroup(CallInstructions.All, CallInstructions.Assembly, CallInstructions.C),
         ["vectors"] = new InstructionGroup(VectorInstructions.All, HasVectors: true),
         ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true, HasMatrices: true),
+        ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true),
     };
 
     public static TheoryData<string> Groups() => [.. s_groups.Keys];

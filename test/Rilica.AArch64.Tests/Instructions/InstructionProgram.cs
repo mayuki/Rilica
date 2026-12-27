@@ -24,7 +24,7 @@ internal sealed record InstructionGroup(IReadOnlyList<string> Pieces, string Ass
 internal static class InstructionProgram
 {
     /// <summary>The features of the processor that is presented, for the assembler.</summary>
-    private static readonly string[] s_assemblerOptions = ["-march=armv8.2-a+crc+dotprod+i8mm"];
+    private static readonly string[] s_assemblerOptions = ["-march=armv8.2-a+crc+dotprod+i8mm+crypto"];
 
     /// <summary>The functions of assembly around the pieces.</summary>
     /// <param name="prefix">What a name of C begins with in assembly: <c>_</c> on macOS.</param>

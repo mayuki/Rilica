@@ -56,6 +56,7 @@ var customSections = new Option<string[]>("--custom-section") { Description = "N
 var unsupportedCalls = new Option<string?>("--unsupported-calls") { Description = "What a call is of a function that the program's headers mark as one that cannot work (clang's attributes warning and error; musl's sysroot marks fork, sockets, pipes, ...), and one that must be a tail call and passes a variable of its caller. warn (default): a warning or an error, as the mark says; error: an error; ignore: nothing is said" };
 var machineCode = new Option<string?>("--machine-code") { Description = "What is done with objects of AArch64's machine code, which assembly is made into (clang -c of a .S file), for a program of Linux on AArch64. skip (default): they are left out, and the functions in them are missing to the program; lift: they are linked like any other object, and the functions of them that the program calls are translated, as is the assembly between the functions of a C file. (Assembly in a function is translated in either case.)" };
 var missingMachineCode = new Option<string?>("--machine-code-missing") { Description = "What machine code is that is not translated yet, of objects (--machine-code lift) and of assembly in C. error (default): the program is not compiled, and the error names all of it; trap: the program ends if it comes to it" };
+var machineCpu = new Option<string?>("--machine-cpu") { Description = "With --executable or --main: instructions for ciphers that a program of Linux on AArch64 is to find, or not to find, whatever the processor has that it runs on: +aes (AES and the products of GCM), +sha2 (SHA-1 and SHA-256), +crypto for both, and the same with -, several with commas (--machine-cpu=-aes,+sha2). The default is those that this processor has something like. Of any other program it is the setting Rilica.MachineCpu of the process (runtimeconfig.json)" };
 var debug = new Option<string?>("--debug") { Description = "Write which line of the source each method's code is from, so that a stack trace names the C file and line (the program is compiled with clang -g). portable: a Portable PDB beside the assembly; embedded: inside the assembly's file; none (default)" };
 var debugInlined = new Option<string?>("--debug-inlined") { Description = "The line that code of a function the C compiler inlined is said to be from. caller (default): the line of the call, in the function the code is in; callee: the line the code was written at" };
 var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is done" };
@@ -63,7 +64,7 @@ var verbose = new Option<bool>("--verbose", "-v") { Description = "Say what is d
 var compile = new Command("compile", "Link modules of LLVM IR and compile them to an assembly")
 {
     inputs, output, wholeArchives, script, exports, exportsIfDefined, exportAll, imports, references, staticLink, publicTypes, start, executable, main, callbackSlots, widestVector, assemblyName, @namespace, stateMode, addressModel, atomics, baseAddress, stackSize,
-    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, debug, debugInlined, verbose,
+    maxMemory, unusedLowMemory, noInlining, wholeFunctions, lto, host, rulidotRuntime, providers, customSections, unsupportedCalls, machineCode, missingMachineCode, machineCpu, debug, debugInlined, verbose,
 };
 compile.SetAction(result =>
 {
@@ -261,6 +262,19 @@ compile.SetAction(result =>
         request.ExportsIfDefined.Add("_initialize");
     }
 
+    string? cpu = result.GetValue(machineCpu);
+    if (cpu is not null && !ExecutableRequest.IsMachineCpu(cpu))
+    {
+        Console.Error.WriteLine($"rilica: error: --machine-cpu takes +aes, +sha2, +crypto and the same with -, with commas between them, not '{cpu}'");
+        return 2;
+    }
+
+    if (cpu is not null && result.GetValue(main) is null && !result.GetValue(executable))
+    {
+        Console.Error.WriteLine("rilica: error: --machine-cpu is for --executable: any other program is told by the setting Rilica.MachineCpu of its process");
+        return 2;
+    }
+
     ExecutableRequest? program = null;
     if (result.GetValue(main) is { } mainType)
     {
@@ -270,11 +284,11 @@ compile.SetAction(result =>
             return 2;
         }
 
-        program = new ExecutableRequest(runs, model);
+        program = new ExecutableRequest(runs, model, cpu);
     }
     else if (result.GetValue(executable))
     {
-        program = new ExecutableRequest(host: null, model);
+        program = new ExecutableRequest(host: null, model, cpu);
     }
 
     if (program is not null && Path.GetExtension(outputPath) is not (".dll" or ".exe"))

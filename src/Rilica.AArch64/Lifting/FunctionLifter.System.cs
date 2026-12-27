@@ -47,6 +47,9 @@ internal sealed partial class FunctionLifter
         }
     }
 
+    // (the first gives a random number, and the other one that is of the same quality without others before it)
+    private const string Flags = "S3_3_C4_C2_0", RandomNumber = "S3_3_C2_C4_0", RandomSeed = "S3_3_C2_C4_1", ClockFrequency = "S3_3_C14_C0_0", Clock = "S3_3_C14_C0_2";
+
     /// <summary>The names, for messages, of registers that programs read.</summary>
     private static readonly Dictionary<string, string> s_registerNames = new()
     {
@@ -56,24 +59,37 @@ internal sealed partial class FunctionLifter
         ["S3_3_C4_C4_0"] = "fpcr",
         ["S3_3_C4_C4_1"] = "fpsr",
         ["S3_3_C13_C0_2"] = "tpidr_el0",
-        ["S3_3_C14_C0_0"] = "cntfrq_el0",
-        ["S3_3_C14_C0_2"] = "cntvct_el0",
     };
 
     private void MoveSystemRegister(A64Instruction instruction)
     {
-        const string flags = "S3_3_C4_C2_0";
-        const int firstFlag = 31;
         string register = $"S{2 + instruction.o0}_{instruction.op1}_C{instruction.CRn}_C{instruction.CRm}_{instruction.op2}";
-        bool isRead = instruction.L != 0;
-        if (register != flags)
+        switch (register)
         {
-            // (which register it is makes more of a difference than the instruction)
-            Missing($"machine code that is not translated yet: {instruction.Mnemonic} of the register {s_registerNames.GetValueOrDefault(register, register)}");
-            return;
+            case Flags:
+                MoveFlags(instruction);
+                break;
+            case RandomNumber or RandomSeed when instruction.L != 0:
+                _context.NoteLacking(_function.Name!, "RNG");
+                Illegal();
+                break;
+            case Clock when instruction.L != 0:
+                Write(instruction.Rt, _build.Call(MachineCodeFunctions.Clock, IRTypes.I64));
+                break;
+            case ClockFrequency when instruction.L != 0:
+                Write(instruction.Rt, _build.Call(MachineCodeFunctions.ClockFrequency, IRTypes.I64));
+                break;
+            default:
+                // (which register it is makes more of a difference than the instruction)
+                Missing($"machine code that is not translated yet: {instruction.Mnemonic} of the register {s_registerNames.GetValueOrDefault(register, register)}");
+                break;
         }
+    }
 
-        if (isRead)
+    private void MoveFlags(A64Instruction instruction)
+    {
+        const int firstFlag = 31;
+        if (instruction.L != 0)
         {
             Value all = InstructionBuilder.Constant(IRTypes.I64, 0);
             for (int i = 0; i < 4; i++)
