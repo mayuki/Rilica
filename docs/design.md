@@ -3203,7 +3203,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   file is closed in the process: SQLite knows that of its own, and the host opens no file besides, but C# code that
   opens and closes the database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those
   of a native one. On other systems every lock is given and none is found held, which is right only while no other
-  process writes the file.
+  process writes the file. Of the programs that an application runs each has locks of its own ([A program inside of an
+  application](#a-program-inside-of-an-application)).
 - **Locks of a whole file** (`flock`) are of the open file and so of all its descriptors together, and have nothing to
   do with those of `fcntl`. On Linux and macOS they are the system's; and on macOS the two kinds are in each other's way,
   so that a program which takes both on one file is refused the second by its own first (`EAGAIN`). Windows has none:
@@ -3632,6 +3633,19 @@ and is like one that is run by `LinuxSyscallHost.Run` but for the following.
   its `free`): 32 bytes before each block, and 16 lists with a lock each, so that threads seldom meet.
 - **Its number** (`getpid`) is one of its own for each run, above all that Linux gives (4,194,304): programs make
   names of it for files that nobody else is to have. `kill` with that number reaches the program itself.
+- **Its locks on files** (`fcntl`) are its own as a process's are: they keep out the other runs, the application and
+  all other processes, end when it closes any descriptor of the file, and do not end when another run or the
+  application does. The system knows such locks by the process, so on Linux and macOS they are those of an open file
+  here (`F_OFD_SETLK`), and of the files that the program has open of one, the first that it locks by has them all
+  (`HostKernel.ProgramLocks.cs`). Where that one is only for reading and the program locks for writing by another,
+  that one takes over what is locked, and nobody else can come in between. Four things are otherwise than for a
+  process. Of a file that is open once only for reading and once only for writing, a lock for reading cannot become
+  one for writing (`ENOLCK`). Where the first lock was made by a descriptor that is only for writing, one for reading
+  is made as one for writing, and keeps out others that read. A program that asks for locks of an open file itself
+  (`F_OFD_SETLK`) may have them in common with its others: neither keeps the other out, and both end together. And
+  nobody finds out that two wait for each other (`EDEADLK`). `F_GETLK` tells the
+  number of the run that has a lock, but a program outside of the process is told -1, as of each lock of an open file.
+  On Windows the host keeps who has which locks for all programs, and so for each run.
 - **What it does to the process** is what it can do by its files. `umask` and the signals that it ignores are its own.
   `execve` is refused (`ENOSYS`), since the application would end with it.
 
@@ -3644,8 +3658,6 @@ What is not as with a process:
   known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
   thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
   end of the program does end the wait.
-- **Locks on a file** (`fcntl`) are the process's on Linux and macOS: two runs that lock the same file do not keep
-  each other out, and one that closes the file ends the other's locks. Those of `flock` are each run's own.
 
 ### Where the system is not Linux
 
@@ -3711,9 +3723,6 @@ What is not as on Linux there:
   machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
-
-- **For a program that an application runs**: locks on files (`fcntl`) that two runs of one process have against each
-  other.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

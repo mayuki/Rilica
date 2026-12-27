@@ -25,6 +25,9 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <summary>Whether an application runs the program.</summary>
     internal bool IsHosted => _hosted is not null;
 
+    /// <summary>The number of the process that has the locks on files which the program takes (<c>fcntl</c>), or its own in one that runs several.</summary>
+    private int LockingProgram => IsHosted ? _processId : Environment.ProcessId;
+
     /// <summary>What is told with which code the program has ended, or what went wrong, once all is given back.</summary>
     private Action<int, Exception?>? _whenGone;
     private (int ExitCode, Exception? Error) _end;

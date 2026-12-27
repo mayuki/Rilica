@@ -103,7 +103,7 @@ public sealed partial class LinuxSyscallHost
     /// <param name="access">What the program may do with it.</param>
     /// <param name="hostPath">What the file was called when it was opened.</param>
     /// <param name="standard">What the host's caller has the file as, where it is a standard stream of the process's, or null.</param>
-    private sealed class FileDescriptor(SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null) : Descriptor
+    private sealed class FileDescriptor(LinuxSyscallHost host, SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null) : Descriptor
     {
         /// <summary>Whether the file is written behind its end, where the system does not know (<see cref="HostKernel.HasFileFlags"/>).</summary>
         private bool _appends;
@@ -145,7 +145,7 @@ public sealed partial class LinuxSyscallHost
 
         public override void Dispose()
         {
-            HostKernel.EndLocks(Handle, staysOpen: false);
+            HostKernel.EndLocks(Handle, staysOpen: false, host.LockingProgram);
             Handle.Dispose();
         }
     }
@@ -797,7 +797,7 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Opens a file that was found: 0, or an error. It uses nothing of the host's that another call changes.</summary>
-    private static long Open(in FileToOpen asked, out Descriptor? opened)
+    private long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
         var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, _) = asked;
@@ -830,7 +830,7 @@ public sealed partial class LinuxSyscallHost
                 FileShare.ReadWrite | FileShare.Delete);
         }
 
-        var file = new FileDescriptor(handle, access, hostPath);
+        var file = new FileDescriptor(this, handle, access, hostPath);
         if (append && !HostKernel.OpensFiles)
         {
             file.SetFlags(OpenAppend);
@@ -867,7 +867,7 @@ public sealed partial class LinuxSyscallHost
         }
         else if (open is FileDescriptor file)
         {
-            HostKernel.EndLocks(file.Handle, staysOpen: true);
+            HostKernel.EndLocks(file.Handle, staysOpen: true, LockingProgram);
         }
 
         if (open is SystemDescriptor { Kind: SystemKind.Epoll } && _channels.Count > 0
@@ -1473,7 +1473,7 @@ public sealed partial class LinuxSyscallHost
     /// <remarks>
     /// They are as POSIX has them, which a program that uses them knows: all threads of the process have them together,
     /// and closing any descriptor of a file ends all that the process has on it. The host opens no file of the
-    /// program's besides, so that this is of the program's own doing.
+    /// program's besides, so that this is of the program's own doing. A program that an application runs is a process in this.
     /// </remarks>
     private long LockRange(long descriptor, long command, long argument)
     {
@@ -1510,7 +1510,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var range = MemoryMarshal.Read<HostKernel.FileLock>(given);
-        long result = HostKernel.Lock(handle, (int)command, ref range);
+        long result = HostKernel.Lock(handle, (int)command, ref range, LockingProgram);
         if (asks && result == 0)
         {
             if (range.Type == Unlocked)

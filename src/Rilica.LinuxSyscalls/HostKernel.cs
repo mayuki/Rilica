@@ -169,16 +169,25 @@ internal static unsafe partial class HostKernel
     /// Asks for a lock on a range of a file, or of the one that is in its way (<c>fcntl</c>). A command that waits does so
     /// here, and the descriptor is not closed before it is done.
     /// </summary>
-    public static long Lock(SafeFileHandle file, int command, ref FileLock range)
+    /// <param name="program">
+    /// Whose lock it is, unless it is the open file's: the process's by its number, or that of a program of which the process has several.
+    /// </param>
+    public static long Lock(SafeFileHandle file, int command, ref FileLock range, int program)
     {
+        const int SetLockAndWait = 7;
+        if (s_isWindows)
+        {
+            return Windows.Lock(file, command, ref range, program);
+        }
+
+        if (program != Environment.ProcessId && command <= SetLockAndWait && HasStatus)
+        {
+            return ProgramLocks.Lock(file, command, ref range, program);
+        }
+
         if (s_isMacOS)
         {
             return MacOS.Lock(file, command, ref range);
-        }
-
-        if (s_isWindows)
-        {
-            return Windows.Lock(file, command, ref range);
         }
 
         // (a signal need not be one for the program: it may be .NET's, or its user's)
@@ -213,23 +222,44 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>
-    /// Ends the locks that go with a descriptor which the program closes: those that the process has on the file, and
-    /// those of the open file with its last descriptor. Linux and macOS do that where it is closed; on Windows a handle
-    /// has locks of its own alone.
+    /// Ends the locks that go with a descriptor which the program closes: those that the program has on the file, and
+    /// those of the open file with its last descriptor. Linux and macOS do that for a process where it is closed; on Windows a
+    /// handle has locks of its own alone.
     /// </summary>
     /// <param name="staysOpen">Whether the program has other descriptors of the open file, so that the system's stays.</param>
-    public static void EndLocks(SafeFileHandle file, bool staysOpen)
+    /// <param name="program">The process, or one of several programs in it (<see cref="Lock"/>).</param>
+    public static void EndLocks(SafeFileHandle file, bool staysOpen, int program)
     {
         if (s_isWindows)
         {
-            Windows.EndLocks(file, staysOpen);
+            Windows.EndLocks(file, staysOpen, program);
         }
-        else if (staysOpen && HasLocks)
+        else if (HasLocks && HasStatus && program != Environment.ProcessId)
+        {
+            ProgramLocks.EndLocks(file, program);
+        }
+        else if (HasLocks && staysOpen)
         {
             const int SetLock = 6;
             const short Unlocked = 2;
             var all = new FileLock { Type = Unlocked };
-            Lock(file, SetLock, ref all);
+            Lock(file, SetLock, ref all, program);
+        }
+    }
+
+    /// <summary>
+    /// Ends the locks that one of several programs in the process has yet as it ends: those on files that stay open, which are the
+    /// process's own standard streams.
+    /// </summary>
+    public static void EndLocks(int program)
+    {
+        if (s_isWindows)
+        {
+            Windows.EndLocks(program);
+        }
+        else if (HasLocks)
+        {
+            ProgramLocks.EndLocks(program);
         }
     }
 
