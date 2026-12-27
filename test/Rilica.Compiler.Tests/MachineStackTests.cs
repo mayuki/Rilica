@@ -223,23 +223,24 @@ public class MachineStackTests
     {
         using var program = Build(
             """
-            long begins(long a)
+            long begins(long a, long size)
             {
                 volatile long *at = (volatile long *)enter();
+                long last = -(size / 8);
                 at[-1] = a;
-                at[-(1 << 20)] = a;     // (the last that there is)
-                return at[-1] == a && at[-(1 << 20)] == a ? (long)at : 0;
+                at[last] = a;
+                return at[-1] == a && at[last] == a ? (long)at : 0;
             }
             """,
             AddressModel.Host);
-        long here = program.Call<long>("begins", 1L), there = 0;
-        var thread = new Thread(() => there = program.Call<long>("begins", 2L));
+        long here = program.Call<long>("begins", 1L, (long)MachineStack.Size), there = 0;
+        var thread = new Thread(() => there = program.Call<long>("begins", 2L, (long)MachineStack.Size));
         thread.Start();
         thread.Join();
         Assert.NotEqual(0, here);
         Assert.NotEqual(0, there);
         Assert.NotEqual(here, there);
-        Assert.Equal(here, program.Call<long>("begins", 1L));
-        Assert.Equal(1 << 23, MachineStack.Size);
+        Assert.Equal(here, program.Call<long>("begins", 1L, (long)MachineStack.Size));
+        Assert.Equal(OperatingSystem.IsWindows() ? 1 << 20 : 1 << 23, MachineStack.Size);
     }
 }
