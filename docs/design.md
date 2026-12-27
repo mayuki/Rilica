@@ -1773,7 +1773,7 @@ Other inline assembly is the empty templates of C and a few instructions
 [of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error. An empty template is a
 barrier, or hides values from the optimizer: each output, a result or in memory, has the value of the input that is tied
 to it, wherever that is among the operands. An output without one has no value that anything says, and is an error.
-Comments are taken out first, and a `;` is the end of a line, as for LLVM's assembler (`InlineAsm.Instructions`), so a
+Comments are taken out first, and a `;` is the end of a line, as for LLVM's assembler (`InlineAsm.Statements`), so a
 template that only says what it is for (`"# forget that %0 is const"`) is an empty one.
 
 ### Atomic operations

@@ -1054,6 +1054,7 @@ public class LinkerTests
         static long StackOf(LinkedProgram program) => program.ScriptSymbols["__stack_high"] - program.ScriptSymbols["__stack_low"];
 
         Assert.Equal(0, StackOf(Link(WithHostAddresses, Plain)));
+        Assert.Equal(0, StackOf(Link(WithHostAddresses, Plain + " void barrier(void) { __asm__ volatile(\"// not __stack_pointer\" ::: \"memory\"); }")));
         Assert.Equal(1 << 20, StackOf(Link(WithHostAddresses, Named)));
         Assert.Equal(1 << 20, StackOf(Link(null, Plain)));
 

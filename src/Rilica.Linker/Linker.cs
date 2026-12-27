@@ -967,7 +967,8 @@ public sealed class Linker
                 {
                     foreach (var instruction in block.Instructions)
                     {
-                        if (instruction is CallInst { Callee: InlineAsm asm } && asm.AsmString.Contains(_options.StackPointerSymbol, StringComparison.Ordinal))
+                        if (instruction is CallInst { Callee: InlineAsm asm } &&
+                            asm.Statements.Any(statement => statement.Contains(_options.StackPointerSymbol, StringComparison.Ordinal)))
                         {
                             return true;
                         }
