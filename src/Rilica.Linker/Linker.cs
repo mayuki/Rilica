@@ -346,7 +346,7 @@ public sealed class Linker
 
         _logger.LogInformation(
             "Linked {Modules} modules: {Chunks} chunks of data up to 0x{End:x}, {Relocations} addresses to relocate, {Table} functions in the table, {Imports} imports, in {Elapsed} ms",
-            _modules.Count, chunks.Count, layout.End, program.Relocations.Count, program.Table.Count - 1, imports.Count, timer.ElapsedMilliseconds);
+            _modules.Count, chunks.Count, layout.End, program.Relocations.Count, program.Table.Count(static entry => entry is not null), imports.Count, timer.ElapsedMilliseconds);
         return program;
     }
 
@@ -468,6 +468,11 @@ public sealed class Linker
             if (!IsSymbol(value))
             {
                 continue;
+            }
+
+            if (Jumps.KeepsMask(value.Name!) && value.Linkage != Linkage.ExternalWeak)
+            {
+                AskFor(Jumps.MaskKeeper);
             }
 
             var symbol = SymbolOf(value.Name!);
@@ -685,6 +690,7 @@ public sealed class Linker
     private void AddJumps()
     {
         Module? made = null;
+        bool keepsMasks = _symbols.TryGetValue(Jumps.MaskKeeper, out var keeper) && keeper.Definition is not null;
         foreach (string name in Jumps.Names)
         {
             if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsNeeded)
@@ -699,12 +705,16 @@ public sealed class Linker
             var function = _modules
                 .SelectMany(static module => module.Functions)
                 .Where(function => function.Name == name && IsSymbol(function))
-                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType))
+                .Select(declaration => Jumps.Make(name, declaration.FunctionType, first.PointerType, keepsMasks))
                 .FirstOrDefault(static made => made is not null);
             if (function is not null)
             {
                 made ??= new Module { Name = Jumps.ModuleName, TargetTriple = first.TargetTriple, DataLayout = first.DataLayout, PointerType = first.PointerType };
                 made.Add(function);
+                if (Jumps.KeeperOf(function) is { } called)
+                {
+                    made.Add(called);
+                }
             }
         }
 
@@ -1084,9 +1094,14 @@ public sealed class Linker
     /// Numbers the functions whose address is taken, in the order the program names them: module by module, the
     /// initializers of a module's variables first and its code after them. The same program gets the same numbers.
     /// </summary>
+    /// <remarks>
+    /// The first is 1, as WebAssembly's linker has it. In a program for Linux it is 3: C compares a signal's handler with
+    /// 1 and 2, addresses that no function has there (<c>SIG_IGN</c>, and <c>SIG_HOLD</c> of <c>sigset</c>).
+    /// </remarks>
     private void AssignTable(LinkedProgram program, SortedSet<string> boundedSections)
     {
-        var table = new List<FunctionTarget?> { null };
+        var table = program.Target == ProgramTarget.AArch64Linux ? new List<FunctionTarget?> { null, null, null } : [null];
+        int firstNumber = table.Count;
         var visited = new HashSet<Constant>(ReferenceEqualityComparer.Instance);
 
         void Take(Function function)
@@ -1174,7 +1189,7 @@ public sealed class Linker
         }
 
         // An exported symbol that is an alias of a function has the function's address as its value
-        program.Table = NumberSectionsTogether(program, table, boundedSections);
+        program.Table = NumberSectionsTogether(program, table, firstNumber, boundedSections);
     }
 
     /// <summary>
@@ -1183,7 +1198,8 @@ public sealed class Linker
     /// the section (libc++, whether <c>operator new</c> is still its own) compares addresses, and a function's is its
     /// number.
     /// </summary>
-    private List<FunctionTarget?> NumberSectionsTogether(LinkedProgram program, List<FunctionTarget?> table, SortedSet<string> boundedSections)
+    private List<FunctionTarget?> NumberSectionsTogether(
+        LinkedProgram program, List<FunctionTarget?> table, int firstNumber, SortedSet<string> boundedSections)
     {
         // (also a section all of whose functions lost to others of their names is there)
         var sections = boundedSections
@@ -1197,8 +1213,8 @@ public sealed class Linker
         // A stable sort, with the functions of no such section first
         string? SectionOf(FunctionTarget? target) =>
             target is DefinedFunction { Function.Section: { } section } && sections.Contains(section) ? section : null;
-        List<FunctionTarget?> ordered = [null, .. table.Skip(1).OrderBy(SectionOf, StringComparer.Ordinal)];
-        for (int number = 1; number < ordered.Count; number++)
+        List<FunctionTarget?> ordered = [.. table.Take(firstNumber), .. table.Skip(firstNumber).OrderBy(SectionOf, StringComparer.Ordinal)];
+        for (int number = firstNumber; number < ordered.Count; number++)
         {
             ordered[number]!.TableIndex = number;
         }

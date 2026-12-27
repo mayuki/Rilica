@@ -81,4 +81,85 @@ public sealed class JumpTests
         Assert.Equal("0:0 1:7 2:13 done 3:1 end 5\n", program.Output);
         Assert.Equal("", program.Error);
     }
+
+    private const string MaskProgram =
+        """
+        #define _GNU_SOURCE
+        #include <setjmp.h>
+        #include <signal.h>
+        #include <stdio.h>
+
+        // Which of three signals are blocked
+        static int blocked(void)
+        {
+            sigset_t set;
+            sigprocmask(SIG_BLOCK, 0, &set);
+            return sigismember(&set, SIGUSR1) * 100 + sigismember(&set, SIGUSR2) * 10 + sigismember(&set, SIGTERM);
+        }
+
+        static void only(int signal)
+        {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, signal);
+            sigprocmask(SIG_SETMASK, &set, 0);
+        }
+
+        static sigjmp_buf place, other;
+
+        __attribute__((noinline)) static void leave(sigjmp_buf from, int value)
+        {
+            only(SIGUSR2);
+            siglongjmp(from, value);
+        }
+
+        __attribute__((noinline)) static int kept(int keep)
+        {
+            only(SIGUSR1);
+            int result = sigsetjmp(place, keep);
+            if (result == 0) leave(place, 7);
+            return result * 1000 + blocked();
+        }
+
+        int main(void)
+        {
+            volatile int times = 0;
+            printf("%d %d\n", kept(0), kept(-1));
+
+            only(SIGUSR1);
+            if (sigsetjmp(place, 1) == 0) leave(place, 1);
+            printf("%d\n", blocked());
+
+            only(SIGUSR1);
+            if (sigsetjmp(place, 0) == 0) leave(place, 1);
+            printf("%d\n", blocked());
+
+            // Two places in one function, each with a mask of its own, and one of them gone back to twice
+            only(SIGTERM);
+            int second = 0;
+            int first = sigsetjmp(place, 1);
+            if (first == 0) {
+                only(SIGUSR1);
+                second = sigsetjmp(other, 1);
+                if (second == 0) leave(other, 5);
+                printf("%d %d\n", second, blocked());
+            }
+            if (++times < 3) leave(place, times);
+            printf("%d %d\n", first, blocked());
+            return 0;
+        }
+        """;
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void SigsetjmpKeepsTheMaskOfSignalsWhereItIsAsked(AddressModel model)
+    {
+        using var program = LinuxProgram.BuildWithLibc(MaskProgram, model);
+
+        Assert.Empty(program.Warnings);
+        Assert.Equal(0, program.Run());
+        Assert.Equal("7010 7100\n100\n10\n5 100\n2 1\n", program.Output);
+        Assert.Equal("", program.Error);
+    }
 }

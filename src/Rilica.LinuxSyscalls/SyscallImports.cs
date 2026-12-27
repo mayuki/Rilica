@@ -26,7 +26,12 @@ public static class SyscallImports
             result = -(long)errno;
         }
 
-        return result == -(long)LinuxErrno.BrokenPipe ? host.AnswerClosedPipe(n, c, d) : result;
+        if (result == -(long)LinuxErrno.BrokenPipe)
+        {
+            result = host.AnswerClosedPipe(n, c, d);
+        }
+
+        return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----
