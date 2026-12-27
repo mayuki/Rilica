@@ -267,7 +267,7 @@ together may have there, whatever they touch.
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.
 - A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
-  or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
+  or a `longjmp` that leaves the function does not leave it lower.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
@@ -421,9 +421,10 @@ code.
   has small numbers flushed to zero for speed has to be built without that.
 
 OpenBLAS (its kernels for Neoverse N1) passes its tests of the C interface, and FFmpeg's functions for sound and its
-transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits. The
-products of matrices are not: each of those functions has all sizes of blocks unrolled, some 2,400 instructions, and is past
-the size up to which [the JIT optimizes](#the-jits-tiers).
+transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits, and
+products of matrices take 1.1 to 1.3 times as long. Each of those functions has all sizes of blocks unrolled, some 2,400
+instructions, and is [several methods](#a-function-as-several-methods): as one it is more than the JIT optimizes, and took 4 to
+9 times as long.
 
 ### The processor that a program finds
 
@@ -2485,8 +2486,12 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
   blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
   taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods. Where no
-  choice makes every method fit (a function that is one long block), the function stays one method.
+  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods.
+- **A chain of blocks**, each of which leads to all the rest, has no such parts but its last blocks, and is taken apart
+  from there: the largest part is taken out, then the largest that there is without it, and so on. What several of these
+  lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
+  Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
+  function that is one long block), the function stays one method.
 - **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
   function's arguments and, after them, the locals that its code touches and that hold something where it is
   entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
@@ -2514,6 +2519,11 @@ calls runs 2.2 times the instructions of native code on Arm64, not 26 times as m
 
 A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
 assembly for Rulidot's host, which says of itself that its functions are whole.
+
+A function of [machine code](#machine-code-for-aarch64-rilicaaarch64) that C calls is split like any other: its first method
+notes where the machine's stack is and gives it back, and its parts, which it calls in between, go on with that stack. One that
+only machine code calls is not where the program has a memory of its own, since it has no frame that the values could be handed
+over in.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
@@ -3784,6 +3794,5 @@ What is not as on Linux there:
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
   blocks that one block dominates can be taken out of it ([A function as several
-  methods](#a-function-as-several-methods)). One that is a single long block, or a chain of blocks each of which
-  leads to all the rest, has no such parts and stays one method, which the JIT does not optimize: a part would
-  have to be entered at more than one place. None of the programs that are measured has such a function.
+  methods](#a-function-as-several-methods)). One that is a single long block has no such parts and stays one method, which
+  the JIT does not optimize. None of the programs that are measured has such a function.

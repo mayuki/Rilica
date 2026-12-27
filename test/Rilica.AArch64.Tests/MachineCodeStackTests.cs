@@ -1,3 +1,4 @@
+using System.Reflection;
 using Rilica.Linker;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
 
@@ -394,4 +395,106 @@ public sealed class MachineCodeStackTests
         }
         """,
         model);
+
+    /// <summary>
+    /// A function that is more than the JIT optimizes becomes several methods, also one that begins with the machine's stack: its
+    /// parts go on with that stack, return for it, and leave it by a jump of C's.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionOfSeveralMethodsHasOneStack(AddressModel model)
+    {
+        // (each way has a loop of its own, long enough to be a method)
+        static string Way(int number, string end) =>
+            $"""
+            {number}:
+                ldp x9, x10, [x19], #16
+                ldr d1, [sp, #40]
+            {string.Join('\n', Enumerable.Range(1, 12).Select(i => $"    eor x9, x10, x9, ror #{i + number}\n    add x10, x10, x9, lsl #{i % 4}"))}
+                scvtf d0, w9
+                fadd d1, d1, d0
+                str d1, [sp, #40]
+                str x10, [sp, #-16]!
+                mov x0, x9
+                bl step
+                ldr x10, [sp], #16
+                add x21, x21, x0
+                add x21, x21, x10
+                subs x20, x20, #1
+                b.ne {number}b
+            {end}
+
+            """;
+        const string returns = "    b 9f";
+        string assembly =
+            $"""
+                .globl whole, real
+            whole:
+            real:
+                // (numbers, how many pairs, which way)
+                stp x29, x30, [sp, #-64]!
+                stp x19, x20, [sp, #16]
+                str x21, [sp, #32]
+                str xzr, [sp, #40]
+                stp d8, d9, [sp, #48]
+                mov x19, x0
+                mov x20, x1
+                mov x21, #0
+                cmp x2, #2
+                b.eq 2f
+                b.gt 3f
+            {Way(1, returns)}
+            {Way(2, "    mov x0, x21\n    ldr d0, [sp, #40]\n    ldp d8, d9, [sp, #48]\n    ldr x21, [sp, #32]\n    ldp x19, x20, [sp, #16]\n    ldp x29, x30, [sp], #64\n    ret")}
+            {Way(3, returns)}
+            9:  mov x0, x21
+                ldr d0, [sp, #40]
+                ldp d8, d9, [sp, #48]
+                ldr x21, [sp, #32]
+                ldp x19, x20, [sp, #16]
+                ldp x29, x30, [sp], #64
+                ret
+            """;
+        const string source =
+            """
+            typedef u64 jmp_buf[32];
+            int setjmp(jmp_buf);
+            _Noreturn void longjmp(jmp_buf, int);
+            static jmp_buf back;
+            static u64 numbers[16];
+            static int steps, last = -1;
+            u64 step(u64 x) { if (++steps == last) longjmp(back, 1); return x >> 3; }
+            u64 whole(u64 *, long, long);
+            double real(u64 *, long, long);
+            void fill(void) { for (int i = 0; i < 16; i++) numbers[i] = 0x9E3779B97F4A7C15 * (i + 1); }
+            u64 number(long way) { fill(); return whole(numbers, 8, way); }
+            double point(long way) { fill(); return real(numbers, 8, way); }
+            int left(void)
+            {
+                fill();
+                int times = 0;
+                for (volatile int i = 0; i < 2000; i++) { steps = 0; last = 5; if (setjmp(back)) times++; else whole(numbers, 8, 1 + i % 3); }
+                last = -1;
+                return times;
+            }
+            """;
+        var parts = new List<int>();
+        string Run(int limit)
+        {
+            using var program = Build(assembly, [source], model, compile: options =>
+            {
+                options.MethodLimits.Instructions = limit;
+                options.MethodLimits.SmallestPart = 12;
+            });
+            parts.Add(program.Assembly.GetTypes().SelectMany(static type => type.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)).Count(static method => method.Name.StartsWith("whole$", StringComparison.Ordinal)));
+            string before = Results();
+            Assert.Equal(2000, program.Call<int>("left"));
+            Assert.Equal(before, Results());
+            return before;
+
+            string Results() => string.Join(' ', Enumerable.Range(1, 3).Select(way => $"{program.Call<long>("number", (long)way):x} {program.Call<double>("point", (long)way):r}"));
+        }
+
+        Assert.Equal(Run(20_000), Run(500));
+        Assert.Equal([0, 3], parts);
+    }
 }
