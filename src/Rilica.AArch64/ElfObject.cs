@@ -134,7 +134,7 @@ public sealed class ElfObject
         uint namesIndex = BinaryPrimitives.ReadUInt16LittleEndian(header[0x3E..]);
         if (tableOffset == 0)
         {
-            return [];
+            return count == 0 ? [] : throw new ElfException($"the object says that it has {count} sections, and not where their table is");
         }
 
         if (headerSize != SectionHeaderSize)
@@ -257,6 +257,8 @@ public sealed class ElfObject
 
     private static void ReadRelocations(ElfSection[] sections, ElfSymbol[] symbols)
     {
+        // (a section may have several tables)
+        var ofSections = new Dictionary<ElfSection, List<ElfRelocation>>();
         foreach (var table in sections)
         {
             if (table.Type is ElfSectionType.Relocations or ElfSectionType.CompactRelocations)
@@ -272,9 +274,19 @@ public sealed class ElfObject
             }
 
             var target = SectionAt(sections, table.Info, table.Name);
+            if (SectionAt(sections, table.Link, table.Name) is var symbolTable && symbolTable.Type != ElfSectionType.SymbolTable && symbols.Length > 0)
+            {
+                throw new ElfException($"{table.Name} has its symbols from {symbolTable.Name}, which is no table of symbols");
+            }
+
+            if (!ofSections.TryGetValue(target, out var relocations))
+            {
+                ofSections.Add(target, relocations = []);
+            }
+
             var data = table.Data.Span;
-            var relocations = new ElfRelocation[CountOf(table, RelocationSize)];
-            for (int i = 0; i < relocations.Length; i++)
+            int count = CountOf(table, RelocationSize);
+            for (int i = 0; i < count; i++)
             {
                 var entry = data.Slice(i * RelocationSize, RelocationSize);
                 ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(entry);
@@ -285,14 +297,17 @@ public sealed class ElfObject
                     throw new ElfException($"relocation {i} of {target.Name} is for the offset {offset} and symbol {symbol}, which there is not");
                 }
 
-                relocations[i] = new ElfRelocation(
+                relocations.Add(new ElfRelocation(
                     offset,
                     (ElfRelocationType)(uint)info,
                     symbol == 0 ? null : symbols[symbol],
-                    BinaryPrimitives.ReadInt64LittleEndian(entry[16..]));
+                    BinaryPrimitives.ReadInt64LittleEndian(entry[16..])));
             }
+        }
 
-            target.Relocations = [.. target.Relocations, .. relocations];
+        foreach (var (section, relocations) in ofSections)
+        {
+            section.Relocations = relocations;
         }
     }
 

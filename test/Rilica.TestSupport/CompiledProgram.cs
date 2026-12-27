@@ -65,7 +65,7 @@ public sealed class CompiledProgram : IDisposable
         /// </summary>
         public bool Initialize { get; set; } = true;
 
-        /// <summary>What the compiler says of the program.</summary>
+        /// <summary>What the linker and the compiler say of the program.</summary>
         public ILogger? Log { get; set; }
     }
 
@@ -83,7 +83,7 @@ public sealed class CompiledProgram : IDisposable
         options ??= new Options();
         var linkOptions = new LinkOptions { ExportAllFunctions = true };
         options.Link?.Invoke(linkOptions);
-        var linker = new Linker.Linker(linkOptions);
+        var linker = new Linker.Linker(linkOptions, options.Log);
         foreach (var module in modules)
         {
             linker.Add(module);

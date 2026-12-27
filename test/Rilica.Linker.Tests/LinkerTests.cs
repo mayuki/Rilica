@@ -59,6 +59,50 @@ public class LinkerTests
         Assert.Same(program.Modules[1].Globals.Single(g => g.Name == "shared"), declaration.Resolved);
     }
 
+    /// <summary>
+    /// What C defines without a value in several files (<c>-fcommon</c>) is one variable with room for the largest, at the
+    /// largest alignment. Such a definition goes before a weak one and after any other, as with lld.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACommonVariableHasRoomForTheLargestDefinition(bool isReversed)
+    {
+        string[] sources =
+        [
+            """
+            char larger[4];
+            __attribute__((aligned(64))) char aligned[4];
+            __attribute__((weak)) char weak[2] = { 1, 1 };
+            char defined[2] = { 7, 8 };
+            char *in_first(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+            """
+            char larger[64], aligned[8], weak[16], defined[32];
+            char *in_second(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+        ];
+        var linker = new Linker();
+        foreach (string source in isReversed ? sources.Reverse() : sources)
+        {
+            linker.Add(Clang.CompileToModule(source, "-fcommon"));
+        }
+
+        var program = linker.Link();
+        Assert.Equal(64, SizeOf("larger"));
+        Assert.Equal(8, SizeOf("aligned"));
+        Assert.Equal(0, Address(program, "aligned") % 64);
+        Assert.Equal(16, SizeOf("weak"));
+        Assert.Equal([7, 8], Memory(program, Address(program, "defined"), 2));
+        Assert.Equal(2, SizeOf("defined"));
+
+        long SizeOf(string name) => Assert.IsType<GlobalVariable>(Assert.Single(program.Modules
+            .SelectMany(static module => module.Globals)
+            .Where(variable => variable.Name == name)
+            .Select(static variable => variable.Resolved)
+            .Distinct())).ValueType.Size;
+    }
+
     [Fact]
     public void ReportsDuplicateAndUndefinedSymbols()
     {
@@ -173,6 +217,32 @@ public class LinkerTests
         Assert.Equal("host", import.ImportName);
         Assert.Equal("env", import.ImportModule);
         Assert.Equal(3, import.TableIndex);
+    }
+
+    [Theory]
+    [InlineData(Clang.Triple, 1)]
+    [InlineData(Clang.Triple32, 1)]
+    [InlineData(Clang.TripleAArch64, 3)]
+    public void NoFunctionOfALinuxProgramHasANumberThatStandsForWhatASignalDoes(string triple, int first)
+    {
+        // (SIG_IGN is 1 and SIG_HOLD 2 where a handler's address could be. WebAssembly's numbers are its linker's.)
+        var linker = new Rilica.Linker.Linker(new LinkOptions { ExportAllFunctions = true });
+        linker.Add(Clang.CompileToModule(
+            """
+            void one(void) {}
+            __attribute__((section("kept"))) void two(void) {}
+            extern void (*__start_kept)(void);
+            void (*handlers[2])(void) = { two, one };
+            void *begin(void) { return &__start_kept; }
+            """,
+            triple,
+            []));
+        var program = linker.Link();
+
+        Assert.Equal(first + 2, program.Table.Count);
+        Assert.All(program.Table.Take(first), Assert.Null);
+        Assert.Equal(["one", "two"], program.Table.Skip(first).Select(static entry => entry!.Name));
+        Assert.Equal(Enumerable.Range(first, 2), program.Table.Skip(first).Select(static entry => entry!.TableIndex));
     }
 
     [Fact]
@@ -1270,6 +1340,19 @@ public class LinkerTests
         sized.DefaultStackSize = 0x4000;
         Assert.Equal(0x4000, StackOf(Link(sized, Named)));
         Assert.Contains("stack", Assert.Throws<LinkException>(() => Link(sized, Plain)).Message);
+    }
+
+    /// <summary>A variable without a size (an empty array of C) has an address, which may lie past the last byte of the data or before the first.</summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Host, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Isolated, "_Alignas(64) char empty[0]; char flag = 1;")]
+    [InlineData(AddressModel.Host, "_Alignas(64) char empty[0]; char flag = 1;")]
+    public void AVariableOfNoSizeMayLieOutsideTheData(AddressModel model, string variables)
+    {
+        var program = Link(new LinkOptions { AddressModel = model }, variables + " char *where(void) { return empty; } char *other(void) { return &flag; }");
+        Assert.Equal(1, Memory(program, Address(program, "flag"), 1)[0]);
+        Assert.Equal(0, Address(program, "empty") % 64);
     }
 
     [Fact]

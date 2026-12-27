@@ -239,7 +239,7 @@ public sealed class CallInst : Instruction
     public Value Callee { get; set; } = null!;
 
     /// <summary>The type the call is made with, which need not be the callee's own.</summary>
-    public required FunctionType FunctionType { get; init; }
+    public required FunctionType FunctionType { get; set; }
 
     /// <summary>The attributes of each argument at this call.</summary>
     public ParameterAttributes[] ArgumentAttributes { get; init; } = [];
@@ -251,6 +251,13 @@ public sealed class CallInst : Instruction
     /// <c>ret</c> of the result follows.
     /// </summary>
     public bool IsMustTail { get; init; }
+
+    /// <summary>
+    /// What a call through a pointer calls if the pointer is of a function that takes the registers of a machine
+    /// (<see cref="Function.TakesRegisters"/>), and that no type fits therefore: a function with the arguments of this call, and
+    /// the pointer as a number after them. Null in a program that has no pointer to such a function.
+    /// </summary>
+    public Function? ForMachineCode { get; set; }
 
     /// <summary>The name of the intrinsic called (<c>llvm.memcpy.p0.p0.i64</c>), or null.</summary>
     public string? IntrinsicName => Callee is Function { IsIntrinsic: true } f ? f.Name : null;
@@ -299,8 +306,18 @@ public sealed class FenceInst : Instruction
     public AtomicOrdering Ordering { get; init; }
 }
 
-/// <summary>An instruction that is not compiled, with LLVM's name for it.</summary>
+/// <summary>An instruction that is not compiled.</summary>
 public sealed class UnsupportedInst : Instruction
 {
+    /// <summary>
+    /// LLVM's name for it. Where <see cref="Place"/> says where it is, what it is in words: the same for all of a kind,
+    /// since they are told together.
+    /// </summary>
     public required string Description { get; init; }
+
+    /// <summary>Where it is in an object of machine code, which has no lines (<c>memcpy+0x48</c>); null for another.</summary>
+    public string? Place { get; init; }
+
+    /// <summary>What there is to say of this one alone, or null.</summary>
+    public string? Note { get; init; }
 }

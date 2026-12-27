@@ -396,12 +396,12 @@ internal sealed partial class FunctionCompiler
                     arguments[2] is ConstantInt { Value: var constant } && (int)(constant % (UInt128)bits) is > 0 and var by)
                 {
                     // By a constant: two shifts and an or, for which nothing is called
-                    EmitValue(arguments[left ? 0 : 1]);
+                    EmitValue(arguments[0]);
                     _il.LoadConstant(left ? by : bits - by);
-                    _il.Emit(left ? ILOpCode.Shl : ILOpCode.Shr_un);
-                    EmitValue(arguments[left ? 1 : 0]);
+                    _il.Emit(ILOpCode.Shl);
+                    EmitValue(arguments[1]);
                     _il.LoadConstant(left ? bits - by : by);
-                    _il.Emit(left ? ILOpCode.Shr_un : ILOpCode.Shl);
+                    _il.Emit(ILOpCode.Shr_un);
                     _il.Emit(ILOpCode.Or);
                     break;
                 }

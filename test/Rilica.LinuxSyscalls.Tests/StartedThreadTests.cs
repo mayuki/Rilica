@@ -118,7 +118,7 @@ public sealed class StartedThreadTests : IDisposable
         static once_flag once = ONCE_FLAG_INIT;
         static int turn, made, freed;
         static void make(void) { made++; }
-        static void destroy(void *value) { freed += *(int *)value; }
+        static void destroy(void *value) { __atomic_fetch_add(&freed, *(int *)value, __ATOMIC_SEQ_CST); }
         static int body(void *argument)
         {
             int mine = *(int *)argument;
@@ -769,6 +769,63 @@ public sealed class StartedThreadTests : IDisposable
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "A thread waits, and nothing wakes it.");
         return error is null ? result : throw error;
+    }
+
+    /// <summary>
+    /// A thread of the host's that calls a library for the first time is new to it until its first system call. It may read
+    /// what a handler writes before that, while a signal waits for another thread.
+    /// </summary>
+    [Fact]
+    public void AThreadThatIsNewToALibraryDoesNotLook()
+    {
+        using var library = LinuxProgram.BuildSelfStarting(
+            Heading +
+            """
+            static volatile sig_atomic_t calls;
+            static int is_there, is_over;
+
+            static void handler(int signal) { calls++; }
+
+            // (no thread looks for signals where it reads these, which C has no handler write to)
+            int is_computing(void) { return is_there; }
+            void end(void) { is_over = 1; }
+
+            // (the host knows it as one that takes signals once it has said which)
+            void compute(void)
+            {
+                sigset_t set;
+                sigemptyset(&set);
+                pthread_sigmask(SIG_SETMASK, &set, 0);
+                is_there = 1;
+                while (!is_over) __asm__ volatile("" : : : "memory");
+                getppid();
+            }
+
+            // Has a signal come for the thread that computes, which this one leaves it to
+            int send(void)
+            {
+                sigset_t set;
+                signal(SIGUSR1, handler);
+                sigemptyset(&set);
+                sigaddset(&set, SIGUSR1);
+                pthread_sigmask(SIG_BLOCK, &set, 0);
+                return kill(getpid(), SIGUSR1);
+            }
+
+            int calls_so_far(void) { return calls; }
+            int system_call(void) { getppid(); return calls; }
+            """,
+            "is_computing", "end", "compute", "send", "calls_so_far", "system_call");
+
+        var computing = new Thread(() => library.Call("compute")) { IsBackground = true };
+        computing.Start();
+        Assert.True(SpinWait.SpinUntil(() => library.Call<int>("is_computing") != 0, TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, library.Call<int>("send"));
+        Assert.Equal(0, OnAnotherThread(() => library.Call<int>("calls_so_far")));
+        Assert.Equal(1, OnAnotherThread(() => library.Call<int>("system_call")));
+        Assert.Equal(1, OnAnotherThread(() => library.Call<int>("calls_so_far")));
+        library.Call("end");
+        Assert.True(computing.Join(TimeSpan.FromSeconds(30)));
     }
 
     [Fact]

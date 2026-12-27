@@ -1,0 +1,46 @@
+cd81a4180cb7a9ec aese v0.16b, v1.16b
+afd0c8992e0b9bc8 aese v0.16b, v0.16b
+84786bdbd4a9441b aesd v0.16b, v1.16b
+8a5f258b13858e09 aesd v0.16b, v0.16b
+393473d4faaabf52 aesmc v0.16b, v1.16b
+b080ac5e38ff3ae5 aesmc v0.16b, v0.16b
+5613a9811e585a36 aesimc v0.16b, v1.16b
+14ccdab66d50600e aesimc v0.16b, v0.16b
+feb89c6dce1fc777 sha1c q0, s1, v2.4s
+d027701ee21d38a4 sha1c q0, s0, v0.4s
+e41fe6be45d3573f sha1p q0, s1, v2.4s
+89167a34e218e1b4 sha1p q0, s0, v0.4s
+44c08c9040c3f2d5 sha1m q0, s1, v2.4s
+830690ee8cc4a514 sha1m q0, s0, v0.4s
+8cee97da1cca2140 sha256h q0, q1, v2.4s
+9c2f9d5b68fe5d8a sha256h q0, q0, v0.4s
+d29aa687d6ed5df7 sha256h2 q0, q1, v2.4s
+1536eebf28519170 sha256h2 q0, q0, v0.4s
+8bf6de979bb0f47e sha1su0 v0.4s, v1.4s, v2.4s
+4d85597e2d62ec71 sha1su0 v0.4s, v0.4s, v0.4s
+108586d9c2c9efb4 sha256su1 v0.4s, v1.4s, v2.4s
+26c2222fd47d1e77 sha256su1 v0.4s, v0.4s, v0.4s
+b187e88953d60378 sha1su1 v0.4s, v1.4s
+39fca38673617a12 sha1su1 v0.4s, v0.4s
+d2295e925bdcb3c1 sha256su0 v0.4s, v1.4s
+6ce3dff4cb8de169 sha256su0 v0.4s, v0.4s
+e10994db987b0bad sha1h s0, s1
+8d7342004cf19a4c sha1h s0, s0
+d3bdeedc4669a68b pmull v0.1q, v1.1d, v2.1d
+5ff4af52110d3eac pmull v0.1q, v0.1d, v0.1d
+05d5e55f2c49094c pmull2 v0.1q, v1.2d, v2.2d
+6074000949af32f1 pmull2 v0.1q, v0.2d, v0.2d
+ff8d2b91b712e3d3 aese v0.16b, v1.16b; aesmc v0.16b, v0.16b; aese v0.16b, v2.16b; aesmc v0.16b, v0.16b; aese v0.16b, v3.16b; eor v0.16b, v0.16b, v1.16b
+dbe1389e9835337f aesd v0.16b, v1.16b; aesimc v0.16b, v0.16b; aesd v0.16b, v2.16b; aesimc v0.16b, v0.16b; aesd v0.16b, v3.16b; eor v0.16b, v0.16b, v1.16b
+fd3f78632b964d55 aese v0.16b, v1.16b; aesmc v2.16b, v0.16b
+cc6eb924f01326f6 aese v0.16b, v1.16b; aesimc v0.16b, v0.16b; aesd v0.16b, v2.16b; aesmc v0.16b, v0.16b
+e96415d987815bdf aese v0.16b, v1.16b; aesmc v0.16b, v0.16b; aese v1.16b, v0.16b; aesmc v1.16b, v1.16b
+8b0e74939d32d88a ext v3.16b, v2.16b, v2.16b, #8; pmull v0.1q, v1.1d, v3.1d; pmull2 v3.1q, v1.2d, v3.2d; eor v0.16b, v0.16b, v3.16b
+4190ec772bb2fa5a dup v3.2d, v1.d[1]; pmull v0.1q, v3.1d, v2.1d; mov d4, v2.d[1]; pmull v1.1q, v4.1d, v1.1d
+592088973a12adfa movi v3.16b, #0xe1; shl v3.2d, v3.2d, #57; pmull2 v0.1q, v0.2d, v3.2d; pmull v1.1q, v1.1d, v3.1d
+befb3dd128830a78 sha1h s3, s0; sha1c q0, s1, v2.4s; sha1h s1, s0; sha1p q0, s3, v2.4s; sha1h s3, s0; sha1m q0, s1, v2.4s; add v3.4s, v3.4s, v1.4s
+d443a9f6bfec1992 sha1su0 v0.4s, v1.4s, v2.4s; sha1su1 v0.4s, v3.4s; sha1su0 v1.4s, v2.4s, v3.4s; sha1su1 v1.4s, v0.4s
+0b35361588da8285 mov v3.16b, v0.16b; sha256h q0, q1, v2.4s; sha256h2 q1, q3, v2.4s; mov v3.16b, v0.16b; sha256h q0, q1, v2.4s; sha256h2 q1, q3, v2.4s
+f691cb649cfe7e50 sha256su0 v0.4s, v1.4s; sha256su1 v0.4s, v2.4s, v3.4s; sha256su0 v1.4s, v2.4s; sha256su1 v1.4s, v3.4s, v0.4s
+438f6575413960f0 cbz x1, 1f; aese v0.16b, v1.16b; 1: aesmc v0.16b, v0.16b; pmull v2.1q, v0.1d, v1.1d
+f17d8d4e2cb7e2f5 mov w9, #5; 1: sha256su0 v0.4s, v1.4s; aese v1.16b, v0.16b; subs w9, w9, #1; b.ne 1b

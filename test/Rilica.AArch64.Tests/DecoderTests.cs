@@ -9,11 +9,7 @@ public sealed class DecoderTests
     /// The features for which the table is to know the values that are reserved (<c>omitted.txt</c>): those of the
     /// processor that Rilica presents to a program, or may present.
     /// </summary>
-    private static readonly HashSet<A64Feature> s_presented =
-    [
-        A64Feature.FP, A64Feature.AdvSIMD, A64Feature.CRC32, A64Feature.LSE, A64Feature.RDM, A64Feature.DotProd,
-        A64Feature.I8MM, A64Feature.FP16, A64Feature.AES, A64Feature.PMULL, A64Feature.SHA1, A64Feature.SHA256,
-    ];
+    private static readonly IReadOnlySet<A64Feature> s_presented = A64Processor.Features;
 
     /// <summary>The names that LLVM prints in place of an instruction's own, with the instructions that they are of.</summary>
     private static readonly FrozenDictionary<string, string[]> s_aliases = new Dictionary<string, string[]>
@@ -205,8 +201,24 @@ public sealed class DecoderTests
     [InlineData(0x4F1FE420, "AdvSIMD and FP16")] // scvtf v0.8h, v1.8h, #1
     [InlineData(0x04A20020, "SVE or SME")] // add z0.s, z1.s, z2.s
     [InlineData(0xD503233F, "")] // paciasp, a hint: a processor without the feature does nothing for it
+    [InlineData(0xF8A24838, "")] // rprfm #0, x2, [x1], one of prfm's
+    [InlineData(0xD503477F, "SME")] // smstart
+    [InlineData(0xD503467F, "SME")] // smstop
+    [InlineData(0xD503415F, "DIT")] // msr dit, #1
+    [InlineData(0xD503413F, "SSBS")] // msr ssbs, #1
+    [InlineData(0xD503419F, "MTE")] // msr tco, #1
+    [InlineData(0xD50341DF, "")] // msr daifset, #1
     public void SaysWhatAProcessorHasToHave(uint word, string expected) =>
         Assert.Equal(expected, new A64Instruction(word).Requirement.ToString());
+
+    /// <summary>LLVM names a hint as the assembly does, so it does not tell one that has a name of its own from "hint".</summary>
+    [Theory]
+    [InlineData(0xD503201F, A64Encoding.NOP_HI_hints)]
+    [InlineData(0xD503203F, A64Encoding.YIELD_HI_hints)]
+    [InlineData(0xD503205F, A64Encoding.WFE_HI_hints)]
+    [InlineData(0xD503245F, A64Encoding.BTI_HB_hints)] // bti c
+    [InlineData(0xD5032FFF, A64Encoding.HINT_HM_hints)] // hint #127
+    public void KnowsTheHintsThatHaveNames(uint word, A64Encoding expected) => Assert.Equal(expected, new A64Instruction(word).Encoding);
 
     [Fact]
     public void ARequirementIsMetByAnyOfItsAlternatives()

@@ -509,4 +509,35 @@ public class IntrinsicTests
             }
         }
     }
+
+    [Fact]
+    public void AFunnelShiftOfTwoValuesByAConstantCallsNothing()
+    {
+        int[] amounts = [1, 8, 31];
+        var ir = new StringBuilder();
+        foreach (string width in (string[])["32", "64"])
+        {
+            foreach (string way in (string[])["fshl", "fshr"])
+            {
+                ir.AppendLine($"declare i{width} @llvm.{way}.i{width}(i{width}, i{width}, i{width})");
+                foreach (int by in amounts)
+                {
+                    ir.AppendLine(
+                        $"define i{width} @{way}{width}_{by}(i{width} %x, i{width} %y) {{ %r = call i{width} @llvm.{way}.i{width}(i{width} %x, i{width} %y, i{width} {by}) ret i{width} %r }}");
+                }
+            }
+        }
+
+        using var program = Build(ir.ToString());
+        const uint x = 0x89ABCDEF, y = 0x71234567;
+        const ulong wideX = 0x89ABCDEF01234567, wideY = 0x7122334455667788;
+        foreach (int by in amounts)
+        {
+            Assert.Equal((int)((x << by) | (y >> (32 - by))), program.Call<int>($"fshl32_{by}", unchecked((int)x), (int)y));
+            Assert.Equal((int)((x << (32 - by)) | (y >> by)), program.Call<int>($"fshr32_{by}", unchecked((int)x), (int)y));
+            Assert.Equal((long)((wideX << by) | (wideY >> (64 - by))), program.Call<long>($"fshl64_{by}", unchecked((long)wideX), (long)wideY));
+            Assert.Equal((long)((wideX << (64 - by)) | (wideY >> by)), program.Call<long>($"fshr64_{by}", unchecked((long)wideX), (long)wideY));
+            Assert.Empty(MethodCode.CallsOf(program, $"fshr64_{by}"));
+        }
+    }
 }

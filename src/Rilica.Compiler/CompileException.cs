@@ -7,7 +7,9 @@ namespace Rilica.Compiler;
 /// <param name="Function">The function's symbol.</param>
 /// <param name="Message">What is not compiled.</param>
 /// <param name="Line">The source line, or 0 where the module has no debug information or the thing is in no one line.</param>
-public sealed record CompileProblem(string Module, string Function, string Message, int Line = 0);
+/// <param name="Place">Where it is in an object of machine code, which has no lines (<c>memcpy+0x48</c>), or null.</param>
+/// <param name="Note">What there is to say of this one alone, or null: problems of one message are told together.</param>
+public sealed record CompileProblem(string Module, string Function, string Message, int Line = 0, string? Place = null, string? Note = null);
 
 /// <summary>Thrown when a program has something the compiler does not compile.</summary>
 public sealed class CompileException : Exception
@@ -65,6 +67,16 @@ public sealed class CompileException : Exception
                 if (problem.Line > 0)
                 {
                     text.Append(':').Append(problem.Line);
+                }
+
+                if (problem.Place is not null)
+                {
+                    text.Append(", ").Append(problem.Place);
+                }
+
+                if (problem.Note is not null)
+                {
+                    text.Append(": ").Append(problem.Note);
                 }
 
                 text.Append(')');

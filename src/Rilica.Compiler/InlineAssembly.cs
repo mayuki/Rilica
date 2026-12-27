@@ -76,10 +76,12 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// values from its compiler with (or templates of comments alone), and the few instructions of AArch64 that libraries write so: one beside functions
     /// of <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash), those for a checksum (zlib),
     /// and those by which threads wait for each other and know themselves (mimalloc). Anything else is an error: it
-    /// cannot be compiled.
+    /// cannot be compiled. (Of a program for AArch64 whoever reads the modules has machine code made of the rest, which is
+    /// translated; the few stay here, since code in place is better than a call.)
     /// </summary>
     public static InlineAssembly Parse(InlineAsm asm) =>
-        TryParse(asm) ?? throw new CompileException($"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints})");
+        TryParse(asm) ?? throw new CompileException(
+            $"inline assembly that is not supported: \"{asm.AsmString.Trim()}\" (constraints: {asm.Constraints}){(asm.Problem is null ? "" : $": {asm.Problem}")}");
 
     /// <summary>Reads inline assembly, and returns null for what cannot be compiled.</summary>
     public static InlineAssembly? TryParse(InlineAsm asm)
