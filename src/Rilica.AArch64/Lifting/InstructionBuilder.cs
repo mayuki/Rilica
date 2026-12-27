@@ -11,7 +11,7 @@ namespace Rilica.AArch64.Lifting;
 /// form that clang writes.
 /// </summary>
 /// <param name="declare">Gives the function of a name that LLVM or the compiler gives a meaning to.</param>
-internal sealed class InstructionBuilder(Func<string, FunctionType, Function> declare)
+internal sealed partial class InstructionBuilder(Func<string, FunctionType, Function> declare)
 {
     /// <summary>The block that is written to.</summary>
     public BasicBlock Block { get; set; } = null!;
@@ -29,9 +29,10 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
     /// <summary>A value that machine code leaves open: what a register has that nothing was put into.</summary>
     public static ConstantUndef Undefined(IRType type) => new() { Type = type };
 
-    private static bool IsZero(Value value) => value is ConstantInt { IsZero: true };
+    private static bool IsZero(Value value) => value is ConstantInt { IsZero: true } or ConstantZero;
 
-    private static bool IsAllOnes(Value value) => value is ConstantInt constant && constant.Value == Mask(constant.Bits);
+    private static bool IsAllOnes(Value value) =>
+        value is ConstantInt constant ? constant.Value == Mask(constant.Bits) : value is ConstantBytes bytes && !bytes.Data.AsSpan().ContainsAnyExcept((byte)0xFF);
 
     private static UInt128 Mask(int bits) => bits >= 128 ? UInt128.MaxValue : (UInt128.One << bits) - 1;
 
@@ -114,11 +115,11 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
             return Add(left, Constant(right.Type, unchecked(UInt128.Zero - by.Value)));
         }
 
-        return ReferenceEquals(left, right) ? Constant(left.Type, 0) : Append(Opcode.Sub, left.Type, left, right);
+        return ReferenceEquals(left, right) ? Zero(left.Type) : Append(Opcode.Sub, left.Type, left, right);
     }
 
     public Value Multiply(Value left, Value right) =>
-        IsZero(left) || IsZero(right) ? Constant(left.Type, 0)
+        IsZero(left) || IsZero(right) ? Zero(left.Type)
         : AreConstants(left, right, out var one, out var other) ? Constant(left.Type, unchecked(one.Value * other.Value))
         : left is ConstantInt { Value: var first } && first == UInt128.One ? right
         : right is ConstantInt { Value: var second } && second == UInt128.One ? left
@@ -131,9 +132,9 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
             (left, right) = (right, left);
         }
 
-        if (AreConstants(left, right, out var one, out var other))
+        if (Known(left, right, static (one, other) => one & other) is { } known)
         {
-            return Constant(left.Type, one.Value & other.Value);
+            return known;
         }
 
         if (IsZero(right))
@@ -156,7 +157,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
             (left, right) = (right, left);
         }
 
-        return AreConstants(left, right, out var one, out var other) ? Constant(left.Type, one.Value | other.Value)
+        return Known(left, right, static (one, other) => one | other) is { } known ? known
             : IsZero(right) || ReferenceEquals(left, right) ? left
             : IsAllOnes(right) ? right
             : Append(Opcode.Or, left.Type, left, right);
@@ -169,9 +170,9 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
             (left, right) = (right, left);
         }
 
-        if (AreConstants(left, right, out var one, out var other))
+        if (Known(left, right, static (one, other) => one ^ other) is { } known)
         {
-            return Constant(left.Type, one.Value ^ other.Value);
+            return known;
         }
 
         if (IsZero(right))
@@ -181,7 +182,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
 
         if (ReferenceEquals(left, right))
         {
-            return Constant(left.Type, 0);
+            return Zero(left.Type);
         }
 
         if (IsAllOnes(right) && left is Instruction { Op: Opcode.Xor, Operands: [var turned, var by] } && IsAllOnes(by))
@@ -195,7 +196,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
     /// <summary>All bits turned.</summary>
     public Value Not(Value value) => value is ICmpInst comparison
         ? Append(new ICmpInst { Op = Opcode.ICmp, Type = IRTypes.I1, Operands = comparison.Operands, Predicate = Opposite(comparison.Predicate) })
-        : Xor(value, Constant(value.Type, UInt128.MaxValue));
+        : Xor(value, NumberFor(value.Type, UInt128.MaxValue));
 
     /// <summary>A shift by a number that is smaller than the width.</summary>
     public Value Shift(Opcode op, Value value, Value by)
@@ -219,7 +220,7 @@ internal sealed class InstructionBuilder(Func<string, FunctionType, Function> de
         return Append(op, value.Type, value, by);
     }
 
-    public Value Shift(Opcode op, Value value, int by) => Shift(op, value, Constant(value.Type, by));
+    public Value Shift(Opcode op, Value value, int by) => Shift(op, value, NumberFor(value.Type, (UInt128)by));
 
     /// <summary>
     /// The bits that may be one in a value: what is known without looking far, for the masks that a byte or a half of a

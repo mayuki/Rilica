@@ -82,6 +82,8 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
     private const long Default = 0, Ignore = 1;
     private const long RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
 
+    public static SignalAction OfIgnored { get; } = new(Ignore, 0, 0, 0, IsCallable: false);
+
     public static SignalAction Read(ReadOnlySpan<byte> from, bool isCallable) => new(
         BinaryPrimitives.ReadInt64LittleEndian(from),
         BinaryPrimitives.ReadInt64LittleEndian(from[8..]),

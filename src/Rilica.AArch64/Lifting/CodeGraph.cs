@@ -22,6 +22,12 @@ internal sealed class CodeBlock(CodePlace start)
     /// </summary>
     public IReadOnlyList<CodeBlock> Targets { get; set; } = [];
 
+    /// <summary>
+    /// The functions one of which the last instruction calls by a register, as far as they are known; none for one that calls
+    /// no function so, or one of any.
+    /// </summary>
+    public IReadOnlyList<CodePlace> Callees { get; set; } = [];
+
     /// <summary>All blocks that may run after this one.</summary>
     public IEnumerable<CodeBlock> Followers => ((CodeBlock?[])[Next, Target]).OfType<CodeBlock>().Concat(Targets).Distinct();
 
@@ -56,7 +62,9 @@ internal sealed class CodeGraph
     /// Where the jumps go whose places are in registers, as far as that is known: it takes a translation to find it
     /// (<see cref="FunctionLifter"/>), which may show more code, and more such jumps.
     /// </param>
-    public static CodeGraph Of(MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps)
+    /// <param name="calls">The same of the calls whose functions are in registers. Such a call ends a block.</param>
+    public static CodeGraph Of(
+        MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls)
     {
         // Where instructions begin that something branches to, and where the runs of them end
         var starts = new HashSet<CodePlace> { entry };
@@ -73,7 +81,7 @@ internal sealed class CodeGraph
                 }
 
                 var flow = FlowOf(source, at, instruction);
-                if (flow.IsPlain)
+                if (flow.IsPlain && !calls.ContainsKey(at))
                 {
                     continue;
                 }
@@ -107,6 +115,7 @@ internal sealed class CodeGraph
                     block.Next = flow.GoesOn ? blocks[After(at)] : null;
                     block.Target = flow.Target is { } target ? blocks[target] : null;
                     block.Targets = jumps.TryGetValue(at, out var places) ? [.. places.Select(place => blocks[place])] : [];
+                    block.Callees = calls.TryGetValue(at, out var callees) ? [.. callees] : [];
                     break;
                 }
 

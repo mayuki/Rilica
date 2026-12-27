@@ -104,16 +104,15 @@ public sealed class MachineCodeTests : IDisposable
 
     private const string Added = ".globl added\nadded: add x0, x0, x1\nret";
 
-    /// <summary>A function that C calls, and one that is not translated yet.</summary>
+    /// <summary>A function that C calls, and one that is not translated: it reads the counter of the processor's cycles.</summary>
     private const string Unfinished =
         """
-            .globl added, summed
+            .globl added, cycles
         added:
             add x0, x0, x1
             ret
-        summed:
-            addv b0, v0.16b
-            umov w0, v0.b[0]
+        cycles:
+            mrs x0, pmccntr_el0
             ret
         """;
 
@@ -184,7 +183,7 @@ public sealed class MachineCodeTests : IDisposable
     [Fact]
     public void ALinkerCommandKeepsWhatIsAskedOfMachineCode()
     {
-        string c = Write("c.o", Compile(Caller + " int summed(void); int other(void) { return summed(); }"));
+        string c = Write("c.o", Compile(Caller + " long cycles(void); long other(void) { return cycles(); }"));
         string assembly = Write("added.o", Assemble(Unfinished));
         string bundle = Path.Combine(_directory, "linked");
 
@@ -215,7 +214,7 @@ public sealed class MachineCodeTests : IDisposable
         {
             var request = new LinkRequest { MachineCode = MachineCodeMode.Lift, MissingMachineCode = missing, AddressModel = AddressModel.Host };
             request.Exports.AddRange(["twice", "other"]);
-            request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller + " int summed(void); int other(void) { return summed(); }"))]));
+            request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(Caller + " long cycles(void); long other(void) { return cycles(); }"))]));
             request.Inputs.Add(new InputSource("added.o", IsArchive: false, WholeArchive: true, [new InputMember("added.o", Assemble(Unfinished))]));
             return request;
         }

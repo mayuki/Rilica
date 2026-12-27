@@ -13,10 +13,11 @@ public sealed class LiftedCodeTests
 {
     private static Function Lift(string body, string declaration) => FunctionsOf(body, declaration).Single(static f => f is { Name: "f", IsDeclaration: false });
 
-    private static IEnumerable<Function> FunctionsOf(string body, string declaration)
+    /// <param name="head">What the declaration needs before it.</param>
+    private static IEnumerable<Function> FunctionsOf(string body, string declaration, string head = "")
     {
         var linker = new Linker.Linker(new Linker.LinkOptions { ExportAllFunctions = true, MachineCode = new MachineCodeBinder(MissingMachineCode.Error) }, NullLogger.Instance);
-        linker.Add(Clang.CompileToModule($"extern {declaration}; void *used = (void *)f;", Clang.TripleAArch64, []));
+        linker.Add(Clang.CompileToModule($"{head} extern {declaration}; void *used = (void *)f;", Clang.TripleAArch64, []));
         linker.Add(MachineCodeObject.Read(Clang.Run($".globl f\nf:\n{body}\n.data\ntable: .quad 1, 2, 3", "input.S", [], Clang.TripleAArch64), "test.o"));
         return linker.Link().Modules.SelectMany(static m => m.Functions);
     }
@@ -159,6 +160,111 @@ public sealed class LiftedCodeTests
         Assert.Equal((UInt128)one, Assert.IsType<ConstantInt>(registers.Read(last, register)).Value);
         registers.Finish([]);
         Assert.Equal(isSame ? [] : [(together.Index, register)], registers.Mistaken);
+    }
+
+    // ---- Vectors ----
+
+    private const string Vectors = "typedef unsigned char b16 __attribute__((vector_size(16))); typedef int s4 __attribute__((vector_size(16))); typedef unsigned char b8 __attribute__((vector_size(8)));";
+
+    private static string[] OpcodesOfVectors(string body, string declaration)
+    {
+        // (what is only another name of the same bits is nothing to compute)
+        string[] all = Opcodes(FunctionsOf(body, declaration, Vectors).Single(static f => f is { Name: "f", IsDeclaration: false }));
+        return [.. all.Where(static name => name != nameof(Opcode.BitCast))];
+    }
+
+    [Fact]
+    public void TheHalfThatIsZeroIsNotMadeForWhatTakesTheOther() =>
+        Assert.Equal(["Add", "Sub", "Ret"], OpcodesOfVectors("add v0.8b, v0.8b, v1.8b\nsub v0.4h, v0.4h, v1.4h\nret", "b8 f(b8, b8)"));
+
+    [Fact]
+    public void ANumberThatGoesThroughAVectorRegisterIsTheNumber() =>
+        Assert.Equal(["Add", "Ret"], OpcodesOfVectors("fmov d3, x0\nfmov x4, d3\nadd x0, x4, x1\nret", "long f(long, long)"));
+
+    [Fact]
+    public void ANumberIsHalfAVector() =>
+        Assert.Equal(["Add", "Ret"], OpcodesOfVectors("fmov d1, x0\nadd v0.8b, v0.8b, v1.8b\nret", "b8 f(b8, long)"));
+
+    [Theory]
+    [InlineData("fmov d0, x0")]
+    [InlineData("add v0.8b, v0.8b, v0.8b")]
+    public void WhatIsAboveIsSaidToBeZero(string instruction)
+    {
+        // (nothing said of it would be zero as well, until something else is made of what is not said)
+        var function = FunctionsOf($"{instruction}\nret", "b16 f(b16, long)", Vectors).Single(static f => f is { Name: "f", IsDeclaration: false });
+        var widened = InstructionsOf(function).Single(static i => i.Op is Opcode.InsertElement or Opcode.ShuffleVector && i.Type.Size == 16);
+
+        Assert.Contains(widened.Operands, static operand => operand is ConstantZero);
+    }
+
+    [Fact]
+    public void ALoadOfHalfARegisterIsStoredAsItIs() =>
+        Assert.Equal(["Load", "Store", "Load", "Store", "Ret"], OpcodesOfVectors("ldr d0, [x1]\nstr d0, [x0]\nldr s0, [x1]\nstr s0, [x0]\nret", "void f(long *, long *)"));
+
+    [Fact]
+    public void LogicIsDoneWithTheElementsThatThereAre()
+    {
+        var function = FunctionsOf("add v0.4s, v0.4s, v1.4s\neor v0.16b, v0.16b, v1.16b\nadd v0.4s, v0.4s, v1.4s\nret", "s4 f(s4, s4)", Vectors)
+            .Single(static f => f is { Name: "f", IsDeclaration: false });
+
+        Assert.Equal(["Add", "Xor", "Add", "Ret"], Opcodes(function));
+
+        // (what a load is of nobody has said yet)
+        function = FunctionsOf("ldr q1, [x0]\nadd v0.4s, v0.4s, v0.4s\neor v0.16b, v1.16b, v0.16b\nadd v0.4s, v0.4s, v0.4s\nret", "s4 f(s4, s4 *)", Vectors)
+            .Single(static f => f is { Name: "f", IsDeclaration: false });
+        Assert.Equal(["Load", "Add", "BitCast", "Xor", "Add", "Ret"], Opcodes(function));
+    }
+
+    [Fact]
+    public void ConstantsAreConstants()
+    {
+        var function = FunctionsOf("movi v1.8h, #1, lsl #8\nmvni v2.4s, #0\neor v0.16b, v0.16b, v2.16b\nadd v0.8h, v0.8h, v1.8h\nret", "b16 f(b16)", Vectors)
+            .Single(static f => f is { Name: "f", IsDeclaration: false });
+        var add = InstructionsOf(function).Single(static i => i.Op == Opcode.Add);
+
+        Assert.Equal(Enumerable.Range(0, 16).Select(static i => (byte)(i % 2)), Assert.IsType<ConstantBytes>(add.Operands[1]).Data);
+        Assert.Single(InstructionsOf(function), static i => i is { Op: Opcode.Xor, Operands: [_, ConstantBytes] });
+    }
+
+    [Theory]
+    [InlineData("eor v1.16b, v1.16b, v2.16b", 6)]
+    [InlineData("and v1.16b, v1.16b, v2.16b", 1)]
+    [InlineData("orr v1.16b, v1.16b, v2.16b", 7)]
+    [InlineData("orr v1.8b, v1.8b, v2.8b", 7, 8)]
+    public void WhatIsComputedOfConstantsIsAConstant(string instruction, byte expected, int length = 16)
+    {
+        var function = FunctionsOf($"movi v1.16b, #3\nmovi v2.16b, #5\n{instruction}\nadd v0.16b, v0.16b, v1.16b\nret", "b16 f(b16)", Vectors)
+            .Single(static f => f is { Name: "f", IsDeclaration: false });
+        var add = Assert.Single(InstructionsOf(function), static i => i.Op != Opcode.Ret);
+
+        Assert.Equal(Enumerable.Range(0, 16).Select(i => i < length ? expected : (byte)0), Assert.IsType<ConstantBytes>(add.Operands[1]).Data);
+    }
+
+    [Theory]
+    [InlineData("movi v1.16b, #0", "movi v1.4s, #0", 0)]
+    [InlineData("movi v1.16b, #3", "movi v1.8h, #3, lsl #8", 1)]
+    [InlineData("movi v1.8h, #3", "movi v1.4h, #3", 1)]
+    [InlineData("movi v1.16b, #0xff", "mvni v1.4s, #0", 0)]
+    public void OneConstantOnBothWaysIsThatConstant(string one, string other, int phis) =>
+        Assert.Equal(phis, OpcodesOfVectors($"cbz x0, 0f\n{one}\nb 1f\n0: {other}\n1: add v0.16b, v0.16b, v1.16b\nret", "b16 f(b16, long)").Count(static name => name == nameof(Opcode.Phi)));
+
+    [Fact]
+    public void AnArgumentOnTheStackIsAValueInAVectorRegisterToo() =>
+        Assert.Equal(["Trunc", "ZExt", "Add", "Ret"], OpcodesOfVectors("ldr d0, [sp, #8]\nldr s1, [sp]\nfmov x0, d0\nfmov w1, s1\nadd x0, x0, x1\nret", "long f(long, long, long, long, long, long, long, long, long, long)"));
+
+    [Fact]
+    public void AVectorThatALoopLeavesAloneIsNoneOfItsOwn()
+    {
+        const string body =
+            """
+            0:  add v0.4s, v0.4s, v1.4s
+                subs x0, x0, #1
+                b.ne 0b
+                eor v0.16b, v0.16b, v1.16b
+                ret
+            """;
+
+        Assert.Equal(2, OpcodesOfVectors(body, "s4 f(s4, s4, long)").Count(static name => name == nameof(Opcode.Phi)));
     }
 
     [Theory]

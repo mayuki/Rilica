@@ -320,6 +320,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         using var scope = Enter();
         var previous = t_thread;
         var first = new ProgramThread(new ThreadGroup(this), IsTheProcess ? _processId : NumberOf(Environment.CurrentManagedThreadId));
+        first.Signals.Mask = _blockedAtStart;
         first.Group.Add(first);
         t_thread = first;
         try
@@ -469,7 +470,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private long WriteInitialBlock()
     {
-        const long PageSizeEntry = 6, UserEntry = 11, EffectiveUserEntry = 12, GroupEntry = 13, EffectiveGroupEntry = 14, RandomEntry = 25;
+        const long PageSizeEntry = 6, UserEntry = 11, EffectiveUserEntry = 12, GroupEntry = 13, EffectiveGroupEntry = 14, CapabilitiesEntry = 16, RandomEntry = 25,
+            MoreCapabilitiesEntry = 26;
 
         // (musl's RILICA_AT_THREADS, which is none of Linux's: any thread may call a library, and has a thread pointer)
         const long ThreadsEntry = 0x10000;
@@ -481,6 +483,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         [
             (PageSizeEntry, PageSize), (UserEntry, _user.User), (EffectiveUserEntry, _user.EffectiveUser),
             (GroupEntry, _user.Group), (EffectiveGroupEntry, _user.EffectiveGroup),
+            (CapabilitiesEntry, MachineCpu.Capabilities), (MoreCapabilitiesEntry, MachineCpu.MoreCapabilities),
             (RandomEntry, 0), .. TakesHostAddresses ? [(ThreadsEntry, 1L)] : ReadOnlySpan<(long, long)>.Empty, (0, 0),
         ];
 

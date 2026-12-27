@@ -12,7 +12,7 @@ namespace Rilica.AArch64.Lifting;
 /// Nothing is taken for granted of which registers a function keeps for its caller: only functions that C calls have to do
 /// as the calling convention says, and the others agree with each other on what they like.
 /// </remarks>
-internal sealed record CallSummary(ulong Uses, ulong Changes, bool UsesStack, bool KeepsStack)
+internal sealed record CallSummary(UInt128 Uses, UInt128 Changes, bool UsesStack, bool KeepsStack)
 {
     /// <summary>What there is to suppose of a function that is not known, or not yet: one that calls itself, by whatever others.</summary>
     public static CallSummary Anything { get; } = new(AllRegisters, AllRegisters, UsesStack: true, KeepsStack: false);
@@ -21,13 +21,14 @@ internal sealed record CallSummary(ulong Uses, ulong Changes, bool UsesStack, bo
     /// All but the one with the way back. Whoever calls puts the same into that (<see cref="FunctionLifter"/>), and what it
     /// is after the call nobody asks.
     /// </summary>
-    private const ulong AllRegisters = ((1UL << Registers.LinkRegister) - 1) | (0b1111UL << Registers.Negative);
+    private static UInt128 AllRegisters =>
+        ((UInt128.One << Registers.LinkRegister) - 1) | ((UInt128)0b1111 << Registers.Negative) | ((UInt128)uint.MaxValue << Registers.FirstVector);
 
-    public static IEnumerable<int> In(ulong registers)
+    public static IEnumerable<int> In(UInt128 registers)
     {
-        for (; registers != 0; registers &= registers - 1)
+        for (; registers != UInt128.Zero; registers &= registers - 1)
         {
-            yield return System.Numerics.BitOperations.TrailingZeroCount(registers);
+            yield return (int)UInt128.TrailingZeroCount(registers);
         }
     }
 }

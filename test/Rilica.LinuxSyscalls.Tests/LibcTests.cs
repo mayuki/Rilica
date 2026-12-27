@@ -170,6 +170,47 @@ public abstract class LibcTests(AddressModel model) : IDisposable
             "-fno-builtin"));
 
     [Fact]
+    public void ComparesBlocksOfAnySizeAnywhere() => Assert.Equal(
+        "ok -1 1 0\n",
+        Run(
+            """
+            #include <stdio.h>
+            #include <string.h>
+            #include <strings.h>
+            #include <stdlib.h>
+            static int sign(int x) { return (x > 0) - (x < 0); }
+            static int least(const void *a, const void *b, size_t n)
+            {
+                const volatile unsigned char *p = a, *q = b;
+                for (; n; n--, p++, q++) if (*p != *q) return *p < *q ? -1 : 1;
+                return 0;
+            }
+            static int by_name(const void *a, const void *b) { return memcmp(a, b, 5); }
+            int main(int argc, char **argv)
+            {
+                static unsigned char a[400], b[400];
+                for (int n = 0; n < 150; n++)
+                    for (int at = 0; at <= n; at++) {
+                        int from = n % 9, to = at % 7;
+                        for (int i = 0; i < 200; i++) a[from + i] = b[to + i] = (unsigned char)(i * 29 + n);
+                        b[to + at] ^= 0x80 | at;
+                        if (sign(memcmp(a + from, b + to, n)) != least(a + from, b + to, n)) return 1;
+                        if (!bcmp(a + from, b + to, n) != !least(a + from, b + to, n)) return 2;
+                    }
+                char names[4][5] = { "peas", "beans", "bean", "leek" };
+                qsort(names, 4, 5, by_name);
+                if (memcmp(names, "bean\0beansleek\0peas", 20)) return 3;
+                /* what is compared is read before it is written to */
+                int same = memcmp(a, b, argc);
+                a[0] = 1, b[0] = 2;
+                int before = memcmp(a, b, argc);
+                a[0] = 3;
+                printf("ok %d %d %d\n", sign(before), sign(memcmp(a, b, argc)), same - same);
+                return 0;
+            }
+            """));
+
+    [Fact]
     public void UsesFilesAndDirectories()
     {
         using var program = LinuxProgram.BuildWithLibc(

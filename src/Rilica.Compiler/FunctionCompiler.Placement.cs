@@ -220,7 +220,7 @@ internal sealed partial class FunctionCompiler
                             _ => true,
                         };
 
-                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsForMachineCode: true }:
+                    case Function { IsRegisterAccessor: true } or Function { IsMethodAddress: true } or Function { IsMemoryComparison: true } or Function { IsForMachineCode: true }:
                         return true;
 
                     case Function { IsIntrinsic: true } intrinsic:
@@ -312,10 +312,11 @@ internal sealed partial class FunctionCompiler
                     case Function { IsRegisterAccessor: true } accessor:
                         return accessor.Name!.StartsWith(ModuleCompiler.GlobalGetPrefix, StringComparison.Ordinal) ? Effects.Reads : Effects.Writes;
 
-                    case Function { IsMethodAddress: true } or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape }:
+                    case Function { IsMethodAddress: true }
+                        or Function { Name: MachineCodeFunctions.EnterStack or MachineCodeFunctions.Shape or MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2 }:
                         return Effects.None;
 
-                    case Function { Name: MachineCodeFunctions.Stack }:
+                    case Function { IsMemoryComparison: true } or Function { Name: MachineCodeFunctions.Stack }:
                         return Effects.Reads;
 
                     // The size of a memory that can grow is read where the program reads it, not after a call
@@ -357,7 +358,8 @@ internal sealed partial class FunctionCompiler
                 or "lrint" or "llrint" or "lround" or "llround" or "fptosi.sat" or "fptoui.sat" or "is.fpclass" or "scmp" or "ucmp"
                 or "wasm.memory.size" or "threadlocal.address" or "prefetch" => Effects.None,
             ChecksumLoops.Turns => Effects.None,
-            ChecksumLoops.Words => Effects.Reads,
+            ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
+            VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
             FunctionLowering.OneTable => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,

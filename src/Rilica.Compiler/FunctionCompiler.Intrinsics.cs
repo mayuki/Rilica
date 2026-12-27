@@ -42,6 +42,12 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
+        if (BaseName(name) is VectorIdioms.LoadPoints or VectorIdioms.StorePoints or VectorIdioms.StorePoint)
+        {
+            EmitPoints(call, BaseName(name));
+            return;
+        }
+
         if (IsVectorCall(call))
         {
             EmitVectorIntrinsic(call);
@@ -215,9 +221,18 @@ internal sealed partial class FunctionCompiler
             case "frameaddress" when arguments[0] is ConstantInt { IsZero: true }:
                 // A program compares it with the addresses of variables and of other frames, to end a recursion before the
                 // stack does: it is a place on the stack that the program's variables are on
-                if (_module.UsesHostAddresses)
+                // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                if (_module.UsesHostAddresses && IsSplit)
                 {
-                    // (it holds zero, as where a chain of frames ends: a program that follows one stops here)
+                    // In the function's frame: the method of a part ends before the function does
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.LoadConstant(0L);
+                    EmitHand(CilType.I8);
+                    EmitHandedAddress(FramePlace, CilType.I8);
+                    _il.Emit(ILOpCode.Conv_u8);
+                }
+                else if (_module.UsesHostAddresses)
+                {
                     int place = NewLocal(CilType.I8);
                     _il.LoadConstant(0L);
                     _il.StoreLocal(place);
