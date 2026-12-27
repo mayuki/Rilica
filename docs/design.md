@@ -1963,9 +1963,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bits the mask is the sign of what they are apart in 64 bits. It is two or three instructions more than a jump that is
   predicted well, as most are, so it is for the kinds that are cheap this way and that programs decide by data: the amount of
   a number (`llvm.abs`), a value or 0, one of two constants, and of two pointers of which a loop around does not change one,
-  as a compressor has them that looks for a match in one of the two halves of its window. What such pointers are apart is
-  computed before that loop. The least and the greatest of two numbers stay jumps: with 65535 it had LZ4's best compression
-  run 1.7% longer. So do two pointers that both change, which took 0.8% there.
+  as a compressor has them that looks for a match in one of the two halves of its window. What the
+  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. The least and the greatest
+  of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
+  which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
