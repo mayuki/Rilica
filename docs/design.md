@@ -2660,8 +2660,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, that of a thread,
   `getrusage` and `times`) is the system's count for the process, with all that .NET and other code in it did, and so
   are the memory and the rest that `getrusage` tells. Windows counts of that only the most memory and the pages that
-  were not there, and nothing of children. Where a `TimeProvider` is set, the time is that of it instead and the rest
-  is 0, so that a run can be repeated.
+  were not there, which are the process's for a thread too, and nothing of children. On macOS all the time of a thread
+  is that of its own code. Where a `TimeProvider` is set, the time is that of it instead and the rest is 0, so that a
+  run can be repeated.
 
 ### Signals
 
