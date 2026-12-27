@@ -82,9 +82,11 @@ public abstract class SharedMemoryTests(AddressModel model)
     private LinuxProgram Build() => LinuxProgram.BuildFreestanding(Source, model);
 
     /// <summary>
-    /// What Linux says of the page at an address of the program's: whether it is shared (<c>s</c>) or not (<c>p</c>).
+    /// What Linux says of the page at an address of the program's: whether it is shared (<c>s</c>) or not (<c>p</c>), and
+    /// which file it is of, by its device and number. Shared pages without a file are of one that Linux makes for each
+    /// <c>mmap</c>.
     /// </summary>
-    private char KindAt(LinuxProgram program, long address)
+    private (char Kind, string File) PageAt(LinuxProgram program, long address)
     {
         long place = address + (model == AddressModel.Host ? 0 : program.Program.Memory.Pointer);
         foreach (string line in File.ReadLines("/proc/self/maps"))
@@ -92,12 +94,15 @@ public abstract class SharedMemoryTests(AddressModel model)
             string[] parts = line.Split(' ', 3), range = parts[0].Split('-');
             if (Convert.ToInt64(range[0], 16) <= place && place < Convert.ToInt64(range[1], 16))
             {
-                return parts[1][3];
+                return (parts[1][3], FileOf(line));
             }
         }
 
-        return '-';
+        return ('-', "");
     }
+
+    /// <param name="line">One of <c>/proc/self/maps</c>: from-to kind offset device number name.</param>
+    private static string FileOf(string line) => string.Join(' ', line.Split(' ', 6)[3..5]);
 
     [Fact]
     public void PagesAreGivenZeroedAndTakenBack()
@@ -138,20 +143,27 @@ public abstract class SharedMemoryTests(AddressModel model)
         using var program = Build();
         Assert.Equal(0, program.Call<long>("map_as", 2 * Page, Shared));
         long shared = program.Call<long>("where");
-        Assert.Equal(('s', 's'), (KindAt(program, shared), KindAt(program, shared + Page)));
+        Assert.Equal(('s', 's'), (PageAt(program, shared).Kind, PageAt(program, shared + Page).Kind));
         Assert.True(program.Host.Memory.IsShared(shared + Page + 5));
 
         Assert.Equal(0, program.Call<long>("map_as", Page, Private));
         long own = program.Call<long>("where");
-        Assert.Equal('p', KindAt(program, own));
+        Assert.Equal('p', PageAt(program, own).Kind);
         Assert.False(program.Host.Memory.IsShared(own));
 
-        // What is given back is nobody's: a memory of the program's own has a page of its own there again
+        // What is given back is there no more: a memory of the program's own has a page of its own there again. With
+        // addresses of the host another thread may have a page there at once, as .NET has shared ones for its code.
         Assert.Equal(0, program.Call<long>("map_as", 2 * Page, Shared));
         long other = program.Call<long>("where");
+        var (kind, file) = PageAt(program, other);
+        Assert.Equal('s', kind);
         Assert.Equal(0, program.Call<long>("give_back", 0L, 2 * Page));
-        Assert.Equal(model == AddressModel.Host ? '-' : 'p', KindAt(program, other));
+        Assert.DoesNotContain(File.ReadLines("/proc/self/maps"), line => FileOf(line) == file);
         Assert.False(program.Host.Memory.IsShared(other));
+        if (model == AddressModel.Isolated)
+        {
+            Assert.Equal('p', PageAt(program, other).Kind);
+        }
     }
 
     [Fact]
