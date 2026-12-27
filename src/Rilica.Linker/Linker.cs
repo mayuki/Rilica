@@ -1378,7 +1378,10 @@ public sealed class Linker
                 }
                 catch (RelocationException e)
                 {
-                    throw new LinkException($"the initial value of '{variable.Name}' ({chunk.Module.Name}) has what is not known before the program is loaded: {e.Message}");
+                    throw new LinkException($"the initial value of '{variable.Name}' ({chunk.Module.Name}) has what is not known before the program is loaded: {e.Message}")
+                    {
+                        IsOfMachineCode = chunk.Module.MachineCode is not null,
+                    };
                 }
 
                 relocations.AddRange(offsets.Select(at => address + at));

@@ -248,8 +248,11 @@ public sealed class MachineCodeTests : IDisposable
     [Fact]
     public void AnErrorHasAdviceWhereAllOfItIsOfMachineCode()
     {
-        // A relocation in data that is not supported
-        Assert.StartsWith("--machine-code skip ", AdviceFor(Caller, Assemble($"{Added}\n.data\n.globl table\ntable: .word added@PLT - ."), "twice"), StringComparison.Ordinal);
+        // Relocations in data that are not supported: of a kind that is not, and of an address where there is no room for one
+        foreach (string value in (string[])[".word added@PLT - .", ".hword table"])
+        {
+            Assert.StartsWith("--machine-code skip ", AdviceFor(Caller, Assemble($"{Added}\n.data\n.globl table\ntable: {value}"), "twice"), StringComparison.Ordinal);
+        }
 
         // A name that C has twice
         Assert.Null(AdviceFor("int f(void) { return 1; }", Compile("int f(void) { return 2; }"), "f"));
@@ -389,7 +392,7 @@ public sealed class MachineCodeTests : IDisposable
         const string source =
             """
             long twice_old(long v) { return v; }
-            __asm__(".symver twice_old, twice@LIB_1.0");
+            __asm__(".symver twice_old, twice@LIB_1.0 // the old one; it stays");
             long twice_new(long v) { return v + v; }
             __asm__(".text; .symver twice_new, twice@@LIB_2.0");
             """;
