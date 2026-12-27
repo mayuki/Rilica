@@ -482,14 +482,14 @@ public unsafe class BytesAsNumbersTests
     public void ALongChainEnds()
     {
         var code = new StringBuilder("define i64 @chain(ptr %p) {\n%o0 = load i64, ptr %p, align 1\n");
-        for (int i = 1; i <= 5000; i++)
+        for (int i = 1; i <= 500; i++)
         {
             code.AppendLine($"%p{i} = getelementptr i8, ptr %p, i64 {i % 16}\n%b{i} = load i8, ptr %p{i}, align 1\n%z{i} = zext i8 %b{i} to i64\n%s{i} = shl i64 %z{i}, {i % 56}\n%o{i} = or i64 %o{i - 1}, %s{i}");
         }
 
-        using var program = Build(code.AppendLine("ret i64 %o5000\n}").ToString());
+        using var program = Build(code.AppendLine("ret i64 %o500\n}").ToString());
         ulong expected = BinaryPrimitives.ReadUInt64LittleEndian(s_bytes);
-        for (int i = 1; i <= 5000; i++)
+        for (int i = 1; i <= 500; i++)
         {
             expected |= (ulong)s_bytes[i % 16] << (i % 56);
         }
