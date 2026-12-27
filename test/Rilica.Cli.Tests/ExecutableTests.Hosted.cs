@@ -24,6 +24,27 @@ public sealed partial class ExecutableTests
         </Project>
         """;
 
+    /// <summary><see cref="Surroundings"/> as the work of a thread that the program starts.</summary>
+    private static string SurroundingsOfThread =>
+        Surroundings.Replace("int main(", "static int look(") +
+        """
+
+        #include <pthread.h>
+        static _Thread_local int count;
+        static void *run(void *arguments)
+        {
+            while (((char **)arguments)[count]) count++;
+            return (void *)(long)look(count, arguments);
+        }
+
+        int main(int argc, char **argv)
+        {
+            pthread_t thread;
+            void *result;
+            return pthread_create(&thread, NULL, run, argv) || pthread_join(thread, &result) || count ? 1 : (int)(long)result;
+        }
+        """;
+
     private const string Application =
         """
         using Rilica.LinuxSyscalls;
@@ -53,7 +74,7 @@ public sealed partial class ExecutableTests
     [InlineData(AheadOfTime)]
     public void IsRunByAnApplication(params string[] options)
     {
-        Assert.Equal(0, Compile(Library.Musl, Surroundings, "--hosted", "Media.Tool"));
+        Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--hosted", "Media.Tool"));
         Assert.False(File.Exists(At("program.runtimeconfig.json")));
         File.WriteAllText(At("application.csproj"), ProjectOfApplication);
         File.WriteAllText(At("Application.cs"), Application);

@@ -336,10 +336,14 @@ public sealed partial class LinuxSyscallHost : IDisposable
             start(WriteInitialBlock());
             first.Group.End(0);
         }
+        catch (Exception exception) when (LeavesTogether(first, exception))
+        {
+            throw new UnreachableException();
+        }
         catch (ThreadExitException exit)
         {
             // (the others go on, unless it is their end that has ended this one)
-            return first.Group.WaitForEnd(exit.ExitCode);
+            return first.Group.WaitForEnd(first, exit.ExitCode);
         }
         catch (LinuxExitException exit)
         {
@@ -352,7 +356,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             FlushStandardStreams();
         }
 
-        return first.Group.WaitForEnd(0);
+        return first.Group.WaitForEnd(first, 0);
     }
 
     /// <summary>

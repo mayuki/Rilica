@@ -42,6 +42,11 @@ public static class SyscallImports
             // (what the host held is given back by now, and the program's own frames are as they were)
             return host.EndProcess(exit.ExitCode);
         }
+        catch (Exception) when (host.IsHosted)
+        {
+            // (here too, before the thread waits for the others to leave the program with it)
+            throw;
+        }
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----

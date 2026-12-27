@@ -21,12 +21,23 @@ public sealed class HostedClassTests
             public abstract class ProgramInstance
             {
                 public abstract void Run(long block);
+                public abstract void RunThread(long method, long argument);
                 public abstract void Release();
                 public int Code;
+                public ProgramInstance NewThread() => (ProgramInstance)MemberwiseClone();
             }
             public static class HostedImports
             {
                 public static void done(int code, ProgramInstance program) => program.Code += code;
+                public static int run_thread(long method, int argument, ProgramInstance program)
+                {
+                    var thread = program.NewThread();
+                    thread.Code = 0;
+                    var started = new Thread(() => thread.RunThread(method, argument));
+                    started.Start();
+                    started.Join();
+                    return thread.Code;
+                }
             }
             public sealed class ProgramOptions
             {
@@ -73,10 +84,11 @@ public sealed class HostedClassTests
         void _start_c(int *given) { done(*where + called(*given)); count++; }
         """;
 
-    private static CompiledProgram Build(string source, Action<CompilerOptions>? compile = null, AddressModel model = AddressModel.Host, string? triple = null, WarningLog? log = null) =>
+    private static CompiledProgram Build(string source, Action<CompilerOptions>? compile = null, AddressModel model = AddressModel.Host, string? triple = null, WarningLog? log = null, string optimization = "-O2") =>
         CompiledProgram.Build(source, new CompiledProgram.Options
         {
             Log = log,
+            ClangOptions = [optimization],
             Triple = triple ?? Clang.TripleAArch64,
             Link = options => options.AddressModel = model,
             Compile = options =>
@@ -180,12 +192,47 @@ public sealed class HostedClassTests
         Assert.Contains("Linux on AArch64", ErrorOf("void _start(void) { }", model: AddressModel.Isolated, triple: Clang.Triple32));
     }
 
-    [Fact]
-    public void WarnsOfWhatNeedsAnotherThread()
+    /// <summary>
+    /// A thread has the program's data and functions in common with the others, and its own thread-local variables and thread pointer.
+    /// </summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O2")]
+    public void EachThreadHasWhatIsItsOwn(string optimization)
     {
+        const string Threads =
+            """
+            __attribute__((warning("[one thread] it fails"))) int run_thread(long method, int argument);
+            void done(int);
+            long method_address(void (*)(void *)) __asm__("rilica.method.address");
+            long __rilica_thread_pointer;
+            static int shared = 1;
+            static _Thread_local int own = 5, *at = &shared, zero[100];
+            static int added(int value) { return own += value; }
+            int (*called)(int) = added;
+            static void thread(void *argument)
+            {
+                if (__rilica_thread_pointer || zero[99] || at != &shared) return;
+                __rilica_thread_pointer = zero[99] = 1;
+                ++*at;
+                done(called((int)(long)argument));
+            }
+            void _start_c(int *given)
+            {
+                __rilica_thread_pointer = 7;
+                called(*given);
+                int first = run_thread(method_address(thread), 10), second = run_thread(method_address(thread), 20);
+                done(first == 15 && second == 25 && shared == 3 && __rilica_thread_pointer == 7 && !zero[99] ? own : -1);
+            }
+            """;
         var log = new WarningLog();
-        using var program = Build("__attribute__((warning(\"[one thread] use --address-model host\"))) void done(int);\nvoid _start_c(int *given) { done(*given); }", log: log);
-        Assert.Contains("--hosted", Assert.Single(log.Messages));
+        using var program = Build(Threads, log: log, optimization: optimization);
+        Assert.Equal(8 + 1000 * 9, Use(program,
+            """
+            RunningProgram first = Tool.Start(new ProgramOptions()), second = Tool.Start(new ProgramOptions());
+            return first.Continue(3) + 1000 * second.Continue(4);
+            """));
+        Assert.Empty(log.Messages);
     }
 
     [Fact]

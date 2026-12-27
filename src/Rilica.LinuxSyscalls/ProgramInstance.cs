@@ -15,6 +15,10 @@ public abstract class ProgramInstance
     /// <param name="block">The address of the arguments, the environment and the auxiliary vector.</param>
     public abstract void Run(long block);
 
+    /// <summary>Runs a thread that the program starts, for which this is a state of its own (<see cref="CreateThread"/>).</summary>
+    /// <param name="method">The method that it runs, of one argument (<c>rilica.method.address</c>).</param>
+    public abstract void RunThread(long method, long argument);
+
     /// <summary>Gives back what the program had: none of its code runs any more.</summary>
     public abstract void Release();
 
@@ -23,6 +27,12 @@ public abstract class ProgramInstance
 
     /// <summary>The program's <c>malloc</c>.</summary>
     internal ProgramBlocks Blocks { get; } = new();
+
+    /// <summary>
+    /// The state of a further thread. It has all in common with this one but what is each thread's own, which the program's code makes
+    /// as the thread begins.
+    /// </summary>
+    internal ProgramInstance CreateThread() => (ProgramInstance)MemberwiseClone();
 
     /// <summary>Gives everything back that the program had, whether or not it did so itself.</summary>
     internal void GiveBack()

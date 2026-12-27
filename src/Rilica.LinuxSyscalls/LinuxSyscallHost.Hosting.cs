@@ -8,11 +8,11 @@ namespace Rilica.LinuxSyscalls;
 public sealed unsafe partial class LinuxSyscallHost
 {
     /// <summary>
-    /// The number that the first process has which none of Linux's ever has (<c>PID_MAX_LIMIT</c>). Each run has one of its own: a
-    /// program makes names of it that are to be nobody else's (<c>/tmp/x.1234</c>), and one that finds its number in a
-    /// file takes it for another process that has ended.
+    /// The number that the first process has: twice what any of Linux's may have (<c>PID_MAX_LIMIT</c>), so that no thread has it
+    /// either (<see cref="NumberOf"/>). Each run has one of its own: a program makes names of it that are to be nobody else's
+    /// (<c>/tmp/x.1234</c>), and one that finds its number in a file takes it for another process that has ended.
     /// </summary>
-    private const int FirstHostedProcess = 1 << 22;
+    private const int FirstHostedProcess = 1 << 23;
     private static int s_hosted;
 
     /// <summary>For how long a stream of the application's may take to leave off, once the program has ended.</summary>
@@ -21,6 +21,9 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <summary>The threads of the program that an application runs, from before its first one is there.</summary>
     private ThreadGroup? _hosted;
     private ProgramInstance? _instance;
+
+    /// <summary>Whether an application runs the program.</summary>
+    internal bool IsHosted => _hosted is not null;
 
     /// <summary>What is told with which code the program has ended, or what went wrong, once all is given back.</summary>
     private Action<int, Exception?>? _whenGone;

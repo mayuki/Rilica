@@ -253,6 +253,12 @@ public sealed partial class LinuxSyscallHost
         /// </summary>
         public unsafe long Write(ReadOnlySpan<HostKernel.Buffer> buffers)
         {
+            if (host.CurrentSignals.Group.HasEnded)
+            {
+                // (while the thread waited for another one's write)
+                return Error(LinuxErrno.Interrupted);
+            }
+
             long total = 0;
             foreach (var buffer in buffers)
             {
