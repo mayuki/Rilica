@@ -21,6 +21,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
 | Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
 | QuickJS | 2024-01-13 | its interpreter over programs of JavaScript: calls, loops of integers, a sort that calls back, strings and regular expressions, typed arrays, objects of a class |
+| Opus | 1.5.2 | two seconds of stereo sound encoded and decoded, as music (a transform and numbers of floating point) and as speech (predictions, and integers that stop at the ends of their type) |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -40,7 +41,7 @@ function of the library is called many times in a pass, and a runtime with tiers
 the warm-up. Their input is the tar file of Zstandard's release followed by wasi-libc's archive of objects:
 11.8 MB of C, text and code. The slowest levels are given the first megabytes of it (zlib 9 and bzip2 four,
 Zstandard 19 one). SQLite's driver makes a table of 100,000 rows of its own numbers and touches no file. The image of
-`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise.
+`webp` and `image` is computed as well (`photo.h`): noise of several sizes laid over each other, edges, and a sensor's noise. So is the sound of `opus`: two voices that glide, and noise.
 
 The libraries are not in the repository. The script fetches each as its release and checks the archive's SHA-256,
 and what it fetched and what clang made of it stays in `artifacts/bench/programs`.
@@ -171,7 +172,7 @@ SQLite. So:
   phis in the main. With a phi and
   its values in one local it is 21,295 bytes with 88 locals, and `bzip2.decompress` is 1.16 for 2.74.
   `sqlite3VdbeExec`, the loop that runs SQLite's bytecode, was 78,418 bytes (43,750 instructions, 3,269 blocks),
-  and still 65,014 with the phis' locals shared. It is compiled as 40 methods now, the loop with the short
+  and still 65,014 with the phis' locals shared. It was compiled as 40 methods from then on, the loop with the short
   instructions (28,725 bytes) and 39 of the long ones, each of which the JIT optimizes: SQLite's paths take 0.76 of
   the time they took (`sqlite.insert` 0.62, `sqlite.scan` 0.71). Both are in [design.md](design.md) (Where values
   are held, A function as several methods). No other function of the five is past a limit (the next are 27,790
@@ -1121,6 +1122,92 @@ changes of this section and after them:
 
 `musl` and Native AOT are with addresses of the host again, but for the columns that say isolated. A value of QuickJS's is 8 bytes on a
 machine of 32 bits, as WASI's is, and 16 on one of 64, so WASI's programs copy less.
+
+What the interpreter carries from one instruction to the next then was in memory still, since it is needed after calls
+([design.md](design.md#the-registers-of-an-interpreters-loop)). With that changed, new divided by old, with addresses of the host (instructions
+on Arm64 of `native`'s and with the JIT; time on the M4 of nine runs, on the Xeon of six pairs, medians):
+
+| | Instructions before | Instructions | M4, JIT | M4, Native AOT | Xeon, JIT | Xeon, Native AOT |
+|---|---:|---:|---:|---:|---:|---:|
+| `quickjs.calls` | 2.15 | 1.51 | 0.775 | 0.569 | 0.908 | 0.662 |
+| `quickjs.loops` | 2.04 | 1.52 | 0.611 | 0.402 | 0.867 | 0.986 |
+| `quickjs.sort` | 1.67 | 1.51 | 0.961 | 0.993 | 0.935 | 1.038 |
+| `quickjs.strings` | 0.81 | 0.80 | 0.991 | 0.987 | 1.004 | 0.998 |
+| `quickjs.arrays` | 1.88 | 1.50 | 0.679 | 0.498 | 0.883 | 0.930 |
+| `quickjs.objects` | 1.38 | 1.17 | 0.938 | 0.735 | 0.935 | 1.024 |
+| Geometric mean | | | 0.812 | 0.659 | 0.921 | 0.929 |
+
+To leave in registers what the loop only carries along was tried too: 0.795 and 0.648 on the M4, and 1.015 on the Xeon with the JIT, whose
+processor has fewer registers.
+
+### Sound
+
+Opus was the first program here with many sums that stop at the ends of their type and with sums of floating point in order, and
+each of those was a call of the runtime's. They are computed in place now, as are divisions of vectors
+([design.md](design.md#values), and [there](design.md#vectors) for vectors). Instructions on Arm64 of `native`'s, in the program's own functions, with addresses of the host and the JIT:
+
+| | Before | Now |
+|---|---:|---:|
+| `opus.music.encode` | 1.60 | 1.35 |
+| `opus.music.decode` | 1.54 | 1.43 |
+| `opus.speech.encode` | 1.80 | 1.37 |
+| `opus.speech.decode` | 1.75 | 1.36 |
+
+Times on the Xeon with .NET 11.0.1 (the least of three runs, and by `native`'s), where `musl` takes 0.88, 1.00, 0.85 and 0.94 of what it did:
+
+| | `native` | WASI | `node` | `musl` | Native AOT, x86-64-v3 |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 12.1 ms | 1.32 | 1.25 | 1.03 | 1.06 |
+| `opus.music.decode` | 3.4 ms | 1.29 | 1.27 | 1.06 | 1.23 |
+| `opus.speech.encode` | 32.5 ms | 1.63 | 1.42 | 1.14 | 1.17 |
+| `opus.speech.decode` | 2.3 ms | 1.69 | 1.77 | 1.13 | 1.37 |
+
+On the M4 (.NET 11.0.0, nine runs), new divided by old (medians), and the least by `native`'s before and after; the JIT's against `native`
+is with .NET's own settings:
+
+| | `native` | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 7.43 ms | 0.887 | 1.53 to 1.44 | 0.872 | 1.33 to 1.18 |
+| `opus.music.decode` | 1.85 ms | 1.004 | 1.94 to 1.94 | 0.990 | 1.16 to 1.18 |
+| `opus.speech.encode` | 20.85 ms | 0.808 | 1.49 to 1.27 | 0.806 | 1.52 to 1.24 |
+| `opus.speech.decode` | 1.29 ms | 0.910 | 1.26 to 1.18 | 0.888 | 1.24 to 1.16 |
+| Geometric mean | | 0.900 | 1.54 to 1.43 | 0.887 | 1.31 to 1.19 |
+
+`musl` and Native AOT are with addresses of the host. For an x64 processor of any age, which is what Native AOT compiles for unless it is
+told, `opus.music.encode` takes 4.6 times native's time: `vfmaq_f32` of `arm_neon.h` rounds once, and without the instruction for that each
+is a call of the C library's `fmaf`. `-p:IlcInstructionSet=x86-64-v3` has it, and so has every Arm64 processor.
+
+The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
+two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with
+`-ffp-contract=off`, without which clang makes one operation of a product and a sum where the processor has it.
+
+### Where a large function is divided
+
+Three interpreters are past the JIT's limits and compiled as several methods: SQLite's `sqlite3VdbeExec`, PCRE2's `match` and QuickJS's
+`JS_CallInternal`. Which of their blocks are a method was decided by size alone until then, and SQLite's loop called one 34.2 million times for
+75.1 million instructions of its bytecode. It is decided by how often a block is estimated to run now, and the methods hand less to each other
+([design.md](design.md#a-function-as-several-methods)): 17.8 million calls. New divided by old, with the JIT and addresses of the host
+(instructions on Arm64; time on the M4 of nine runs, on the Xeon of six pairs, medians):
+
+| | Instructions | M4 | Xeon |
+|---|---:|---:|---:|
+| `sqlite.insert` | | 0.959 | 0.976 |
+| `sqlite.index` | | 0.973 | 1.001 |
+| `sqlite.lookup` | | 0.970 | 0.960 |
+| `sqlite.scan` | | 0.869 | 0.899 |
+| `sqlite.group` | | 0.970 | 0.993 |
+| `sqlite.join` | | 0.984 | 0.988 |
+| `sqlite.change` | | 0.901 | 0.949 |
+| SQLite, all of them | 0.942 | 0.946 | 0.966 |
+| `pcre2.words` | 1.063 | 1.057 | 1.011 |
+| `pcre2.calls` | 0.893 | 0.803 | 0.937 |
+| `pcre2.lines` | 0.933 | 0.844 | 0.941 |
+| `pcre2.numbers` | 0.900 | 0.771 | 0.872 |
+| `quickjs.calls` | 0.969 | 0.884 | 0.862 |
+| `quickjs`, the other five | 1.011 | 0.990 | 0.998 |
+
+In `pcre2.words` the place where a try of the pattern returns to is a part, which is called at each of them. An estimate from the function alone
+cannot tell that. PCRE2 is not one of the script's programs: it is 10.44, `pcre2_match` with four patterns over the first MB of the input.
 
 ### Compiled ahead with a measured profile
 

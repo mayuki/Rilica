@@ -149,7 +149,11 @@ internal abstract class FunctionRewriting(Function function)
     protected CallInst Call(List<Instruction> code, string name, VectorType type, params Value[] operands) => Call(code, name, type, type, operands);
 
     /// <summary>The same with a result of another type than that of the vectors that it is for.</summary>
-    protected CallInst Call(List<Instruction> code, string name, VectorType type, IRType result, Value[] operands)
+    protected CallInst Call(List<Instruction> code, string name, VectorType type, IRType result, Value[] operands) =>
+        CallNamed(code, $"llvm.{name}.v{type.Count}{(type.Element is FloatType ? 'f' : 'i')}{FunctionCompiler.ElementBits(type.Element)}", result, operands);
+
+    /// <summary>A call of an intrinsic by its whole name.</summary>
+    protected CallInst CallNamed(List<Instruction> code, string name, IRType result, params Value[] operands)
     {
         operands = Array.ConvertAll(operands, Now);
         var signature = new FunctionType { Return = result, Params = Array.ConvertAll(operands, static operand => operand.Type) };
@@ -161,11 +165,14 @@ internal abstract class FunctionRewriting(Function function)
             Callee = new Function
             {
                 Type = function.Parent.PointerType,
-                Name = $"llvm.{name}.v{type.Count}{(type.Element is FloatType ? 'f' : 'i')}{FunctionCompiler.ElementBits(type.Element)}",
+                Name = name,
                 FunctionType = signature,
                 Linkage = Linkage.External,
             },
             Operands = operands,
         });
     }
+
+    /// <summary>An integer of 16, 32 or 64 bits with its bytes the other way round.</summary>
+    protected CallInst SwapBytes(List<Instruction> code, Value number) => CallNamed(code, $"llvm.bswap.i{number.Type.IntegerBits}", number.Type, number);
 }

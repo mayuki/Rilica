@@ -8,8 +8,8 @@ namespace Rilica.Runtime;
 
 /// <content>
 /// What is done with each element of a vector and <c>System.Runtime.Intrinsics</c> has for some processors only: the
-/// shifts by a count that each element has of its own, and the counts of its bits. The elements are integers without a
-/// sign. A shift by all the bits or more shifts every bit out, as the instructions have it: zero is left, or the sign of
+/// shifts by a count that each element has of its own, the counts of its bits and their opposite order, and the nearest
+/// integer. The elements of the others are integers without a sign. A shift by all the bits or more shifts every bit out, as the instructions have it: zero is left, or the sign of
 /// each element.
 /// </content>
 public static unsafe partial class Ops
@@ -449,4 +449,77 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector512<T> VectorTrailingZeroCount<T>(Vector512<T> value) where T : unmanaged, IBinaryInteger<T> =>
         VectorPopCount(~value & (value - Vector512<T>.One));
+
+    /// <summary>The bits of each element in the opposite order.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<T> VectorBitReverse<T>(Vector128<T> value) where T : unmanaged, IBinaryInteger<T>
+    {
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            var reversed = AdvSimd.Arm64.ReverseElementBits(value.AsByte());
+            return sizeof(T) switch
+            {
+                1 => reversed.As<byte, T>(),
+                2 => AdvSimd.ReverseElement8(reversed.AsUInt16()).As<ushort, T>(),
+                4 => AdvSimd.ReverseElement8(reversed.AsUInt32()).As<uint, T>(),
+                _ => AdvSimd.ReverseElement8(reversed.AsUInt64()).As<ulong, T>(),
+            };
+        }
+
+        // The bytes in the opposite order, and then the halves of each by a table
+        var bytes = value.AsByte();
+        bytes = sizeof(T) switch
+        {
+            1 => bytes,
+            2 => Vector128.Shuffle(bytes, Vector128.Create((byte)1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14)),
+            4 => Vector128.Shuffle(bytes, Vector128.Create((byte)3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)),
+            _ => Vector128.Shuffle(bytes, Vector128.Create((byte)7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)),
+        };
+        var ofUpper = Vector128.Create((byte)0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15);
+        var ofLower = Vector128.Create((byte)0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0, 0x30, 0xB0, 0x70, 0xF0);
+        return (Vector128.ShuffleNative(ofUpper, bytes >>> 4) | Vector128.ShuffleNative(ofLower, bytes & Vector128.Create((byte)0x0F))).As<byte, T>();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<T> VectorBitReverse<T>(Vector256<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        Vector256.Create(VectorBitReverse(value.GetLower()), VectorBitReverse(value.GetUpper()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<T> VectorBitReverse<T>(Vector512<T> value) where T : unmanaged, IBinaryInteger<T> =>
+        Vector512.Create(VectorBitReverse(value.GetLower()), VectorBitReverse(value.GetUpper()));
+
+    // ---- The nearest integer, of two that are as near the one farther from zero (round) ----
+    //
+    // Half of one is added and the rest cut off. It is the number before a half, since the number before a half and a half are
+    // one after they are rounded; what is a half already is still made one by that.
+
+    private const float BeforeHalfF32 = 0.49999997f;
+
+    private const double BeforeHalfF64 = 0.49999999999999994;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<float> VectorRoundAwayFromZero(Vector128<float> value) => AdvSimd.IsSupported
+        ? AdvSimd.RoundAwayFromZero(value)
+        : Vector128.Truncate(value + Vector128.CopySign(Vector128.Create(BeforeHalfF32), value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<double> VectorRoundAwayFromZero(Vector128<double> value) => AdvSimd.Arm64.IsSupported
+        ? AdvSimd.Arm64.RoundAwayFromZero(value)
+        : Vector128.Truncate(value + Vector128.CopySign(Vector128.Create(BeforeHalfF64), value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<float> VectorRoundAwayFromZero(Vector256<float> value) =>
+        Vector256.Truncate(value + Vector256.CopySign(Vector256.Create(BeforeHalfF32), value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector256<double> VectorRoundAwayFromZero(Vector256<double> value) =>
+        Vector256.Truncate(value + Vector256.CopySign(Vector256.Create(BeforeHalfF64), value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<float> VectorRoundAwayFromZero(Vector512<float> value) =>
+        Vector512.Truncate(value + Vector512.CopySign(Vector512.Create(BeforeHalfF32), value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector512<double> VectorRoundAwayFromZero(Vector512<double> value) =>
+        Vector512.Truncate(value + Vector512.CopySign(Vector512.Create(BeforeHalfF64), value));
 }

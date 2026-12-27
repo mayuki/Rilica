@@ -285,11 +285,15 @@ internal sealed partial class FunctionCompiler
                 break;
 
             case "bitreverse":
-                EmitValue(arguments[0], Extension.Zero);
-                EmitConvert(type, CilType.I8, signed: false);
-                _il.LoadConstant(bits);
-                Ops("BitReverse", CilType.I8, CilType.I8, CilType.I4);
-                EmitConvert(CilType.I8, type, signed: false);
+                // (what the last bits are not of is above them, and is below them then)
+                EmitValue(arguments[0]);
+                Ops(type switch { CilType.I4 => "BitReverse32", CilType.I8 => "BitReverse64", _ => throw Unsupported(name) }, type, type);
+                if (bits != CilTypes.BitsOf(type))
+                {
+                    _il.LoadConstant(CilTypes.BitsOf(type) - bits);
+                    _il.Emit(ILOpCode.Shr_un);
+                }
+
                 break;
 
             case "ctpop":
@@ -622,9 +626,17 @@ internal sealed partial class FunctionCompiler
 
             case "fptosi.sat" or "fptoui.sat":
             {
-                // The number's own type or a double, which holds every float: then the nearest integer of the width
+                // .NET's own conversion to 32 and 64 bits gives the nearest integer, and zero for what is no number
                 var from = CilTypes.Of(arguments[0].Type);
                 EmitValue(arguments[0]);
+                if (from is CilType.R4 or CilType.R8 && type != CilType.I128 && bits == CilTypes.BitsOf(type))
+                {
+                    bool isSigned = BaseName(name) == "fptosi.sat";
+                    _il.Emit(type == CilType.I8 ? (isSigned ? ILOpCode.Conv_i8 : ILOpCode.Conv_u8) : isSigned ? ILOpCode.Conv_i4 : ILOpCode.Conv_u4);
+                    break;
+                }
+
+                // The number's own type or a double, which holds every float: then the nearest integer of the width
                 if (from == CilType.R4)
                 {
                     _il.Emit(ILOpCode.Conv_r8);
@@ -811,55 +823,135 @@ internal sealed partial class FunctionCompiler
 
     // ---- Arithmetic that says whether it overflowed ----
 
+    /// <summary>
+    /// A sum or a difference that stops at the least and at the greatest number of its type. Nothing is called for it: a program
+    /// that computes with such numbers does little else (the speech codec of Opus), and the runtime's operation of a number that
+    /// is wider would be a call.
+    /// </summary>
     private void EmitSaturating(CallInst call, string operation, CilType type, int bits)
     {
-        bool unsigned = operation[0] == 'u';
-        var extension = unsigned ? Extension.Zero : Extension.Sign;
+        bool isSigned = operation[0] == 's', isSum = operation[1..] == "add.sat";
+        var extension = isSigned ? Extension.Sign : Extension.Zero;
         if (type == CilType.I128)
         {
             EmitValue(call.Operands[0], extension);
             EmitValue(call.Operands[1], extension);
             _il.LoadConstant(bits);
-            _il.LoadConstant(unsigned ? 0 : 1);
-            Ops(operation[1..4] == "add" ? "AddSaturate128" : "SubtractSaturate128", type, type, type, CilType.I4, CilType.I4);
+            _il.LoadConstant(isSigned ? 1 : 0);
+            Ops(isSum ? "AddSaturate128" : "SubtractSaturate128", type, type, type, CilType.I4, CilType.I4);
             return;
         }
 
-        EmitValue(call.Operands[0], extension);
-        EmitConvert(type, CilType.I8, signed: !unsigned);
-        EmitValue(call.Operands[1], extension);
-        EmitConvert(type, CilType.I8, signed: !unsigned);
-        switch (operation)
+        // In 64 bits, which a sum of narrower numbers cannot leave
+        int[] operands = [RentScratch(CilType.I8), RentScratch(CilType.I8)];
+        int result = RentScratch(CilType.I8);
+        foreach (var (i, operand) in operands.Index())
         {
-            case "uadd.sat":
-                _il.LoadConstant(bits);
-                Ops("AddSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
-                break;
-            case "usub.sat" when bits < 64:
-                // The difference of two numbers of fewer than 64 bits is negative where it would be under zero,
-                // and is then cleared by its own sign: no jump, which a helper is in a loop (EmitSelect), where the
-                // jump is one that data decides (zlib moves its table of positions by such a subtraction)
-                _il.Emit(ILOpCode.Sub);
-                _il.Emit(ILOpCode.Dup);
-                _il.LoadConstant(63);
-                _il.Emit(ILOpCode.Shr);
-                _il.Emit(ILOpCode.Not);
-                _il.Emit(ILOpCode.And);
-                break;
-            case "usub.sat":
-                Ops("SubtractSaturateUnsigned", CilType.I8, CilType.I8, CilType.I8);
-                break;
-            case "sadd.sat":
-                _il.LoadConstant(bits);
-                Ops("AddSaturateSigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
-                break;
-            default:
-                _il.LoadConstant(bits);
-                Ops("SubtractSaturateSigned", CilType.I8, CilType.I8, CilType.I8, CilType.I4);
-                break;
+            EmitValue(call.Operands[i], extension);
+            EmitConvert(type, CilType.I8, isSigned);
+            _il.StoreLocal(operand);
         }
 
+        _il.LoadLocal(operands[0]);
+        _il.LoadLocal(operands[1]);
+        _il.Emit(isSum ? ILOpCode.Add : ILOpCode.Sub);
+        _il.StoreLocal(result);
+        if (isSigned)
+        {
+            EmitLimited(operands[0], operands[1], result, isSum, type, bits);
+        }
+        else
+        {
+            // All ones where a sum does not fit, or where a difference does, and no jump: in a loop it would be one that data
+            // decides (zlib moves its table of positions by such a subtraction)
+            _il.LoadLocal(result);
+            if (bits == 64)
+            {
+                _il.LoadLocal(isSum ? result : operands[0]);
+                _il.LoadLocal(operands[isSum ? 0 : 1]);
+                _il.Emit(ILOpCode.Clt_un);
+                _il.Emit(ILOpCode.Conv_u8);
+                if (isSum)
+                {
+                    _il.Emit(ILOpCode.Neg);
+                }
+                else
+                {
+                    _il.LoadConstant(1L);
+                    _il.Emit(ILOpCode.Sub);
+                }
+            }
+            else
+            {
+                // (the sign of what is left up to the greatest number, or of the difference)
+                if (isSum)
+                {
+                    _il.LoadConstant((1L << bits) - 1);
+                    _il.LoadLocal(result);
+                    _il.Emit(ILOpCode.Sub);
+                }
+                else
+                {
+                    _il.LoadLocal(result);
+                }
+
+                _il.LoadConstant(63);
+                _il.Emit(ILOpCode.Shr);
+                if (!isSum)
+                {
+                    _il.Emit(ILOpCode.Not);
+                }
+            }
+
+            _il.Emit(isSum ? ILOpCode.Or : ILOpCode.And);
+        }
+
+        ReturnScratch(CilType.I8, operands[0]);
+        ReturnScratch(CilType.I8, operands[1]);
+        ReturnScratch(CilType.I8, result);
         EmitConvert(CilType.I8, type, signed: false);
+    }
+
+    /// <summary>
+    /// Pushes the sum or the difference of two numbers with a sign, or the furthest number to its side where it does not fit.
+    /// That is seldom so, and what computes it is jumped over.
+    /// </summary>
+    private void EmitLimited(int left, int right, int result, bool isSum, CilType type, int bits)
+    {
+        var fits = _il.DefineLabel();
+        if (bits < 64)
+        {
+            // It fits if it is the same after it is cut to its width
+            _il.LoadLocal(result);
+            EmitConvert(CilType.I8, type, signed: true);
+            EmitExtend(bits, type, Extension.Sign);
+            EmitConvert(type, CilType.I8, signed: true);
+            _il.LoadLocal(result);
+            _il.Branch(ILOpCode.Beq, fits);
+        }
+        else
+        {
+            // It does not if the sum has the sign of neither number, or the difference not the first's, which is not the second's
+            _il.LoadLocal(left);
+            _il.LoadLocal(result);
+            _il.Emit(ILOpCode.Xor);
+            _il.LoadLocal(right);
+            _il.LoadLocal(isSum ? result : left);
+            _il.Emit(ILOpCode.Xor);
+            _il.Emit(ILOpCode.And);
+            _il.LoadConstant(0L);
+            _il.Branch(ILOpCode.Bge, fits);
+        }
+
+        // The least number for a sign and the greatest for none. A sum that lost its highest bit has the wrong sign
+        _il.LoadLocal(result);
+        _il.LoadConstant(63);
+        _il.Emit(ILOpCode.Shr);
+        _il.LoadConstant(bits < 64 ? (1L << (bits - 1)) - 1 : long.MinValue);
+        _il.Emit(ILOpCode.Xor);
+        _il.StoreLocal(result);
+        _il.MarkLabel(fits);
+        _il.LoadLocal(result);
     }
 
     /// <summary>
@@ -913,7 +1005,7 @@ internal sealed partial class FunctionCompiler
             // The operation is done exactly in 64 bits, where a result of up to 32 bits cannot wrap, nor a sum or a
             // difference of up to 63, and the result overflowed when it is not itself after being cut to the width
             // and extended again
-            int wide = NewLocal(CilType.I8);
+            int wide = NewScratch(CilType.I8);
             EmitValue(left, extension);
             EmitConvert(type, CilType.I8, signed: !unsigned);
             EmitValue(right, extension);
