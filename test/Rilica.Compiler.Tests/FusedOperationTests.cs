@@ -10,7 +10,7 @@ namespace Rilica.Compiler.Tests;
 /// Steps on vectors that Arm64 has one instruction for (<c>FusedOperations</c>): that the runtime's method for it is
 /// called, and computes what the steps do, on any processor.
 /// </summary>
-public abstract unsafe class FusedOperationTests(int widest)
+public abstract unsafe partial class FusedOperationTests(int widest)
 {
     private const string Header = """
         target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"

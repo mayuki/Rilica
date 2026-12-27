@@ -193,6 +193,8 @@ internal sealed partial class FunctionCompiler
             bool atBlockStart = true;
             foreach (var instruction in block.Instructions)
             {
+                BeginSteps(instruction);
+
                 // A value kept on the stack is emitted where it is used
                 if (_inlined[instruction.Id] || IsDead(instruction))
                 {
@@ -478,6 +480,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        PlanSteps();
         if (_module.Options.ShareLocals)
         {
             AssignLocals();
