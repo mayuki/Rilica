@@ -278,6 +278,59 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal(eights, Run().ExitCode);
     }
 
+    /// <summary>
+    /// Where the process may have no more addresses, a thread is given the stack that it asks for when there is no room for
+    /// the larger one that it has otherwise.
+    /// </summary>
+    [Fact]
+    public void HasThreadsWhereAddressesAreFew()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The limit is that of Linux.");
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <semaphore.h>
+            #include <stdio.h>
+            #include <sys/mman.h>
+            #include <sys/resource.h>
+            #include <unistd.h>
+            static sem_t told;
+            static long size;
+            static void *wait(void *unused)
+            {
+                struct rlimit limit;
+                size = getrlimit(RLIMIT_STACK, &limit) ? 0 : limit.rlim_cur >> 20;
+                sem_post(&told);
+                for (;;) pause();
+            }
+            int main(void)
+            {
+                // (what is kept is given back if no thread can be made at all, since what is left may be less than 8 MiB)
+                void *kept = mmap(0, 64 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                pthread_attr_t attributes;
+                pthread_t thread;
+                sem_init(&told, 0, 0);
+                pthread_attr_init(&attributes);
+                pthread_attr_setstacksize(&attributes, 8 << 20);
+                for (int i = 0; i < 1000; i++) {
+                    if (pthread_create(&thread, &attributes, wait, 0)) {
+                        if (!kept || munmap(kept, 64 << 20)) return 1;
+                        kept = 0;
+                        continue;
+                    }
+                    sem_wait(&told);
+                    if (size < 200) {
+                        printf("%d", i > 0 && size >= 7 && size < 100);
+                        return 3;
+                    }
+                }
+                return 2;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        Assert.Equal((3, "1", ""), RunCommand("/bin/sh", "", "-c", "ulimit -v 16777216 && exec \"$0\" \"$1\"", Dotnet, At("program.dll")));
+    }
+
     [Fact]
     public void EndsAsAProgramThatAborts()
     {

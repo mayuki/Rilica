@@ -340,7 +340,16 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <returns>The thread's number.</returns>
     private long StartThread(long method, long argument, long stackSize)
     {
-        stackSize = Math.Max(stackSize, Math.Min(Math.Min(stackSize, int.MaxValue) * StackSizeFactor, LargestEnlargedStackSize));
+        long enlarged = Math.Max(stackSize, Math.Min(Math.Min(stackSize, int.MaxValue) * StackSizeFactor, LargestEnlargedStackSize));
+        long number = StartThreadWithStack(method, argument, enlarged);
+
+        // There may be a thread all the same where one with a larger stack is refused: the process has a limit of
+        // addresses (ulimit -v), or the system counts all that a stack may become (vm.overcommit_memory=2)
+        return number == Error(LinuxErrno.Again) && enlarged > stackSize ? StartThreadWithStack(method, argument, stackSize) : number;
+    }
+
+    private long StartThreadWithStack(long method, long argument, long stackSize)
+    {
         if (!TakesHostAddresses)
         {
             return Error(LinuxErrno.NotImplemented);
