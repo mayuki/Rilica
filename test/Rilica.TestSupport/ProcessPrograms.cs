@@ -293,8 +293,8 @@ public static class ProcessPrograms
             sigprocmask(SIG_SETMASK, &before, 0);
             run("not masked", "kill -USR1 $$; echo no");
             signal(SIGTERM, SIG_IGN);
-            signal(SIGUSR1, SIG_IGN);
-            run("ignored", "kill -TERM $$; kill -USR1 $$; echo lives");
+            signal(SIGUSR2, SIG_IGN); /* (not SIGUSR1, which .NET needs on macOS) */
+            run("ignored", "kill -TERM $$; kill -USR2 $$; echo lives");
             posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
             posix_spawnattr_setsigdefault(&attributes, &set);
             run("not ignored", "kill -TERM $$; echo no");

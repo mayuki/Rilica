@@ -3379,7 +3379,10 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   process ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits
   for it in `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host
   need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time, and on macOS
-  `SIGUSR1`, by which .NET stops threads there). What the process was started to ignore already (`nohup`, or a shell's
+  `SIGUSR1`, by which .NET stops threads there). So a program that ignores `SIGUSR1` is right about itself on macOS,
+  but one that it starts does not ignore it. To have the process ignore it for just that moment would not do: .NET
+  does not send a thread the signal again while it takes one for being on its way, so a thread that computes would
+  hold up every garbage collection from then on. What the process was started to ignore already (`nohup`, or a shell's
   `&`) such a program is told, and can end. What it was started to block its first thread blocks, and with it the
   programs that it starts.
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
