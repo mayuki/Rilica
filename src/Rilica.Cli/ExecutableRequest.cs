@@ -9,8 +9,12 @@ namespace Rilica.Cli;
 /// </summary>
 /// <param name="host">The type that runs the program (<c>--main</c>), or null for that of Rilica's own host.</param>
 /// <param name="addressModel">What a pointer of the program is (<c>--address-model</c>), or null for the default.</param>
-internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addressModel)
+/// <param name="machineCpu">What is added to the processor that the program finds, or taken from it (<c>--machine-cpu</c>), or null.</param>
+internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addressModel, string? machineCpu = null)
 {
+    /// <summary>The setting of a process that <c>Rilica.Runtime.MachineCpu</c> reads.</summary>
+    private const string MachineCpuSetting = "Rilica.MachineCpu";
+
     /// <summary>The stack of a program with a memory of its own: what Linux gives a process, and C programs are written for.</summary>
     private const long StackSize = 8 << 20;
 
@@ -19,8 +23,8 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
     /// later ones; it makes little garbage and formats nothing for a language, so that it starts without the threads
     /// and the tables for these.
     /// </summary>
-    private const string RuntimeConfiguration =
-        """
+    private string RuntimeConfiguration =>
+        $$"""
         {
           "runtimeOptions": {
             "tfm": "net10.0",
@@ -31,12 +35,15 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
             },
             "configProperties": {
               "System.GC.Concurrent": false,
-              "System.Globalization.Invariant": true
+              "System.Globalization.Invariant": true{{(machineCpu is null ? "" : $",\n      \"{MachineCpuSetting}\": \"{machineCpu}\"")}}
             }
           }
         }
 
         """;
+
+    /// <summary>Whether a value of <c>--machine-cpu</c> is one: names of instructions, each with what is done with them.</summary>
+    public static bool IsMachineCpu(string value) => value.Split(',').All(static part => part is ['+' or '-', .. "crypto" or "aes" or "sha2"]);
 
     /// <summary>The host of the programs of a target that Rilica has: its assembly, the types, and the module of the imports.</summary>
     private static (string Assembly, string ImportModule, string Imports) HostOf(ProgramTarget target) => target == ProgramTarget.AArch64Linux
@@ -83,7 +90,7 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
 
     /// <summary>Writes what the runtime reads beside the program's assembly.</summary>
     /// <param name="assembly">The path of the assembly.</param>
-    public static string WriteRuntimeConfiguration(string assembly)
+    public string WriteRuntimeConfiguration(string assembly)
     {
         string path = Path.ChangeExtension(assembly, ".runtimeconfig.json");
         File.WriteAllText(path, RuntimeConfiguration);

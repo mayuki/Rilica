@@ -91,6 +91,7 @@ internal sealed partial class FunctionCompiler
         _displacement = new long[count];
         _omittedConstant = new long[count];
         FindJumps();
+        FindMachineStack();
     }
 
     private int VarArgsParameter => _type.Params.Length;
@@ -169,6 +170,7 @@ internal sealed partial class FunctionCompiler
         _labels = new ILLabel[_function.Blocks.Count];
         BeginParts();
         BeginJumps();
+        BeginMachineStack();
         var blockStarts = IsSplit ? null : new int[_labels.Length];
         bool failed = false;
 
@@ -229,6 +231,7 @@ internal sealed partial class FunctionCompiler
 
         CheckKeptOffsets();
         EndJumps();
+        EndMachineStack();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
@@ -316,6 +319,14 @@ internal sealed partial class FunctionCompiler
         {
             foreach (var instruction in block.Instructions)
             {
+                if (instruction is UnsupportedInst { Place: { } place } ofMachineCode)
+                {
+                    // (what it is says it all: it is no instruction of the IR)
+                    _module.Report(_function, ofMachineCode.Description, instruction.Line, place, ofMachineCode.Note);
+                    ok = false;
+                    continue;
+                }
+
                 if (instruction is UnsupportedInst unsupported)
                 {
                     Report($"the instruction '{unsupported.Description}' is not supported", instruction);
@@ -426,7 +437,7 @@ internal sealed partial class FunctionCompiler
         // A frame aligned beyond 16 bytes, or a variable of a size known only when the function runs, moves the
         // stack pointer by an amount that the return cannot compute: the entry's value is kept. (On the thread's stack
         // the former is an address that is rounded, and nothing is given back)
-        _needsEntryStack = _frameAlign > 16 && !_module.UsesHostAddresses;
+        _needsEntryStack = (_frameAlign > 16 || _entersMachineStack) && !_module.UsesHostAddresses;
         foreach (var block in _function.Blocks)
         {
             foreach (var instruction in block.Instructions)
@@ -441,6 +452,8 @@ internal sealed partial class FunctionCompiler
                 }
             }
         }
+
+        CheckFrame();
     }
 
     private void PlaceValues()
@@ -599,6 +612,12 @@ internal sealed partial class FunctionCompiler
         else
         {
             _il.Emit(ILOpCode.Pop);
+            if (instruction is LoadInst { Ordering: AtomicOrdering.Acquire or AtomicOrdering.SequentiallyConsistent })
+            {
+                // Of a load whose value is dropped the JIT keeps only that the address is touched: on Arm64 it is then no
+                // load that later ones wait for (seen with .NET 11.0.1)
+                EmitFence(AtomicOrdering.Acquire);
+            }
         }
     }
 
@@ -625,6 +644,7 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitNoJump(prologue);
+        EmitEnterMachineStack(prologue);
         if (_module.UsesHostAddresses)
         {
             EmitFrameOnThreadStack(prologue);
@@ -833,6 +853,11 @@ internal sealed partial class FunctionCompiler
             case Argument argument:
                 return argument.Attributes.ZeroExtend ? Extension.Zero : argument.Attributes.SignExtend ? Extension.Sign : Extension.Any;
 
+            // A byte in memory may have more bits than a number that is no whole number of bytes. What such a load gives is
+            // undefined then, but a condition that is not asked for may be that (EmitSelect)
+            case LoadInst { Type: IntType { Bits: var loaded } } when loaded % 8 != 0:
+                return Extension.Any;
+
             // Constants are loaded zero-extended where an operation does not ask for the sign
             case ConstantInt or ConstantZero or ConstantUndef or LoadInst or ICmpInst or FCmpInst:
                 return Extension.Zero;
@@ -858,9 +883,10 @@ internal sealed partial class FunctionCompiler
             case PhiInst phi:
                 return _zeroExtendedPhis.Contains(phi) ? Extension.Zero : Extension.Any;
 
-            // The upper bits of a number, taken by a shift: nothing is above them
+            // The upper bits of a number, taken by a shift: nothing is above them. (A shift by all of its bits or more may be
+            // one by none: the processor takes the count's lower bits)
             case Instruction { Op: Opcode.Trunc, Operands: [Instruction { Op: Opcode.LShr, Operands: [_, ConstantInt by] } shift] } cut
-                when by.ZExtValue + (ulong)cut.Type.IntegerBits >= (ulong)shift.Type.IntegerBits:
+                when by.Value < (UInt128)shift.Type.IntegerBits && by.ZExtValue + (ulong)cut.Type.IntegerBits >= (ulong)shift.Type.IntegerBits:
                 return Extension.Zero;
 
             case Instruction { Op: Opcode.Freeze } freeze when depth < 4:
@@ -1370,6 +1396,11 @@ internal sealed partial class FunctionCompiler
 
     private void EmitInstruction(Instruction instruction)
     {
+        if (IsChosenByJump(instruction) && IsUsed(instruction) && TryEmitChoice(instruction))
+        {
+            return;
+        }
+
         switch (instruction.Op)
         {
             case Opcode.Phi:
@@ -1498,9 +1529,9 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (HasJumps)
+        if (HasJumps || KeepsMachineStack)
         {
-            EmitReturnAfterJumps(instruction);
+            EmitReturnFromTry(instruction, HasJumps ? _jumpsReturn : _machineStackReturn);
             return;
         }
 

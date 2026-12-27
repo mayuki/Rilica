@@ -1,5 +1,6 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using LLVMSharp.Interop;
 using Rilica.IR;
 
@@ -48,12 +49,30 @@ public static class ModuleLoader
 
     public static Module Load(string path) => Load(File.ReadAllBytes(path), path);
 
+    /// <summary>
+    /// What makes a name of a module's own one that no other module has: the module's file by its name and its content.
+    /// (Two modules have the same names of their own as soon as they are of one source, compiled in two ways.)
+    /// </summary>
+    private static string SuffixOf(IncrementalHash hash)
+    {
+        const int bytes = 6;
+        return Convert.ToHexStringLower(hash.GetHashAndReset().AsSpan(0, bytes));
+    }
+
+    private static void Append(IncrementalHash hash, string name, ReadOnlySpan<byte> data)
+    {
+        hash.AppendData(Encoding.UTF8.GetBytes(name));
+        hash.AppendData(data);
+    }
+
     /// <summary>Reads a module from bitcode or from IR as text.</summary>
     /// <param name="data">The file's content.</param>
     /// <param name="name">The name the module is known by in diagnostics.</param>
-    public static unsafe Module Load(ReadOnlySpan<byte> data, string name)
+    /// <param name="assembly">What is to become of the assembly in the module; null: it stays as it is.</param>
+    public static unsafe Module Load(ReadOnlySpan<byte> data, string name, AssemblyOptions? assembly = null)
     {
         var context = LLVMContextRef.Create();
+        using var diagnostics = new Diagnostics(context);
         try
         {
             // The names of instructions and blocks are not read, and dropping them makes the parse cheaper. Not for
@@ -63,7 +82,15 @@ public static class ModuleLoader
             var module = Parse(context, data, name);
             try
             {
-                return new ModuleConverter(module, name).Convert();
+                var converter = new ModuleConverter(module, name);
+                if (AssemblyOutliner.For(module, converter, assembly, diagnostics) is not { } outliner)
+                {
+                    return converter.Convert();
+                }
+
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                Append(hash, name, data);
+                return converter.Convert(outliner.Run(SuffixOf(hash)));
             }
             finally
             {
@@ -118,11 +145,12 @@ public static class ModuleLoader
     /// <param name="sources">The modules, all of which are part of the program: nothing is left out of the link.</param>
     /// <param name="name">The name the one module is known by in diagnostics.</param>
     /// <param name="passes">The passes, as LLVM's <c>opt -passes=</c> takes them; null to link only.</param>
+    /// <param name="assembly">What is to become of the assembly in the modules; null: it stays as it is.</param>
     /// <exception cref="ModuleLoadException">
     /// A module cannot be read, LLVM does not link one with those before it (two define the same symbol, or they
     /// were compiled in ways that do not go together), or it does not know the passes.
     /// </exception>
-    public static unsafe Module LoadLinked(IReadOnlyList<ModuleSource> sources, string name, string? passes)
+    public static unsafe Module LoadLinked(IReadOnlyList<ModuleSource> sources, string name, string? passes, AssemblyOptions? assembly = null)
     {
         if (sources.Count == 0)
         {
@@ -135,13 +163,10 @@ public static class ModuleLoader
             allBitcode &= IsBitcode(source.Data.Span);
         }
 
-        var errors = new List<string>();
-        var errorsHandle = GCHandle.Alloc(errors);
         var context = LLVMContextRef.Create();
+        using var diagnostics = new Diagnostics(context);
         try
         {
-            // Without a handler of its own, LLVM prints an error of a link and ends the process
-            LLVM.ContextSetDiagnosticHandler(context, &OnDiagnostic, (void*)GCHandle.ToIntPtr(errorsHandle));
             LLVM.ContextSetDiscardValueNames(context, allBitcode ? 1 : 0);
 
             LLVMModuleRef whole = default;
@@ -159,10 +184,10 @@ public static class ModuleLoader
                     var marks = MarksOf(module);
 
                     // (the module that is linked in is LLVM's to dispose of, whether the link succeeds or not)
-                    errors.Clear();
+                    diagnostics.Take();
                     if (LLVM.LinkModules2(whole, module) != 0)
                     {
-                        string why = errors.Count > 0 ? string.Join("; ", errors) : "it gives no reason";
+                        string why = diagnostics.Take() is { Length: > 0 } errors ? string.Join("; ", errors) : "it gives no reason";
                         throw new ModuleLoadException($"{source.Name}: LLVM does not link the module with those before it: {why}");
                     }
 
@@ -174,7 +199,19 @@ public static class ModuleLoader
                     RunPasses(whole, passes);
                 }
 
-                return new ModuleConverter(whole, name).Convert();
+                var converter = new ModuleConverter(whole, name);
+                if (AssemblyOutliner.For(whole, converter, assembly, diagnostics) is not { } outliner)
+                {
+                    return converter.Convert();
+                }
+
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach (var source in sources)
+                {
+                    Append(hash, source.Name, source.Data.Span);
+                }
+
+                return converter.Convert(outliner.Run(SuffixOf(hash)));
             }
             finally
             {
@@ -187,7 +224,6 @@ public static class ModuleLoader
         finally
         {
             context.Dispose();
-            errorsHandle.Free();
         }
     }
 
@@ -215,21 +251,6 @@ public static class ModuleLoader
         }
 
         return module;
-    }
-
-    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static unsafe void OnDiagnostic(LLVMOpaqueDiagnosticInfo* diagnostic, void* context)
-    {
-        // (warnings and remarks are of no consequence here: a link that goes on is a link that is right)
-        if (LLVM.GetDiagInfoSeverity(diagnostic) != LLVMDiagnosticSeverity.LLVMDSError)
-        {
-            return;
-        }
-
-        sbyte* description = LLVM.GetDiagInfoDescription(diagnostic);
-        var errors = (List<string>)GCHandle.FromIntPtr((nint)context).Target!;
-        errors.Add(Marshal.PtrToStringUTF8((nint)description) ?? "");
-        LLVM.DisposeMessage(description);
     }
 
     /// <summary>
@@ -281,7 +302,8 @@ public static class ModuleLoader
         }
     }
 
-    private static void InitializeTargets()
+    /// <summary>Has LLVM know the targets of the programs that are compiled here.</summary>
+    internal static void InitializeTargets()
     {
         lock (s_targetsLock)
         {
@@ -295,6 +317,10 @@ public static class ModuleLoader
                 LLVM.InitializeAArch64TargetInfo();
                 LLVM.InitializeAArch64Target();
                 LLVM.InitializeAArch64TargetMC();
+
+                // (what assembles the assembly in modules)
+                LLVM.InitializeAArch64AsmParser();
+                LLVM.InitializeAArch64AsmPrinter();
                 s_targetsInitialized = true;
             }
         }

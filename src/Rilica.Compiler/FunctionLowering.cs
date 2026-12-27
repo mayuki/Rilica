@@ -119,7 +119,7 @@ internal sealed partial class FunctionLowering
         CallInst { Callee: InlineAsm asm } => instruction.Type is StructType && InlineAssembly.TryParse(asm) is { Results.Length: > 1 },
         CallInst { IntrinsicName: { } name } =>
             name.StartsWith(ConstrainedPrefix, StringComparison.Ordinal) || name.StartsWith(LoadRelativePrefix, StringComparison.Ordinal) ||
-            IsNeon(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
+            IsNeon(name) || IsCipher(name) || IsFirstOfTruths(instruction, name) || IsTakenApart(instruction) ||
             (_program.Target == ProgramTarget.AArch64Linux && (IsStartOfList(name) || IsCopyOfList(name))),
         CallInst call => IsLoweredCall(call),
         _ => IsTakenApart(instruction) || (instruction.Op == Opcode.Select && instruction.Type.IsAggregate),
@@ -489,6 +489,9 @@ internal sealed partial class FunctionLowering
             case CallInst { IntrinsicName: { } name } call when IsNeon(name):
                 return LowerNeon(call, name, code);
 
+            case CallInst { IntrinsicName: { } name } call when IsCipher(name):
+                return [LowerCipher(call, name, code)];
+
             case CallInst { Callee: InlineAsm asm } call when IsNeededBy(call):
                 return LowerTemplate(call, InlineAssembly.Parse(asm), code);
 
@@ -735,6 +738,7 @@ internal sealed partial class FunctionLowering
             ArgumentAttributes = [.. attributes],
             IsTailCall = false,
             IsMustTail = call.IsMustTail,
+            ForMachineCode = call.ForMachineCode,
         });
 
         if (call.Type.IsVoid)

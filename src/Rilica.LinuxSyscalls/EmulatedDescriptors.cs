@@ -3,9 +3,9 @@ using Rilica.Runtime;
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// The sockets, the pipes, the counters and the epolls of a program where the system is not Linux. Pipes, counters and
-/// the two ends of a <c>socketpair</c> are objects of .NET alone; any other socket is one of the system's
-/// (<see cref="SystemSockets"/>); an epoll, and <c>poll</c>, asks the system for its sockets and looks at the rest.
+/// The sockets, the pipes, the counters and the epolls of a program where the system is not Linux. Counters and the two
+/// ends of a <c>socketpair</c> are objects of .NET alone, and on Windows pipes are too; any other socket is one of the
+/// system's (<see cref="SystemSockets"/>); an epoll, and <c>poll</c>, asks the system for what it has and looks at the rest.
 /// </summary>
 /// <remarks>
 /// One lock is for all that is here, and nobody waits with it. All who wait do so in <see cref="Wait"/>, a program that
@@ -49,6 +49,13 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         /// where that is known here (<see cref="Look"/>).
         /// </summary>
         public virtual int SystemNumber => -1;
+
+        /// <summary>
+        /// Where the system is asked for it in the look of a number, among what is quiet and among what is noisy: for all
+        /// that watch it at once, since macOS answers but one of several entries with the same descriptor.
+        /// </summary>
+        public (long Look, int Entry) Quiet { get; set; }
+        public (long Look, int Entry) Noisy { get; set; }
 
         /// <summary>
         /// What it has now, by <see cref="HostKernel.PollInput"/>, <see cref="HostKernel.PollPriority"/>,
@@ -179,7 +186,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
     /// <summary>A standard stream of the process's, which is waited for here and read by others.</summary>
     private sealed class StandardStream(EmulatedDescriptors owner, int number) : OpenFile(owner, SystemKind.Pipe)
     {
-        public override int SystemNumber => Owner.Sockets is { WaitsForStandardStreams: true } ? number : -1;
+        public override int SystemNumber => Owner.Sockets is { WaitsForOthers: true } ? number : -1;
         public override bool IsUsedHereAlone => false;
 
         // (as a file has, unless it is an input that knows better)
@@ -229,6 +236,14 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
 
     public override long CreatePipe(bool nonBlocking, out HostDescriptor? read, out HostDescriptor? write)
     {
+        if (Sockets is { WaitsForOthers: true })
+        {
+            // The system's own, which other programs can be given
+            long result = HostKernel.CreatePipe(nonBlocking, out var one, out var other);
+            (read, write) = result < 0 ? (null, null) : (new SystemPipeEnd(this, one, writes: false), new SystemPipeEnd(this, other, writes: true));
+            return result;
+        }
+
         var pipe = new Pipe();
         read = pipe.Reader = new PipeEnd(this, pipe, writes: false) { IsNonBlocking = nonBlocking };
         write = pipe.Writer = new PipeEnd(this, pipe, writes: true) { IsNonBlocking = nonBlocking };

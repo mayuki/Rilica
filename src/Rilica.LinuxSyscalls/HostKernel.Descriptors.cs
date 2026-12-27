@@ -78,7 +78,7 @@ internal static unsafe partial class HostKernel
             {
                 result = readv(from, first, buffers.Length);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return AnswerOf(result);
         }
@@ -94,7 +94,7 @@ internal static unsafe partial class HostKernel
             {
                 result = writev(to, first, buffers.Length);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return AnswerOf(result);
         }
@@ -134,8 +134,40 @@ internal static unsafe partial class HostKernel
     public static long CreatePipe(bool nonBlocking, out SafeFileHandle read, out SafeFileHandle write)
     {
         int* ends = stackalloc int[2];
-        long answer = Answer(pipe2(ends, CloseOnExecute | (nonBlocking ? NonBlocking : 0)));
-        return TakePair(answer, ends, out read, out write);
+        if (!s_isMacOS)
+        {
+            return TakePair(Answer(pipe2(ends, CloseOnExecute | (nonBlocking ? NonBlocking : 0))), ends, out read, out write);
+        }
+
+        // (a program that is started before the ends are marked would have them, and the other end not see them closed)
+        long answer;
+        lock (Starting)
+        {
+            answer = TakePair(Answer(pipe(ends)), ends, out read, out write);
+            if (answer >= 0)
+            {
+                CloseOnStart(read);
+                CloseOnStart(write);
+            }
+        }
+
+        if (answer >= 0 && nonBlocking)
+        {
+            SetFileFlags(read, append: false, nonBlocking);
+            SetFileFlags(write, append: false, nonBlocking);
+        }
+
+        return answer;
+    }
+
+    /// <summary>How many bytes there are to read in a pipe: 0, or an error.</summary>
+    public static long CountOf(SafeFileHandle pipe, out int count)
+    {
+        const uint OnLinux = 0x541b, OnMacOS = 0x4004667f;
+        int found = 0;
+        long answer = Answer(s_isMacOS ? ioctl((int)pipe.DangerousGetHandle(), OnMacOS, 0, 0, 0, 0, 0, 0, &found) : ioctl(pipe, OnLinux, &found));
+        count = found;
+        return answer;
     }
 
     private static long TakePair(long answer, int* made, out SafeFileHandle first, out SafeFileHandle second)
@@ -211,7 +243,7 @@ internal static unsafe partial class HostKernel
                 length = address.Length;
                 result = accept4(socket, start, ref length, CloseOnExecute | (nonBlocking ? NonBlocking : 0));
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return Take(result, out accepted);
         }
@@ -226,7 +258,7 @@ internal static unsafe partial class HostKernel
             result = connect(socket, start, address.Length);
         }
 
-        if (!IsInterrupted(result))
+        if (!IsInterrupted(result) || !SystemWait.GoesOn)
         {
             return Answer(result);
         }
@@ -238,7 +270,10 @@ internal static unsafe partial class HostKernel
         {
             socket.DangerousAddRef(ref added);
             var entry = new PollEntry { Descriptor = (int)socket.DangerousGetHandle(), Asked = PollOutput };
-            Poll(new Span<PollEntry>(ref entry), null);
+            if (Poll(new Span<PollEntry>(ref entry), null) is var found and < 0)
+            {
+                return found;
+            }
         }
         finally
         {
@@ -274,7 +309,7 @@ internal static unsafe partial class HostKernel
         {
             result = sendmsg(socket, ref message, flags | NoSignal);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return AnswerOf(result);
     }
@@ -286,7 +321,7 @@ internal static unsafe partial class HostKernel
         {
             result = recvmsg(socket, ref message, flags);
         }
-        while (IsInterrupted(result));
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         return AnswerOf(result);
     }
@@ -322,7 +357,7 @@ internal static unsafe partial class HostKernel
 
                 result = ppoll(first, (nuint)entries.Length, time is null ? null : &left, null);
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return Answer(result);
         }
@@ -353,7 +388,7 @@ internal static unsafe partial class HostKernel
         {
             count = epoll_wait(epoll, events, maximum, deadline.Left is { } left ? (int)Math.Ceiling(left.TotalMilliseconds) : -1);
         }
-        while (IsInterrupted(count));
+        while (IsInterrupted(count) && SystemWait.GoesOn);
 
         // (from the last on, since those of the system are no larger and begin at the same place)
         int size = s_eventDataAt + sizeof(long);
@@ -383,6 +418,9 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int eventfd(uint value, int flags);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int pipe(int* ends);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int pipe2(int* ends, int flags);
