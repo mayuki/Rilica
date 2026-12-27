@@ -250,6 +250,8 @@ among them if its values show that.
   called where the type of the table's entry is not the call's and the entry is machine code. This is a second way out of the
   check, which costs the other calls something (`qsort` 1 to 3% with host addresses, 5 to 7% in the isolated model), so
   only a program that has the address of such a function is compiled with it.
+  A function that C declares as `void f(void)` and does not call by its name counts as one that it does not declare. FFmpeg
+  has such declarations for functions that take arguments, and converts the pointer.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the

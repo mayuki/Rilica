@@ -105,7 +105,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
                     continue;
                 }
 
-                if (!function.FunctionType.IsVarArg)
+                if (SaysItsType(function))
                 {
                     _declared.Add(function, VersionOf(entry, function.FunctionType, [.. function.Arguments.Select(static argument => argument.Attributes)]));
                 }
@@ -121,6 +121,13 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
             }
         }
     }
+
+    /// <summary>
+    /// Whether the type of a declaration is to be believed. One of assembly that is only to have its address is often <c>void
+    /// f(void);</c>, and the pointer is of another type: that of a call by the name counts, of which there is mostly none.
+    /// </summary>
+    private bool SaysItsType(Function declaration) => declaration.FunctionType is { IsVarArg: false } type &&
+        (type.Params.Length > 0 || !type.Return.IsVoid || request.Exports.Contains(declaration.Name));
 
     /// <summary>
     /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), or with any number of arguments,

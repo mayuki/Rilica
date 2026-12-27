@@ -363,6 +363,10 @@ internal sealed partial class MachineCodeBinding
                     }
 
                     break;
+                case Function declaration when _declared.TryGetValue(declaration, out var ofItsType):
+                    // (each file of C may declare a function with a type of its own)
+                    found.Add(ofItsType.Function);
+                    break;
                 case GlobalValue { Resolved: { } resolved } when EndOfAliases(resolved) is Function function:
                     found.Add(_entries.ContainsKey(function) && _named.TryGetValue(function, out var version) ? version.Function : function);
                     break;
