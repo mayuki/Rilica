@@ -126,9 +126,9 @@ public sealed partial class ExecutableTests
     [InlineData("--machine-cpu=+aes")]
     public void OtherSettingsAreRefused(params string[] options) => Assert.Equal(2, CompileWithAssembly(options));
 
-    private int CompileWithAssembly(string[] options, string source = Probes)
+    private int CompileWithAssembly(string[] options, string source = Probes, string assembly = CiphersInAssembly)
     {
-        File.WriteAllBytes(At("ciphers.o"), Clang.Assemble(CiphersInAssembly, Clang.TripleAArch64));
-        return Compile(Library.Musl, source, [At("ciphers.o"), "--machine-code", "lift", .. options]);
+        File.WriteAllBytes(At("assembly.o"), Clang.Assemble(assembly, Clang.TripleAArch64));
+        return Compile(Library.Musl, source, [At("assembly.o"), "--machine-code", "lift", .. options]);
     }
 }

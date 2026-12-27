@@ -80,6 +80,15 @@ public sealed class MachineCodeObject
     /// <summary>The function by which the program is told of a signal that the processor would raise, as a declaration.</summary>
     internal Function? Fault { get; private set; }
 
+    /// <summary>
+    /// The function of a C library that all of its system calls go through, as a declaration, and that of the host's, which is
+    /// for programs that have no such library; null where the code has no system call.
+    /// </summary>
+    internal Function? CallHost { get; private set; }
+
+    /// <inheritdoc cref="CallHost"/>
+    internal Function? SystemCall { get; private set; }
+
     /// <summary>What the object as a whole has that is not supported.</summary>
     internal IReadOnlyList<string> Problems => _problems;
 
@@ -91,7 +100,7 @@ public sealed class MachineCodeObject
         result.CheckSections();
         result.DeclareSections();
         result.DeclareSymbols();
-        result.DeclareFault();
+        result.DeclareWhatIsUsed();
         return result.Module;
     }
 
@@ -118,7 +127,7 @@ public sealed class MachineCodeObject
         result.CheckSections();
         result.DeclareSections();
         result.DeclareSymbols();
-        result.DeclareFault();
+        result.DeclareWhatIsUsed();
         module.AssemblyPart = result.Module;
     }
 
@@ -297,25 +306,65 @@ public sealed class MachineCodeObject
         }
     }
 
-    /// <summary>
-    /// Declares what the code may need that no name in it says: a program with a C library tells its handler of an illegal
-    /// instruction by it. It is a weak name, which takes nothing into a program.
-    /// </summary>
-    private void DeclareFault()
+    /// <summary>Declares what the code may need that no name in it says.</summary>
+    private void DeclareWhatIsUsed()
     {
-        const string name = "__rilica_fault";
-        Fault = Module.Functions.Find(static function => function.Name == name);
-        if (Fault is null)
+        // A program with a C library tells its handler of an illegal instruction by this. (A weak name takes nothing into a
+        // program)
+        Fault = Declare("__rilica_fault", IRTypes.Void, [IRTypes.I32, IRTypes.I32], Linkage.ExternalWeak, isNoReturn: true);
+
+        const uint systemCall = 0xD400_0001, itsNumber = 0xFFFF << 5, readThread = 0xD53B_D040, itsRegister = 0b11111;
+        if (HasInstruction(systemCall, itsNumber))
         {
-            Module.Add(Fault = new Function
+            IRType[] parameters = [.. Enumerable.Repeat(IRTypes.I64, 7)];
+            CallHost = Declare("__rilica_call_host", IRTypes.I64, parameters, Linkage.ExternalWeak);
+            SystemCall = Declare("__rilica_syscall", IRTypes.I64, parameters, Linkage.External);
+        }
+
+        if (HasInstruction(readThread, itsRegister))
+        {
+            // (the linker knows by it that a function of the C library is needed)
+            Declare("llvm.thread.pointer", IRTypes.Pointer, [], Linkage.External);
+        }
+    }
+
+    private Function Declare(string name, IRType result, IRType[] parameters, Linkage linkage, bool isNoReturn = false)
+    {
+        var function = Module.Functions.Find(function => function.Name == name);
+        if (function is null)
+        {
+            Module.Add(function = new Function
             {
                 Type = IRTypes.Pointer,
                 Name = name,
-                FunctionType = new FunctionType { Return = IRTypes.Void, Params = [IRTypes.I32, IRTypes.I32] },
-                Linkage = Linkage.ExternalWeak,
-                IsNoReturn = true,
+                FunctionType = new FunctionType { Return = result, Params = parameters },
+                Linkage = linkage,
+                IsNoReturn = isNoReturn,
             });
         }
+
+        return function;
+    }
+
+    /// <summary>Whether an instruction is anywhere in the code, whatever its operand is.</summary>
+    private bool HasInstruction(uint instruction, uint operand)
+    {
+        foreach (var code in Code.Sections)
+        {
+            foreach (var range in code.Ranges)
+            {
+                var words = code.Section.Data.Span[range.Start..range.End];
+                for (int at = 0; range.IsCode && at + A64Instruction.Size <= words.Length; at += A64Instruction.Size)
+                {
+                    if ((BinaryPrimitives.ReadUInt32LittleEndian(words[at..]) & ~operand) == instruction)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>The name that a symbol has in the program.</summary>

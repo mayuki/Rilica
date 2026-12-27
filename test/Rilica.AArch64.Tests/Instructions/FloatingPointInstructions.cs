@@ -342,5 +342,9 @@ internal static class FloatingPointInstructions
 
         // How it is rounded can be asked for, and set to what it is
         yield return Of('d', "mrs x0, fpcr; msr fpcr, x0; msr fpsr, xzr; fadd d0, d1, d2");
+
+        // Just above the middle of two numbers, by a bit that a double has no place for
+        yield return Exactly('h', "mov x1, #1; movk x1, #0x8010, lsl #48; ucvtf h0, x1, #63; scvtf h1, x1, #63");
+        yield return Exactly('s', "mov x1, #1; movk x1, #0x80, lsl #32; movk x1, #0x8000, lsl #48; ucvtf s0, x1, #63; scvtf s1, x1");
     }
 }

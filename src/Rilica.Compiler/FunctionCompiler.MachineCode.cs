@@ -174,6 +174,17 @@ internal sealed partial class FunctionCompiler
                 StoreResult(call);
                 break;
 
+            case MachineCodeFunctions.Identity:
+                EmitValue(call.Operands[0]);
+                _il.EmitToken(ILOpCode.Call, _module.MachineCpu("Identity", SigType.Int64, SigType.Int32), 1, 1);
+                StoreResult(call);
+                break;
+
+            case MachineCodeFunctions.SetPointControl:
+                EmitValue(call.Operands[0]);
+                _il.EmitToken(ILOpCode.Call, _module.MachineCpu("SetPointControl", SigType.Void, SigType.Int64), 1, 0);
+                break;
+
             default:
                 throw new CompileException($"nothing is known by the name '{name}'");
         }

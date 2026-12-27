@@ -29,7 +29,7 @@ public static class MachineCpu
     // The bits of AT_HWCAP and AT_HWCAP2 (asm/hwcap.h of Linux)
     private const long
         FloatingPoint = 1 << 0, Vectors = 1 << 1, AesRounds = 1 << 3, LongPolynomials = 1 << 4, Sha1Rounds = 1 << 5, Sha256Rounds = 1 << 6,
-        Checksums = 1 << 7, RoundedProducts = 1 << 12, DotProducts = 1 << 20,
+        Checksums = 1 << 7, Atomics = 1 << 8, RoundedProducts = 1 << 12, DotProducts = 1 << 20,
         Matrices = 1 << 13;
 
     // (the JIT takes such a field for the constant that it is once the class is there)
@@ -45,7 +45,7 @@ public static class MachineCpu
 
     /// <summary>What <c>AT_HWCAP</c> says.</summary>
     public static long Capabilities =>
-        FloatingPoint | Vectors | Checksums | RoundedProducts | DotProducts |
+        FloatingPoint | Vectors | Checksums | Atomics | RoundedProducts | DotProducts |
         (HasAes ? AesRounds | LongPolynomials : 0) | (HasSha2 ? Sha1Rounds | Sha256Rounds : 0);
 
     /// <summary>What <c>AT_HWCAP2</c> says.</summary>
@@ -67,6 +67,50 @@ public static class MachineCpu
     [DoesNotReturn]
     public static void Refuse() => throw new TrapException(
         $"machine code came to an illegal instruction: one of those for ciphers that this processor is said not to have (the setting {SettingName}, '+{Crypto}' has them all), or none that there is");
+
+    /// <summary>
+    /// What a register has by which a processor says what it is and has, as Linux answers a program that reads it: of those
+    /// with <c>op0</c> 3, <c>op1</c> 0 and <c>CRn</c> 0 the one with <c>CRm</c> and <c>op2</c> in the bits of the number. It is
+    /// what <see cref="Capabilities"/> says, and zero for all that is not there or not told.
+    /// </summary>
+    public static long Identity(int number)
+    {
+        // The fields are of 4 bits each, by the names that Arm's descriptions of the registers have for them
+        const int mainId = 0b0000_000, features = 0b0100_000, instructions = 0b0110_000, moreInstructions = 0b0110_001;
+        return number switch
+        {
+            // midr_el1. An implementer of zero is one for software, and an architecture of 15 means that the other registers say it
+            mainId => 0xF << 16,
+
+            // id_aa64pfr0_el1: programs (EL0) and the system (EL1) are of 64 bits only. Zero says that there are numbers of floating
+            // point and vectors, and no halves, as AT_HWCAP does
+            features => 1 | 1 << 4,
+
+            // id_aa64isar0_el1: AES (2: with the products of polynomials), SHA1, SHA2, CRC32, Atomic, RDM, DP
+            instructions =>
+                (HasAes ? 2L << 4 : 0) | (HasSha2 ? 1L << 8 | 1L << 12 : 0) | 1L << 16 | 2L << 20 | 1L << 28 | 1L << 44,
+
+            // id_aa64isar1_el1: I8MM
+            moreInstructions => 1L << 52,
+            _ => 0,
+        };
+    }
+
+    /// <summary>
+    /// Sets the register that says how numbers of floating point are rounded (<c>fpcr</c>). There is one way only, for which it
+    /// has zero, so a program can put back what it read there and nothing else.
+    /// </summary>
+    public static void SetPointControl(long value)
+    {
+        if (value != 0)
+        {
+            RefusePointControl(value);
+        }
+    }
+
+    [DoesNotReturn]
+    private static void RefusePointControl(long value) => throw new TrapException(
+        $"machine code changes how numbers of floating point are rounded (fpcr = 0x{value:x}), which can only be the usual way");
 
     private static bool Has(string name, bool isOfHost)
     {

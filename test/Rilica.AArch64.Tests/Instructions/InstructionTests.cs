@@ -16,6 +16,7 @@ public sealed class InstructionTests
         ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true, Needs: ["aes", "pmull", "sha1", "sha2"]),
         ["floating-point"] = new InstructionGroup(
             FloatingPointInstructions.All, HasVectors: true, Needs: ["fphp", "asimdhp"], Points: FloatingPointInstructions.Points),
+        ["atomics"] = new InstructionGroup(AtomicInstructions.All, Needs: ["atomics"]),
     };
 
     public static TheoryData<string> Groups() => [.. s_groups.Keys];

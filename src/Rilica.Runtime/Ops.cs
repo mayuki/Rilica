@@ -557,7 +557,7 @@ public static unsafe partial class Ops
     /// <summary>The value found is returned; the exchange was made when it equals <paramref name="expected"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int AtomicCompareExchange32(nint address, int expected, int replacement) =>
-        Interlocked.CompareExchange(ref *(int*)address, replacement, expected);
+        Interlocked.CompareExchange(ref *(int*)address, replacement, Comparand(expected));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long AtomicCompareExchange64(nint address, long expected, long replacement) =>
@@ -593,9 +593,19 @@ public static unsafe partial class Ops
     {
         1 => Interlocked.CompareExchange(ref *(byte*)address, (byte)replacement, (byte)expected),
         2 => Interlocked.CompareExchange(ref *(ushort*)address, (ushort)replacement, (ushort)expected),
-        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, (int)expected),
+        4 => (uint)Interlocked.CompareExchange(ref *(int*)address, (int)replacement, Comparand(expected)),
         _ => Interlocked.CompareExchange(ref *(long*)address, replacement, expected),
     };
+
+    /// <summary>
+    /// The lower 32 bits of a value, to be compared by an exchange, with zeros above them in its register. An
+    /// <see cref="int"/> may have anything there. x64's instruction leaves that register alone where the values are
+    /// equal, and it is what was found then; but the JIT (of .NET 10.0.16 and 11.0.1) takes it for written and leaves
+    /// out a zero extension that follows. Arm64's instruction always writes it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int Comparand(long expected) =>
+        X86Base.X64.IsSupported ? (int)((ulong)(expected << 32) >> 32) : (int)expected;
 
     /// <summary>The numbers of <see cref="AtomicReadModifyWrite"/>'s operations.</summary>
     public const int RmwExchange = 0, RmwAdd = 1, RmwSubtract = 2, RmwAnd = 3, RmwNand = 4, RmwOr = 5, RmwXor = 6,

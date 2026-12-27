@@ -350,10 +350,10 @@ internal sealed partial class ModuleCompiler
     }
 
     /// <summary>The token of a method of <c>Rilica.Runtime.MachineCpu</c>, for a call of it.</summary>
-    public int MachineCpu(string name, SigType returns)
+    public int MachineCpu(string name, SigType returns, params SigType[] parameters)
     {
         NoteHelperCall();
-        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineCpu"), name, Signature.Method(returns, []));
+        return Writer.GetMemberReference(Writer.GetTypeReference(_runtime, "Rilica.Runtime", "MachineCpu"), name, Signature.Method(returns, parameters));
     }
 
     /// <summary>The token of the method of the function table that gives what was noted of a function (<see cref="Function.CallShape"/>).</summary>
