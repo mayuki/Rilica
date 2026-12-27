@@ -2511,7 +2511,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   function's code, found by liveness over the blocks; locals are given out in one pass. A value is followed from the blocks that
   read it back to the one that defines it, and what is kept is the stretches of blocks that are entered with it (`Liveness`): most values
   of a long function are gone after a block or two, and those that stay are in thousands of blocks one after another. A function of
-  32,000 branches takes 5 seconds so, and took 3 minutes with a bit for each value in each block.
+  32,000 branches takes 5 seconds so, and took 3 minutes with a bit for each value in each block. A value with a gap at each of
+  thousands of early returns has bits all the same.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
   places, and the JIT treats it as one thing: it has one weight, whichever value is in it, and where the JIT takes its
   register away it stores it, also in a loop that only reads it. What is written at one place it stores there, once, if it

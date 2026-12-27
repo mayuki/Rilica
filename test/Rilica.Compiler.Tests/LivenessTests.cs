@@ -12,7 +12,8 @@ public class LivenessTests
         Assert.Equal([0], live.Into(1));
         Assert.Equal([0, 1], live.Into(2));
         Assert.Equal([0], live.Into(3));
-        Assert.Equal([(1, 3)], live.StretchesOf(0).ToArray());
+        Assert.Equal([1, 2, 3], live.BlocksOf(0));
+        Assert.Equal([(1, 3), (2, 2), (0, -1)], live.Range);
         Assert.Equal([(0, 2), (1, 1), (int.MaxValue, -1)], live.Ends);
         Assert.Equal([null, [0], [1, 0], [0]], live.IntoEach([1, 0]));
         Assert.True(live.IsInto(2, 1) && live.IsOutOf(1, 1));
@@ -47,12 +48,30 @@ public class LivenessTests
 
             for (int v = 0; v < values; v++)
             {
-                var stretches = live.StretchesOf(v).ToArray();
-                Assert.Equal(Enumerable.Range(0, blocks).Where(b => into[b].Contains(v)), stretches.SelectMany(s => Enumerable.Range(s.First, s.Last - s.First + 1)));
-                Assert.All(stretches.Zip(stretches.Skip(1)), pair => Assert.True(pair.First.Last + 1 < pair.Second.First));
+                int[] carried = [.. Enumerable.Range(0, blocks).Where(b => into[b].Contains(v))];
+                Assert.Equal(carried, live.BlocksOf(v));
+                Assert.Equal(carried is [] ? (0, -1) : (carried[0], carried[^1]), live.Range[v]);
                 int[] from = [.. Enumerable.Range(0, blocks).Where(b => OutOf(b).Contains(v))];
                 Assert.Equal(from is [] ? (int.MaxValue, -1) : (from[0], from[^1]), live.Ends[v]);
             }
         }
+    }
+
+    /// <summary>Values that are there in all of a function have a gap at each early return: all of these would be as many stretches as there are values times returns.</summary>
+    [Fact]
+    public void AGapAtEachReturnTakesNoMoreThanABitForEachBlock()
+    {
+        const int Returns = 3000, Values = 1000;
+        int[][] successors = [.. Enumerable.Range(0, (2 * Returns) + 1).Select(static b => b % 2 == 0 && b < 2 * Returns ? new[] { b + 1, b + 2 } : [])];
+        List<int>?[] readIn = [.. Enumerable.Range(0, Values).Select(static _ => new List<int> { 2 * Returns })];
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var live = new Liveness(successors, new int[Values], readIn);
+        long taken = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.InRange(taken, 0, 4_000_000);
+        Assert.Equal(Enumerable.Range(1, Returns).Select(static i => 2 * i), live.BlocksOf(Values - 1));
+        Assert.False(live.IsInto(4001, 7));
+        Assert.True(live.IsInto(4002, 7));
     }
 }

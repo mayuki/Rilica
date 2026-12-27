@@ -545,10 +545,10 @@ internal sealed partial class FunctionCompiler
         var live = new Liveness(successors, [.. tracked.Select(static instruction => instruction.Parent.Index)], readIn);
         for (int v = 0; v < values; v++)
         {
-            if (live.StretchesOf(v) is [var first, ..] and [.., var last])
+            if (live.Range[v] is { Last: >= 0 } range)
             {
-                start[v] = Math.Min(start[v], blockStart[first.First]);
-                end[v] = Math.Max(end[v], blockStart[last.Last]);
+                start[v] = Math.Min(start[v], blockStart[range.First]);
+                end[v] = Math.Max(end[v], blockStart[range.Last]);
             }
 
             // (a block that nothing leads to may read what none hands on)
@@ -739,12 +739,9 @@ internal sealed partial class FunctionCompiler
                 foreach (int v in members[root]!)
                 {
                     known.Add(tracked[v].Parent.Index, v);
-                    foreach (var (first, last) in live.StretchesOf(v))
+                    foreach (int block in live.BlocksOf(v))
                     {
-                        for (int block = first; block <= last; block++)
-                        {
-                            known.Add(block, v);
-                        }
+                        known.Add(block, v);
                     }
                 }
             }
