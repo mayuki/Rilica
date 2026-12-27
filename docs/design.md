@@ -1911,6 +1911,16 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   that leaves no code: `conv.ovf.u8.un; pop`, a conversion from 32 to 64 bits, which cannot overflow. It is done with
   addresses of the host, where the local that is read and the one that is written are the same. Elsewhere it saved an
   instruction that nothing waited for, and took another on x64.
+- **A product of a loop's counter.** What an innermost loop computes at each turn as a multiple of its counter (`&p[i * 3]`, a
+  field of `a[i]` where an element has 24 bytes) is a variable of the loop that goes up by that much instead
+  (`SteppedProducts`), as LLVM's back ends have it (loop strength reduction). An index times 1, 2, 4 or 8 is part of the
+  instruction that loads, and times another power of two a shift, but any other factor is a product, for which a processor
+  has two or three places and takes three cycles. The JIT does the same where all that is computed of a counter goes by one
+  step (`StrengthReductionContext`), and not where a loop reads the points of a row and writes those of a column. A variable
+  takes a register for the whole loop. Doing it for every address, as `opt`'s `loop-reduce` does before Rilica sees the
+  bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
+  where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
+  computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
