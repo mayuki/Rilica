@@ -464,6 +464,8 @@ below.)
   An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
   What a member needs of those before it in the archives is taken before anything after it. The order decides where several
   members define a name weakly: the first that is taken has it, and it is the same one as with lld.
+  A variable that several files define without a value (`-fcommon`) has the largest size and the largest alignment of these
+  definitions. One with a value takes its place, whatever its size, but a weak one does not.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object
@@ -1448,6 +1450,14 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
   the data like any other: one thread runs an instance at a time.
 
+**In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
+.NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
+their initial values. The fault is the runtime's, of any `[ThreadStatic]`: use 11.0.1 or 10.0.16, or later, which do not
+have it. It takes a thread that used an assembly of such a context, which was then unloaded: when that thread ends, the
+next garbage collection may take the value that another thread has in an assembly loaded since. A program with `main`
+ends by the exception for a call on another thread, which is how Rilica's own tests met it. An assembly that is loaded
+as usual does not.
+
 **A program with `main`** begins with one thread, the one that runs it (`Run`): musl takes no locks in it, as natively,
 until it starts a second one. Another thread of the caller's that calls a function of it that needs musl gets an
 exception that says so.
@@ -1515,11 +1525,13 @@ in musl's files here are the compiler's:
 **The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
 if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
 frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
-Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
-once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
-and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
-those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
-itself (`pthread_attr_setstack`) is not used, but for its size.
+Only what is used takes memory, but all of it takes addresses. Where the process may have only so many of them
+(`ulimit -v`), a thread has what the program asks for, and at least 8 MiB: with larger stacks there would be fewer
+threads, and in the end no addresses for .NET itself, which ends the process. A thread that recurses deeply can overflow
+there where a native one does not. Where a larger stack is refused for another reason, the thread is tried once more
+with that size: Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively
+then, since those before have the large stacks. A stack that the program allocated itself (`pthread_attr_setstack`) is
+not used, but for its size.
 
 **With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
 first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
@@ -2836,7 +2848,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
   process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
   as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
-  `O_NONBLOCK`.
+  `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program may open meanwhile.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
@@ -2893,6 +2905,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
   may not do everything and whose is all that there is: `chown` to that one works, and to another is refused
   (`EPERM`). The number of its process is 1. No program changes its user (`setuid` fails).
+- **The machine's name** (`gethostname`, `uname`) is the system's to such a program as well, and `rilica` to any other.
+  Nobody else knows a machine by that name, but servers look for the address of their own as they start; so the host
+  answers it itself, with 127.0.0.1 (`::1` where only IPv6 is asked for), also to a program without the network.
 - **The times of a file** (`utimensat`, and `utimes` and `touch` by it) are set as finely as the file system keeps them,
   100 nanoseconds on Windows.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
@@ -2967,10 +2982,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   as little as it can (`ConsoleEscapes`): with the first text that has the escape character, so that a program without such
   sequences leaves the console alone, and until it ends, by itself, by a .NET exception that nobody catches or by Ctrl+C.
   Whether it is still set is looked at with each text that has one, because the program of a pipe that ends first
-  (`a | b`) puts back what the other needs yet. A process that is killed, or
-  that .NET ends at once (`Environment.FailFast`, a fault in memory), leaves the console as it is then. In a process that is
+  (`a | b`) puts back what the other needs yet; a sequence that the other has written in two parts is shown as characters
+  where that comes in between. What another program has changed of the console meanwhile stays. A process that is killed, or
+  that .NET ends at once (`Environment.FailFast`, an access violation), leaves the console as it is then. In a process that is
   not the program's, a library's host or one that a caller makes, the console is the caller's, and nothing would tell when
-  to put it back: there the caller sets it. Consoles before Windows 10 do not know the setting, and show the characters.
+  to put it back: there the caller sets it. A host of one's own (`--main`) that keeps the process alive at Ctrl+C registers
+  its handler where `ProgramStart` gives it the host. One from before that is called when the console was put back
+  already, and sequences are characters from then on. Consoles before Windows 10 do not know the setting, and show the characters.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
@@ -3031,9 +3049,10 @@ those from 32 on are queued. While a handler runs its signal is blocked and what
 several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
 wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
 has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
-does that: reads, writes, connections, locks of files, waits for other programs and futexes without a time do, `poll`,
-`select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a
-process of its own also while it computes; those that would stop it are refused.
+does that: reads, writes, connections, locks of files, the `open` of a pipe that has a name, waits for other programs and
+futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without
+a handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop
+it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
@@ -3080,7 +3099,7 @@ exception that says so. An access to an address that is not there stays an excep
   more. A signal is late by up to that, and a timer of 10 ms goes off as rarely.
 - A handler runs on the stack that the thread is on: `sigaltstack` is noted, and told again. The registers in the context
   (`uc_mcontext`) are 0.
-- What is written to the standard output is not interrupted, and neither is `open` of a pipe that has a name.
+- What is written to the standard output is not interrupted.
 - A signal goes to a thread that waits before one that computes, where Linux prefers the first thread: that one would take
   it later.
 - A descriptor of signals is ready for every thread once one has come for a thread (`pthread_kill`), where on Linux it is
