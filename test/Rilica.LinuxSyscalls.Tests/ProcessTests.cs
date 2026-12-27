@@ -78,9 +78,10 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(0, program.Run());
         Assert.Equal($"768 0 {Path.GetFileName(_directory)}\n 0", program.Output);
 
-        // (what the test gave the host in place of the three streams is nothing of the system's)
+        // (what the test gave the host in place of the two outputs is nothing of the system's; the input is Stream.Null, which others
+        // have as it is)
         Assert.Equal("", program.Error);
-        Assert.Equal(3, program.Logged.Count);
+        Assert.Equal(2, program.Logged.Count);
         Assert.All(program.Logged, static line => Assert.Contains(nameof(Stream), line));
     }
 

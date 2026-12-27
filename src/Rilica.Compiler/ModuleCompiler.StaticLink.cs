@@ -12,9 +12,23 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private bool HasUnboundImports => Program.Imports.Any(import => !Options.ImportBindings.ContainsKey(import.ImportModule));
 
+    /// <summary>
+    /// The assemblies whose types are put into the program's: all that it uses with <see cref="CompilerOptions.StaticLink"/>, and
+    /// for a program that an application runs the runtime alone. The parts of that belong to the compiler that made the code, and
+    /// an application may have programs of several.
+    /// </summary>
+    private IEnumerable<ReferenceAssembly> LinkedAssemblies => IsHosted
+        ? Options.References.Where(reference => reference.Name.Equals(Options.RuntimeAssemblyName, StringComparison.OrdinalIgnoreCase))
+        : Options.StaticLink ? Options.References : [];
+
     /// <summary>Whether everything that the assembly is to have in itself is there.</summary>
     private void CheckStaticLink()
     {
+        if (IsHosted && !LinkedAssemblies.Any())
+        {
+            throw new CompileException($"the assembly {Options.RuntimeAssemblyName} is not given to the compiler, and a program that an application runs is to have what it uses of it in its own assembly");
+        }
+
         if (!Options.StaticLink)
         {
             if (Options.PublicTypes.Count > 0)
@@ -54,9 +68,9 @@ internal sealed partial class ModuleCompiler
         }
 
         var summary = AssemblyMerger.Merge(
-            program.ToArray(), symbols is null ? null : programSymbols.ToArray(), Options.References, Options.PublicTypes, output, _symbols);
+            program.ToArray(), symbols is null ? null : programSymbols.ToArray(), LinkedAssemblies, Options.PublicTypes, output, _symbols);
         _logger.LogInformation(
             "Put {Types} types with {Methods} methods of {Assemblies} into the assembly, which refers to {References}",
-            summary.Types, summary.Methods, string.Join(", ", Options.References.Select(static reference => reference.Name)), string.Join(", ", summary.References));
+            summary.Types, summary.Methods, string.Join(", ", LinkedAssemblies.Select(static reference => reference.Name)), string.Join(", ", summary.References));
     }
 }

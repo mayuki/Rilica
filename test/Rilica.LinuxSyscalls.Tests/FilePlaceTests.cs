@@ -113,12 +113,36 @@ public abstract partial class FilePlaceTests(AddressModel model) : IDisposable
     }
 
     [Fact]
-    public void IsBehindTheEndForTheSystemToo()
+    public void IsBehindTheEndWhereverACallNamesAnother()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux writes behind the end where the call names a place.");
         File.WriteAllText(At("log"), "0123");
-        using var program = Build("long check(void) { return CALL(68, open_at(\"log\", 02001), \"Z\", 1, 1, 0); }");
-        Assert.Equal((1, "0123Z"), (program.Call<long>("check"), Text("log")));
+        using var program = Build(
+            """
+            long check(void)
+            {
+                struct vector parts[] = { { "X", 1 }, { "", 0 }, { "YZ", 2 } };
+                long log = open_at("log", 02002);
+                if (read_from(log, buffer, 1) != 1) return 1;
+                if (CALL(68, log, "W", 1, 1, 0) != 1 || CALL(70, log, parts, 3, 0, 0) != 3) return 2; // (pwrite, pwritev)
+                if (CALL(68, log, "W", 1, -1, 0) != -22 || CALL(67, log, buffer, 1, 2, 0) != 1 || buffer[0] != '2') return 3;
+                if (seek(log, 0, 1) != 1) return 4;
+
+                // Without O_APPEND it is where the call says
+                return control(log, 4, 0) || CALL(68, log, "V", 1, 1, 0) != 1 || seek(log, 0, 1) != 1 ? 5 : 0;
+            }
+            """);
+        Assert.Equal((0, "0V23WXYZ"), (program.Call<long>("check"), Text("log")));
+    }
+
+    [Fact]
+    public void IsBehindTheEndOfAStreamThatIsOpenedForThat()
+    {
+        // (whose flags are the system's, which the host has not set: `program >> log`)
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows does not tell what a file was opened for.");
+        using var program = Build("long check(void) { return CALL(68, 0, \"Z\", 1, 1, 0); }");
+        using var file = Share(program, "0123");
+        Assert.Equal(0, HostKernel.SetFileFlags(file, append: true, nonBlocking: false));
+        Assert.Equal((1, "0123Z"), (program.Call<long>("check"), Text("shared")));
     }
 
     [Fact]

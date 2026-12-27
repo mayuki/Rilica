@@ -1,4 +1,5 @@
 using Rilica.IR;
+using static Rilica.Compiler.WordArithmetic;
 
 namespace Rilica.Compiler;
 
@@ -60,10 +61,6 @@ internal sealed partial class FunctionLowering
         return _aggregates.IsSplit(instruction.Type) ? new Parts { Type = instruction.Type, Leaves = leaves } : leaves[0];
     }
 
-    private static ConstantInt Word(ulong value) => new() { Type = s_word, Value = value };
-
-    private static readonly IntType s_word = IntegerOf(64);
-
     /// <summary>The words of an integer of any width, all of 64 bits: the last is extended to them.</summary>
     private Value[] WordsOf(List<Instruction> code, Instruction at, Value value, bool isSigned)
     {
@@ -80,14 +77,14 @@ internal sealed partial class FunctionLowering
                 Op = isSigned ? Opcode.AShr : Opcode.LShr,
                 Operands = [value, new ConstantInt { Type = value.Type, Value = 64 }],
             });
-            words = [Resize(code, at, value, s_word, isSigned: false), Resize(code, at, high, s_word, isSigned: false)];
+            words = [Resize(code, at, value, WordArithmetic.Type, isSigned: false), Resize(code, at, high, WordArithmetic.Type, isSigned: false)];
         }
         else
         {
             words = [value];
         }
 
-        words[^1] = Resize(code, at, words[^1], s_word, isSigned);
+        words[^1] = Resize(code, at, words[^1], WordArithmetic.Type, isSigned);
         return words;
     }
 
@@ -97,60 +94,6 @@ internal sealed partial class FunctionLowering
         words[^1] = Resize(code, at, words[^1], IntegerOf(type.IntegerBits - (64 * (words.Length - 1))), isSigned: false);
         return words;
     }
-
-    /// <summary>An integer of 128 bits at most as another such.</summary>
-    private static Value Resize(List<Instruction> code, Instruction at, Value value, IntType type, bool isSigned)
-    {
-        int bits = value.Type.IntegerBits;
-        return value switch
-        {
-            _ when bits == type.Bits => value,
-            ConstantInt constant when type.Bits < bits => new ConstantInt { Type = type, Value = constant.Value & (UInt128.MaxValue >> (128 - type.Bits)) },
-            ConstantInt constant when !isSigned => new ConstantInt { Type = type, Value = constant.Value },
-            _ => Append(code, at, new Instruction
-            {
-                Type = type,
-                Op = type.Bits < bits ? Opcode.Trunc : isSigned ? Opcode.SExt : Opcode.ZExt,
-                Operands = [value],
-            }),
-        };
-    }
-
-    /// <summary>
-    /// An operation on words. A word that is known to be zero is none, as most are of a number that was made wider; and
-    /// what is known of both is computed.
-    /// </summary>
-    private static Value Do(List<Instruction> code, Instruction at, Opcode operation, Value first, Value second)
-    {
-        if (first is ConstantInt { ZExtValue: var a } && second is ConstantInt { ZExtValue: var b })
-        {
-            return Word(operation switch
-            {
-                Opcode.Add => a + b,
-                Opcode.Sub => a - b,
-                Opcode.And => a & b,
-                Opcode.Or => a | b,
-                Opcode.Xor => a ^ b,
-                Opcode.Shl => a << (int)b,
-                Opcode.LShr => a >> (int)b,
-                Opcode.AShr => (ulong)((long)a >> (int)b),
-                _ => throw new InvalidOperationException($"{operation} is not computed of constants"),
-            });
-        }
-
-        bool isFirstZero = first is ConstantInt { ZExtValue: 0 }, isSecondZero = second is ConstantInt { ZExtValue: 0 };
-        return operation switch
-        {
-            Opcode.Add or Opcode.Or or Opcode.Xor when isFirstZero => second,
-            Opcode.And or Opcode.Shl or Opcode.LShr or Opcode.AShr when isFirstZero => first,
-            Opcode.And when isSecondZero => second,
-            _ when isSecondZero => first,
-            _ => Append(code, at, new Instruction { Type = s_word, Op = operation, Operands = [first, second] }),
-        };
-    }
-
-    private Value Compare(List<Instruction> code, Instruction at, IntPredicate predicate, Value first, Value second) =>
-        Append(code, at, new ICmpInst { Type = _int1, Op = Opcode.ICmp, Predicate = predicate, Operands = [first, second] });
 
     // ---- What is computed of them ----
 
@@ -176,7 +119,10 @@ internal sealed partial class FunctionLowering
                     Append(code, instruction, new Instruction { Type = leaf.Type, Op = Opcode.Freeze, Operands = [leaf] }))];
 
             case { Op: Opcode.Add or Opcode.Sub }:
-                return LeavesOfWords(code, instruction, ComputeSum(instruction, operands, code), type);
+                return LeavesOfWords(
+                    code, instruction,
+                    Sum(code, instruction, instruction.Op, WordsOf(code, instruction, operands[0], isSigned: false), WordsOf(code, instruction, operands[1], isSigned: false)),
+                    type);
 
             case { Op: Opcode.Shl or Opcode.LShr or Opcode.AShr }:
                 return ComputeShift(instruction, operands, code);
@@ -199,7 +145,7 @@ internal sealed partial class FunctionLowering
             {
                 bool isSigned = instruction.Op == Opcode.SExt;
                 var words = WordsOf(code, instruction, operands[0], isSigned);
-                var above = isSigned ? Do(code, instruction, Opcode.AShr, words[^1], Word(63)) : Word(0);
+                var above = isSigned ? SignOf(code, instruction, words[^1]) : Word(0);
                 return LeavesOfWords(code, instruction, [.. words, .. Enumerable.Repeat(above, _aggregates.CountOf(type) - words.Length)], type);
             }
 
@@ -223,148 +169,34 @@ internal sealed partial class FunctionLowering
         return Append(code, at, new Instruction { Type = type, Op = Opcode.Or, Operands = [low, moved] });
     }
 
-    /// <summary>The words of a sum or a difference, with what each carries to the next.</summary>
-    private Value[] ComputeSum(Instruction instruction, Value[] operands, List<Instruction> code)
-    {
-        Value[] first = WordsOf(code, instruction, operands[0], isSigned: false), second = WordsOf(code, instruction, operands[1], isSigned: false);
-        var made = new Value[first.Length];
-        Value carry = Word(0);
-        for (int i = 0; i < made.Length; i++)
-        {
-            var (sum, one) = Carried(first[i], second[i]);
-            (made[i], var other) = Carried(sum, carry);
-            carry = Do(code, instruction, Opcode.Or, one, other);
-        }
-
-        return made;
-
-        // (a sum is less than what it is of where it has passed the end; a difference has where it is of less)
-        (Value Made, Value Carry) Carried(Value a, Value b)
-        {
-            var result = Do(code, instruction, instruction.Op, a, b);
-            if (b is ConstantInt { ZExtValue: 0 })
-            {
-                return (result, Word(0));
-            }
-
-            var passes = Compare(code, instruction, IntPredicate.Ult, instruction.Op == Opcode.Add ? result : a, b);
-            return (result, Resize(code, instruction, passes, s_word, isSigned: false));
-        }
-    }
-
-    /// <summary>
-    /// The leaves of a shift: whole words first, by as many as the number of bits says at once where that is known, and
-    /// otherwise by 1, 2, 4 and so on where it has that bit; and then the bits that are left, from each word and the next.
-    /// </summary>
+    /// <summary>The leaves of a shift. Of one by as many bits as the integer has, or more, nothing is known.</summary>
     private Value[] ComputeShift(Instruction instruction, Value[] operands, List<Instruction> code)
     {
-        bool isLeft = instruction.Op == Opcode.Shl, isSigned = instruction.Op == Opcode.AShr;
-        var words = WordsOf(code, instruction, operands[0], isSigned);
+        var words = WordsOf(code, instruction, operands[0], isSigned: instruction.Op == Opcode.AShr);
         var count = WordsOf(code, instruction, operands[1], isSigned: false)[0];
-        var beyond = isSigned ? Do(code, instruction, Opcode.AShr, words[^1], Word(63)) : Word(0);
-        Value At(int i) => i < 0 ? Word(0) : i < words.Length ? words[i] : beyond;
-
-        if (count is ConstantInt { ZExtValue: var known })
-        {
-            if (known >= (ulong)instruction.Type.IntegerBits)
-            {
-                return _aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type, IsPoison = true });
-            }
-
-            words = Moved((int)(known / 64));
-            count = Word(known % 64);
-        }
-        else
-        {
-            for (int by = 1; by < words.Length; by *= 2)
-            {
-                var isBy = Compare(code, instruction, IntPredicate.Ne, Do(code, instruction, Opcode.And, count, Word(64 * (ulong)by)), Word(0));
-                words = [.. Moved(by).Zip(words, (moved, word) => moved == word
-                    ? word
-                    : Append(code, instruction, new Instruction { Type = s_word, Op = Opcode.Select, Operands = [isBy, moved, word] }))];
-            }
-
-            count = Do(code, instruction, Opcode.And, count, Word(63));
-        }
-
-        if (count is ConstantInt { ZExtValue: 0 })
-        {
-            return LeavesOfWords(code, instruction, words, instruction.Type);
-        }
-
-        // (what comes from the next word is moved by the others of its 64 bits: by one and then by the rest of them where
-        // the number is not known, since by 64 at once is by nothing)
-        var (here, there) = isLeft ? (Opcode.Shl, Opcode.LShr) : (Opcode.LShr, Opcode.Shl);
-        var one = Word(count is ConstantInt ? 0ul : 1);
-        var others = count is ConstantInt bits ? Word(64 - bits.ZExtValue) : Do(code, instruction, Opcode.Xor, count, Word(63));
-        var made = new Value[words.Length];
-        for (int i = 0; i < made.Length; i++)
-        {
-            var next = Do(code, instruction, there, Do(code, instruction, there, At(isLeft ? i - 1 : i + 1), one), others);
-            made[i] = Do(code, instruction, Opcode.Or, Do(code, instruction, here, words[i], count), next);
-        }
-
-        return LeavesOfWords(code, instruction, made, instruction.Type);
-
-        Value[] Moved(int by) => [.. Enumerable.Range(0, words.Length).Select(i => At(isLeft ? i - by : i + by))];
+        return count is ConstantInt { ZExtValue: var known } && known >= (ulong)instruction.Type.IntegerBits
+            ? _aggregates.LeavesOf(new ConstantUndef { Type = instruction.Type, IsPoison = true })
+            : LeavesOfWords(code, instruction, Shift(code, instruction, instruction.Op, words, count), instruction.Type);
     }
 
-    /// <summary>
-    /// A comparison: of all words for being the same, and for which is less from the lowest word up, where each that
-    /// is not the same decides anew.
-    /// </summary>
     private Value ComputeComparison(ICmpInst compare, Value[] operands, List<Instruction> code)
     {
         bool isSigned = compare.Predicate is IntPredicate.Slt or IntPredicate.Sle or IntPredicate.Sgt or IntPredicate.Sge;
-        Value[] first = WordsOf(code, compare, operands[0], isSigned), second = WordsOf(code, compare, operands[1], isSigned);
-        if (compare.Predicate is IntPredicate.Eq or IntPredicate.Ne)
-        {
-            Value differs = Word(0);
-            for (int i = 0; i < first.Length; i++)
-            {
-                differs = Do(code, compare, Opcode.Or, differs, Do(code, compare, Opcode.Xor, first[i], second[i]));
-            }
-
-            return Compare(code, compare, compare.Predicate, differs, Word(0));
-        }
-
-        var (lowest, others, last) = compare.Predicate switch
-        {
-            IntPredicate.Ult => (IntPredicate.Ult, IntPredicate.Ult, IntPredicate.Ult),
-            IntPredicate.Ule => (IntPredicate.Ule, IntPredicate.Ult, IntPredicate.Ult),
-            IntPredicate.Ugt => (IntPredicate.Ugt, IntPredicate.Ugt, IntPredicate.Ugt),
-            IntPredicate.Uge => (IntPredicate.Uge, IntPredicate.Ugt, IntPredicate.Ugt),
-            IntPredicate.Slt => (IntPredicate.Ult, IntPredicate.Ult, IntPredicate.Slt),
-            IntPredicate.Sle => (IntPredicate.Ule, IntPredicate.Ult, IntPredicate.Slt),
-            IntPredicate.Sgt => (IntPredicate.Ugt, IntPredicate.Ugt, IntPredicate.Sgt),
-            _ => (IntPredicate.Uge, IntPredicate.Ugt, IntPredicate.Sgt),
-        };
-        var result = Compare(code, compare, lowest, first[0], second[0]);
-        for (int i = 1; i < first.Length; i++)
-        {
-            result = Append(code, compare, new Instruction
-            {
-                Type = _int1,
-                Op = Opcode.Select,
-                Operands =
-                [
-                    Compare(code, compare, IntPredicate.Eq, first[i], second[i]),
-                    result,
-                    Compare(code, compare, i == first.Length - 1 ? last : others, first[i], second[i]),
-                ],
-            });
-        }
-
-        return result;
+        return Comparison(
+            code, compare, compare.Predicate, WordsOf(code, compare, operands[0], isSigned), WordsOf(code, compare, operands[1], isSigned));
     }
 
     // ---- The same bits as another type ----
 
+    /// <summary>True for an integer in words, and for a vector of integers of which no vector of the runtime has as many bits as one.</summary>
+    private bool IsCastInPieces(IRType type) =>
+        IsWide(type) || type is VectorType { Element: IntType { Bits: not 128 } element } && CilTypes.LaneOf(element) is null;
+
     /// <summary>
-    /// A bitcast from or to an integer in words, or a vector of such: the bits of the one as integers of 64 or fewer, those
-    /// as integers of the widths that the other is made of, and it of them.
+    /// A bitcast from or to a type that is cast in pieces (<see cref="IsCastInPieces"/>): the bits of the one as integers of
+    /// 64 or fewer, those as integers of the widths that the other is made of, and it of them.
     /// </summary>
-    private Value[] ComputeWideBitCast(Instruction cast, List<Instruction> code)
+    private Value[] ComputeBitCastInPieces(Instruction cast, List<Instruction> code)
     {
         _hasWideIntegers = true;
         var source = cast.Operands[0];
@@ -381,18 +213,23 @@ internal sealed partial class FunctionLowering
             return pieces;
         }
 
-        var vector = (VectorType)cast.Type;
-        int bits = FunctionCompiler.ElementBits(vector.Element);
+        var element = cast.Type is VectorType { Element: var each } ? each : cast.Type;
+        int bits = FunctionCompiler.ElementBits(element);
         if (bits > 64)
         {
             var integer = IntegerOf(bits);
-            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], integer), vector.Element))];
+            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], integer), element))];
+        }
+
+        if (cast.Type is not VectorType vector)
+        {
+            return [Cast(code, cast, pieces[0], element)];
         }
 
         if (to[0] != bits)
         {
             // Words of several elements each: vectors of words, and those as vectors of the elements
-            var stretches = Regroup(code, cast, pieces, 1, _aggregates.WidestVector / 64, Aggregates.VectorOf(s_word, pieces.Length));
+            var stretches = Regroup(code, cast, pieces, 1, _aggregates.WidestVector / 64, Aggregates.VectorOf(WordArithmetic.Type, pieces.Length));
             return [.. stretches.Select(stretch => Cast(code, cast, stretch, Aggregates.VectorOf(vector.Element, CountOf(stretch) * (64 / bits))))];
         }
 
@@ -406,7 +243,8 @@ internal sealed partial class FunctionLowering
 
     /// <summary>
     /// The widths of the integers that the bits of a type are taken as in a bitcast: a word and the rest for each element
-    /// of more than a word, words where it is of whole ones, and otherwise its elements. None for a type that is not taken so.
+    /// of more than a word, words where it is of whole ones, and otherwise its elements. A number is as a vector of one.
+    /// None for a type that is not taken so.
     /// </summary>
     private int[] WidthsOf(IRType type)
     {
@@ -415,20 +253,21 @@ internal sealed partial class FunctionLowering
             return [.. _aggregates.LeavesOf(type).Select(static leaf => leaf.Type.IntegerBits)];
         }
 
-        if (type is not VectorType vector || (CilTypes.LaneOf(vector.Element) is null && _aggregates.MostElements(vector.Element) != 1))
+        var (element, count) = type is VectorType vector ? (vector.Element, vector.Count) : (type, 1);
+        if (CilTypes.LaneOf(element) is null && _aggregates.MostElements(element) != 1)
         {
             return [];
         }
 
-        int bits = FunctionCompiler.ElementBits(vector.Element);
-        if (bits > 64)
-        {
-            return [.. Enumerable.Range(0, vector.Count).SelectMany(_ => (int[])[64, bits - 64])];
-        }
-
-        long all = (long)bits * vector.Count;
-        return all % 64 == 0 ? [.. Enumerable.Repeat(64, (int)(all / 64))] : [.. Enumerable.Repeat(bits, vector.Count)];
+        int bits = FunctionCompiler.ElementBits(element);
+        return bits > 64 ? [.. Enumerable.Range(0, count).SelectMany(_ => (int[])[64, bits - 64])]
+            : IsInWords(element, count) ? [.. Enumerable.Repeat(64, bits * count / 64)]
+            : [.. Enumerable.Repeat(bits, count)];
     }
+
+    /// <summary>Whether vectors of the runtime have such elements, and so many of them are whole words.</summary>
+    private static bool IsInWords(IRType element, int count) =>
+        CilTypes.LaneOf(element) is not null && (long)FunctionCompiler.ElementBits(element) * count % 64 == 0;
 
     /// <summary>The bits of what is cast as integers of 64 bits at most, the lowest first.</summary>
     private Value[] PiecesOf(Instruction cast, Value source, List<Instruction> code)
@@ -438,14 +277,13 @@ internal sealed partial class FunctionLowering
             return LeavesOf(source);
         }
 
-        var vector = (VectorType)source.Type;
-        int bits = FunctionCompiler.ElementBits(vector.Element);
-        long all = (long)bits * vector.Count;
-        if (bits == 1)
+        var (element, count) = source.Type is VectorType vector ? (vector.Element, vector.Count) : (source.Type, 1);
+        int bits = FunctionCompiler.ElementBits(element);
+        if (FunctionCompiler.IsMask(source.Type))
         {
             // (in the stretches that the truth values are there in, but for a single one that is its bit)
-            return [.. StretchesOf(code, cast, source, LengthOf(source)).Select(stretch => stretch.Type is VectorType { Count: var count }
-                ? Append(code, cast, new Instruction { Type = IntegerOf(count), Op = Opcode.BitCast, Operands = [stretch] })
+            return [.. StretchesOf(code, cast, source, LengthOf(source)).Select(stretch => stretch.Type is VectorType { Count: var truths }
+                ? Append(code, cast, new Instruction { Type = IntegerOf(truths), Op = Opcode.BitCast, Operands = [stretch] })
                 : stretch)];
         }
 
@@ -459,17 +297,18 @@ internal sealed partial class FunctionLowering
             })];
         }
 
-        if (all % 64 != 0)
+        if (source.Type is not VectorType || !IsInWords(element, count))
         {
-            return [.. StretchesOf(code, cast, source, 1).Select(each => Cast(code, cast, each, IntegerOf(bits)))];
+            Value[] each = source.Type is VectorType ? StretchesOf(code, cast, source, 1) : [Map(source)];
+            return [.. each.Select(one => Cast(code, cast, one, IntegerOf(bits)))];
         }
 
-        var words = Aggregates.VectorOf(s_word, (int)(all / 64));
+        var words = Aggregates.VectorOf(WordArithmetic.Type, bits * count / 64);
         var stretches = StretchesOf(code, cast, source, _aggregates.WidestVector / bits);
         return Regroup(
             code, cast, [.. stretches.Select(stretch => Append(code, cast, new Instruction
             {
-                Type = Aggregates.VectorOf(s_word, CountOf(stretch) * bits / 64),
+                Type = Aggregates.VectorOf(WordArithmetic.Type, CountOf(stretch) * bits / 64),
                 Op = Opcode.BitCast,
                 Operands = [stretch],
             }))],
@@ -489,7 +328,7 @@ internal sealed partial class FunctionLowering
                 // (where a piece has more than is wanted, it is the last of this one, whose bits above are cut off)
                 var piece = pieces[next];
                 int bits = piece.Type.IntegerBits, taken = Math.Min(bits - used, widths[i] - have);
-                var part = Do(code, at, Opcode.LShr, Resize(code, at, piece, s_word, isSigned: false), Word((ulong)used));
+                var part = Do(code, at, Opcode.LShr, Resize(code, at, piece, WordArithmetic.Type, isSigned: false), Word((ulong)used));
                 all = Do(code, at, Opcode.Or, all, Do(code, at, Opcode.Shl, part, Word((ulong)have)));
                 have += taken;
                 used += taken;

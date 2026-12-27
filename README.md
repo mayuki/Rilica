@@ -60,6 +60,9 @@ from.
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
   is one of 534 KB. Published by the .NET SDK it is a file that the system starts: 3.0 MB when compiled ahead
   (Native AOT), which need no .NET and take 6 ms for an `echo`. This is new, and may change.
+- **An application of .NET runs such a program in its own process.** `rilica compile --hosted` makes a class of it:
+  `await Ffmpeg.RunAsync(arguments)` in place of starting a process. Its standard streams are any `Stream` of the
+  application's, it can be stopped, and several run at once, each with threads of its own. This is new, and may change.
 - **A library of C is called from C# by its functions alone**, as through P/Invoke but with no native code: compiled so
   that its pointers are addresses of the process, it takes a buffer of the caller's where it is, and its first call
   starts it with its C library ([samples/ZlibFromCSharp](samples/ZlibFromCSharp) calls zlib so). It can be one file
@@ -163,8 +166,15 @@ dotnet hello.dll world
 The program is the process that it runs in, on Linux, Windows and macOS: it has the arguments, the environment, the
 standard streams, the current directory and the files of the process, which ends with its exit code. `hello.dll` has all
 in it that the program needs of Rilica; `hello.runtimeconfig.json`, which is written beside it, names the runtime for
-`dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise. One for
-WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
+`dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise.
+
+On Windows the program finds the drives in its `/`: `C:\data` is `/C:/data` to it. Its user may write `C:\data` and
+`..\data` as arguments, and `C:\data` in an environment variable, and nowhere else: in a file with settings, or a list
+of files, it is `/C:/data`, since what a program reads may be from anybody. A `/` does in arguments as well, and is
+better for a server's, and in the middle of one (`key=../data/x`): [The host of Linux system
+calls](docs/design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls) says why.
+
+One for WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
 
 ```sh
 # wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)
@@ -190,8 +200,36 @@ That one is compiled ahead and needs no .NET. The SDK's other options make a fil
 the runtime in it ([Files that the system starts](docs/design.md#files-that-the-system-starts)). For other people's Macs
 such a file has to be [signed and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos) first.
 
-A .NET program that is to run such a program inside of itself, more than once or with streams of its own, compiles it
-without that option and is its host:
+An application of .NET runs such a program inside of its own process, instead of starting one, by the class that
+`--hosted` makes of it:
+
+```sh
+rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Tools.Hello -o Tools.Hello.dll
+```
+
+```csharp
+int exitCode = await Tools.Hello.RunAsync(["world"]);
+
+using var input = File.OpenRead("in.txt");
+using var output = new MemoryStream();
+await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
+{
+    Arguments = ["world"],
+    StandardInput = input,
+    StandardOutput = output,
+    WorkingDirectory = "/srv/data",
+});
+exitCode = await hello.Completion;
+```
+
+The application refers to that assembly and to `Rilica.LinuxSyscalls.dll`, which has the types for it and needs
+`Rilica.Runtime.dll` beside it. It may run a program as often as it likes, and several times at once: each run has
+data of its own, and all that it leaves behind is given back at its end. `StopAsync` stops one, and so does a
+`CancellationToken`. Nothing protects the application from the program, whose wrong pointer can end it ([A program
+inside of an application](docs/design.md#a-program-inside-of-an-application)). This is new, and may change.
+
+A .NET program can also be the host itself, and give the program a memory of its own, or files that are only those of
+one directory:
 
 ```sh
 rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --export _start_c \
