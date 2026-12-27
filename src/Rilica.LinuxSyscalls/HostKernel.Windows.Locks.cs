@@ -133,6 +133,12 @@ internal static unsafe partial class HostKernel
                     }
                 }
 
+                if (result is null && !SystemWait.GoesOn)
+                {
+                    result = -(long)LinuxErrno.Interrupted;
+                    continue;
+                }
+
                 delay.SpinOnce(sleep1Threshold: 10);
             }
         }

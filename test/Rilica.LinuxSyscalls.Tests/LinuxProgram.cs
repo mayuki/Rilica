@@ -97,6 +97,11 @@ internal sealed class LinuxProgram : IDisposable
     /// <inheritdoc cref="BuildWithLibc(string, AddressModel, string[])"/>
     public static LinuxProgram BuildWithLibc(string source, params string[] clangOptions) => BuildWithLibc(source, AddressModel.Isolated, clangOptions);
 
+    /// <summary>A program linked with musl whose system calls are counted on their way to the host (<see cref="CountedSyscallImports"/>).</summary>
+    public static LinuxProgram BuildCounted(string source, AddressModel model) => BuildWithLibc(
+        source, "crt1.o", ["_start_c"], [], model,
+        options => options.ImportBindings["env"] = new ImportBinding(typeof(CountedSyscallImports).Assembly.GetName().Name!, typeof(CountedSyscallImports).FullName!));
+
     /// <summary>A program linked with musl that exports more than its start.</summary>
     public static LinuxProgram BuildWithLibc(string source, AddressModel model, string start, string[] exports) =>
         BuildWithLibc(source, start, exports, [], model);
