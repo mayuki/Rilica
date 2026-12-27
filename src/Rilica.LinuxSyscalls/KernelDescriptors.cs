@@ -40,26 +40,40 @@ internal sealed class KernelDescriptors : HostDescriptors
 
     public override long Poll(Span<HostKernel.PollEntry> entries, ReadOnlySpan<HostDescriptor?> descriptors, TimeSpan? time)
     {
-        int held = 0;
+        // (one that another thread has closed since the program named it is told as such, and the others are asked for)
+        const int Closed = -1;
+        int held = 0, closed = 0;
         try
         {
             for (; held < entries.Length; held++)
             {
-                if (descriptors[held] is KernelDescriptor { Handle: var handle })
+                if (descriptors[held] is KernelDescriptor descriptor)
                 {
-                    bool added = false;
-                    handle.DangerousAddRef(ref added);
-                    entries[held].Descriptor = (int)handle.DangerousGetHandle();
+                    entries[held].Descriptor = descriptor.TryHold() ? (int)descriptor.Handle.DangerousGetHandle() : Closed;
+                    closed += entries[held].Descriptor == Closed ? 1 : 0;
                 }
             }
 
-            return HostKernel.Poll(entries, time);
+            long result = HostKernel.Poll(entries, closed > 0 ? TimeSpan.Zero : time);
+            for (int i = 0; closed > 0 && result >= 0 && i < entries.Length; i++)
+            {
+                if (entries[i].Descriptor == Closed)
+                {
+                    entries[i].Found = HostKernel.PollInvalid;
+                    result++;
+                }
+            }
+
+            return result;
         }
         finally
         {
-            foreach (var descriptor in descriptors[..held])
+            for (int i = 0; i < held; i++)
             {
-                (descriptor as KernelDescriptor)?.Handle.DangerousRelease();
+                if (descriptors[i] is KernelDescriptor descriptor && entries[i].Descriptor != Closed)
+                {
+                    descriptor.Handle.DangerousRelease();
+                }
             }
         }
     }
@@ -70,6 +84,21 @@ internal sealed class KernelDescriptors : HostDescriptors
         public override SafeHandle SystemHandle => Handle;
 
         public override void Close() => Handle.Dispose();
+
+        /// <summary>Keeps the system's descriptor from being closed (<see cref="SafeHandle.DangerousAddRef"/>): false where it is by now.</summary>
+        public bool TryHold()
+        {
+            bool isHeld = false;
+            try
+            {
+                Handle.DangerousAddRef(ref isHeld);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            return isHeld;
+        }
 
         public override long Duplicate(out HostDescriptor another)
         {

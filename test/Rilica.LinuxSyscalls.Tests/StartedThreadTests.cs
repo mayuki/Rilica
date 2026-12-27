@@ -628,6 +628,37 @@ public sealed class StartedThreadTests : IDisposable
         Assert.Equal('x', (char)Run(program));
     }
 
+    [Fact]
+    public void APollIsToldOfWhatAnotherThreadCloses() => Check(
+        """
+        #include <poll.h>
+        #include <sys/eventfd.h>
+        static volatile int number, ends;
+        static void *body(void *unused)
+        {
+            for (int i = 0; i < 20000; i++) CHECK((number = eventfd(1, 0)) >= 0 && close(number) == 0);
+            ends = 1;
+            return NULL;
+        }
+
+        int main(void)
+        {
+            pthread_t thread;
+            int other = eventfd(1, 0);
+            number = other;
+            CHECK(!pthread_create(&thread, NULL, body, NULL));
+            while (!ends)
+            {
+                /* it is there or it is not, which is no error of the call's, nor anything to the other one */
+                struct pollfd both[] = { { number, POLLIN }, { other, POLLIN } };
+                int result = poll(both, 2, 1000);
+                CHECK(result == 2 && (both[0].revents == POLLIN || both[0].revents == POLLNVAL) && both[1].revents == POLLIN);
+            }
+
+            return pthread_join(thread, NULL);
+        }
+        """);
+
     /// <summary>What has something to read once the program has written.</summary>
     private sealed class InputAfterOutput : Stream
     {

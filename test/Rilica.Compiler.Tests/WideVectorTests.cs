@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.IR;
@@ -215,6 +216,163 @@ public abstract unsafe class WideVectorTests(int widest)
             .. MemoryMarshal.Cast<byte, long>((byte[])[.. (held[37] ? less : odd).Select(static x => x ? (byte)1 : (byte)0)]),
         ];
         Assert.Equal(expected, Made<long>(program, "several", expected.Length, BytesOf(a)));
+    }
+
+    /// <summary>
+    /// A truth value is an integer of one bit: what counts, shifts and saturates such integers gives truth values
+    /// again, whichever way they are looked at after it.
+    /// </summary>
+    [Theory]
+    [InlineData("ctpop", 1)]
+    [InlineData("ctlz", 1)]
+    [InlineData("cttz", 1)]
+    [InlineData("bitreverse", 1)]
+    [InlineData("abs", 1)]
+    [InlineData("sadd.sat", 2)]
+    [InlineData("ssub.sat", 2)]
+    [InlineData("uadd.sat", 2)]
+    [InlineData("usub.sat", 2)]
+    [InlineData("smax", 2)]
+    [InlineData("smin", 2)]
+    [InlineData("umax", 2)]
+    [InlineData("umin", 2)]
+    [InlineData("fshl", 3)]
+    [InlineData("fshr", 3)]
+    public void TruthValuesAreIntegersOfOneBit(string operation, int operands)
+    {
+        foreach (int count in (int[])[2, 4, 16, 40, 100])
+        {
+            string truths = $"<{count} x i1>", bytes = $"<{count} x i8>";
+            string name = $"@llvm.{operation}.v{count}i1", flag = operation is "ctlz" or "cttz" or "abs" ? ", i1 false" : "";
+            using var program = Build(
+                $$"""
+                declare {{truths}} {{name}}({{string.Join(", ", Enumerable.Repeat(truths, operands))}}{{(flag.Length > 0 ? ", i1 immarg" : "")}})
+                define void @done(ptr %to, ptr %from) {
+                  %all = load {{bytes}}, ptr %from, align 1
+                  %first = trunc {{bytes}} %all to {{truths}}
+                  %twos = and {{bytes}} %all, splat (i8 2)
+                  %second = icmp ne {{bytes}} %twos, zeroinitializer
+                  %fours = and {{bytes}} %all, splat (i8 4)
+                  %third = icmp ne {{bytes}} %fours, zeroinitializer
+                  %r = call {{truths}} {{name}}({{string.Join(", ", ((string[])["%first", "%second", "%third"])[..operands].Select(x => $"{truths} {x}"))}}{{flag}})
+                  %zeros = zext {{truths}} %r to {{bytes}}
+                  store {{bytes}} %zeros, ptr %to, align 1
+                  %p1 = getelementptr i8, ptr %to, i64 {{count}}
+                  %signs = sext {{truths}} %r to {{bytes}}
+                  store {{bytes}} %signs, ptr %p1, align 1
+                  %p2 = getelementptr i8, ptr %to, i64 {{2 * count}}
+                  %chosen = select {{truths}} %r, {{bytes}} splat (i8 85), {{bytes}} splat (i8 -86)
+                  store {{bytes}} %chosen, ptr %p2, align 1
+                  %p3 = getelementptr i8, ptr %to, i64 {{3 * count}}
+                  %bits = bitcast {{truths}} %r to i{{count}}
+                  %number = zext i{{count}} %bits to i128
+                  store i128 %number, ptr %p3, align 1
+                  ret void
+                }
+                """);
+
+            byte[] from = [.. Enumerable.Range(0, count).Select(static i => (byte)i)];
+            bool[] expected =
+            [
+                .. from.Select(each =>
+                {
+                    // (as signed integers these are 0 and -1)
+                    bool a = (each & 1) != 0, b = (each & 2) != 0;
+                    return operation switch
+                    {
+                        "ctlz" or "cttz" => !a,
+                        "sadd.sat" or "uadd.sat" or "umax" or "smin" => a || b,
+                        "ssub.sat" or "usub.sat" => a && !b,
+                        "umin" or "smax" => a && b,
+                        "fshr" => b,
+                        _ => a,
+                    };
+                }),
+            ];
+
+            var number = expected.Select(static (each, i) => each ? UInt128.One << i : 0).Aggregate(UInt128.Zero, static (sum, bit) => sum | bit);
+            byte[] bits = new byte[16];
+            BinaryPrimitives.WriteUInt128LittleEndian(bits, number);
+            Assert.Equal(
+                (byte[])
+                [
+                    .. expected.Select(static each => (byte)(each ? 1 : 0)),
+                    .. expected.Select(static each => (byte)(each ? 0xFF : 0)),
+                    .. expected.Select(static each => (byte)(each ? 0x55 : 0xAA)),
+                    .. bits,
+                ],
+                Made<byte>(program, "done", (3 * count) + 16, from));
+        }
+    }
+
+    [Fact]
+    public void TruthValuesAreOneIntegerOfOneBitTogether()
+    {
+        string[] operations = ["add", "xor", "mul", "and", "or", "umax", "umin", "smax", "smin"];
+        foreach (int count in (int[])[2, 3, 8, 16, 64, 100])
+        {
+            string truths = $"<{count} x i1>", bytes = $"<{count} x i8>";
+            using var program = Build(
+                $$"""
+                {{string.Concat(operations.Select(each => $"declare i1 @llvm.vector.reduce.{each}.v{count}i1({truths})\n"))}}
+                define void @done(ptr %to, ptr %from) {
+                  %all = load {{bytes}}, ptr %from, align 1
+                  %truths = trunc {{bytes}} %all to {{truths}}
+                {{string.Concat(operations.Select((each, i) =>
+                    $"  %r{i} = call i1 @llvm.vector.reduce.{each}.v{count}i1({truths} %truths)\n" +
+                    $"  %x{i} = select i1 %r{i}, i8 7, i8 3\n  %p{i} = getelementptr i8, ptr %to, i64 {i}\n  store i8 %x{i}, ptr %p{i}\n"))}}
+                  ret void
+                }
+                """);
+
+            int[] holding = [0, 1, 2, count - 1, count];
+            foreach (int number in holding)
+            {
+                byte[] from = [.. Enumerable.Range(0, count).Select(i => (byte)(i >= count - number ? 0xFF : 0xFE))];
+                bool odd = number % 2 != 0, any = number > 0, all = number == count;
+                bool[] expected = [odd, odd, all, all, any, any, all, all, any];
+                Assert.Equal(expected.Select(static each => (byte)(each ? 7 : 3)), Made<byte>(program, "done", expected.Length, from));
+            }
+        }
+    }
+
+    /// <summary>A quotient of integers of one bit is the dividend, as the only divisor is one; nothing is left over.</summary>
+    [Fact]
+    public void TruthValuesAreDividedAndShiftedToo()
+    {
+        using var program = Build(
+            """
+            define void @done(ptr %to, ptr %from) {
+              %all = load <16 x i8>, ptr %from, align 1
+              %a = trunc <16 x i8> %all to <16 x i1>
+              %b = icmp ult <16 x i8> %all, splat (i8 100)
+              %none = xor <16 x i1> %b, splat (i1 true)
+              %q = udiv <16 x i1> %a, %b
+              %r = urem <16 x i1> %a, %b
+              %l = shl <16 x i1> %a, %none
+              %s = lshr <16 x i1> %a, %none
+              %t = ashr <16 x i1> %a, %none
+              %p1 = getelementptr i8, ptr %to, i64 16
+              %p2 = getelementptr i8, ptr %to, i64 32
+              %p3 = getelementptr i8, ptr %to, i64 48
+              %p4 = getelementptr i8, ptr %to, i64 64
+              %xq = sext <16 x i1> %q to <16 x i8>
+              %xr = sext <16 x i1> %r to <16 x i8>
+              %xl = sext <16 x i1> %l to <16 x i8>
+              %xs = sext <16 x i1> %s to <16 x i8>
+              %xt = sext <16 x i1> %t to <16 x i8>
+              store <16 x i8> %xq, ptr %to, align 1
+              store <16 x i8> %xr, ptr %p1, align 1
+              store <16 x i8> %xl, ptr %p2, align 1
+              store <16 x i8> %xs, ptr %p3, align 1
+              store <16 x i8> %xt, ptr %p4, align 1
+              ret void
+            }
+            """);
+
+        byte[] from = [.. Enumerable.Range(0, 16).Select(static i => (byte)i)];
+        byte[] same = [.. from.Select(static each => (byte)-(each & 1))];
+        Assert.Equal((byte[])[.. same, .. new byte[16], .. same, .. same, .. same], Made<byte>(program, "done", 80, from));
     }
 
     [Fact]

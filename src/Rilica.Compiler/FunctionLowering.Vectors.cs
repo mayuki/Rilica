@@ -117,6 +117,10 @@ internal sealed partial class FunctionLowering
     {
         switch (instruction.Op)
         {
+            // (of truth values it is one operation of logic)
+            case Opcode.UDiv or Opcode.SDiv when FunctionCompiler.IsMask(instruction.Type):
+                return false;
+
             // (a division by one constant is made a product after this)
             case Opcode.UDiv or Opcode.SDiv or Opcode.URem or Opcode.SRem:
                 return !VectorDivisions.IsByOneConstant(instruction, out _, out _);

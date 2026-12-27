@@ -28,6 +28,8 @@ volatile int __eintr_valid_flag;
  * The host alone writes it. */
 static volatile int signals_come;
 
+const struct __rilica_handlers __rilica_handlers = { RILICA_CALLS_HANDLERS, &signals_come };
+
 /* The number for which this thread has looked last. The signal of a thread that makes no system call for long stays for
  * as long: the other threads are not to ask the host at each read. */
 static _Thread_local int signals_seen;
@@ -81,7 +83,7 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
 #endif
 		memcpy(&ksa.mask, &sa->sa_mask, _NSIG/8);
 	}
-	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8, RILICA_CALLS_HANDLERS, &signals_come);
+	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8);
 	/* (this call is what the function is in the program for) */
 	__rilica_look_for_signals();
 	if (old && !r) {

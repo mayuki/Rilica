@@ -127,9 +127,19 @@ internal sealed partial class FunctionCompiler
             EmitTyped(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
+        }
+
+        EmitLeave(instruction.Operands.Length == 1 ? CilTypes.Of(instruction.Operands[0].Type) : CilType.Void, end);
+    }
+
+    /// <summary>Leaves the <c>try</c> with the value of the function, if it has one, that is on the stack.</summary>
+    private void EmitLeave(CilType type, ILLabel end)
+    {
+        if (type != CilType.Void)
+        {
             if (_returnLocal < 0)
             {
-                _returnLocal = NewLocal(CilTypes.Of(instruction.Operands[0].Type));
+                _returnLocal = NewLocal(type);
             }
 
             _il.StoreLocal(_returnLocal);
@@ -190,14 +200,11 @@ internal sealed partial class FunctionCompiler
     /// Has every value that the function's first block is entered with keep its local: it is one of those that are
     /// used after a jump, and a jump may come while any other value is live.
     /// </summary>
-    private static void KeepForJumps(BitArray kept, int[] start, int[] end)
+    private static void KeepForJumps(IEnumerable<int> kept, int[] start, int[] end)
     {
-        for (int v = 0; v < kept.Length; v++)
+        foreach (int v in kept)
         {
-            if (kept[v])
-            {
-                (start[v], end[v]) = (int.MinValue, int.MaxValue);
-            }
+            (start[v], end[v]) = (int.MinValue, int.MaxValue);
         }
     }
 }

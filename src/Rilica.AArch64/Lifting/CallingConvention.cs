@@ -27,7 +27,7 @@ internal static class CallingConvention
     private const int ArgumentRegisters = 8;
 
     /// <summary>The register with the address of a structure that is the function's result.</summary>
-    private const int StructResultRegister = 8;
+    public const int StructResultRegister = 8;
 
     /// <summary>The bytes of the stack that an argument takes a multiple of.</summary>
     public const int StackSlot = 8;
@@ -69,7 +69,7 @@ internal static class CallingConvention
                 continue;
             }
 
-            if (attribute.ByValType is not null || LeavesOf(parameter) is not { } leaves)
+            if (attribute.ByValType is not null || LeavesOf(parameter) is not { } leaves || leaves.Exists(leaf => IsVector(leaf.Type) != IsVector(leaves[0].Type)))
             {
                 problem ??= $"an argument of type {attribute.ByValType ?? parameter} for machine code";
                 continue;
@@ -114,7 +114,11 @@ internal static class CallingConvention
 
     public static long AlignUp(long value, int align) => (value + align - 1) & -align;
 
-    /// <summary>Finds the registers of the result; null for a type that no function of C returns.</summary>
+    /// <summary>
+    /// Finds the registers of the result; null for a type that is returned in none. A structure of numbers of both kinds is no
+    /// result of C's. Assembly in C has such, if it has one operand of each kind, and LLVM counts the registers of each by
+    /// themselves.
+    /// </summary>
     public static List<PassedScalar>? Result(IRType type)
     {
         var result = new List<PassedScalar>();
@@ -123,28 +127,65 @@ internal static class CallingConvention
             return result;
         }
 
-        if (LeavesOf(type) is not { } leaves)
+        if (LeavesOf(type, most: 2 * ArgumentRegisters) is not { } leaves)
         {
             return null;
         }
 
-        int next = 0;
+        int general = 0, vectors = 0;
         foreach (var (path, leaf) in leaves)
         {
-            result.Add(new PassedScalar(path, leaf, next + (IsVector(leaf) ? Registers.FirstVector : 0)));
-            next += leaf is IntType { Bits: 128 } ? 2 : 1;
+            if (IsVector(leaf))
+            {
+                result.Add(new PassedScalar(path, leaf, Registers.FirstVector + vectors++));
+            }
+            else
+            {
+                result.Add(new PassedScalar(path, leaf, general));
+                general += leaf is IntType { Bits: 128 } ? 2 : 1;
+            }
         }
 
-        return next <= ArgumentRegisters ? result : null;
+        return Math.Max(general, vectors) <= ArgumentRegisters ? result : null;
+    }
+
+    /// <summary>
+    /// Finds where a result is that has more scalars than there are registers: in memory of the caller's, whose address is in
+    /// <see cref="StructResultRegister"/>, as the type is laid out there. Null for a type that is no such result. (That of
+    /// assembly in C with more than eight operands of a kind; for a structure of C clang says so in the function's type.)
+    /// </summary>
+    public static List<(int[] Path, IRType Type, long Offset)>? ResultInMemory(IRType type)
+    {
+        return type is StructType && LeavesOf(type, most: Registers.Count) is { } leaves
+            ? [.. leaves.Select(leaf => (leaf.Path, leaf.Type, OffsetOf(leaf.Path)))]
+            : null;
+
+        long OffsetOf(int[] path)
+        {
+            long offset = 0;
+            var within = type;
+            foreach (int index in path)
+            {
+                (offset, within) = within switch
+                {
+                    StructType structure => (offset + structure.Offsets[index], structure.Elements[index]),
+                    ArrayType array => (offset + (index * array.Element.Size), array.Element),
+                    _ => throw new InvalidOperationException($"{within} has no parts"),
+                };
+            }
+
+            return offset;
+        }
     }
 
     private static bool IsVector(IRType type) => type is FloatType or VectorType;
 
-    /// <summary>The scalars of a type, which are all of one kind of register; null for a type that is passed in none.</summary>
-    private static List<(int[] Path, IRType Type)>? LeavesOf(IRType type)
+    /// <summary>The scalars of a type; null for one that is passed in no registers.</summary>
+    /// <param name="most">What a structure or an array may have at most.</param>
+    private static List<(int[] Path, IRType Type)>? LeavesOf(IRType type, int most = ArgumentRegisters)
     {
         var leaves = new List<(int[] Path, IRType Type)>();
-        return Add(type, []) && leaves.Count > 0 && leaves.TrueForAll(leaf => IsVector(leaf.Type) == IsVector(leaves[0].Type)) ? leaves : null;
+        return Add(type, []) && leaves.Count > 0 ? leaves : null;
 
         bool Add(IRType of, int[] path)
         {
@@ -153,9 +194,9 @@ internal static class CallingConvention
                 case IntType { Bits: <= 64 or 128 } or PointerType or FloatType or VectorType { Size: 8 or 16 }:
                     leaves.Add((path, of));
                     return true;
-                case ArrayType { Count: <= ArgumentRegisters } array:
+                case ArrayType array when array.Count <= most:
                     return Enumerable.Range(0, (int)array.Count).All(i => Add(array.Element, [.. path, i]));
-                case StructType { Elements.Length: <= ArgumentRegisters } structure:
+                case StructType structure when structure.Elements.Length <= most:
                     return Enumerable.Range(0, structure.Elements.Length).All(i => Add(structure.Elements[i], [.. path, i]));
                 default:
                     return false;

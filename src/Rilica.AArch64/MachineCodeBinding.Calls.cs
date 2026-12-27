@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Rilica.AArch64.Lifting;
 using Rilica.IR;
 
@@ -32,6 +33,9 @@ internal sealed partial class MachineCodeBinding
     private readonly Dictionary<CipherInstructions, Function> _checks = [];
     private Function? _illegal;
 
+    /// <summary>The functions for exclusive stores of which it shows only then whether they store, by the bits.</summary>
+    private readonly Dictionary<int, Function> _reservedStores = [];
+
     private static readonly FunctionType s_ofPosition = new() { Return = IRTypes.Void, Params = [IRTypes.I64] };
 
     // ---- What a function is translated with ----
@@ -39,6 +43,8 @@ internal sealed partial class MachineCodeBinding
     private sealed class Context(MachineCodeBinding binding, MachineCodeObject source) : ILiftingContext
     {
         public bool MissingTraps => binding._missing == MissingMachineCode.Trap;
+
+        public bool HasFrames => binding.UsesHostAddresses;
 
         public Function Builtin(string name, FunctionType type) => binding.BuiltinOf(source.Module, name, type);
 
@@ -53,10 +59,22 @@ internal sealed partial class MachineCodeBinding
 
         public Function CheckOf(CipherInstructions instructions) => binding.CheckOf(instructions, Fault);
 
-        public Function? Fault => source.Fault is { Resolved: { } resolved } fault && IsFunction(resolved) ? fault : null;
+        public Function? Fault => IsThere(source.Fault) ? source.Fault : null;
+
+        public Function SystemCall =>
+            IsThere(source.CallHost) ? source.CallHost : source.SystemCall ?? throw new InvalidOperationException($"{source.Module.Name} was read as one without a system call");
+
+        public Function StoreWhereReserved(int bits) => binding.StoreWhereReserved(bits);
+
+        /// <summary>Whether a function that is asked for by a weak name is in the program.</summary>
+        private static bool IsThere([NotNullWhen(true)] Function? declaration) => declaration?.Resolved is { } resolved && IsFunction(resolved);
 
         public void NoteTable(ElfSection section, long offset, bool isOfCall) =>
             binding._tables[(section, offset)] = isOfCall || binding._tables.GetValueOrDefault((section, offset));
+
+        public void NotePassed(
+            Function function, IEnumerable<(int Register, Instruction Value)> taken, IEnumerable<(int Register, Instruction Store)> given, IEnumerable<CallWithRegisters> calls) =>
+            binding._passed.Add(function, taken, given, calls);
 
         public void NoteLacking(string function, string features)
         {
@@ -237,6 +255,22 @@ internal sealed partial class MachineCodeBinding
         build.Branch(known);
         build.Block = known;
         FunctionLifter.EndIllegally(build, fault);
+        return function;
+    }
+
+    private Function StoreWhereReserved(int bits)
+    {
+        if (!_reservedStores.TryGetValue(bits, out var function))
+        {
+            var value = IRTypes.OfBits(bits);
+            var type = new FunctionType { Return = IRTypes.I32, Params = [IRTypes.I64, IRTypes.I64, value, value] };
+            _reservedStores.Add(bits, function = Shell($"machine code's exclusive store of {bits} bits", Linkage.Internal, type, []));
+            _bridges.Add(function);
+            var build = BuilderOf(function);
+            BasicBlock same = function.AddBlock(new BasicBlock { Type = IRTypes.Label }), other = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+            FunctionLifter.WriteStoreWhereReserved(build, function, same, other);
+        }
+
         return function;
     }
 

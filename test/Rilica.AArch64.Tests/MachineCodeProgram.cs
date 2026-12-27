@@ -34,11 +34,13 @@ internal static class MachineCodeProgram
         MachineCodeObject.Read(Clang.Run(assembly, "input.S", ["-march=armv8.2-a+crc+sve"], Clang.TripleAArch64), name);
 
     public static CompiledProgram Build(
-        string assembly, string[] sources, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null, StateMode mode = StateMode.Static) =>
-        Build([Object(assembly), .. sources.Select(static source => Clang.CompileToModule(Head + source, Clang.TripleAArch64, []))], model, missing, log, link, mode);
+        string assembly, string[] sources, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null,
+        StateMode mode = StateMode.Static, Action<CompilerOptions>? compile = null) =>
+        Build([Object(assembly), .. sources.Select(static source => Clang.CompileToModule(Head + source, Clang.TripleAArch64, []))], model, missing, log, link, mode, compile);
 
     public static CompiledProgram Build(
-        IEnumerable<Module> modules, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null, StateMode mode = StateMode.Static) =>
+        IEnumerable<Module> modules, AddressModel model = AddressModel.Isolated, MissingMachineCode missing = MissingMachineCode.Error, WarningLog? log = null, Action<LinkOptions>? link = null,
+        StateMode mode = StateMode.Static, Action<CompilerOptions>? compile = null) =>
         CompiledProgram.Build(modules, new CompiledProgram.Options
         {
             Log = log,
@@ -48,7 +50,11 @@ internal static class MachineCodeProgram
                 options.MachineCode = new MachineCodeBinder(missing);
                 link?.Invoke(options);
             },
-            Compile = options => options.StateMode = mode,
+            Compile = options =>
+            {
+                options.StateMode = mode;
+                compile?.Invoke(options);
+            },
         });
 
     /// <param name="further">What else is to be looked at.</param>
