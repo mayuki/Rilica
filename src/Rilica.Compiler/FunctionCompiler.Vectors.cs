@@ -10,18 +10,14 @@ namespace Rilica.Compiler;
 /// Vectors. A vector of the IR is one value of <c>Vector128&lt;T&gt;</c>, <c>Vector256&lt;T&gt;</c> or
 /// <c>Vector512&lt;T&gt;</c>: the narrowest that holds it, with any bits in the elements it has too many
 /// (<see cref="CilTypes.WidthFor"/>). An operation is a call of the method of <c>System.Runtime.Intrinsics</c> that the
-/// JIT makes the processor's instruction of, where there is one; the others are the runtime's, element by element
-/// (<c>Rilica.Runtime.Ops.VectorBinary</c> and those after it).
+/// JIT makes the processor's instruction of, where there is one; what no vector instruction does is computed of each element
+/// (<see cref="FunctionLowering"/>).
 /// </content>
 internal sealed partial class FunctionCompiler
 {
     // By the number of an instruction whose value is a vector of truth values: the bits of an element of it here, or
     // 0 for every other instruction
     private int[] _maskLanes = [];
-
-    // Locals whose address a helper is given. They are apart from the other scratch locals, which the JIT keeps in
-    // registers as long as nothing takes their address
-    private readonly Dictionary<CilType, Stack<int>> _freeExposed = [];
 
     private static readonly SigType s_t0 = SigType.MethodParameter(0);
 
@@ -238,19 +234,6 @@ internal sealed partial class FunctionCompiler
         {
             EmitSignedness(type, toSigned: true);
         }
-    }
-
-    private int RentExposed(CilType type) =>
-        _freeExposed.TryGetValue(type, out var free) && free.Count > 0 ? free.Pop() : NewLocal(type);
-
-    private void ReturnExposed(CilType type, int local)
-    {
-        if (!_freeExposed.TryGetValue(type, out var free))
-        {
-            _freeExposed[type] = free = new Stack<int>();
-        }
-
-        free.Push(local);
     }
 
     /// <summary>Pushes the address of a local as a helper of the runtime takes it.</summary>
@@ -470,10 +453,10 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>Evaluates a vector into a local of its own for the code of one instruction.</summary>
-    private int Hold(Value value, CilType type, bool exposed = false)
+    private int Hold(Value value, CilType type)
     {
         EmitVector(value, type);
-        int local = exposed ? RentExposed(type) : RentScratch(type);
+        int local = RentScratch(type);
         _il.StoreLocal(local);
         return local;
     }
@@ -678,22 +661,6 @@ internal sealed partial class FunctionCompiler
                 VecCall(TypeOf(instruction), "Negate", 1);
                 break;
 
-            case Opcode.UDiv:
-                EmitElementwise(instruction, VectorOperation.UDiv);
-                break;
-            case Opcode.SDiv:
-                EmitElementwise(instruction, VectorOperation.SDiv);
-                break;
-            case Opcode.URem:
-                EmitElementwise(instruction, VectorOperation.URem);
-                break;
-            case Opcode.SRem:
-                EmitElementwise(instruction, VectorOperation.SRem);
-                break;
-            case Opcode.FRem:
-                EmitElementwise(instruction, VectorOperation.FRem);
-                break;
-
             case Opcode.Shl or Opcode.LShr or Opcode.AShr:
                 EmitVectorShift(instruction);
                 break;
@@ -742,89 +709,6 @@ internal sealed partial class FunctionCompiler
             default:
                 throw new CompileException($"the instruction '{instruction.Op}' of type {instruction.Type} is not supported");
         }
-    }
-
-    /// <summary>
-    /// The operations of the runtime that take each element in turn. The numbers are part of the interface between
-    /// the compiler and compiled assemblies (<c>Rilica.Runtime.Ops.VectorBinary</c> and those after it).
-    /// </summary>
-    private enum VectorOperation
-    {
-        // Of two vectors
-        UDiv = 0,
-        SDiv = 1,
-        URem = 2,
-        SRem = 3,
-        FRem = 7,
-
-        // Of one
-        BitReverse = 4,
-        Round = 5,
-
-        // Of the elements of one, to a scalar
-        ReduceAdd = 0,
-        ReduceMul = 1,
-        ReduceAnd = 2,
-        ReduceOr = 3,
-        ReduceXor = 4,
-        ReduceSMax = 5,
-        ReduceSMin = 6,
-        ReduceUMax = 7,
-        ReduceUMin = 8,
-        ReduceFAdd = 0,
-        ReduceFMul = 1,
-        ReduceFMax = 2,
-        ReduceFMin = 3,
-    }
-
-    /// <summary>An operation of two vectors that the runtime does element by element: no instruction does it.</summary>
-    private void EmitElementwise(Instruction instruction, VectorOperation operation)
-    {
-        var type = TypeOf(instruction);
-        int left = Hold(instruction.Operands[0], type, exposed: true);
-        int right = Hold(instruction.Operands[1], type, exposed: true);
-        int result = RentExposed(type);
-        EmitElementwise(left, right, result, type, ((VectorType)instruction.Type).Count, operation);
-        _il.LoadLocal(result);
-        ReturnExposed(type, left);
-        ReturnExposed(type, right);
-        ReturnExposed(type, result);
-    }
-
-    /// <summary>The runtime's operation of the vectors in two locals, into a third.</summary>
-    private void EmitElementwise(int left, int right, int result, CilType type, int count, VectorOperation operation)
-    {
-        EmitLocalAddress(left);
-        EmitLocalAddress(right);
-        EmitLocalAddress(result);
-        _il.LoadConstant((int)operation);
-        _il.LoadConstant((int)CilTypes.LaneOf(type));
-        _il.LoadConstant(count);
-        _il.EmitToken(
-            ILOpCode.Call,
-            _module.Ops("VectorBinary", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.NativeInt, SigType.Int32, SigType.Int32, SigType.Int32),
-            6,
-            0);
-    }
-
-    /// <summary>An operation of one vector that the runtime does element by element.</summary>
-    private void EmitElementwise(Value operand, CilType type, int count, VectorOperation operation)
-    {
-        int held = Hold(operand, type, exposed: true);
-        int result = RentExposed(type);
-        EmitLocalAddress(held);
-        EmitLocalAddress(result);
-        _il.LoadConstant((int)operation);
-        _il.LoadConstant((int)CilTypes.LaneOf(type));
-        _il.LoadConstant(count);
-        _il.EmitToken(
-            ILOpCode.Call,
-            _module.Ops("VectorUnary", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int32, SigType.Int32, SigType.Int32),
-            5,
-            0);
-        _il.LoadLocal(result);
-        ReturnExposed(type, held);
-        ReturnExposed(type, result);
     }
 
     /// <summary>
@@ -1145,27 +1029,8 @@ internal sealed partial class FunctionCompiler
         if (op is Opcode.SIToFP or Opcode.UIToFP)
         {
             int bits = CilTypes.BitsOf(CilTypes.LaneOf(target));
-            if (CilTypes.BitsOf(CilTypes.LaneOf(have)) > bits)
-            {
-                // An integer of 64 bits to a float: rounded once, which a way through a double is not
-                int held = Hold(source, have, exposed: true);
-                int result = RentExposed(target);
-                EmitLocalAddress(held);
-                EmitLocalAddress(result);
-                _il.LoadConstant(signed ? 1 : 0);
-                _il.LoadConstant(count);
-                _il.EmitToken(
-                    ILOpCode.Call,
-                    _module.Ops("VectorInt64ToSingle", SigType.Void, SigType.NativeInt, SigType.NativeInt, SigType.Int32, SigType.Int32),
-                    4,
-                    0);
-                _il.LoadLocal(result);
-                ReturnExposed(have, held);
-                ReturnExposed(target, result);
-                return;
-            }
-
-            // As wide as the number first, which is exact, and then the conversion that the processor has
+            // As wide as the number first, which is exact, and then the conversion that the processor has. (Integers of 64
+            // bits to floats are converted one by one: FunctionLowering)
             EmitVector(source, have);
             var integers = EmitResize(count, have, CilTypes.IntegerOf(bits), signed);
             var lane = CilTypes.LaneOf(integers);
@@ -2380,8 +2245,13 @@ internal sealed partial class FunctionCompiler
             }
 
             case "round":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.Round);
+            {
+                var type = TypeOf(call);
+                var vector = VSig(CilTypes.WidthOf(type), Elem(CilTypes.LaneOf(type)));
+                EmitVector(arguments[0], type);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("VectorRoundAwayFromZero", vector, vector), 1, 1);
                 break;
+            }
 
             case "fmuladd":
                 // The product and the sum, each rounded: what a processor without the fused instruction does
@@ -2473,13 +2343,19 @@ internal sealed partial class FunctionCompiler
                 break;
             }
 
-            case "ctpop" or "ctlz" or "cttz":
+            case "ctpop" or "ctlz" or "cttz" or "bitreverse":
             {
                 var type = TypeOf(call);
                 var vector = VSig(CilTypes.WidthOf(type), s_t0);
                 EmitVector(arguments[0], type);
-                string count = BaseName(name) switch { "ctpop" => "VectorPopCount", "ctlz" => "VectorLeadingZeroCount", _ => "VectorTrailingZeroCount" };
-                _il.EmitToken(ILOpCode.Call, _module.VectorOps(count, vector, [vector], Elem(CilTypes.LaneOf(type))), 1, 1);
+                string method = BaseName(name) switch
+                {
+                    "ctpop" => "VectorPopCount",
+                    "ctlz" => "VectorLeadingZeroCount",
+                    "cttz" => "VectorTrailingZeroCount",
+                    _ => "VectorBitReverse",
+                };
+                _il.EmitToken(ILOpCode.Call, _module.VectorOps(method, vector, [vector], Elem(CilTypes.LaneOf(type))), 1, 1);
                 break;
             }
 
@@ -2517,10 +2393,6 @@ internal sealed partial class FunctionCompiler
                 }
             }
 
-            case "bitreverse":
-                EmitElementwise(arguments[0], TypeOf(call), ((VectorType)call.Type).Count, VectorOperation.BitReverse);
-                break;
-
             // (elements that a narrower one is made of are converted one by one: FunctionLowering)
             case "fptosi.sat" or "fptoui.sat":
                 EmitVectorFloatCast(call, BaseName(name) == "fptosi.sat" ? Opcode.FPToSI : Opcode.FPToUI);
@@ -2540,16 +2412,6 @@ internal sealed partial class FunctionCompiler
             case "vector.reduce.add" or "vector.reduce.mul" or "vector.reduce.and" or "vector.reduce.or" or "vector.reduce.xor"
                 or "vector.reduce.smax" or "vector.reduce.smin" or "vector.reduce.umax" or "vector.reduce.umin":
                 EmitVectorReduce(call, BaseName(name)["vector.reduce.".Length..]);
-                break;
-
-            case "vector.reduce.fadd" or "vector.reduce.fmul":
-                EmitVectorReduceFloat(
-                    call, arguments[1], arguments[0], BaseName(name) == "vector.reduce.fadd" ? VectorOperation.ReduceFAdd : VectorOperation.ReduceFMul);
-                break;
-
-            case "vector.reduce.fmax" or "vector.reduce.fmin":
-                EmitVectorReduceFloat(
-                    call, arguments[0], null, BaseName(name) == "vector.reduce.fmax" ? VectorOperation.ReduceFMax : VectorOperation.ReduceFMin);
                 break;
 
             default:
@@ -2897,35 +2759,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (int.IsPow2(vector.Count))
-        {
-            EmitFold(source, vector.Count, type, operation);
-            return;
-        }
-
-        int held = Hold(source, type, exposed: true);
-        EmitLocalAddress(held);
-        _il.LoadConstant((int)(operation switch
-        {
-            "add" => VectorOperation.ReduceAdd,
-            "mul" => VectorOperation.ReduceMul,
-            "and" => VectorOperation.ReduceAnd,
-            "or" => VectorOperation.ReduceOr,
-            "xor" => VectorOperation.ReduceXor,
-            "smax" => VectorOperation.ReduceSMax,
-            "smin" => VectorOperation.ReduceSMin,
-            "umax" => VectorOperation.ReduceUMax,
-            _ => VectorOperation.ReduceUMin,
-        }));
-        _il.LoadConstant((int)lane);
-        _il.LoadConstant(vector.Count);
-        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorReduce", SigType.Int64, SigType.NativeInt, SigType.Int32, SigType.Int32, SigType.Int32), 4, 1);
-        if (result == CilType.I4)
-        {
-            _il.Emit(ILOpCode.Conv_i4);
-        }
-
-        ReturnExposed(type, held);
+        EmitFold(source, vector.Count, type, operation);
     }
 
     /// <summary>
@@ -2993,42 +2827,5 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitFirst(CilTypes.WidthOf(type), CilTypes.LaneOf(type));
-    }
-
-    private void EmitVectorReduceFloat(CallInst call, Value source, Value? start, VectorOperation operation)
-    {
-        // One element after the other, from the first: the order the sum of numbers that are rounded is defined in
-        var vector = (VectorType)source.Type;
-        var type = CilTypes.Of(vector);
-        bool isSingle = CilTypes.LaneOf(type) == Lane.F32;
-        int held = Hold(source, type, exposed: true);
-        EmitLocalAddress(held);
-        if (start is null)
-        {
-            _il.LoadConstant(0d);
-        }
-        else
-        {
-            EmitValue(start);
-            if (isSingle)
-            {
-                _il.Emit(ILOpCode.Conv_r8);
-            }
-        }
-
-        _il.LoadConstant((int)operation);
-        _il.LoadConstant((int)CilTypes.LaneOf(type));
-        _il.LoadConstant(vector.Count);
-        _il.EmitToken(
-            ILOpCode.Call,
-            _module.Ops("VectorReduceFloat", SigType.Double, SigType.NativeInt, SigType.Double, SigType.Int32, SigType.Int32, SigType.Int32),
-            5,
-            1);
-        if (isSingle)
-        {
-            _il.Emit(ILOpCode.Conv_r4);
-        }
-
-        ReturnExposed(type, held);
     }
 }

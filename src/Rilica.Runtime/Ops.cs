@@ -198,7 +198,40 @@ public static unsafe partial class Ops
         return count == 0 ? low : (long)(((ulong)low >> count) | ((ulong)high << (64 - count)));
     }
 
-    /// <summary>Reverses the low <paramref name="bits"/> bits of a value.</summary>
+    /// <summary>The bits of a number in the opposite order: what Arm64 has an instruction for.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int BitReverse32(int value)
+    {
+        if (ArmBase.IsSupported)
+        {
+            return ArmBase.ReverseElementBits(value);
+        }
+
+        uint bits = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((uint)value);
+        bits = ((bits >> 4) & 0x0F0F0F0F) | ((bits & 0x0F0F0F0F) << 4);
+        bits = ((bits >> 2) & 0x33333333) | ((bits & 0x33333333) << 2);
+        return (int)(((bits >> 1) & 0x55555555) | ((bits & 0x55555555) << 1));
+    }
+
+    /// <summary>The bits of a number of 64 bits in the opposite order.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long BitReverse64(long value)
+    {
+        if (ArmBase.Arm64.IsSupported)
+        {
+            return ArmBase.Arm64.ReverseElementBits(value);
+        }
+
+        ulong bits = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness((ulong)value);
+        bits = ((bits >> 4) & 0x0F0F0F0F0F0F0F0F) | ((bits & 0x0F0F0F0F0F0F0F0F) << 4);
+        bits = ((bits >> 2) & 0x3333333333333333) | ((bits & 0x3333333333333333) << 2);
+        return (long)(((bits >> 1) & 0x5555555555555555) | ((bits & 0x5555555555555555) << 1));
+    }
+
+    /// <summary>
+    /// Reverses the low <paramref name="bits"/> bits of a value. (The compiler calls the two before. Assemblies that it compiled
+    /// before call this.)
+    /// </summary>
     public static long BitReverse(long value, int bits)
     {
         ulong v = (ulong)value, result = 0;
