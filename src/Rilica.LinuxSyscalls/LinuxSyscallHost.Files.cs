@@ -329,10 +329,12 @@ public sealed partial class LinuxSyscallHost
             return LinuxErrno.None;
         }
 
-        // (.NET says of a link that leads nowhere that there is a file)
-        bool isThere = HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
-        return isThere ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
+        return IsThere(hostPath) ? LinuxErrno.NotDirectory : MissingEntry(hostPath);
     }
+
+    /// <summary>Whether there is a file, also at the end of a link. (.NET says so of a link that leads nowhere.)</summary>
+    private static bool IsThere(string hostPath) =>
+        HostKernel.HasStatus ? HostKernel.GetStatus(hostPath, 0, out _) == 0 : File.Exists(hostPath);
 
     /// <summary>
     /// The host's path of a name that a call makes, takes away or changes, and how the path ends. What a slash after the
@@ -839,6 +841,17 @@ public sealed partial class LinuxSyscallHost
 
         return sent;
     }
+
+    /// <summary>
+    /// What a program says of how it will read a file (<c>posix_fadvise</c>). It changes nothing but the time that takes,
+    /// and the system reads ahead without being told.
+    /// </summary>
+    private long AdviseOnFile(long descriptor, long length, long advice) => Get(descriptor) switch
+    {
+        null => Error(LinuxErrno.BadDescriptor),
+        StreamDescriptor { IsTerminal: false } or SystemDescriptor { Kind: SystemKind.Pipe } => Error(LinuxErrno.NotSeekable),
+        _ => length < 0 || advice is < 0 or > 5 ? Error(LinuxErrno.Invalid) : 0,
+    };
 
     private long Seek(long descriptor, long offset, long whence)
     {

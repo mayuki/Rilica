@@ -441,15 +441,22 @@ dotnet program.dll ARGUMENTS
     macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
     program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls
     all the same, so a file with such a name is not found by it.
+  - Its escape sequences (colors, bold text) are taken by a console of Windows, which is put back as it was at the end
+    ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
   - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
     ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
     size.
 - **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](#addresses-of-the-host))
   unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
   program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
-- **The stack** is 8 MiB, which Linux gives a process and C programs are written for: the program runs on a thread of its
-  own, since the first one has what the system says, which on Windows is less; and in a memory of its own the linker gives
-  it as much (`--stack-size`), for 1 MiB otherwise.
+- **The stack** is as deep as the 8 MiB that Linux gives a process, which C programs are written for. In a memory of
+  its own the linker gives the program as much (`--stack-size`), for 1 MiB otherwise. Its methods run on a thread of
+  its own, since the first one has what the system says, which on Windows is less, and that thread has 256 MiB: a
+  frame of .NET's is larger than a C compiler's, and with a memory of its own the program's variables are not even in
+  it. PostgreSQL's executor, which calls itself through seven functions, takes 12 times as much of it as natively, and
+  15 times what it takes of the 8 MiB in a memory of its own. What is not used of it takes no memory. A program that
+  asks how much it has (`getrlimit` with `RLIMIT_STACK`) is told so with addresses of the host, since it measures by
+  them, and 8 MiB in a memory of its own, whatever `--stack-size` says.
 - **Another host.** `--main TYPE,ASSEMBLY` names the type whose `Run` is called instead. It has the parameters above and
   can leave the work to `ProgramStart`, which takes what is to be changed as one more argument:
 
@@ -1225,10 +1232,14 @@ in musl's files here are the compiler's:
   each of them time (`qsort` 10 to 20% more), since the way for another type is then one that the JIT has to keep
   registers for, and not a throw.
 
-**The stack** has at least 8 MiB, or what the program asks for if that is more. musl gives a thread 128 KiB, and
-programs ask for as little as 16, by what machine code needs; the frames of methods are larger, above all before the
-JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
-program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
+**The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
+if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
+frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
+Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
+once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
+and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
+those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
+itself (`pthread_attr_setstack`) is not used, but for its size.
 
 **With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
 first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
@@ -2304,6 +2315,8 @@ the place of musl's files of the same name:
   the host's thread, and asks the host for them, with a third number of that kind (`RILICA_STACK_BOUNDS`). The system
   tells them of the thread that asks. A thread that the program has started asks when it begins, and what it learns is
   kept for the others; of any other thread than the one that asks the answer is `ENOTSUP`.
+- **The names of machines** (`network/lookup_name.c`, `network/getnameinfo.c`) are musl's files with one question more: the
+  host is asked before a server is ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)).
 - **Multiplying and dividing complex numbers** (`__muldc3`, `__divdc3` and those of `float` and `long double`),
   which a compiler takes from its own library and musl does not have.
 
@@ -2657,6 +2670,16 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
   console's: every program in the same window has it, also when this one has ended or was killed. The same is so
   for [WASI](#the-host-of-wasi-rilicawasi).
+- **Escape sequences in a console of Windows** (`ESC [1m` and the others that every terminal of Linux knows) are shown as
+  characters until the console is told to take them, and that is a setting of the console's too
+  (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`). A program that [starts by itself](#a-program-that-starts-by-itself) sets it, but
+  as little as it can (`ConsoleEscapes`): with the first text that has the escape character, so that a program without such
+  sequences leaves the console alone, and until it ends, by itself, by a .NET exception that nobody catches or by Ctrl+C.
+  Whether it is still set is looked at with each text that has one, because the program of a pipe that ends first
+  (`a | b`) puts back what the other needs yet. A process that is killed, or
+  that .NET ends at once (`Environment.FailFast`, a fault in memory), leaves the console as it is then. In a process that is
+  not the program's, a library's host or one that a caller makes, the console is the caller's, and nothing would tell when
+  to put it back: there the caller sets it. Consoles before Windows 10 do not know the setting, and show the characters.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
@@ -2664,9 +2687,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   itself](#a-program-that-starts-by-itself). The standard input is read as the program asks for it, without .NET's
   `Console` between, which would wait for a whole line and keep what the program did not take: one that waits for the
   next character (`poll`) would not be told of it. How much there is to read of it is not told (`FIONREAD`: `ENOTTY`).
-  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, and that of a thread) is
-  the system's count for the process, with all that .NET and other code in it did. Where a `TimeProvider` is set, it is
-  the time of that one instead, so that a run can be repeated.
+  The time that processors have worked (`CLOCK_PROCESS_CPUTIME_ID`, on which `clock` is built, that of a thread,
+  `getrusage` and `times`) is the system's count for the process, with all that .NET and other code in it did, and so
+  are the memory and the rest that `getrusage` tells. Windows counts of that only the most memory and the pages that
+  were not there, which are the process's for a thread too, and nothing of children. On macOS all the time of a thread
+  is that of its own code. Where a `TimeProvider` is set, the time is that of it instead and the rest is 0, so that a
+  run can be repeated.
 
 ### Signals
 
@@ -2791,8 +2817,8 @@ What is not simply passed on:
 - **The network is the caller's to give.** `LinuxSyscallHost.HasNetwork` is false for a host that a caller makes, as such
   a program has no files without a `RootDirectory`. Without it a socket of any family but `AF_UNIX`, a name of
   `AF_UNIX` that is no path (Linux's abstract names, which every process sees, and which Linux chooses for a `bind`
-  without one and by `SO_PASSCRED`), and what tells of the network's interfaces (`SIOCGIFHWADDR` and so on) are refused
-  (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
+  without one and by `SO_PASSCRED`), what tells of the network's interfaces (`SIOCGIFHWADDR` and so on), and the names
+  of machines (below) are refused (`EACCES`, told once to `Log`). What stays within the program is always there: `socketpair`, pipes, counters, and
   sockets under a path of its files. A path is one of those also where another program listens at it: a program that has
   all files (`/`) can talk to the system's services that have one, as a container's engine has, without the network. A
   library that starts itself (`LibraryStart`) and a program that does (`--executable`) have the network, as they have the
@@ -2823,8 +2849,34 @@ What is not simply passed on:
   `TCP_ZEROCOPY_RECEIVE`, those of iptables), which the system would follow out of the program's memory. The host has a
   list of those that have not, and refuses any other (`ENOPROTOOPT`).
 
-`getaddrinfo` is musl's: it reads `/etc/hosts` and `/etc/resolv.conf` under the program's root and asks the servers by UDP.
-A program whose root has neither file asks 127.0.0.1, also for `localhost`, and finds numbers only where nothing answers.
+**The names of machines** (`getaddrinfo`, `gethostbyname`, `getnameinfo`) are the matter of a C library on Linux: musl
+reads `/etc/hosts` and `/etc/resolv.conf` and asks the servers by UDP. Windows has neither file, and no program there
+found any name. So musl asks the host before it asks a server (`eng/musl/src/network`), with two more numbers that are no
+system calls (`RILICA_FIND_ADDRESSES`, `RILICA_FIND_NAME`), and the host asks its system by .NET's `Dns`
+(`SystemNames`). Which of them looks a name up depends on the files that the program has:
+
+| The program's root (`RootDirectory`) | Who looks a name up |
+|---|---|
+| A directory with an `/etc/resolv.conf` in it, or `/` of Linux where there is one | musl, as natively |
+| A directory without one, or no root | The system |
+| All files of Windows or of macOS (`FileSystemRoot`) | The system |
+
+**A root does not keep a program from the network: `HasNetwork` alone does.** With it, a program in a directory without an
+`/etc/resolv.conf` finds every name that the machine finds, those of a company's network too.
+
+- `/etc/hosts` under the program's root goes before either. Windows' own list is the system's, which looks at it.
+- On Linux a program finds what a native one with musl does. macOS has an `/etc/resolv.conf` too, whose first lines say that
+  most programs do not go by it (`scutil --dns` shows what they do): names of the local network (`.local`), and those of a
+  VPN that has servers for some names only, are not found by it.
+- A program without `HasNetwork` is refused them: `EAI_SYSTEM` with `EACCES`, which it also gets where
+  musl asks for the socket itself. What its `/etc/hosts` has it still finds.
+- The addresses keep the order of the system, which has rules of its own for it. musl sorts what it was told by a server.
+- A thread that waits for an answer does not have the others wait.
+- A signal does not end the wait for an answer: its handler is called with the system call after it. A program that gives
+  a lookup a time by `alarm` and leaves it by `siglongjmp` gets there only when the system has answered or given up.
+- What asks a server for records of any kind (`res_query`, `res_search`) is musl's alone, and asks 127.0.0.1 where no
+  file names a server. The names of services (`http` for 80) are those of `/etc/services`, which Windows does not have
+  there, so a program has to give the number.
 
 nginx (HTTP, HTTP/2, a proxy, `sendfile`), Valkey, curl, busybox's `sh`, `wget` and `nc`, and the tests of libuv were run
 on it. What fails of libuv's tests that passes on Linux starts a process, waits for a signal, watches a directory
