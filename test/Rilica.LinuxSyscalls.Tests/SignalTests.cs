@@ -2126,6 +2126,7 @@ public sealed class SignalTests : IDisposable
                 printf("%d %d\n", there + elsewhere == Turns + 1, there > Turns / 2);
             }
             """;
+        Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");
         using var program = Build(Source, AddressModel.Host);
         Use(program, descriptors);
         Check(program, "1 1\n");
