@@ -1001,6 +1001,44 @@ least of five runs, and by `native`'s; `node` runs the module for WASI):
 
 `musl` and Native AOT are with addresses of the host.
 
+On an Apple M4 (nine runs, medians), new divided by before, and of `native`'s time:
+
+| | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|
+| `lua.calls` | 0.169 | 1.69 | 0.157 | 1.57 |
+| `lua.loops` | 0.142 | 1.09 | 0.135 | 1.03 |
+| `lua.sort` | 0.689 | 1.06 | 0.683 | 1.03 |
+| `lua.strings` | 0.709 | 1.22 | 0.691 | 1.18 |
+| `lua.nbody` | 0.289 | 1.73 | 0.268 | 1.59 |
+| `lua.objects` | 0.550 | 1.32 | 0.506 | 1.18 |
+| Geometric mean | 0.351 | 1.33 | 0.333 | 1.24 |
+
+What else lay between two instructions of the interpreter was taken out after that
+([design.md](design.md#from-one-instruction-of-an-interpreter-to-the-next)). Instructions on Arm64 of `native`'s, in the program's own functions:
+
+| | Jump by a table | Now |
+|---|---:|---:|
+| `lua.calls` | 1.58 | 1.28 |
+| `lua.loops` | 1.90 | 1.41 |
+| `lua.sort` | 1.17 | 1.13 |
+| `lua.strings` | 1.14 | 1.10 |
+| `lua.nbody` | 1.63 | 1.31 |
+| `lua.objects` | 1.12 | 1.05 |
+
+On the M4 (nine runs, medians), new divided by the jump by a table alone, and of `native`'s time:
+
+| | JIT | of `native` | Native AOT | of `native` |
+|---|---:|---:|---:|---:|
+| `lua.calls` | 0.827 | 1.41 | 0.846 | 1.34 |
+| `lua.loops` | 0.873 | 1.04 | 1.015 | 1.04 |
+| `lua.sort` | 0.978 | 1.05 | 0.997 | 1.03 |
+| `lua.strings` | 0.978 | 1.19 | 0.982 | 1.15 |
+| `lua.nbody` | 0.672 | 1.20 | 0.736 | 1.16 |
+| `lua.objects` | 0.973 | 1.29 | 0.971 | 1.14 |
+| Geometric mean | 0.876 | 1.19 | 0.919 | 1.14 |
+
+LZ4, Zstandard and libwebp take as long as before (0.994 to 1.000 in the mean of each).
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
