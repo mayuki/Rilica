@@ -652,7 +652,7 @@ internal sealed partial class FunctionLowering
             : (type, FunctionCompiler.ElementBits(type), 1);
     }
 
-    /// <summary>The type of the integers of a number of bits, of 64 at most.</summary>
+    /// <summary>The type of the integers of a number of bits, of 128 at most.</summary>
     internal static IntType IntegerOf(int bits)
     {
         int size = (int)BitOperations.RoundUpToPowerOf2((uint)(bits + 7) / 8);
