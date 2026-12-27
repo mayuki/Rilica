@@ -10,45 +10,45 @@ a47d34f743c7c704 add x9, x8, #12; stlr w1, [x9]; ldar w2, [x9]; stlr wzr, [x8]; 
 d480eac2afeccd78 ldar x0, [x8]
 a54985ecff1c16d0 stlr x1, [x8]
 2c167c7a12345b2c add x9, x8, #24; stlr x1, [x9]; ldar x2, [x9]; stlr xzr, [x8]; ldar xzr, [x9]
-3cc5787ca6ecb11c ldxrb w0, [x8]; stxrb w3, w1, [x8]
+3cc5787ca6ecb11c 1: ldxrb w0, [x8]; stxrb w3, w1, [x8]; cbnz w3, 1b
 c082b48bad69c68b 1: ldxrb w0, [x8]; add w4, w0, w1; stxrb w3, w4, [x8]; cbnz w3, 1b
 3e62df635daf2cf0 1: ldxrb w0, [x8]; cmp w0, w1; b.hi 2f; stxrb w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-bb33a7743da6ae43 ldaxrb w0, [x8]; stlxrb w3, w1, [x8]
+bb33a7743da6ae43 1: ldaxrb w0, [x8]; stlxrb w3, w1, [x8]; cbnz w3, 1b
 9c4fb3b931114f1b 1: ldaxrb w0, [x8]; add w4, w0, w1; stlxrb w3, w4, [x8]; cbnz w3, 1b
 a5e7655507edb6ee 1: ldaxrb w0, [x8]; cmp w0, w1; b.hi 2f; stlxrb w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-95753bcd5d08a5dc ldxrb w0, [x8]; stxrb w3, w1, [x8]; stxrb w4, w2, [x8]
-611588b762f75992 ldxrb w0, [x8]; tbz x1, #0, 1f; clrex; 1: stxrb w3, w2, [x8]
-ebdd426a3a1772bd and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxrb w0, [x9]; add x10, x8, #8; add x9, x8, #8; ldaxrb w4, [x9]; stlxrb w3, w2, [x10]
-2b4cd78a6843c8e3 ldxrh w0, [x8]; stxrh w3, w1, [x8]
+95753bcd5d08a5dc 1: ldxrb w0, [x8]; stxrb w3, w1, [x8]; cbnz w3, 1b; stxrb w4, w2, [x8]
+611588b762f75992 1: ldxrb w0, [x8]; tbz x1, #0, 2f; clrex; 2: stxrb w3, w2, [x8]; tbnz x1, #0, 3f; cbnz w3, 1b; 3: mov w9, wzr
+ebdd426a3a1772bd and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxrb w0, [x9]; add x10, x8, #8; add x9, x8, #8; 1: ldaxrb w4, [x9]; stlxrb w3, w2, [x10]; cbnz w3, 1b
+2b4cd78a6843c8e3 1: ldxrh w0, [x8]; stxrh w3, w1, [x8]; cbnz w3, 1b
 6154a5a43f3d6283 1: ldxrh w0, [x8]; add w4, w0, w1; stxrh w3, w4, [x8]; cbnz w3, 1b
 1d431fc9146295c3 1: ldxrh w0, [x8]; cmp w0, w1; b.hi 2f; stxrh w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-a6ec1539c824d485 ldaxrh w0, [x8]; stlxrh w3, w1, [x8]
+a6ec1539c824d485 1: ldaxrh w0, [x8]; stlxrh w3, w1, [x8]; cbnz w3, 1b
 48b304da123e2dcd 1: ldaxrh w0, [x8]; add w4, w0, w1; stlxrh w3, w4, [x8]; cbnz w3, 1b
 f77f1f765cff1b24 1: ldaxrh w0, [x8]; cmp w0, w1; b.hi 2f; stlxrh w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-e8eb08f385dac6a3 ldxrh w0, [x8]; stxrh w3, w1, [x8]; stxrh w4, w2, [x8]
-66dd3a82a284f63e ldxrh w0, [x8]; tbz x1, #0, 1f; clrex; 1: stxrh w3, w2, [x8]
-d64cdcdfddcc94a5 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxrh w0, [x9]; add x10, x8, #8; add x9, x8, #8; ldaxrh w4, [x9]; stlxrh w3, w2, [x10]
-fb2293a55d15229b ldxr w0, [x8]; stxr w3, w1, [x8]
+e8eb08f385dac6a3 1: ldxrh w0, [x8]; stxrh w3, w1, [x8]; cbnz w3, 1b; stxrh w4, w2, [x8]
+66dd3a82a284f63e 1: ldxrh w0, [x8]; tbz x1, #0, 2f; clrex; 2: stxrh w3, w2, [x8]; tbnz x1, #0, 3f; cbnz w3, 1b; 3: mov w9, wzr
+d64cdcdfddcc94a5 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxrh w0, [x9]; add x10, x8, #8; add x9, x8, #8; 1: ldaxrh w4, [x9]; stlxrh w3, w2, [x10]; cbnz w3, 1b
+fb2293a55d15229b 1: ldxr w0, [x8]; stxr w3, w1, [x8]; cbnz w3, 1b
 fe727e47860b037f 1: ldxr w0, [x8]; add w4, w0, w1; stxr w3, w4, [x8]; cbnz w3, 1b
 ed3289a9a9ba1168 1: ldxr w0, [x8]; cmp w0, w1; b.hi 2f; stxr w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-9a97e24f61cb1528 ldaxr w0, [x8]; stlxr w3, w1, [x8]
+9a97e24f61cb1528 1: ldaxr w0, [x8]; stlxr w3, w1, [x8]; cbnz w3, 1b
 a5b348f2698a43f7 1: ldaxr w0, [x8]; add w4, w0, w1; stlxr w3, w4, [x8]; cbnz w3, 1b
 df23461513b3203e 1: ldaxr w0, [x8]; cmp w0, w1; b.hi 2f; stlxr w3, w2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-ef6ea520d903adda ldxr w0, [x8]; stxr w3, w1, [x8]; stxr w4, w2, [x8]
-87818a0ae4d94bd9 ldxr w0, [x8]; tbz x1, #0, 1f; clrex; 1: stxr w3, w2, [x8]
-bba3c95ab1006c08 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr w0, [x9]; add x10, x8, #8; add x9, x8, #8; ldaxr w4, [x9]; stlxr w3, w2, [x10]
-d0d61c21faa53969 ldxr x0, [x8]; stxr w3, x1, [x8]
+ef6ea520d903adda 1: ldxr w0, [x8]; stxr w3, w1, [x8]; cbnz w3, 1b; stxr w4, w2, [x8]
+87818a0ae4d94bd9 1: ldxr w0, [x8]; tbz x1, #0, 2f; clrex; 2: stxr w3, w2, [x8]; tbnz x1, #0, 3f; cbnz w3, 1b; 3: mov w9, wzr
+bba3c95ab1006c08 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr w0, [x9]; add x10, x8, #8; add x9, x8, #8; 1: ldaxr w4, [x9]; stlxr w3, w2, [x10]; cbnz w3, 1b
+d0d61c21faa53969 1: ldxr x0, [x8]; stxr w3, x1, [x8]; cbnz w3, 1b
 2a606c49115f4b48 1: ldxr x0, [x8]; add x4, x0, x1; stxr w3, x4, [x8]; cbnz w3, 1b
 b5bb311e8efaa0fc 1: ldxr x0, [x8]; cmp x0, x1; b.hi 2f; stxr w3, x2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-8a29eb653b171bb7 ldaxr x0, [x8]; stlxr w3, x1, [x8]
+8a29eb653b171bb7 1: ldaxr x0, [x8]; stlxr w3, x1, [x8]; cbnz w3, 1b
 4e1c8f3b85d784a9 1: ldaxr x0, [x8]; add x4, x0, x1; stlxr w3, x4, [x8]; cbnz w3, 1b
 bf17848a01c8c6fa 1: ldaxr x0, [x8]; cmp x0, x1; b.hi 2f; stlxr w3, x2, [x8]; cbnz w3, 1b; b 3f; 2: clrex; 3: mov w9, wzr
-679fd7b83eb2b06b ldxr x0, [x8]; stxr w3, x1, [x8]; stxr w4, x2, [x8]
-1a1d39e329bc28e1 ldxr x0, [x8]; tbz x1, #0, 1f; clrex; 1: stxr w3, x2, [x8]
-4116d822d29a4554 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr x0, [x9]; add x10, x8, #8; add x9, x8, #8; ldaxr x4, [x9]; stlxr w3, x2, [x10]
-bb69a3bd1bf24c8f ldxp w0, w3, [x8]; stxp w4, w1, w2, [x8]
+679fd7b83eb2b06b 1: ldxr x0, [x8]; stxr w3, x1, [x8]; cbnz w3, 1b; stxr w4, x2, [x8]
+1a1d39e329bc28e1 1: ldxr x0, [x8]; tbz x1, #0, 2f; clrex; 2: stxr w3, x2, [x8]; tbnz x1, #0, 3f; cbnz w3, 1b; 3: mov w9, wzr
+4116d822d29a4554 and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr x0, [x9]; add x10, x8, #8; add x9, x8, #8; 1: ldaxr x4, [x9]; stlxr w3, x2, [x10]; cbnz w3, 1b
+bb69a3bd1bf24c8f 1: ldxp w0, w3, [x8]; stxp w4, w1, w2, [x8]; cbnz w4, 1b
 29a32d5017657991 1: ldaxp w0, w3, [x8]; stlxp w4, w3, w0, [x8]; cbnz w4, 1b
-157f116d03360edb ldxp w0, wzr, [x8]; stxp w4, wzr, w2, [x8]
+157f116d03360edb 1: ldxp w0, wzr, [x8]; stxp w4, wzr, w2, [x8]; cbnz w4, 1b
 916c9ef7aa1beafb str x1, [sp, #-16]!; 1: ldxr x0, [sp]; add x0, x0, x2; stxr w3, x0, [sp]; cbnz w3, 1b; ldr x4, [sp], #16
 60acfb6a8d8816b8 ldr w1, [x8]; casb w1, w2, [x8]
 79e21686a4775d2e casb w1, w2, [x8]
