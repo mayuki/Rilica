@@ -317,7 +317,7 @@ public sealed class MachineCodeStackTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void AFunctionWithoutUseForTheStackLeavesItAsItIs(AddressModel model) => Check(
         """
-            .globl calls, by_c, twice
+            .globl calls, by_c, twice, many_times
         calls:
             // By a pointer to a function that C has a type of, and by C itself
             stp x29, x30, [sp, #-16]!
@@ -344,10 +344,23 @@ public sealed class MachineCodeStackTests
         once:
             add x0, x0, x0
             ret
+        many_times:
+            // (with a call on some ways only, and an argument that is on the stack)
+            mov x15, x30
+            ldr x9, [sp]
+        1:  cmp x1, #2
+            b.lt 2f
+            bl once
+        2:  subs x1, x1, #1
+            b.gt 1b
+            sub x9, x9, #1
+            mov x1, #3
+            cbnz x9, 1b
+            ret x15
         """,
         """
-        long calls(long *, long, long (*)(long)), twice(long);
-        long by_c(long x) { return twice(x) + 1; }
+        long calls(long *, long, long (*)(long)), twice(long), many_times(long, long, long, long, long, long, long, long, long);
+        long by_c(long x) { return many_times(x, 1, 0, 0, 0, 0, 0, 0, 2) + 1; }
         int check(void)
         {
             long kept = 0;

@@ -238,10 +238,6 @@ internal sealed partial class FunctionLifter
             _registers.Begin(_entry, register, InstructionBuilder.Undefined(Registers.TypeOf(register)));
         }
 
-        // (what has no use for the stack leaves the position alone: it may have been called from code that has one)
-        var stack = InstructionBuilder.Undefined(IRTypes.I64);
-        _registers.Begin(_entry, Registers.StackPointer, stack);
-        _registers.Begin(_entry, Registers.StackPosition, stack);
         _registers.Begin(_entry, LinkRegister, s_wayBack);
         if (_function.FunctionType.IsVarArg)
         {
