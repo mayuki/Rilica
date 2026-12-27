@@ -49,7 +49,8 @@ internal sealed partial class FunctionCompiler
     private Part[] _parts = [];
     private int _part;
 
-    // Where in the frame the parts hand back what they wrote: by the local, and -1 for the value returned
+    // Where in the frame the parts hand back what they wrote: by the local, and by a number below zero for what is no local
+    private const int ReturnedPlace = -1, FramePlace = -2;
     private readonly Dictionary<int, long> _handed = [];
     private long _handedBase, _handedSize;
 
@@ -166,7 +167,7 @@ internal sealed partial class FunctionCompiler
         {
             var attributes = _function.ReturnAttributes;
             var type = CilTypes.Of(instruction.Operands[0].Type);
-            EmitHandedAddress(-1, type);
+            EmitHandedAddress(ReturnedPlace, type);
             EmitValue(
                 instruction.Operands[0],
                 attributes.ZeroExtend ? Extension.Zero : attributes.SignExtend ? Extension.Sign : Extension.Any);
@@ -178,13 +179,16 @@ internal sealed partial class FunctionCompiler
         _il.Emit(ILOpCode.Ret);
     }
 
-    /// <summary>Pushes the address of the place in the frame where a local, or the value returned (-1), is handed over.</summary>
+    /// <summary>
+    /// Pushes the address of the place in the frame where a local, or the value returned, is handed over. The places
+    /// follow each other without gaps, whatever their sizes are: the frame has as many bytes for them as the locals have.
+    /// </summary>
     private void EmitHandedAddress(int local, CilType type)
     {
         if (!_handed.TryGetValue(local, out long offset))
         {
             int size = CilTypes.SizeOf(type);
-            offset = AlignUp(_handedSize, size);
+            offset = _handedSize;
             if (offset + size > _plan!.Reserve)
             {
                 throw new CompileException("the frame has no room for what the parts of the function hand over");
@@ -436,7 +440,7 @@ internal sealed partial class FunctionCompiler
         {
             if (signature.Return != CilType.Void)
             {
-                EmitHandedAddress(-1, signature.Return);
+                EmitHandedAddress(ReturnedPlace, signature.Return);
                 EmitTake(signature.Return);
             }
 

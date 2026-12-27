@@ -1991,9 +1991,12 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
   in the function's frame (so the value the function returns), and the function's method reads them after the
   call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
-  way between two methods: inside a method a local is a register wherever the JIT has one.
+  way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other without
+  gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is split:
+  a part's own memory is gone when the part returns.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
-  its phis), and of the offsets that are kept (those that are read again). Of any other local (the frame's address, a
+  its phis), and of the offsets that are kept (those that the code of a block reads again, whatever takes the address: a load,
+  an atomic instruction, `memset`). Of any other local (the frame's address, a
   temporary) it is not, and such a one is handed over wherever it is touched.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
   again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named

@@ -46,13 +46,14 @@ internal sealed partial class FunctionCompiler
     private BitArray[] _offsetsKeptInto = [];
     private int[] _keepingAccesses = [];
 
-    // By the block: the offsets that its accesses go by, and those whose locals it or a block after it reads as they are where
-    // it begins (made once that is asked for, OffsetHeldAt)
-    private BitArray[] _offsetsAccessed = [];
+    // By the block: the offsets whose locals its code reads (by loads and stores, which the plan knows, and by all else that
+    // takes an address), and those that it or a block after it reads as they are where it begins (made once that is asked
+    // for, when all blocks are emitted: OffsetHeldAt)
+    private BitArray[] _offsetsRead = [];
     private BitArray[]? _offsetsReadAfter;
 
     // While a block is emitted: what is kept now, and how many of its keeping accesses are still to come
-    private BitArray? _offsetsKeptNow;
+    private BitArray? _offsetsKeptNow, _offsetsReadNow;
     private int _keepingAccessesLeft;
 
     /// <summary>True for a pointer whose offset is made where it is used: no constant, and no variable of the frame.</summary>
@@ -226,15 +227,10 @@ internal sealed partial class FunctionCompiler
         _keepsOffset = new bool[count];
         _keepingAccesses = new int[blocks];
         _offsetsKeptInto = entered;
-        _offsetsAccessed = new BitArray[blocks];
+        _offsetsRead = new BitArray[blocks];
         for (int b = 0; b < blocks; b++)
         {
-            _offsetsAccessed[b] = new BitArray(n);
-        }
-
-        foreach (var (b, number) in through.Keys)
-        {
-            _offsetsAccessed[b][number] = true;
+            _offsetsRead[b] = new BitArray(n);
         }
 
         foreach (var block in _function.Blocks)
@@ -280,7 +276,7 @@ internal sealed partial class FunctionCompiler
                 for (int b = count - 1; b >= 0; b--)
                 {
                     read.SetAll(false);
-                    read.Or(_offsetsAccessed[b]);
+                    read.Or(_offsetsRead[b]);
                     foreach (var successor in Successors(_function.Blocks[b].Terminator))
                     {
                         read.Or(_offsetsReadAfter[successor.Index]);
@@ -371,6 +367,7 @@ internal sealed partial class FunctionCompiler
 
         _il.BeginStretch();
         _offsetsKeptNow = new BitArray(_offsetsKeptInto[block.Index]);
+        _offsetsReadNow = _offsetsRead[block.Index];
         _keepingAccessesLeft = _keepingAccesses[block.Index];
     }
 
@@ -405,6 +402,7 @@ internal sealed partial class FunctionCompiler
         if (_offsetsKeptNow![number])
         {
             _il.LoadLocal(local);
+            _offsetsReadNow![number] = true;
         }
         else
         {
