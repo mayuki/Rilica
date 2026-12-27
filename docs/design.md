@@ -1418,11 +1418,13 @@ in musl's files here are the compiler's:
 **The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
 if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
 frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
-Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
-once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
-and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
-those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
-itself (`pthread_attr_setstack`) is not used, but for its size.
+Only what is used takes memory, but all of it takes addresses. Where the process may have only so many of them
+(`ulimit -v`), a thread has what the program asks for, and at least 8 MiB: with larger stacks there would be fewer
+threads, and in the end no addresses for .NET itself, which ends the process. A thread that recurses deeply can overflow
+there where a native one does not. Where a larger stack is refused for another reason, the thread is tried once more
+with that size: Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively
+then, since those before have the large stacks. A stack that the program allocated itself (`pthread_attr_setstack`) is
+not used, but for its size.
 
 **With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
 first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
