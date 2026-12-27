@@ -35,7 +35,7 @@ internal sealed class LinearProgramMemory : ProgramMemory
         public bool IsSegment => isSegment;
 
         /// <summary>The ranges that the program has not given back, by address.</summary>
-        public List<(long Start, long End)> Mapped { get; } = [(start, start + length)];
+        public List<(long Start, long End)> Mapped { get; } = length == 0 ? [] : [(start, start + length)];
     }
 
     private readonly List<SharedPages> _shared = [];
@@ -169,13 +169,30 @@ internal sealed class LinearProgramMemory : ProgramMemory
                 : HostKernel.MapShared(at, size, ReadWrite);
             if (result < 0)
             {
-                Free(start, start + size);
+                Uncover(new SharedPages(start, start + size, 0, isSegment: false));
                 return result;
             }
         }
 
         _shared.Insert(FirstSharedAfter(start), new SharedPages(start, start + size, length, segment is not null));
         return start;
+    }
+
+    /// <summary>
+    /// Has the memory's own pages be there again in place of shared ones, which <see cref="_shared"/> does not have any more,
+    /// and be given out again. Where the system has none to put there, the others stay noted, and are looked at again when
+    /// the program unmaps something there.
+    /// </summary>
+    private bool Uncover(SharedPages pages)
+    {
+        if (TakesSystemPages && HostKernel.MapOwn(_memory.Pointer + pages.Start, pages.End - pages.Start) < 0)
+        {
+            _shared.Insert(FirstSharedAfter(pages.Start), pages);
+            return false;
+        }
+
+        Free(pages.Start, pages.End);
+        return true;
     }
 
     /// <summary>The first of <see cref="_shared"/> that ends after an address.</summary>
@@ -227,12 +244,7 @@ internal sealed class LinearProgramMemory : ProgramMemory
             }
 
             _shared.RemoveAt(i);
-
-            // (where the system has none to put there, what is there is not used again)
-            if (!TakesSystemPages || HostKernel.MapOwn(_memory.Pointer + pages.Start, pages.End - pages.Start) >= 0)
-            {
-                Free(pages.Start, pages.End);
-            }
+            i += Uncover(pages) ? 0 : 1;
         }
 
         Free(start, end);
@@ -287,5 +299,20 @@ internal sealed class LinearProgramMemory : ProgramMemory
 
         Zero(start, end);
         return LinuxErrno.None;
+    }
+
+    /// <summary>The memory itself is its owner's, who has it without the pages of the system's then.</summary>
+    public override void Dispose()
+    {
+        // (not in place of what is there once the memory is no more: its addresses may be others' by now)
+        if (TakesSystemPages && _memory.Pointer != 0)
+        {
+            foreach (var pages in _shared)
+            {
+                HostKernel.MapOwn(_memory.Pointer + pages.Start, pages.End - pages.Start);
+            }
+        }
+
+        _shared.Clear();
     }
 }

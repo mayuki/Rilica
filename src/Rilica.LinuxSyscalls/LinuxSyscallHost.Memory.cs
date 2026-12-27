@@ -76,10 +76,10 @@ public sealed partial class LinuxSyscallHost
 
     private long AttachSegment(long segment, long address, long flags)
     {
-        const long ReadOnly = 0x1000;
+        const long ReadOnly = 0x1000, Replace = 0x4000;
 
         // (none at an address that the program names, as with mmap)
-        return address != 0 ? Error(LinuxErrno.Invalid) : Segments.Attach((int)segment, (flags & ReadOnly) != 0);
+        return address != 0 || (flags & Replace) != 0 ? Error(LinuxErrno.Invalid) : Segments.Attach((int)segment, (flags & ReadOnly) != 0);
     }
 
     private long Unmap(long address, long length)
@@ -90,7 +90,16 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (a range may hold pages that are not mapped; what is not this allocator's stays as it is)
-        _memory.Unmap(address, ProgramMemory.PageUp(address + length));
+        long end = ProgramMemory.PageUp(address + length);
+        if (_segments is null)
+        {
+            _memory.Unmap(address, end);
+        }
+        else
+        {
+            _segments.Unmap(address, end);
+        }
+
         return 0;
     }
 
