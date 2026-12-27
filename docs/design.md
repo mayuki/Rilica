@@ -2662,6 +2662,30 @@ a function is compiled:
 What stays more than native is the JIT's own: a `switch` compares its index with the length of the table, though the mask says
 that it is less, and its table has offsets that are added to an address: 10 instructions on Arm64 where native code has 5.
 
+### The registers of an interpreter's loop
+
+The JIT gives a local one interval for the whole method. What an interpreter carries from one instruction to the next, its
+program counter and its stack pointer, is needed after the calls that the long instructions make, so it wants one of the registers that
+calls keep (ten on Arm64, five to seven on x64), and so does everything that the loop only carries along: the context, the frame, the
+constants. With more of them than there are registers, the JIT puts what does not fit into memory and back in each
+instruction, and in QuickJS's `JS_CallInternal` those were the two that every instruction uses. LLVM splits the interval around the
+calls. `FunctionCompiler.Interpreters.cs` gives the JIT the same in CIL, for a `switch` of 16 ways or more in a loop that more than
+ten integers and pointers live through:
+
+- **What changes with each instruction is set aside around calls**: it is stored to a place in memory before a call, and loaded
+  from there after it. The local itself is needed after no call then, and may be in any register. It is not stored
+  again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
+  part (A function as several methods, below) is such a call too, unless the part hands the value back.
+- **What the loop only carries along is at rest in memory**: each use loads it.
+
+A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
+address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
+keeps it in memory, and leaves nothing of the sum in the code.
+
+Loops with fewer values stay as they are (Lua's has seven, which the JIT keeps in registers), and so do those in which more than four
+change with each instruction: SQLite's has eight, nearly all of its instructions call something, and the copies were 8%
+more instructions in its function.
+
 ### A branch on two conditions
 
 `if (a == 0 && b < c)` reaches the compiler as one branch where the second comparison costs little and does

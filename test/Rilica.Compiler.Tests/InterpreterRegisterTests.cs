@@ -1,0 +1,285 @@
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.InteropServices;
+using System.Text;
+using Rilica.Linker;
+using Rilica.Llvm;
+using Rilica.TestSupport;
+
+namespace Rilica.Compiler.Tests;
+
+/// <summary>
+/// Interpreters whose loop holds more values than there are registers that calls keep (<c>FunctionCompiler.Interpreters.cs</c>):
+/// what changes with each instruction is set aside around calls, and the rest is in memory. That is to change no result, so
+/// random programs are run by them and by a model.
+/// </summary>
+public class InterpreterRegisterTests
+{
+    private const int Constants = 12;
+
+    /// <summary>What <c>work</c> does: something else each time, so that no call may be left out or change its place.</summary>
+    private sealed class Worker
+    {
+        private long _calls;
+
+        public long Work(long value) => (value * 7) + ++_calls;
+    }
+
+    private delegate (long X, long Y) Step(long x, long y, long operand, long[] constants, Worker worker);
+
+    /// <summary>
+    /// The instructions: the blocks of each, where <c>#</c> stands for its number and <c>%o#</c> is its operand, the block it
+    /// ends in, the values that <c>x</c> and <c>y</c> have after it, and what it does.
+    /// </summary>
+    private static List<(string Blocks, string End, string X, string Y, Step Step)> Instructions(bool callsItself)
+    {
+        List<(string, string, string, string, Step)> all =
+        [
+            ("%x# = add i64 %x, %o#", "op#", "%x#", "%y", static (x, y, o, k, w) => (x + o, y)),
+            // One call, with everything needed after it, and one with a value that is not
+            ("%w# = call i64 @work(i64 %o#)\n%x# = add i64 %x, %w#", "op#", "%x#", "%y", static (x, y, o, k, w) => (x + w.Work(o), y)),
+            ("%w# = call i64 @work(i64 %x)", "op#", "%w#", "%y", static (x, y, o, k, w) => (w.Work(x), y)),
+            // Calls in a row, with uses between and without
+            ("%a# = call i64 @work(i64 %x)\n%b# = call i64 @work(i64 %y)\n%y# = add i64 %y, %b#", "op#", "%a#", "%y#", static (x, y, o, k, w) =>
+            {
+                long a = w.Work(x);
+                return (a, y + w.Work(y));
+            }),
+            ("%a# = call i64 @work(i64 1)\n%b# = call i64 @work(i64 %a#)\n%c# = call i64 @work(i64 %b#)\n%x# = xor i64 %x, %c#", "op#", "%x#", "%y", static (x, y, o, k, w) => (x ^ w.Work(w.Work(w.Work(1))), y)),
+            // A call among the operands of what uses the value
+            ("%w# = call i64 @work(i64 %o#)\n%x# = sub i64 %x, %w#", "op#", "%x#", "%y", static (x, y, o, k, w) => (x - w.Work(o), y)),
+            ("%w# = call i64 @work(i64 %o#)\n%x# = sub i64 %w#, %x", "op#", "%x#", "%y", static (x, y, o, k, w) => (w.Work(o) - x, y)),
+            // A call on one way of two, and one on each
+            ("%d# = trunc i64 %x to i1\nbr i1 %d#, label %odd#, label %join#\nodd#:\n%w# = call i64 @work(i64 %y)\nbr label %join#\njoin#:\n%x# = phi i64 [ %x, %op# ], [ %w#, %odd# ]", "join#", "%x#", "%y",
+                static (x, y, o, k, w) => ((x & 1) != 0 ? w.Work(y) : x, y)),
+            ("%d# = trunc i64 %y to i1\nbr i1 %d#, label %odd#, label %even#\nodd#:\n%w# = call i64 @work(i64 %o#)\nbr label %join#\neven#:\n%v# = call i64 @work(i64 %x)\n%u# = add i64 %v#, %y\nbr label %join#\njoin#:\n%y# = phi i64 [ %w#, %odd# ], [ %u#, %even# ]\n%z# = call i64 @work(i64 %y#)\n%x# = add i64 %z#, %x",
+                "join#", "%x#", "%y#", static (x, y, o, k, w) =>
+                {
+                    y = (y & 1) != 0 ? w.Work(o) : w.Work(x) + y;
+                    return (w.Work(y) + x, y);
+                }),
+            // A value that is needed after a call and changes before the next: by the code, and where two ways meet
+            ("%a# = call i64 @work(i64 %o#)\n%c# = xor i64 %a#, 5\n%s# = add i64 %x, %a#\n%x# = add i64 %s#, %c#\n%b# = call i64 @work(i64 %o#)\n%y# = add i64 %y, %b#", "op#", "%x#", "%y#",
+                static (x, y, o, k, w) =>
+                {
+                    long a = w.Work(o);
+                    return (x + a + (a ^ 5), y + w.Work(o));
+                }),
+            ("%a# = call i64 @work(i64 %o#)\n%d# = trunc i64 %a# to i1\nbr i1 %d#, label %odd#, label %join#\nodd#:\n%s# = add i64 %x, %y\nbr label %join#\njoin#:\n%x# = phi i64 [ 77, %op# ], [ 78, %odd# ]\n%u# = phi i64 [ %y, %op# ], [ %s#, %odd# ]\n%b# = call i64 @work(i64 %x#)\n%y# = add i64 %u#, %b#",
+                "join#", "%x#", "%y#", static (x, y, o, k, w) =>
+                {
+                    (x, y) = (w.Work(o) & 1) != 0 ? (78, x + y) : (77, y);
+                    return (x, y + w.Work(x));
+                }),
+            // A loop of calls
+            ("%n# = and i64 %o#, 3\nbr label %loop#\nloop#:\n%i# = phi i64 [ 0, %op# ], [ %j#, %loop# ]\n%s# = phi i64 [ %x, %op# ], [ %t#, %loop# ]\n%w# = call i64 @work(i64 %i#)\n%t# = add i64 %s#, %w#\n%j# = add i64 %i#, 1\n%e# = icmp ugt i64 %j#, %n#\nbr i1 %e#, label %done#, label %loop#\ndone#:\n%y# = xor i64 %y, %t#",
+                "done#", "%x", "%y#", static (x, y, o, k, w) =>
+                {
+                    long sum = x;
+                    for (long i = 0; i <= (o & 3); i++)
+                    {
+                        sum += w.Work(i);
+                    }
+
+                    return (x, y ^ sum);
+                }),
+            // Each is the other afterwards
+            ("%w# = call i64 @work(i64 %y)", "op#", "%y", "%x", static (x, y, o, k, w) =>
+            {
+                w.Work(y);
+                return (y, x);
+            }),
+            ("%x# = mul i64 %x, 3", "op#", "%y", "%x#", static (x, y, o, k, w) => (y, x * 3)),
+            // Comparisons of memory, which only read it: one that a condition may pass over, and two that are computed where they are
+            // used, in any order. What is needed after them is needed after a call then
+            ("%n# = load i64, ptr @length\n%f# = trunc i64 %x to i1\n%p# = and i64 %y, 3\n%q# = getelementptr i8, ptr @names, i64 %p#\n%m# = call i32 @rilica.memory.compare(ptr @names, ptr %q#, i64 %n#)\n%e# = icmp eq i32 %m#, 0\n%t# = and i1 %f#, %e#\nbr i1 %t#, label %both#, label %join#\nboth#:\n%b# = add i64 %y, 9\nbr label %join#\njoin#:\n%y# = phi i64 [ %y, %op# ], [ %b#, %both# ]\n%w# = call i64 @work(i64 %o#)\n%x# = add i64 %x, %w#",
+                "join#", "%x#", "%y#", static (x, y, o, k, w) => (x + w.Work(o), (x & 1) != 0 && (y & 3) == 0 ? y + 9 : y)),
+            ("%n# = load i64, ptr @length\n%s# = add i64 %x, %y\n%w# = call i64 @work(i64 %s#)\n%p# = and i64 %y, 3\n%q# = getelementptr i8, ptr @names, i64 %p#\n%m# = call i32 @rilica.memory.compare(ptr @names, ptr %q#, i64 %n#)\n%g# = and i64 %x, 3\n%h# = getelementptr i8, ptr @names, i64 %g#\n%l# = call i32 @rilica.memory.compare(ptr %h#, ptr @names, i64 %n#)\n%e# = icmp slt i32 %m#, 0\n%f# = icmp sgt i32 %l#, 0\n%a# = zext i1 %e# to i64\n%b# = zext i1 %f# to i64\n%c# = shl i64 %a#, 1\n%d# = sub i64 %b#, %c#\n%x# = add i64 %x, %d#\n%y# = xor i64 %y, %w#",
+                "op#", "%x#", "%y#", static (x, y, o, k, w) => (x + ((x & 3) != 0 ? 1 : 0) - ((y & 3) != 0 ? 2 : 0), y ^ w.Work(x + y))),
+            // The interpreter itself, for a program that ends at once (the locals of a function that calls itself are shared)
+            (callsItself ? "%w# = call i64 @run(ptr @nothing, i64 %o#, ptr %constants)\n%x# = add i64 %x, %w#" : "%x# = add i64 %o#, %x", "op#", "%x#", "%y", static (x, y, o, k, w) => (x + o, y)),
+        ];
+        for (int times = 38; times <= 40; times++)
+        {
+            // Long ones, which are methods of their own where the function has parts: one value changes, or none
+            int calls = times;
+            var blocks = new StringBuilder("%l#.0 = add i64 %x, 1\n");
+            for (int i = 0; i < calls; i++)
+            {
+                blocks.Append($"%w#.{i} = call i64 @work(i64 %l#.{i})\n%l#.{i + 1} = xor i64 %w#.{i}, %y\n");
+            }
+
+            all.Add((blocks.ToString(), "op#", calls == 40 ? "%x" : $"%l#.{calls}", "%y", (x, y, o, k, w) =>
+            {
+                long l = x + 1;
+                for (int i = 0; i < calls; i++)
+                {
+                    l = w.Work(l) ^ y;
+                }
+
+                return (calls == 40 ? x : l, y);
+            }));
+        }
+
+        for (int i = 0; i < Constants; i++)
+        {
+            int constant = i;
+            all.Add(($"%x# = xor i64 %x, %k{i}\n%y# = add i64 %y, %x#", "op#", "%x#", "%y#", (x, y, o, k, w) => (x ^ k[constant], y + (x ^ k[constant]))));
+        }
+
+        return all;
+    }
+
+    /// <summary>The interpreter, with so many constants of the loop, and so many values more that change with each instruction.</summary>
+    private static string Interpreter(int constants, int more, bool callsItself = false)
+    {
+        var text = new StringBuilder("""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+            @calls = internal global i64 0
+            @nothing = internal constant i32 255
+            @names = internal global [16 x i8] c"abcdefghijklmnop"
+            @length = global i64 4
+            declare i32 @rilica.memory.compare(ptr, ptr, i64)
+            define internal i64 @work(i64 %value) noinline {
+              %before = load i64, ptr @calls
+              %after = add i64 %before, 1
+              store i64 %after, ptr @calls
+              %much = mul i64 %value, 7
+              %result = add i64 %much, %after
+              ret i64 %result
+            }
+            define void @begin() {
+              store i64 0, ptr @calls
+              ret void
+            }
+            define i64 @run(ptr %code, i64 %seed, ptr %constants) {
+            entry:
+
+            """);
+        for (int i = 0; i < constants; i++)
+        {
+            text.Append($"  %at{i} = getelementptr i64, ptr %constants, i64 {i}\n  %k{i} = load i64, ptr %at{i}\n");
+        }
+
+        var instructions = Instructions(callsItself);
+        int count = instructions.Count - Constants + constants;
+        string Ends(Func<int, string> of) => string.Join(", ", Enumerable.Range(0, count).Select(i => $"[ {of(i)}, %{instructions[i].End.Replace("#", $"{i}")} ]"));
+        text.Append($"""
+              br label %start
+            start:
+              %pc = phi ptr [ %code, %entry ], {Ends(static i => $"%next{i}")}
+              %x = phi i64 [ %seed, %entry ], {Ends(i => instructions[i].X.Replace("#", $"{i}"))}
+              %y = phi i64 [ 0, %entry ], {Ends(i => instructions[i].Y.Replace("#", $"{i}"))}
+
+            """);
+        for (int i = 0; i < more; i++)
+        {
+            text.Append($"  %m{i} = phi i64 [ {i}, %entry ], {Ends(at => $"%m{i}.{at}")}\n");
+        }
+
+        text.Append($"  %this = load i32, ptr %pc\n  %op = and i32 %this, 255\n  switch i32 %op, label %end [ {string.Join(' ', Enumerable.Range(0, count).Select(static i => $"i32 {i}, label %op{i}"))} ]\n");
+        for (int i = 0; i < count; i++)
+        {
+            text.Append($"op#:\n%high# = lshr i32 %this, 8\n%o# = zext i32 %high# to i64\n{instructions[i].Blocks}\n%next# = getelementptr i8, ptr %pc, i64 4\n".Replace("#", $"{i}"));
+            for (int m = 0; m < more; m++)
+            {
+                text.Append($"%m{m}.{i} = add i64 %m{m}, {i + m}\n");
+            }
+
+            text.Append("br label %start\n");
+        }
+
+        text.Append("end:\n%r = mul i64 %y, 31\n%sum0 = add i64 %r, %x\n");
+        for (int m = 0; m < more; m++)
+        {
+            text.Append($"%sum{m + 1} = add i64 %sum{m}, %m{m}\n");
+        }
+
+        return text.Append($"ret i64 %sum{more}\n}}\n").ToString();
+    }
+
+    private static CompiledProgram Build(string text, AddressModel model, int instructions) =>
+        CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(text), "interpreter.ll")], new CompiledProgram.Options
+        {
+            Link = options => (options.ExportAllFunctions, options.AddressModel) = (true, model),
+            Compile = options =>
+            {
+                options.MethodLimits.Instructions = instructions;
+                options.MethodLimits.LocalReferences = instructions;
+                options.MethodLimits.Blocks = instructions / 5;
+                options.MethodLimits.CodeSize = instructions * 4;
+                options.MethodLimits.SmallestPart = 100;
+            },
+        });
+
+    private static MethodInfo[] PartsOf(CompiledProgram program) =>
+        [.. program.Type("Module").GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Where(static method => method.Name.StartsWith("run$", StringComparison.Ordinal))];
+
+    [Theory]
+    [InlineData(AddressModel.Host, false, 20_000)]
+    [InlineData(AddressModel.Host, true, 20_000)]
+    [InlineData(AddressModel.Host, false, 1250)]
+    [InlineData(AddressModel.Host, true, 1250)]
+    [InlineData(AddressModel.Isolated, false, 20_000)]
+    [InlineData(AddressModel.Isolated, true, 20_000)]
+    [InlineData(AddressModel.Isolated, false, 1300)]
+    [InlineData(AddressModel.Isolated, true, 1300)]
+    public unsafe void ItRunsAsTheModel(AddressModel model, bool callsItself, int limit)
+    {
+        var instructions = Instructions(callsItself);
+        using var program = Build(Interpreter(Constants, more: 0, callsItself), model, limit);
+        var parts = PartsOf(program);
+        Assert.Equal(limit < 20_000, parts.Length > 0);
+
+        // (the function's frame is not one of theirs)
+        Assert.All(parts, static part => Assert.DoesNotContain(part.GetMethodBody()!.LocalVariables, static local => local.LocalType is { IsValueType: true, IsPrimitive: false }));
+        var random = new Random(12);
+        for (int round = 0; round < 40; round++)
+        {
+            int[] code = [.. Enumerable.Range(0, 100).Select(_ => random.Next(instructions.Count) | (random.Next(1 << 20) << 8)), 255];
+            long seed = random.NextInt64(), x = seed, y = 0;
+            long[] constants = [.. Enumerable.Range(0, Constants).Select(_ => random.NextInt64())];
+            var worker = new Worker();
+            foreach (int instruction in code.SkipLast(1))
+            {
+                (x, y) = instructions[instruction & 255].Step(x, y, instruction >> 8, constants, worker);
+            }
+
+            long result;
+            program.Call("begin");
+            if (model == AddressModel.Host)
+            {
+                fixed (int* at = code)
+                fixed (long* constant = constants)
+                {
+                    result = program.Call<long>("run", (nint)at, seed, (nint)constant);
+                }
+            }
+            else
+            {
+                const long Code = 1 << 20, Constant = Code + 4096;
+                MemoryMarshal.AsBytes(code.AsSpan()).CopyTo(program.Memory.GetSpan(Code, code.Length * sizeof(int)));
+                MemoryMarshal.AsBytes(constants.AsSpan()).CopyTo(program.Memory.GetSpan(Constant, constants.Length * sizeof(long)));
+                result = program.Call<long>("run", Code, seed, Constant);
+            }
+
+            Assert.Equal((y * 31) + x, result);
+        }
+    }
+
+    /// <summary>
+    /// The JIT is told that a local is a place in memory by its address. Those are the constants, and one more for each value that
+    /// changes. Where all have registers, and where so many change that setting them aside is more than it saves, there are none.
+    /// </summary>
+    [Theory]
+    [InlineData(Constants, 0, Constants + 3)]
+    [InlineData(Constants, 1, Constants + 4)]
+    [InlineData(Constants, 2, 0)]
+    [InlineData(4, 0, 0)]
+    public void ValuesAreInMemoryOnlyWhereRegistersAreShort(int constants, int more, int places)
+    {
+        using var program = Build(Interpreter(constants, more), AddressModel.Host, instructions: 20_000);
+        Assert.Equal(places, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Ldloca_S || code == OpCodes.Ldloca));
+    }
+}
