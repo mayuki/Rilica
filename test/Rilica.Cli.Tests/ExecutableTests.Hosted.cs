@@ -1,0 +1,117 @@
+using System.Reflection;
+using Rilica.LinuxSyscalls;
+
+namespace Rilica.Cli.Tests;
+
+// Such a program that does not start by itself, but is run by an application inside of its own process
+public sealed partial class ExecutableTests
+{
+    /// <summary>What the project of an application names for it: the program, and the assembly that runs it.</summary>
+    private static string ProjectOfApplication =>
+        $"""
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net10.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+            <InvariantGlobalization>true</InvariantGlobalization>
+          </PropertyGroup>
+          <ItemGroup>
+            <Reference Include="program.dll" />
+            <Reference Include="{typeof(HostedProgram).Assembly.Location}" />
+          </ItemGroup>
+        </Project>
+        """;
+
+    /// <summary><see cref="Surroundings"/> as the work of a thread that the program starts.</summary>
+    private static string SurroundingsOfThread =>
+        Surroundings.Replace("int main(", "static int look(") +
+        """
+
+        #include <pthread.h>
+        static _Thread_local int count;
+        static void *run(void *arguments)
+        {
+            while (((char **)arguments)[count]) count++;
+            return (void *)(long)look(count, arguments);
+        }
+
+        int main(int argc, char **argv)
+        {
+            pthread_t thread;
+            void *result;
+            return pthread_create(&thread, NULL, run, argv) || pthread_join(thread, &result) || count ? 1 : (int)(long)result;
+        }
+        """;
+
+    private const string Application =
+        """
+        using Rilica.LinuxSyscalls;
+        using Media;
+
+        File.WriteAllText("a file.txt", "read");
+        async Task<string> RunAsync(int i)
+        {
+            using var output = new MemoryStream();
+            int exitCode = await Tool.RunAsync(new ProgramOptions
+            {
+                Arguments = [$"{i}", "a file.txt"],
+                StandardInput = new MemoryStream("typed"u8.ToArray()),
+                StandardOutput = output,
+                StandardError = Stream.Null,
+            });
+            return $"{exitCode} {System.Text.Encoding.UTF8.GetString(output.ToArray())}";
+        }
+
+        string[] outputs = await Task.WhenAll(Enumerable.Range(0, 20).Select(RunAsync));
+        Console.WriteLine(outputs.Index().All(run => run.Item == $"7 program;{run.Index};a file.txt;of the process;typed;none;read") ? "right" : string.Join('\n', outputs));
+        return await Tool.RunAsync(["said"]);
+        """;
+
+    [Theory]
+    [InlineData]
+    [InlineData(AheadOfTime)]
+    public void IsRunByAnApplication(params string[] options)
+    {
+        Assert.Equal(0, Compile(Library.Musl, SurroundingsOfThread, "--hosted", "Media.Tool"));
+        Assert.False(File.Exists(At("program.runtimeconfig.json")));
+        File.WriteAllText(At("application.csproj"), ProjectOfApplication);
+        File.WriteAllText(At("Application.cs"), Application);
+        var (exitCode, output, error) = Start(
+            Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet", "",
+            ["publish", "application.csproj", "-c", "Release", "-o", At("out"), "-nodeReuse:false", "-v", "quiet", .. options]);
+        Assert.True(exitCode == 0 && !output.Contains("warning"), output + error);
+        Assert.Equal((7, $"right{Environment.NewLine}program;said;of the process;(null);none", "told"), Start(At("out/" + NameOf("application")), ""));
+    }
+
+    [Fact]
+    public void TheClassThatRunsItIsAllThatItShows()
+    {
+        Assert.Equal(0, Compile(Library.Musl, Surroundings, "--hosted", "Tool", "--debug", "embedded"));
+        var assembly = Assembly.Load(File.ReadAllBytes(At("program.dll")));
+        Assert.Equal(["Tool"], assembly.GetExportedTypes().Select(static type => type.FullName));
+        Assert.DoesNotContain(assembly.GetReferencedAssemblies(), static name => name.Name == "Rilica.Runtime");
+    }
+
+    [Fact]
+    public void AnApplicationRunsNoProgramOfAnotherKind()
+    {
+        const int Usage = 2;
+        const string Nothing = "int main(void) { return 0; }";
+        string[][] contradictions =
+            [["--executable"], ["--address-model", "isolated"], ["--state", "static"], ["--static-link"], ["--public-type", "Rilica.LinuxSyscalls.HostedProgram"]];
+        foreach (string[] options in contradictions)
+        {
+            Assert.Equal(Usage, Compile(Library.Musl, Nothing, ["--hosted", "Tool", .. options]));
+        }
+
+        foreach (string name in (string[])["", "A..B", "1Tool", "A.B-C"])
+        {
+            Assert.Equal(Usage, Compile(Library.Musl, Nothing, "--hosted", name));
+        }
+    }
+
+    [Fact]
+    public void AnApplicationRunsNoProgramOfWasi() => Assert.Equal(1, Compile(Library.Wasi, "int main(void) { return 0; }", "--hosted", "Tool"));
+}

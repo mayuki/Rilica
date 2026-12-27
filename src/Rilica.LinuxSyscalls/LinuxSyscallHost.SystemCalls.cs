@@ -26,6 +26,8 @@ public sealed partial class LinuxSyscallHost
         {
             case 25 when b is GetLock or SetLock or GetOpenFileLock or SetOpenFileLock: // fcntl
                 return LockRange(a, b, c);
+            case 94 when CurrentThread?.Group is { } group && group == _program: // exit_group
+                return EndProcess((int)(a & 0xff));
             case 98: // futex
                 return Futex(a, b, c, d);
             case 101: // nanosleep
@@ -191,23 +193,22 @@ public sealed partial class LinuxSyscallHost
     private long WaitInSystem(long number, long a, long b, long c, long d, long e, long f)
     {
         using var wait = CurrentSignals.Enter();
-        return SystemWait.GoesOn
-            ? number switch
-            {
-                25 => LockRange(a, b, c), // fcntl
-                32 => LockWhole(a, b), // flock
-                71 => SendFile(a, b, c, d), // sendfile
-                202 => AcceptConnection(a, b, c, 0), // accept
-                203 => ConnectSocket(a, b, (int)c), // connect
-                206 => SendTo(a, b, c, d, e, f), // sendto
-                207 => ReceiveFrom(a, b, c, d, e, f), // recvfrom
-                211 => SendMessage(a, b, c), // sendmsg
-                212 => ReceiveMessage(a, b, c), // recvmsg
-                242 => AcceptConnection(a, b, c, d), // accept4
-                243 => ReceiveMessages(a, b, c, d, e), // recvmmsg
-                _ => throw new ArgumentOutOfRangeException(nameof(number)),
-            }
-            : Error(LinuxErrno.Interrupted);
+        SystemWait.LookBeforeCall();
+        return number switch
+        {
+            25 => LockRange(a, b, c), // fcntl
+            32 => LockWhole(a, b), // flock
+            71 => SendFile(a, b, c, d), // sendfile
+            202 => AcceptConnection(a, b, c, 0), // accept
+            203 => ConnectSocket(a, b, (int)c), // connect
+            206 => SendTo(a, b, c, d, e, f), // sendto
+            207 => ReceiveFrom(a, b, c, d, e, f), // recvfrom
+            211 => SendMessage(a, b, c), // sendmsg
+            212 => ReceiveMessage(a, b, c), // recvmsg
+            242 => AcceptConnection(a, b, c, d), // accept4
+            243 => ReceiveMessages(a, b, c, d, e), // recvmmsg
+            _ => throw new ArgumentOutOfRangeException(nameof(number)),
+        };
     }
 
     private long Answer(long number, long a, long b, long c, long d, long e, long f)

@@ -75,7 +75,7 @@ internal sealed class ExecutableRequest(ImportBinding? host, AddressModel? addre
     /// Adds the assemblies that are named and not given: those beside an assembly that is given, which are the ones that
     /// this was built with, or else those beside the tool.
     /// </summary>
-    private static void AddReferences(CompilerOptions options, IEnumerable<string> names)
+    internal static void AddReferences(CompilerOptions options, IEnumerable<string> names)
     {
         string[] directories = [.. options.References.Select(static reference => Path.GetDirectoryName(reference.Path) ?? ""), AppContext.BaseDirectory];
         foreach (string name in names.Where(name => !options.References.Exists(reference => reference.Name == name)))

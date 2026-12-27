@@ -36,14 +36,14 @@ internal sealed class CodeBlock(CodePlace start)
 
 /// <summary>
 /// A function in machine code: all that direct branches reach from its entry in the object, whatever other names are
-/// passed. What two entries share is part of both.
+/// passed. What two entries share is part of both, but for long functions (<see cref="SeparateFunctions"/>).
 /// </summary>
 internal sealed class CodeGraph
 {
     /// <summary>How the code goes on after an instruction.</summary>
     /// <param name="GoesOn">With the next instruction, or that may be.</param>
     /// <param name="IsBranch">Whether it may go elsewhere, also to another function. (A call comes back.)</param>
-    /// <param name="Target">The place in this function where a branch goes, if it is one.</param>
+    /// <param name="Target">The place in this function where a branch goes; null for one to another.</param>
     private readonly record struct Flow(bool GoesOn, bool IsBranch = false, CodePlace? Target = null)
     {
         public bool IsPlain => GoesOn && !IsBranch;
@@ -63,8 +63,10 @@ internal sealed class CodeGraph
     /// (<see cref="FunctionLifter"/>), which may show more code, and more such jumps.
     /// </param>
     /// <param name="calls">The same of the calls whose functions are in registers. Such a call ends a block.</param>
+    /// <param name="parts">The long functions that are part of this one where it branches to them.</param>
     public static CodeGraph Of(
-        MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls)
+        MachineCodeObject source, CodePlace entry, IReadOnlyDictionary<CodePlace, List<CodePlace>> jumps, IReadOnlyDictionary<CodePlace, List<CodePlace>> calls,
+        IReadOnlySet<CodePlace> parts)
     {
         // Where instructions begin that something branches to, and where the runs of them end
         var starts = new HashSet<CodePlace> { entry };
@@ -81,6 +83,11 @@ internal sealed class CodeGraph
                 }
 
                 var flow = FlowOf(source, at, instruction);
+                if (flow.Target is { } to && to != entry && source.SeparateFunctions.BeginAt(to) && !parts.Contains(to))
+                {
+                    flow = flow with { Target = null };
+                }
+
                 if (flow.IsPlain && !calls.ContainsKey(at))
                 {
                     continue;

@@ -230,14 +230,16 @@ internal sealed partial class FunctionCompiler
 
         CheckKeptOffsets();
         EndJumps();
-        EndMachineStack();
         int blocksEnd = _il.Count;
         if (IsSplit)
         {
             EndParts(method);
         }
 
+        EndMachineStack();
+        int end = _il.Count;
         EmitPrologue();
+        int moved = _il.Count - end;
         byte[]? locals = null, partLocals = null;
         if (_locals.Count > 0)
         {
@@ -271,7 +273,7 @@ internal sealed partial class FunctionCompiler
             definition.LocalCount = isPart && _frameVariable >= 0 ? _locals.Count - 1 : _locals.Count;
         }
 
-        PlanNext(method, blocksEnd);
+        PlanNext(method, blocksEnd, moved);
     }
 
     // ---- What is not compiled ----
@@ -1242,13 +1244,7 @@ internal sealed partial class FunctionCompiler
             }
             else
             {
-                type = type switch
-                {
-                    ArrayType array => array.Element,
-                    VectorType vector => vector.Element,
-                    _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
-                };
-                size = type.Size;
+                size = StepInto(ref type);
             }
 
             if (index is ConstantInt known)
@@ -1263,6 +1259,20 @@ internal sealed partial class FunctionCompiler
         }
 
         return (constant, hasVariable);
+    }
+
+    /// <summary>Goes from an array or a vector to its elements, as a getelementptr does, and answers how far these are from each other.</summary>
+    private static long StepInto(ref IRType type)
+    {
+        (type, long size) = type switch
+        {
+            ArrayType array => (array.Element, array.Element.Size),
+
+            // (they follow each other with nothing in between, where those of an array have places by their alignment)
+            VectorType vector => (vector.Element, vector.Element.StoreSize),
+            _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
+        };
+        return size;
     }
 
     /// <summary>Pushes the address in the host of the byte that an access reads or writes.</summary>

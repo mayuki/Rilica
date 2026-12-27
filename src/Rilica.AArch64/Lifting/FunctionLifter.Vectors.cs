@@ -170,35 +170,18 @@ internal sealed partial class FunctionLifter
         }
     }
 
-    /// <summary>
-    /// The instructions for one number of floating point that take one: so far the one that only copies it, which is what a
-    /// compiler moves the lowest bits of a register with.
-    /// </summary>
-    private void ComputeNumberOfOne(A64Instruction instruction)
-    {
-        if (instruction.Encoding is A64Encoding.FMOV_S_floatdp1 or A64Encoding.FMOV_D_floatdp1 or A64Encoding.FMOV_H_floatdp1)
-        {
-            WriteVector(instruction.Rd, _build.Lowest(ReadWhole(instruction.Rn), TypeOfPoint(instruction)));
-        }
-        else
-        {
-            Missing(instruction);
-        }
-    }
-
-    /// <summary>A number of floating point as the bits that it is. (3 is the half.)</summary>
-    private static IntType TypeOfPoint(A64Instruction instruction) => instruction.ftype switch { 0 => IRTypes.I32, 1 => IRTypes.I64, _ => IRTypes.I16 };
-
-    /// <summary>Moves of bits between a general register and a vector register; the conversions of numbers are not translated yet.</summary>
+    /// <summary>Moves between a general register and a vector register: of bits, or of numbers that are converted.</summary>
     private void MoveBetweenKinds(A64Instruction instruction)
     {
+        // (the bits of a number are an integer)
+        IntType BitsOf() => IRTypes.OfBits(TypeOfPoint(instruction).Bits);
         switch (instruction.Encoding)
         {
             case A64Encoding.FMOV_S32_float2int or A64Encoding.FMOV_H32_float2int or A64Encoding.FMOV_D64_float2int or A64Encoding.FMOV_H64_float2int:
-                WriteVector(instruction.Rd, _build.Truncate(Read64(instruction.Rn), TypeOfPoint(instruction)));
+                WriteVector(instruction.Rd, _build.Truncate(Read64(instruction.Rn), BitsOf()));
                 break;
             case A64Encoding.FMOV_32S_float2int or A64Encoding.FMOV_32H_float2int or A64Encoding.FMOV_64D_float2int or A64Encoding.FMOV_64H_float2int:
-                Write(instruction.Rd, _build.Lowest(ReadWhole(instruction.Rn), TypeOfPoint(instruction)));
+                Write(instruction.Rd, _build.Lowest(ReadWhole(instruction.Rn), BitsOf()));
                 break;
             case A64Encoding.FMOV_V64I_float2int:
                 WriteVector(instruction.Rd, _build.Insert(ReadVector(instruction.Rd, IRTypes.Whole), Read64(instruction.Rn), 1));
@@ -207,7 +190,7 @@ internal sealed partial class FunctionLifter
                 Write(instruction.Rd, _build.Extract(ReadVector(instruction.Rn, IRTypes.Whole), 1));
                 break;
             default:
-                Missing(instruction);
+                ConvertBetweenKinds(instruction, digits: 0);
                 break;
         }
     }

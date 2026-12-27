@@ -159,6 +159,33 @@ public unsafe class OpsTests
         }
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1 << 20)]
+    public void AProgramWithoutDataHasAnAddressOfItsOwn(long alignment)
+    {
+        nint made = Ops.CreateImage(0, 0, 0, 0, 0, alignment), other = Ops.CreateImage(0, 0, 0, 0, 0, alignment);
+        Assert.All([made, other], address => Assert.True(address != 0 && address % alignment == 0));
+        Assert.NotEqual(made, other);
+        Ops.ReleaseImage(made, 0);
+        Ops.ReleaseImage(other, 0);
+    }
+
+    [Fact]
+    public void GivesTheDataOfAProgramBack()
+    {
+        // In all more than a process has addresses for, if any of it stayed. (Windows takes milliseconds for each, by how large it
+        // is, and counts it as memory in use before any of it is touched: so there it is more than a machine has memory for)
+        const long Size = 1L << 30;
+        int count = OperatingSystem.IsWindows() ? 1000 : 150_000;
+        for (int i = 0; i < count; i++)
+        {
+            byte* made = (byte*)Ops.CreateImage(0, 0, 0, 0, Size, i % 2 == 0 ? 1 : 1 << 20);
+            made[Size - 1] = 1;
+            Ops.ReleaseImage((nint)made, Size);
+        }
+    }
+
     [Fact]
     public void CopiesAndFillsBlocksAtAddressesOfTheHost()
     {

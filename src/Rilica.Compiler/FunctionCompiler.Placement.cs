@@ -38,6 +38,12 @@ internal sealed partial class FunctionCompiler
 
     // ---- Values that stay on the stack ----
 
+    /// <summary>
+    /// How many values deep one is computed within others. Each is about 1 KB more on the compiler's own stack, which ten
+    /// thousand numbers added one after the other used up. The programs of the benchmark have fifty at most (bzip2).
+    /// </summary>
+    private const int MaxDepth = 100;
+
     private void PlaceOnStack()
     {
         int count = _uses.Length;
@@ -49,6 +55,9 @@ internal sealed partial class FunctionCompiler
 
         // The values that are placed where nothing computes them
         var leftOut = new bool[count];
+
+        // How many others each value is computed within
+        var depth = new int[count];
 
         int position = 0;
         foreach (var block in _function.Blocks)
@@ -103,7 +112,7 @@ internal sealed partial class FunctionCompiler
                         continue;
                     }
 
-                    if (value.Parent != block || !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
+                    if (value.Parent != block || depth[user.Id] == MaxDepth || !CanStayOnStack(value) || !EmitsOperandOnce(user, operand))
                     {
                         continue;
                     }
@@ -123,6 +132,7 @@ internal sealed partial class FunctionCompiler
                     }
 
                     leftOut[value.Id] = isLeftOut;
+                    depth[value.Id] = depth[user.Id] + 1;
                     _inlined[value.Id] = true;
                     _evaluatedAt[value.Id] = start + root;
                     excludedReads[value.Id] = aboveReads;
@@ -226,7 +236,7 @@ internal sealed partial class FunctionCompiler
                     case Function { IsIntrinsic: true } intrinsic:
                         return BaseName(intrinsic.Name!) is "memcpy" or "memmove" or "memset" or "prefetch" or "bswap" or "ctlz" or "cttz" or "ctpop"
                             or "umin" or "umax" or "smin" or "smax" or "abs" or "fshl" or "fshr" or "ptrmask" or "expect" or "va_start"
-                            or FunctionLowering.OneTable
+                            or FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined
                             || (call.Type is VectorType && BaseName(intrinsic.Name!) is "sadd.sat" or "ssub.sat" or "uadd.sat" or "usub.sat")
                             || IsChecksum(intrinsic.Name!) || VectorIdioms.IsIdiom(BaseName(intrinsic.Name!));
 
@@ -360,7 +370,7 @@ internal sealed partial class FunctionCompiler
             ChecksumLoops.Turns => Effects.None,
             ChecksumLoops.Words or VectorIdioms.LoadPoints => Effects.Reads,
             VectorIdioms.StorePoints or VectorIdioms.StorePoint => Effects.Writes,
-            FunctionLowering.OneTable => Effects.None,
+            FunctionLowering.OneTable or IntegersOfTwoWords.UnsignedProduct or IntegersOfTwoWords.SignedProduct or IntegersOfTwoWords.Joined => Effects.None,
             JumpTargets.Label or JumpTargets.Value => Effects.None,
             _ when IsChecksum(name) || VectorIdioms.IsIdiom(BaseName(name)) => Effects.None,
             var reduction when reduction.StartsWith("vector.reduce.", StringComparison.Ordinal) => Effects.None,

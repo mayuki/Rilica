@@ -332,65 +332,66 @@ public class MethodPartTests
         }
     }
 
-    /// <summary>What a comparison of vectors gives is held as wide as what was compared: a part returns it as its own type is, like the function.</summary>
+    /// <summary>
+    /// A vector of truths that a part returns: whatever compared the elements, what the function gives has its elements by as many
+    /// bytes as the caller takes them for.
+    /// </summary>
     [Theory]
-    [InlineData(4, 32)]
-    [InlineData(2, 64)]
-    [InlineData(8, 16)]
-    [InlineData(16, 8)]
-    [InlineData(8, 32)]
-    [InlineData(4, 8)]
-    public void APartReturnsTruthValuesOfVectors(int count, int bits)
+    [InlineData(2, "i64", "icmp ne")]
+    [InlineData(4, "i32", "icmp ne")]
+    [InlineData(8, "i16", "icmp ne")]
+    [InlineData(16, "i8", "icmp ne")]
+    [InlineData(2, "double", "fcmp une")]
+    [InlineData(4, "float", "fcmp une")]
+    [InlineData(8, "i32", "icmp ne")]
+    public void TheResultsOfAComparisonAreReturnedFromAPart(int count, string element, string compare)
     {
-        string type = $"<{count} x i{bits}>", truth = $"<{count} x i1>";
-        string cases = string.Concat(Enumerable.Range(0, 8).Select(k =>
+        const int Cases = 12;
+        string type = $"<{count} x {element}>", truths = $"<{count} x i1>", numbers = $"<{count} x i32>";
+        bool isPoint = element is "double" or "float";
+        string All(Func<int, int> number) => $"<{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{element} {number(i)}{(isPoint ? ".0" : "")}"))}>";
+        string blocks = string.Concat(Enumerable.Range(0, Cases).Select(k =>
         {
-            string steps = string.Concat(Enumerable.Range(0, 12).Select(i =>
-                $"%m{k}.{i} = mul {type} %a{k}.{i}, %b\n%a{k}.{i + 1} = xor {type} %m{k}.{i}, %a\n"));
-            return $"c{k}:\n%a{k}.0 = add {type} %a, %b\n{steps}%r{k} = icmp {(k % 2 == 0 ? "slt" : "ugt")} {type} %a{k}.{k + 4}, %a{k}.12\nret {truth} %r{k}\n";
+            var steps = Enumerable.Range(0, 40).Select(i => $"""
+                  %l{k}.{i} = load volatile i32, ptr %x
+                  %m{k}.{i} = mul i32 %l{k}.{i}, {(k * 40) + i + 3}
+                  store volatile i32 %m{k}.{i}, ptr %x
+
+                """);
+            return $"b{k}:\n{string.Concat(steps)}  %c{k} = {compare} {type} %a, %b\n  ret {truths} %c{k}\n";
         }));
         string source = $$"""
-            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
             target triple = "aarch64-unknown-linux-musl"
-
-            define internal {{truth}} @f(i32 %op, {{type}} %a, {{type}} %b) noinline {
-            entry:
-              switch i32 %op, label %c0 [ {{string.Join(' ', Enumerable.Range(1, 7).Select(static k => $"i32 {k}, label %c{k}"))}} ]
-            {{cases}}
+            @x = internal global i32 1
+            define {{truths}} @f(i32 %op, {{type}} %a, {{type}} %b, ptr %x) noinline {
+              switch i32 %op, label %b0 [{{string.Concat(Enumerable.Range(1, Cases - 1).Select(static k => $" i32 {k}, label %b{k}"))}} ]
+            {{blocks}}
             }
-
-            define i64 @run(i32 %op, i64 %x, i64 %y) {
-              %x0 = insertelement <2 x i64> poison, i64 %x, i32 0
-              %x1 = insertelement <2 x i64> %x0, i64 %y, i32 1
-              %y1 = mul <2 x i64> %x1, <i64 11400714819323198485, i64 -7046029254386353131>
-              %both = shufflevector <2 x i64> %x1, <2 x i64> %y1, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
-              %two = bitcast <4 x i64> %both to <32 x i8>
-              %some = shufflevector <32 x i8> %two, <32 x i8> poison, <{{count * bits / 8}} x i32> <{{string.Join(", ", Enumerable.Range(0, count * bits / 8).Select(static i => $"i32 {i % 32}"))}}>
-              %other = shufflevector <32 x i8> %two, <32 x i8> poison, <{{count * bits / 8}} x i32> <{{string.Join(", ", Enumerable.Range(0, count * bits / 8).Select(static i => $"i32 {(i + 13) % 32}"))}}>
-              %a = bitcast <{{count * bits / 8}} x i8> %some to {{type}}
-              %b = bitcast <{{count * bits / 8}} x i8> %other to {{type}}
-              %r = call {{truth}} @f(i32 %op, {{type}} %a, {{type}} %b)
-              %bits = bitcast {{truth}} %r to i{{count}}
-              %all = zext i{{count}} %bits to i64
-              ret i64 %all
+            define i32 @run(i32 %op, i32 %place) {
+              %a = load volatile {{type}}, ptr @from
+              %c = call {{truths}} @f(i32 %op, {{type}} %a, {{type}} {{All(static i => i % 3 == 1 ? 9 : i)}}, ptr @x)
+              %n = sext {{truths}} %c to {{numbers}}
+              %e = extractelement {{numbers}} %n, i32 %place
+              ret i32 %e
             }
+            @from = internal global {{type}} {{All(static i => i)}}
             """;
-        CompiledProgram Build(int instructions) => CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(source), "truth.ll")], new CompiledProgram.Options
+        using var parted = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(source), "truths.ll")], new CompiledProgram.Options
         {
-            Compile = options =>
+            Compile = static options =>
             {
-                options.MethodLimits.Instructions = instructions;
+                options.MethodLimits.Instructions = 1000;
                 options.MethodLimits.SmallestPart = 12;
             },
         });
-        using var whole = Build(20_000);
-        using var parted = Build(300);
         Assert.True(Parts(parted) >= 4, $"{Parts(parted)} parts");
-        var random = new Random(count * bits);
-        for (int i = 0; i < 80; i++)
+        for (int op = 0; op < Cases; op++)
         {
-            object[] arguments = [i % 8, random.NextInt64(), random.NextInt64()];
-            Assert.Equal((i, whole.Call("run", arguments)), (i, parted.Call("run", arguments)));
+            for (int place = 0; place < count; place++)
+            {
+                Assert.Equal((op, place, place % 3 == 1 ? -1 : 0), (op, place, parted.Call<int>("run", op, place)));
+            }
         }
     }
 
@@ -553,5 +554,54 @@ public class MethodPartTests
 
         // (where each value has a local of its own, that of any may be needed anywhere, and the parts can hand over more than they save)
         Assert.True(most > 0 || !shareLocals);
+    }
+
+    /// <summary>
+    /// Blocks each of which leads to all the rest: no part of them is the most that fits but the last ones, and what is before
+    /// those is still too much. One thing here is reached from everywhere (what counts an error), and so are the starts of loops.
+    /// </summary>
+    [Theory]
+    [InlineData(Linker.AddressModel.Isolated)]
+    [InlineData(Linker.AddressModel.Host)]
+    public void AChainOfBlocksIsSeveralMethods(Linker.AddressModel model)
+    {
+        var steps = Enumerable.Range(1, 40).Select(static i => $$"""
+                if ((x ^ {{i}}) % 5 == 1) { y += x * {{i}}; table[y & 15] ^= x; } else x -= y >> {{(i % 7) + 1}};
+                if (y % 97 == {{i}}) goto odd;
+                {{(i % 8 == 0 ? $"for (int i = 0; i < (int)(x & 7); i++) {{ y = y * 31 + table[i]; if (y % 89 == {i}) goto odd; }}" : "")}}
+            """);
+        string source = $$"""
+            static unsigned table[16];
+            unsigned run(unsigned x, unsigned y)
+            {
+                for (int turn = 0; turn < 3; turn++)
+                {
+            {{string.Join('\n', steps)}}
+                    continue;
+            odd:
+                    y ^= x * 77 + turn;
+                    table[turn] += y;
+                }
+                return x ^ y;
+            }
+            """;
+        CompiledProgram Build(int instructions) => CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = options => options.AddressModel = model,
+            Compile = options =>
+            {
+                options.MethodLimits.Instructions = instructions;
+                options.MethodLimits.SmallestPart = 12;
+            },
+        });
+        using var whole = Build(20_000);
+        Assert.Equal(0, Parts(whole));
+        using var parted = Build(1200);
+        Assert.InRange(Parts(parted), 2, 8);
+        for (int i = 0; i < 300; i++)
+        {
+            Assert.Equal(whole.Call<int>("run", i * 7919, i), parted.Call<int>("run", i * 7919, i));
+        }
     }
 }

@@ -667,10 +667,10 @@ public abstract unsafe class WideVectorTests(int widest)
                   %w = zext <256 x i1> %t to <256 x i8>
                   store <256 x i8> %w, ptr %p
                 """),
-            ("odd_elements", "<64 x i24>",
+            ("elements_of_no_whole_bytes", "<64 x i12>",
                 """
-                  %v = load <64 x i24>, ptr %p
-                  %w = zext <64 x i24> %v to <64 x i64>
+                  %v = load <64 x i12>, ptr %p
+                  %w = zext <64 x i12> %v to <64 x i64>
                   store <64 x i64> %w, ptr %p
                 """),
             ("overflow", "llvm.sadd.with.overflow",

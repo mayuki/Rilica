@@ -49,12 +49,19 @@ internal sealed class FieldDef
     public int Token => MetadataTokens.GetToken(Handle);
 }
 
+/// <summary>A parameter as whoever calls the method by a compiler of .NET's sees it.</summary>
+/// <param name="IsOptional">Whether it may be left out, and is null or all zeros then.</param>
+internal readonly record struct ParameterDef(string Name, bool IsOptional = false);
+
 internal sealed class MethodDef
 {
     public required string Name { get; init; }
     public required MethodAttributes Attributes { get; init; }
     public MethodImplAttributes ImplAttributes { get; set; } = MethodImplAttributes.IL | MethodImplAttributes.Managed;
     public required byte[] Signature { get; init; }
+
+    /// <summary>The names of all parameters, or nothing for a method whose parameters have none.</summary>
+    public IReadOnlyList<ParameterDef> Parameters { get; init; } = [];
 
     public ILBody? Body { get; set; }
     public byte[]? LocalsSignature { get; set; }
@@ -367,7 +374,7 @@ internal sealed class AssemblyWriter
             _metadata.AddCustomAttribute(EntityHandle.AssemblyDefinition, constructor, _metadata.GetOrAddBlob(blob));
         }
 
-        int fieldRow = 1, methodRow = 1, propertyRow = 1;
+        int fieldRow = 1, methodRow = 1, propertyRow = 1, parameterRow = 1;
         foreach (var type in _types.Concat(_lateTypes))
         {
             var handle = _metadata.AddTypeDefinition(
@@ -452,10 +459,21 @@ internal sealed class AssemblyWriter
                     _metadata.GetOrAddString(method.Name),
                     _metadata.GetOrAddBlob(method.Signature),
                     offset,
-                    MetadataTokens.ParameterHandle(1));
+                    MetadataTokens.ParameterHandle(parameterRow));
                 if (methodHandle != method.Handle)
                 {
                     throw new InvalidOperationException($"method {method.Name} is not at the row its token names");
+                }
+
+                for (int i = 0; i < method.Parameters.Count; i++, parameterRow++)
+                {
+                    var (name, isOptional) = method.Parameters[i];
+                    var parameter = _metadata.AddParameter(
+                        isOptional ? ParameterAttributes.Optional | ParameterAttributes.HasDefault : ParameterAttributes.None, _metadata.GetOrAddString(name), i + 1);
+                    if (isOptional)
+                    {
+                        _metadata.AddConstant(parameter, null);
+                    }
                 }
 
                 methodRow++;
