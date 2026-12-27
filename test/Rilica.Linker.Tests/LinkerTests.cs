@@ -290,6 +290,40 @@ public class LinkerTests
         Assert.Equal(64, Link(null, "int value = 1;").PointerBits);
     }
 
+    /// <summary>
+    /// Elements of a vector that are no whole bytes follow each other bit by bit in memory. The bytes are those that
+    /// LLVM writes for AArch64.
+    /// </summary>
+    [Fact]
+    public void WritesVectorsOfNoWholeBytesBitByBit()
+    {
+        var linker = new Linker();
+        linker.Add(ModuleLoader.Load(
+            """
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"
+            target triple = "aarch64-unknown-linux-musl"
+            @threes = global <8 x i3> <i3 1, i3 -2, i3 3, i3 -4, i3 0, i3 2, i3 -1, i3 1>
+            @truths = global <10 x i1> <i1 1, i1 0, i1 1, i1 1, i1 0, i1 0, i1 0, i1 1, i1 0, i1 1>
+            @among_others = global { i8, <3 x i7>, [2 x <4 x i12>] } { i8 -1, <3 x i7> <i7 1, i7 undef, i7 -1>, [2 x <4 x i12>] [<4 x i12> <i12 1, i12 -1, i12 291, i12 1110>, <4 x i12> zeroinitializer] }
+            @wide = global <2 x i65> <i65 -1, i65 18446744073709551617>
+            @wider = global <3 x i129> <i129 -1, i129 5, i129 -2>
+            @computed = global <2 x i4> <i4 trunc (i64 sub (i64 ptrtoint (ptr getelementptr (i8, ptr @wide, i64 5) to i64), i64 ptrtoint (ptr @wide to i64)) to i4), i4 3>
+            """u8,
+            "packed.ll"));
+        var program = linker.Link();
+
+        Assert.Equal("F1083D00", BytesOf("threes", 4));
+        Assert.Equal("8D02", BytesOf("truths", 2));
+        Assert.Equal("FF00000001C01F0001F0FF23614500000000000000000000", BytesOf("among_others", 24));
+        Assert.Equal("FFFFFFFFFFFFFFFF03000000000000000200000000000000" + "0000000000000000", BytesOf("wide", 32));
+        Assert.Equal(
+            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0B000000000000000000000000000000F8FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF07" + new string('0', 30),
+            BytesOf("wider", 64));
+        Assert.Equal("35", BytesOf("computed", 1));
+
+        string BytesOf(string name, int size) => Convert.ToHexString(Memory(program, Address(program, name), size));
+    }
+
     [Fact]
     public void RefusesModulesThatDoNotAgreeOnTheWidthOfAPointer()
     {
