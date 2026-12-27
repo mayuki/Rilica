@@ -72,7 +72,7 @@ internal sealed partial class ModuleCompiler
             if (HasStateArgument)
             {
                 il.LoadArgument(0);
-                il.EmitToken(ILOpCode.Ldfld, MemoryField.Token, 1, 1);
+                il.EmitToken(ILOpCode.Ldfld, (export.IsThreadLocal && ThreadLocals is not null ? ThreadLocalsField : MemoryField).Token, 1, 1);
             }
             else if (export.IsThreadLocal)
             {
@@ -100,12 +100,18 @@ internal sealed partial class ModuleCompiler
     private bool InitializesItself => UsesHostAddresses && !HasStateArgument;
 
     /// <summary>
+    /// Whether several threads may be in the program, each of which has some things for itself: in fields of the thread's, where any
+    /// thread may call the program, and where an application runs it, in the state, of which each thread has one.
+    /// </summary>
+    private bool HasThreads => InitializesItself || IsHosted;
+
+    /// <summary>
     /// Whether what keeps the C compiler from moving loads and is no instruction (<c>__asm__("" ::: "memory")</c>, a hint)
     /// keeps the JIT from it too. A loop that waits for another thread with nothing else reads what it waits for again in
-    /// each turn, and the JIT would read it once, before the loop. It is so where any thread may call the program. In
+    /// each turn, and the JIT would read it once, before the loop. It is so where several threads may be in the program. In
     /// others it would be for nothing: a kernel has thousands of these, and reads what others write by volatile loads.
     /// </summary>
-    public bool KeepsCompilerBarriers => InitializesItself;
+    public bool KeepsCompilerBarriers => HasThreads;
 
     /// <summary>What a program is started by: what <c>crt1-reactor.o</c> has, and the start of the host's calls.</summary>
     private const string InitializeName = "_initialize", StartName = "Start";
@@ -256,16 +262,27 @@ internal sealed partial class ModuleCompiler
     public bool IsThreadPointer(Value address) => _threadPointer is not null && address is GlobalValue variable && variable.Resolved == _threadPointer;
 
     /// <summary>
-    /// Finds the thread pointer of a program that any thread may call. (An instance of a program with its state in an
-    /// object has it in its data: a static field would be that of all instances.)
+    /// Finds the thread pointer of a program that has threads. (Any other with its state in an object has it in its data: one
+    /// thread runs an instance.)
     /// </summary>
     private void FindThreadPointer()
     {
-        if (InitializesItself && Program.Definitions.TryGetValue(ThreadPointerName, out _threadPointer))
+        if (HasThreads && Program.Definitions.TryGetValue(ThreadPointerName, out _threadPointer))
         {
-            ThreadPointerField = AddStateField("ThreadPointer", SigType.Int64);
-            Writer.MakeThreadStatic(_systemRuntime, ThreadPointerField);
+            ThreadPointerField = AddThreadField("ThreadPointer", SigType.Int64);
         }
+    }
+
+    /// <summary>Adds a field of which each thread has its own.</summary>
+    private FieldDef AddThreadField(string name, SigType type)
+    {
+        var field = AddStateField(name, type);
+        if (!HasStateArgument)
+        {
+            Writer.MakeThreadStatic(_systemRuntime, field);
+        }
+
+        return field;
     }
 
     /// <summary>
@@ -274,26 +291,35 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public ThreadLocalTemplate? ThreadLocals { get; private set; }
 
-    /// <summary>The method that gives the calling thread the address of its copy, which it makes at the first call.</summary>
+    /// <summary>
+    /// The method that gives the calling thread the address of its copy, which it makes at the first call. (With the state in an
+    /// object, <see cref="ThreadLocalsField"/> has it from the thread's beginning.)
+    /// </summary>
     public int ThreadLocalsGetter => _threadLocalsGetter.Token;
 
+    /// <summary>What has the address of the thread's copy, once that is made.</summary>
+    public FieldDef ThreadLocalsField { get; private set; } = null!;
+
     private MethodDef _threadLocalsGetter = null!, _threadLocalsMaker = null!;
-    private FieldDef _threadLocalsField = null!;
 
     /// <summary>
-    /// Declares what has the thread-local variables of a program that any thread may call. (An instance of a program with
-    /// its state in an object has its own in its data, for the one thread that is to run it.)
+    /// Declares what has the thread-local variables of a program that has threads. (Any other with its state in an object
+    /// has them in its data, for the one thread that is to run it.)
     /// </summary>
     private void DefineThreadLocals()
     {
-        if (!InitializesItself || Program.ThreadLocals is null)
+        if (!HasThreads || Program.ThreadLocals is null)
         {
             return;
         }
 
         ThreadLocals = Program.ThreadLocals;
-        _threadLocalsField = AddStateField("ThreadLocals", SigType.NativeInt);
-        Writer.MakeThreadStatic(_systemRuntime, _threadLocalsField);
+        ThreadLocalsField = AddThreadField("ThreadLocals", SigType.NativeInt);
+        if (HasStateArgument)
+        {
+            return;
+        }
+
         _threadLocalsGetter = Define("GetThreadLocals", MethodImplAttributes.AggressiveInlining);
         _threadLocalsMaker = Define("MakeThreadLocals", MethodImplAttributes.NoInlining);
 
@@ -313,7 +339,7 @@ internal sealed partial class ModuleCompiler
 
     private void EmitThreadLocals()
     {
-        if (ThreadLocals is not { } template)
+        if (ThreadLocals is not { } template || HasStateArgument)
         {
             return;
         }
@@ -321,7 +347,7 @@ internal sealed partial class ModuleCompiler
         // What every use goes through: a load and a branch that is not taken
         var il = new ILBuilder();
         var made = il.DefineLabel();
-        il.EmitToken(ILOpCode.Ldsfld, _threadLocalsField.Token, 0, 1);
+        il.EmitToken(ILOpCode.Ldsfld, ThreadLocalsField.Token, 0, 1);
         il.Emit(ILOpCode.Dup);
         il.Branch(ILOpCode.Brtrue, made);
         il.Emit(ILOpCode.Pop);
@@ -333,6 +359,16 @@ internal sealed partial class ModuleCompiler
         // (whoever runs code of the program finds its data made, and nothing of the program writes to the template)
         il = new ILBuilder();
         il.EmitToken(ILOpCode.Ldsfld, MemoryField.Token, 0, 1);
+        EmitMakeThreadLocals(il, template);
+        il.Emit(ILOpCode.Dup);
+        il.EmitToken(ILOpCode.Stsfld, ThreadLocalsField.Token, 1, 0);
+        il.Emit(ILOpCode.Ret);
+        _threadLocalsMaker.Body = il.Assemble();
+    }
+
+    /// <summary>Makes the calling thread's copy of the variables, of the place of the program's data, which is on the stack.</summary>
+    private void EmitMakeThreadLocals(ILBuilder il, ThreadLocalTemplate template)
+    {
         il.LoadConstant(template.Address);
         il.Emit(ILOpCode.Conv_i);
         il.Emit(ILOpCode.Add);
@@ -340,10 +376,6 @@ internal sealed partial class ModuleCompiler
         il.LoadConstant(template.Size);
         il.LoadConstant((long)template.Align);
         il.EmitToken(ILOpCode.Call, Ops("CreateThreadLocals", SigType.NativeInt, SigType.NativeInt, SigType.Int64, SigType.Int64, SigType.Int64), 4, 1);
-        il.Emit(ILOpCode.Dup);
-        il.EmitToken(ILOpCode.Stsfld, _threadLocalsField.Token, 1, 0);
-        il.Emit(ILOpCode.Ret);
-        _threadLocalsMaker.Body = il.Assemble();
     }
 
     /// <summary>

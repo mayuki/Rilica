@@ -73,13 +73,29 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>By what the program reads and writes the stream of an application that it runs in, or null for the stream itself.</summary>
+        public StreamChannel? Channel { get; init; }
+
         /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
         public SafeFileHandle? Handle { get; init; }
 
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
-        public bool IsNonBlocking { get; set; }
+        public bool IsNonBlocking
+        {
+            get => Channel?.IsNonBlocking ?? field;
+            set
+            {
+                field = value;
+                Channel?.IsNonBlocking = value;
+            }
+        }
+
+        /// <summary>Whether the program has closed it. With the lock of the channel, which alone asks for it.</summary>
+        public bool IsClosed { get; set; }
 
         public override bool StaysOpen => true;
+
+        public override void Dispose() => Channel?.Close(this);
     }
 
     /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
@@ -87,7 +103,7 @@ public sealed partial class LinuxSyscallHost
     /// <param name="access">What the program may do with it.</param>
     /// <param name="hostPath">What the file was called when it was opened.</param>
     /// <param name="standard">What the host's caller has the file as, where it is a standard stream of the process's, or null.</param>
-    private sealed class FileDescriptor(SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null) : Descriptor
+    private sealed class FileDescriptor(LinuxSyscallHost host, SafeFileHandle handle, FileAccess access, string hostPath, Stream? standard = null) : Descriptor
     {
         /// <summary>Whether the file is written behind its end, where the system does not know (<see cref="HostKernel.HasFileFlags"/>).</summary>
         private bool _appends;
@@ -129,7 +145,7 @@ public sealed partial class LinuxSyscallHost
 
         public override void Dispose()
         {
-            HostKernel.EndLocks(Handle, staysOpen: false);
+            HostKernel.EndLocks(Handle, staysOpen: false, host.LockingProgram);
             Handle.Dispose();
         }
     }
@@ -825,7 +841,7 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Opens a file that was found: 0, or an error. It uses nothing of the host's that another call changes.</summary>
-    private static long Open(in FileToOpen asked, out Descriptor? opened)
+    private long Open(in FileToOpen asked, out Descriptor? opened)
     {
         opened = null;
         var (hostPath, mode, access, append, nonBlocking, followsLink, modeOfNew, makes, _) = asked;
@@ -854,7 +870,7 @@ public sealed partial class LinuxSyscallHost
             return error;
         }
 
-        var file = new FileDescriptor(handle, access, hostPath);
+        var file = new FileDescriptor(this, handle, access, hostPath);
         if (append && !HostKernel.OpensFiles)
         {
             file.SetFlags(OpenAppend);
@@ -882,16 +898,23 @@ public sealed partial class LinuxSyscallHost
             _descriptors[(int)descriptor] = null;
             _lowestFree = Math.Min(_lowestFree, (int)descriptor);
             _closedOnExecute.Remove((int)descriptor);
-            if (open is StreamDescriptor standard && standard.Stream.CanWrite)
+            if (open is StreamDescriptor { Channel: null } standard && standard.Stream.CanWrite)
             {
                 // The stream is the host's: it stays open
                 standard.Stream.Flush();
             }
 
-            // (one of the system's own is of one number alone, and a server has many)
-            if (open is SystemDescriptor)
+            // (one of the system's own, or of an application's stream, is of one number alone, and a server has many)
+            if (open is SystemDescriptor or StreamDescriptor { Channel: not null })
             {
                 open.Dispose();
+                if (open is SystemDescriptor { Kind: SystemKind.Epoll } && _channels.Count > 0
+                    && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
+                {
+                    // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
+                    _channels.ForEach(static channel => channel.EndWatches());
+                }
+
                 return 0;
             }
 
@@ -899,7 +922,7 @@ public sealed partial class LinuxSyscallHost
             {
                 if (open is FileDescriptor file)
                 {
-                    HostKernel.EndLocks(file.Handle, staysOpen: true);
+                    HostKernel.EndLocks(file.Handle, staysOpen: true, LockingProgram);
                 }
 
                 return 0;
@@ -943,10 +966,12 @@ public sealed partial class LinuxSyscallHost
             : read && canRead ? Another(open, out opened) : Error(LinuxErrno.Access);
     }
 
-    /// <summary>What another descriptor of the same thing has: the same, or one of the system's of its own.</summary>
+    /// <summary>What another descriptor of the same thing has: the same, or one of its own by which it is waited for.</summary>
     private static long Another(Descriptor open, out Descriptor another)
     {
-        another = open;
+        another = open is StreamDescriptor { Channel: { } channel } standard
+            ? new StreamDescriptor(standard.Number, standard.Stream, standard.IsTerminal) { Channel = channel }
+            : open;
         if (open is not SystemDescriptor system)
         {
             return 0;
@@ -1154,6 +1179,11 @@ public sealed partial class LinuxSyscallHost
         if (!standard.Stream.CanWrite)
         {
             return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (standard.Channel is { } channel)
+        {
+            return channel.Write(buffers);
         }
 
         long total = 0;
@@ -1501,7 +1531,7 @@ public sealed partial class LinuxSyscallHost
     /// <remarks>
     /// They are as POSIX has them, which a program that uses them knows: all threads of the process have them together,
     /// and closing any descriptor of a file ends all that the process has on it. The host opens no file of the
-    /// program's besides, so that this is of the program's own doing.
+    /// program's besides, so that this is of the program's own doing. A program that an application runs is a process in this.
     /// </remarks>
     private long LockRange(long descriptor, long command, long argument)
     {
@@ -1538,7 +1568,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         var range = MemoryMarshal.Read<HostKernel.FileLock>(given);
-        long result = HostKernel.Lock(handle, (int)command, ref range);
+        long result = HostKernel.Lock(handle, (int)command, ref range, LockingProgram);
         if (asks && result == 0)
         {
             if (range.Type == Unlocked)

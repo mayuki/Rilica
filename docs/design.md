@@ -825,6 +825,59 @@ name of the assembly written into it. But on macOS it then has to be signed anew
 (console or window) and resources, there is one for each system, and all of it would be a second way to what the
 SDK does. For the other rows the SDK is needed anyway.
 
+### A program that an application runs
+
+An application of .NET starts a command such as `ffmpeg` as a process, talks to it by pipes and reads its exit code.
+`rilica compile --hosted NAMESPACE.CLASS` makes a class of such a program, whose methods run it inside of the
+application's own process, as often as it likes and several times at once:
+
+```sh
+rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
+```
+
+```csharp
+int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
+```
+
+- **What is written** is one assembly that shows one class and nothing else:
+
+  ```csharp
+  public static class Tool
+  {
+      public static HostedProgram Program { get; }
+      public static Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
+      public static Task<int> RunAsync(ProgramOptions options, CancellationToken cancellationToken = default);
+      public static RunningProgram Start(ProgramOptions options);
+  }
+  ```
+
+  The methods are those of `HostedProgram`, by which an application passes a program on that it does not name. All
+  that they do is C# in `Rilica.LinuxSyscalls` ([A program inside of an
+  application](#a-program-inside-of-an-application)), and none of it is generated, as with [a program that starts by
+  itself](#a-program-that-starts-by-itself).
+- **Each run has a state of its own** (`StateMode.Instance`), with its data and its function table. The class of the
+  state is derived from the host's `ProgramInstance`, so the object that the program passes to all of its functions is
+  what the host knows a run by: the functions that the C library imports are those of `HostedImports`, which take it
+  as one more parameter at the end. So a system call or a `malloc` looks for no host by its thread. That a program's
+  data is in an object and not in static fields costs no time that could be measured (zlib, LZ4, SQLite, Lua).
+- **Each thread of a run has an object too**, a copy of the first one's (`ProgramInstance.CreateThread`): the data and
+  the function table that the copies refer to are the same, and the thread pointer and the address of [the thread-local
+  variables](#thread-local-variables) are fields that each thread sets anew as it begins (`RunThread`, which is
+  generated). They need no look at a `[ThreadStatic]` field, as those of other programs do.
+- **The assembly refers to `Rilica.LinuxSyscalls`**, and so does the application: its types are what several programs
+  and their application have in common, such as the options that a method of the application's makes for either of two
+  programs. What the program uses of `Rilica.Runtime` is in the assembly itself ([One assembly with all that it
+  uses](#one-assembly-with-all-that-it-uses)), since nobody outside has to do with it, and what is written for a
+  program by the compiler and what it calls there have to be of one version. What the assembly asks of
+  `Rilica.LinuxSyscalls` is little (`HostedProgram`, `ProgramInstance`, `HostedImports`), and stays as it is, so that
+  a program that was compiled before runs with a newer host.
+- **The program's pointers are addresses of the process**: a buffer is read and written where it is, and a memory of
+  its own would protect the application from little, since a recursion without an end or an access past that memory
+  ends the process in either case.
+- **It can be compiled ahead** (Native AOT) with the application, and trimmed: nothing looks for a type by its name.
+- **What is refused**: what `--executable` refuses, that option itself, `--static-link`, callbacks, a program with a
+  memory of its own, and one of WebAssembly.
+
 ### An assembly for Rulidot's host
 
 `CompilerOptions.Host` (`rilica compile --host rulidot`) says which host starts the assembly. The functions are
@@ -936,7 +989,8 @@ rilica: error: 1 function has what is not supported (1 kind):
 - An address that is taken is no call: what a program calls through a pointer or a table is not told.
 - A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
   that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
-  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`).
+  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`). [A program that an application
+  runs](#a-program-that-an-application-runs) has threads although its state is an object.
 - A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
   told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
@@ -967,7 +1021,8 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
-| An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of 65 to 127 bits | `System.UInt128`, through helpers |
+| An integer of 128 bits | Two `int64`; `System.UInt128` as an argument, a result, and for the operations that are helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
@@ -1077,6 +1132,20 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of 128 bits.** `System.UInt128` is a structure whose operators are methods, and the JIT stops inlining in a function that has
+many of them. That is where C has such integers: a product of two numbers of 255 bits, as the curves of signatures have them, is
+25 products of `uint64_t` as `unsigned __int128` and their sums, and most of those operators were calls. So before its function is compiled
+(`IntegersOfTwoWords`), such an integer is taken apart into two words of 64 bits. A sum is two sums, with the comparison of the lower one
+for what it carries; a shift by a constant is of whole words and then of the bits that are left; the word above a number
+that was made wider is a zero or its sign, and what is computed with a zero is nothing. A product is `Math.BigMul` of the lower
+words, which is `mul` and `umulh` on Arm64, and of the others only what is not zero. A load is two loads. What nothing takes of all that is
+dropped, as the lower word of a product is of which only the upper is taken.
+
+The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
+floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
+exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
 that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
@@ -1084,7 +1153,7 @@ that is half of another becomes the vector as an `i1024`, shifted by 928 and cut
 integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
 `select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
 puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
-of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well). The result is cut to a few words as a
 rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
 conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
 nothing was seen to make them.
@@ -1491,7 +1560,8 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
   and frees it by a destructor of `pthread_key_create` (mimalloc its heap) keeps the block, unless the thread calls what
   the library has for that (`mi_thread_done`).
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
-  the data like any other: one thread runs an instance at a time.
+  the data like any other: one thread runs an instance at a time. [A program that an application
+  runs](#a-program-that-an-application-runs) is none of these: its state is an object for each thread.
 
 **In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
 .NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
@@ -1543,7 +1613,8 @@ A thread that C code starts is one of .NET's (`System.Threading.Thread`), and ru
 of the caller's does. There is nothing between: a mutex of musl's is a word in memory and a futex of the host's,
 whichever threads contend for it. This is for programs whose pointers are addresses of the host. One with a memory of
 its own has its stack pointer and its thread-local variables in one place, so its `pthread_create` answers `EAGAIN`,
-and the compiler [warns of the call](#calls-that-cannot-work).
+and the compiler [warns of the call](#calls-that-cannot-work). [A program inside of an
+application](#a-program-inside-of-an-application) has threads as well, which end in a way of their own.
 
 **How one starts.** `pthread_create` is musl's, but for what it asks of a kernel
 (`eng/musl/src/thread/pthread_create.c`): it allocates what the library has for a thread, puts the thread on its list,
@@ -3143,7 +3214,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   file is closed in the process: SQLite knows that of its own, and the host opens no file besides, but C# code that
   opens and closes the database's file while it is in use (`File.ReadAllBytes`) ends SQLite's locks, as it would those
   of a native one. On other systems every lock is given and none is found held, which is right only while no other
-  process writes the file.
+  process writes the file. Of the programs that an application runs each has locks of its own ([A program inside of an
+  application](#a-program-inside-of-an-application)).
 - **Locks of a whole file** (`flock`) are of the open file and so of all its descriptors together, and have nothing to
   do with those of `fcntl`. On Linux and macOS they are the system's; and on macOS the two kinds are in each other's way,
   so that a program which takes both on one file is refused the second by its own first (`EAGAIN`). Windows has none:
@@ -3522,6 +3594,82 @@ What is not as natively:
 - **Debuggers** find a process of .NET's by files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which are
   removed before the call. If the other program does not begin after all, they do not find this one any more.
 
+### A program inside of an application
+
+`HostedProgram` runs a program that is compiled for it ([A program that an application
+runs](#a-program-that-an-application-runs)) in the process of the application. `RunAsync` is all that most need;
+`Start` returns a `RunningProgram`, to which signals can be sent. Such a program has a host of its own for each run,
+and is like one that is run by `LinuxSyscallHost.Run` but for the following.
+
+- **What it has** is what a child process would have: the files of the process by their own paths, its environment
+  variables, its current directory, its network. `ProgramOptions` says otherwise. Its variables and its directory are
+  its own, whatever it does to them. Two things are not as with a child: its standard input is empty unless one is
+  given, since the console's is the application's to read, and it may start no other programs unless `StartsProcesses`
+  says so.
+- **It runs on a thread of its own**, which has 256 MiB of stack as a program's that starts by itself, or 8 MiB where
+  the system refuses that. `Completion` never goes on on that thread, so what the application does next cannot keep
+  the program's stack.
+- **Its standard streams are any `Stream`** of the application's (`LinuxSyscallHost.Streams.cs`). Only the
+  asynchronous methods of these are called: the bodies of a request and a response in ASP.NET Core have no others, and
+  a thread that waits for a task can be woken by a signal or by the end of the program, as nothing can wake one from
+  `Stream.Read`. Every write is followed by a flush, for the C library has done the buffering, and whoever is at the
+  other end is to see what the program says. No more is read from the standard input than the program asks for, so the
+  rest is there for the next reader. Where the program waits for its input beside other things (`poll`, `epoll`),
+  nothing can ask a `Stream` whether it has something: up to 64 KiB are read then, and kept for the program, and again
+  once it has taken them for as long as an `epoll` watches its input. An output is always said to have room, and a
+  write then waits, as one to a pipe does that has room for a part. An `IOException` of a stream's is an error of the
+  program's read or write (`EIO`). Any other exception is the end of the program and is told to the application, for C
+  knows no error that would say it. Streams that are not given are the process's own. When the program has ended, a
+  stream has a second to leave off what it does for it, of which its `CancellationToken` tells it. One that does not is
+  still used after `Completion`.
+- **How it ends.** `Completion` has the exit code: what `main` returned or `exit` was given, or 128 and the number of
+  the signal that ended the program, as a shell says it. A program that writes to a pipe that nobody reads ends so
+  (`SIGPIPE`, 141). Where it cannot go on (an access near null, a division by zero, a function that is not there), it
+  ends with a `ProgramFailedException`, whichever of its threads did it.
+- **Its threads leave it together.** As natively, a thread may work on what another one has on its stack until `exit`
+  ends both. Here it goes on until its next system call, and would write into the stack of a thread that has left its
+  functions, or read an address there and use it: the application would end by that. So a thread that is to leave waits
+  until all the others are to as well (`LinuxSyscallHost.LeavesTogether`). It does so in a filter of the exception by
+  which it leaves, which .NET asks before it leaves any function, and holds nothing of the host's then, for every
+  system call catches the exception first and throws it again. A program one of whose threads computes for ever
+  therefore does not end by `exit` either. `pthread_exit` leaves at once, as natively.
+- **How it is stopped.** `StopAsync`, `DisposeAsync` and the cancellation of `RunAsync` send it `StopSignal`
+  (`SIGTERM`, by which a server closes what it has open), and end it after `StopTimeout` at its next system call,
+  whatever it does about signals. A wait of its own is no obstacle to either. A program with a thread that computes and
+  makes no system call goes on, for .NET cannot stop a thread: `StopAsync` throws a `TimeoutException` after 5 seconds
+  more, and the program's memory stays, since its code still uses it.
+- **What it leaves behind** is given back before `Completion` ends: its data, the pages that it mapped, its files and
+  sockets, and every block of `malloc`. A program leaves those to its process, and ffmpeg run a thousand times would
+  take the application's memory. So its `malloc` keeps lists of them (`ProgramBlocks`, 13 ns more for a `malloc` and
+  its `free`): 32 bytes before each block, and 16 lists with a lock each, so that threads seldom meet.
+- **Its number** (`getpid`) is one of its own for each run, above all that Linux gives (4,194,304): programs make
+  names of it for files that nobody else is to have. `kill` with that number reaches the program itself.
+- **Its locks on files** (`fcntl`) are its own as a process's are: they keep out the other runs, the application and
+  all other processes, end when it closes any descriptor of the file, and do not end when another run or the
+  application does. The system knows such locks by the process, so on Linux and macOS they are those of an open file
+  here (`F_OFD_SETLK`), and of the files that the program has open of one, the first that it locks by has them all
+  (`HostKernel.ProgramLocks.cs`). Where that one is only for reading and the program locks for writing by another,
+  that one takes over what is locked, and nobody else can come in between. Four things are otherwise than for a
+  process. Of a file that is open once only for reading and once only for writing, a lock for reading cannot become
+  one for writing (`ENOLCK`). Where the first lock was made by a descriptor that is only for writing, one for reading
+  is made as one for writing, and keeps out others that read. A program that asks for locks of an open file itself
+  (`F_OFD_SETLK`) may have them in common with its others: neither keeps the other out, and both end together. And
+  nobody finds out that two wait for each other (`EDEADLK`). `F_GETLK` tells the
+  number of the run that has a lock, but a program outside of the process is told -1, as of each lock of an open file.
+  On Windows the host keeps who has which locks for all programs, and so for each run.
+- **What it does to the process** is what it can do by its files. `umask` and the signals that it ignores are its own.
+  `execve` is refused (`ENOSYS`), since the application would end with it.
+
+What is not as with a process:
+
+- **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
+  process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
+  is given what strangers send it belongs into a process of its own.
+- **A write to an application's stream is not given up.** How much a `Stream` has taken of what it was given is not
+  known before it has taken all. So a signal does not end the wait for that: its handler is called afterwards, and a
+  thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
+  end of the program does end the wait.
+
 ### Where the system is not Linux
 
 Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
@@ -3601,7 +3749,8 @@ What is not as on Linux there:
 - **Branch weights.** `!prof` metadata is not read; blocks are emitted in the IR's order.
 - **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
 - **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have.
+  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
+  object too, do have their own.)
 - **Exceptions and threads**: the kernel has none, and they are
   reported as not compiled, in bitcode and in an object of WebAssembly alike. So are the instructions of vectors
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).

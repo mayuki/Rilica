@@ -88,7 +88,7 @@ internal sealed partial class ModuleCompiler
         Program = program;
         Options = options;
         _logger = logger;
-        _namespace = options.Host == HostKind.Rulidot ? RulidotNamespace : options.Namespace ?? options.AssemblyName;
+        _namespace = options.Host == HostKind.Rulidot ? RulidotNamespace : options.Hosted is not null ? InnerNamespaceOf(options) : options.Namespace ?? options.AssemblyName;
         Writer = new AssemblyWriter(options.AssemblyName, options.AssemblyVersion);
         _systemRuntime = Writer.AddAssemblyReference(
             "System.Runtime", new Version(10, 0, 0, 0), [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]);
@@ -97,6 +97,7 @@ internal sealed partial class ModuleCompiler
         ObjectType = Writer.GetTypeReference(_systemRuntime, "System", "Object");
         ExceptionType = Writer.GetTypeReference(_systemRuntime, "System", "Exception");
         UInt128Type = Writer.GetTypeReference(_systemRuntime, "System", "UInt128");
+        MathType = Writer.GetTypeReference(_systemRuntime, "System", "Math");
         OpsType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "Ops");
         MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
@@ -116,6 +117,7 @@ internal sealed partial class ModuleCompiler
 
         CheckMain();
         CheckStart();
+        CheckHosted();
         CheckCallbackSlots();
         CheckStaticLink();
         Aggregates = options.WidestVector is 128 or 256 or 512
@@ -164,6 +166,7 @@ internal sealed partial class ModuleCompiler
     public TypeReferenceHandle ObjectType { get; }
     public TypeReferenceHandle ExceptionType { get; }
     public TypeReferenceHandle UInt128Type { get; }
+    public TypeReferenceHandle MathType { get; }
     public TypeReferenceHandle OpsType { get; }
     public TypeReferenceHandle MemoryType { get; }
     public TypeReferenceHandle TableType { get; }
@@ -194,7 +197,7 @@ internal sealed partial class ModuleCompiler
     public bool HasAtomics => Options.Atomics || (UsesHostAddresses && !HoldsLock);
 
     /// <summary>Whether any thread may run the program at any time, as threads that it starts itself do.</summary>
-    public bool RunsOnSeveralThreads => InitializesItself && !HoldsLock;
+    public bool RunsOnSeveralThreads => HasThreads && !HoldsLock;
 
     /// <summary>
     /// True for a program of 64-bit pointers whose memory may be more than 4 GiB: its addresses are masked before
@@ -311,12 +314,12 @@ internal sealed partial class ModuleCompiler
     /// The signature of a method of the program: the function's own parameters, and the state after them where it
     /// is an argument.
     /// </summary>
-    public byte[] MethodSignature(FunctionSignature signature) => MethodSignature(signature, HasStateArgument);
+    public byte[] MethodSignature(FunctionSignature signature) => MethodSignature(signature, HasStateArgument ? StateSig : null);
 
     /// <summary>The signature of a method of the host, which knows nothing of the program's state.</summary>
-    public byte[] HostSignature(FunctionSignature signature) => MethodSignature(signature, withState: false);
+    public byte[] HostSignature(FunctionSignature signature) => MethodSignature(signature, last: null);
 
-    private byte[] MethodSignature(FunctionSignature signature, bool withState)
+    private byte[] MethodSignature(FunctionSignature signature, SigType? last)
     {
         var parameters = new List<SigType>(signature.Parameters.Length + 1);
         foreach (var parameter in signature.Parameters)
@@ -324,9 +327,9 @@ internal sealed partial class ModuleCompiler
             parameters.Add(Sig(parameter));
         }
 
-        if (withState)
+        if (last is not null)
         {
-            parameters.Add(StateSig);
+            parameters.Add(last);
         }
 
         return Signature.Method(Sig(signature.Return), parameters);
@@ -520,7 +523,7 @@ internal sealed partial class ModuleCompiler
         TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
 
     /// <summary>A class that nobody needs who only calls the program: one of those that a program which is one file does not show.</summary>
-    private TypeAttributes InnerClass => Options.StaticLink ? StaticClass & ~TypeAttributes.VisibilityMask : StaticClass;
+    private TypeAttributes InnerClass => Options.StaticLink || IsHosted ? StaticClass & ~TypeAttributes.VisibilityMask : StaticClass;
 
     public void Compile(Stream output, Stream? symbols)
     {
@@ -551,7 +554,7 @@ internal sealed partial class ModuleCompiler
     /// <summary>Writes the assembly's file, with the lines of the source where they are asked for.</summary>
     private void WriteAssembly(Stream output)
     {
-        if (Options.StaticLink)
+        if (LinkedAssemblies.Any())
         {
             WriteWithReferences(output);
         }
@@ -581,8 +584,8 @@ internal sealed partial class ModuleCompiler
         _state = Writer.DefineType(
             _namespace,
             "State",
-            HasStateArgument ? TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit : InnerClass,
-            ObjectType);
+            !HasStateArgument ? InnerClass : (IsHosted ? TypeAttributes.NotPublic : TypeAttributes.Public) | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            IsHosted ? HostedType("ProgramInstance") : ObjectType);
         if (!HasStateArgument)
         {
             return null;
@@ -595,6 +598,11 @@ internal sealed partial class ModuleCompiler
             Signature = Signature.Method(SigType.Void, [], hasThis: true),
         };
         _state.Methods.Add(constructor);
+        if (IsHosted)
+        {
+            DefineInstance();
+        }
+
         return constructor;
     }
 
@@ -602,7 +610,7 @@ internal sealed partial class ModuleCompiler
     {
         var il = new ILBuilder();
         il.LoadArgument(0);
-        il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(ObjectType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 1, 0);
+        il.EmitToken(ILOpCode.Call, Writer.GetMemberReference(_state.BaseType, ".ctor", Signature.Method(SigType.Void, [], hasThis: true)), 1, 0);
         il.Emit(ILOpCode.Ret);
         constructor.Body = il.Assemble();
     }
@@ -717,6 +725,7 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
+                    IntegersOfTwoWords.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
                     if (UsesHostAddresses)
@@ -849,7 +858,7 @@ internal sealed partial class ModuleCompiler
         _imports.Methods.Add(importsFill);
 
         // (without BeforeFieldInit, a first call of an export is what runs the type's initializer, and nothing before it)
-        var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : StaticClass, ObjectType);
+        var exports = Writer.DefineType(_namespace, "Exports", InitializesItself ? StaticClass & ~TypeAttributes.BeforeFieldInit : IsHosted ? InnerClass : StaticClass, ObjectType);
         _exportMethods = DeclareExports(exports);
         if (InitializesItself)
         {
@@ -865,8 +874,9 @@ internal sealed partial class ModuleCompiler
         var relocationsField = relocationsType is null ? null : AddData(data, "Relocations", relocationsType, relocations);
         var once = InitializesItself ? DefineOnce() : default;
         DefineMain();
+        DefineHostedClass();
 
-        var module = Writer.DefineType(_namespace, "Module", InitializesItself || _main is not null ? InnerClass : StaticClass, ObjectType);
+        var module = Writer.DefineType(_namespace, "Module", InitializesItself || _main is not null || IsHosted ? InnerClass : StaticClass, ObjectType);
         module.Fields.Add(Literal(UsesHostAddresses ? "ImageSize" : "MemoryMinimum", SigType.Int64, Program.MemoryEnd));
         module.Fields.Add(Literal("TableSize", SigType.Int32, TableSize));
         // With the state as an object, Initialize returns the instance it made, and Attach makes a further one on a
@@ -927,6 +937,7 @@ internal sealed partial class ModuleCompiler
         }
 
         EmitMain(initialize);
+        EmitHosted(initialize);
         WriteAssembly(output);
         _logger.LogInformation(
             "Compiled {Functions} functions to {Bytes} bytes of CIL in {Classes} classes, {Types} types of function, {Inlined} to inline and {Never} not to, in {Elapsed} ms",
@@ -1069,7 +1080,7 @@ internal sealed partial class ModuleCompiler
             if (Options.ImportBindings.TryGetValue(import.ImportModule, out var binding))
             {
                 // A static method of the host's type, named as the import
-                hostMethod = Writer.GetMemberReference(HostType(binding), import.ImportName, HostSignature(signature));
+                hostMethod = Writer.GetMemberReference(HostType(binding), import.ImportName, TakesInstance(binding) ? MethodSignature(signature, InstanceSig) : HostSignature(signature));
                 if (!HasStateArgument)
                 {
                     _importTokens[import] = hostMethod;
@@ -1120,8 +1131,11 @@ internal sealed partial class ModuleCompiler
                 il.MarkLabel(bound);
             }
 
-            // The host's function takes the function's own arguments: the state, if it is one, is not passed on
-            for (int i = 0; i < signature.Parameters.Length; i++)
+            // The host's function takes the function's own arguments: the state, if it is one, is passed on only where the host
+            // knows a run of the program by it
+            int arguments = signature.Parameters.Length +
+                (slot is null && Options.ImportBindings.TryGetValue(import.ImportModule, out var binding) && TakesInstance(binding) ? 1 : 0);
+            for (int i = 0; i < arguments; i++)
             {
                 il.LoadArgument(i);
             }
@@ -1134,7 +1148,7 @@ internal sealed partial class ModuleCompiler
             }
             else
             {
-                il.EmitToken(ILOpCode.Call, hostMethod, signature.Parameters.Length, results);
+                il.EmitToken(ILOpCode.Call, hostMethod, arguments, results);
             }
 
             il.Emit(ILOpCode.Ret);

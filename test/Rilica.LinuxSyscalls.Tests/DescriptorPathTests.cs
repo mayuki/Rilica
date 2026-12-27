@@ -183,6 +183,7 @@ public sealed class DescriptorPathTests : IDisposable
             #include <stdatomic.h>
             #include <stdio.h>
             #include <sys/stat.h>
+            #include <time.h>
             #include <unistd.h>
 
             static int pipes[2];
@@ -208,7 +209,9 @@ public sealed class DescriptorPathTests : IDisposable
                 stat("file", &own);
                 pthread_create(&thread, 0, replace, 0);
                 int opened = 0, wrong = 0;
-                for (int i = 0; i < 20000; i++) {
+                time_t last = time(0) + 30;
+                /* (a busy machine may be through with that many before the other thread has opened anything) */
+                for (int i = 0; i < 20000 || (!opened && time(0) < last); i++) {
                     int fd = open("/dev/fd/40", O_RDONLY), end = open("/dev/fd/41", O_RDONLY | O_NONBLOCK);
                     opened += fd >= 0;
                     wrong += fd >= 0 ? fstat(fd, &found) || found.st_ino != own.st_ino : errno != ENOENT;
