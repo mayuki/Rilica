@@ -833,7 +833,7 @@ internal sealed partial class FunctionCompiler
             return;
         }
 
-        if (TryEmitElementStore(store))
+        if (TryEmitElementStore(store) || TryEmitStoreOfHalves(store))
         {
             return;
         }
