@@ -279,7 +279,15 @@ public sealed partial class LinuxSyscallHost
 
         if (OperatingSystem.IsWindows())
         {
-            if (text is ['/' or '\\', ..] or [_, ':', ..])
+            // What a link leads to comes from anywhere, an archive for one, and Windows would read it as it writes paths:
+            // so does none but a user of a program
+            bool isWritten = _windowsUser is { } user && user.FindIn(text) == (0, text.Length), hasDrive = WindowsPaths.BeginsWithDrive(text);
+            if (!isWritten && (text.Contains('\\') || hasDrive))
+            {
+                return Error(LinuxErrno.Invalid);
+            }
+
+            if (hasDrive || text[0] is '/' or '\\')
             {
                 errno = Follow([], text, out string[] parts);
                 if (errno != LinuxErrno.None)
@@ -288,6 +296,10 @@ public sealed partial class LinuxSyscallHost
                 }
 
                 text = HostPathOf(parts);
+            }
+            else if (text.Split('/', '\\').Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name)))
+            {
+                return Error(LinuxErrno.Invalid);
             }
 
             // (Windows has two kinds of links, for files and for directories)

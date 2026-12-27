@@ -163,8 +163,14 @@ dotnet hello.dll world
 The program is the process that it runs in, on Linux, Windows and macOS: it has the arguments, the environment, the
 standard streams, the current directory and the files of the process, which ends with its exit code. `hello.dll` has all
 in it that the program needs of Rilica; `hello.runtimeconfig.json`, which is written beside it, names the runtime for
-`dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise. One for
-WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
+`dotnet`. The program's pointers are addresses of the process unless `--address-model isolated` says otherwise.
+
+On Windows the program finds the drives in its `/`: `C:\data` is `/C:/data` to it. Its user may write `C:\data` and
+`..\data` as arguments, and nowhere else: in a file with settings, or a list of files, it is `/C:/data`, since what a
+program reads may be from anybody ([The host of Linux system
+calls](docs/design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
+
+One for WASI is made by the same option, and sees no files but those of the current directory, which is its `/`:
 
 ```sh
 # wasi-sdk's sysroot has wasi-libc as bitcode in lib/wasm32-wasip1/llvm-lto/<version> ($LTO)

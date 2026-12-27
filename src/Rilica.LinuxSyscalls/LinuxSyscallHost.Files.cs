@@ -145,7 +145,8 @@ public sealed partial class LinuxSyscallHost
     /// The <see cref="RootDirectory"/> of a program that has all files that its process has, by the process's own paths.
     /// On Windows, whose drives are in no directory, the program finds them in its <c>/</c>: <c>C:\data</c> is
     /// <c>/C:/data</c>, a share of another machine <c>/UNC/server/share</c>, and <c>/tmp</c> the directory for temporary
-    /// files. A path may be given to the program as Windows writes it.
+    /// files. A library also takes paths as Windows writes them, and a program (<see cref="Run"/>) those that are in its
+    /// <see cref="Arguments"/> or <see cref="EnvironmentVariables"/>, of which it finds a whole path written as Linux has it.
     /// </summary>
     public static string FileSystemRoot => OperatingSystem.IsWindows() ? WindowsPaths.Root : "/";
 
@@ -172,7 +173,7 @@ public sealed partial class LinuxSyscallHost
     public string CurrentDirectory
     {
         get => "/" + string.Join('/', _currentDirectory);
-        set => _currentDirectory = Follow([], value, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts))
+        set => _currentDirectory = Follow([], value, null, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts))
             ? parts
             : throw new DirectoryNotFoundException($"The program's directory '{value}' does not exist under its root.");
     }
@@ -242,9 +243,13 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Follows a path name by name from a directory of the program's. One that would leave the root is refused, also
-    /// where Linux would stay at the root (<c>/..</c>).
+    /// where Linux would stay at the root (<c>/..</c>), and one with a name that no file of the host's can have is
+    /// <see cref="LinuxErrno.Invalid"/>.
     /// </summary>
-    private LinuxErrno Follow(string[] from, string path, out string[] parts)
+    private LinuxErrno Follow(string[] from, string path, out string[] parts) => Follow(from, path, _windowsUser, out parts);
+
+    /// <param name="user">Whose paths may be written as on Windows, or null where the path is one of C# code's.</param>
+    private LinuxErrno Follow(string[] from, string path, WindowsUser? user, out string[] parts)
     {
         parts = [];
         if (path.Length == 0 || _root is null)
@@ -254,7 +259,9 @@ public sealed partial class LinuxSyscallHost
 
         if (HasDrives)
         {
-            return WindowsPaths.Follow(from, path, out parts);
+            var written = user is null ? WindowsPaths.FindOfCSharp(path, CurrentDirectory) : user.FindIn(path);
+            var errno = WindowsPaths.Follow(from, path, written, out parts);
+            return errno == LinuxErrno.None && user?.MayAsk(parts) == false ? LinuxErrno.NoEntry : errno;
         }
 
         List<string> names = path[0] == '/' ? [] : [.. from];
@@ -276,7 +283,7 @@ public sealed partial class LinuxSyscallHost
 
                 default:
                     // (a name is one name on the host too: no separator of the host's that the program's path has not)
-                    if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar) || (OperatingSystem.IsWindows() && name.Contains(':')))
+                    if (name.Contains(Path.DirectorySeparatorChar) || name.Contains(Path.AltDirectorySeparatorChar) || (OperatingSystem.IsWindows() && WindowsPaths.IsNoName(name)))
                     {
                         return LinuxErrno.Invalid;
                     }
@@ -317,9 +324,15 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private LinuxErrno Resolve(long directory, long path, out string[] parts, out string hostPath)
     {
-        var errno = ResolveName(directory, path, out parts, out hostPath, out var end);
+        var errno = LookedFor(ResolveName(directory, path, out parts, out hostPath, out var end));
         return errno == LinuxErrno.None && end == PathEnd.Slash ? DirectoryAt(hostPath) : errno;
     }
+
+    /// <summary>
+    /// The error where something is looked for that is to be there: nothing is by a name that no file can have. (To make a
+    /// file of such a name is what is invalid.)
+    /// </summary>
+    private static LinuxErrno LookedFor(LinuxErrno errno) => errno == LinuxErrno.Invalid ? LinuxErrno.NoEntry : errno;
 
     /// <summary>No error where a path is that of a directory, or of a link to one, and otherwise what is wrong.</summary>
     private LinuxErrno DirectoryAt(string hostPath)
@@ -1431,11 +1444,14 @@ public sealed partial class LinuxSyscallHost
 
     private long GetCurrentDirectory(long buffer, long length)
     {
-        byte[] path = Encoding.UTF8.GetBytes(CurrentDirectory + "\0");
+        string directory = CurrentDirectory;
+        byte[] path = Encoding.UTF8.GetBytes(directory + "\0");
         if (length < path.Length)
         {
             return Error(LinuxErrno.Range);
         }
+
+        _windowsUser?.TakeDirectory(directory);
 
         _memory.Write(buffer, path);
         return path.Length;
@@ -1558,7 +1574,7 @@ public sealed partial class LinuxSyscallHost
 
     private long Unlink(long directory, long path, long flags)
     {
-        var errno = ResolveName(directory, path, out string[] parts, out string hostPath, out var end);
+        var errno = LookedFor(ResolveName(directory, path, out string[] parts, out string hostPath, out var end));
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1619,7 +1635,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var errno = ResolveName(directory, path, out string[] fromParts, out string from, out var fromEnd);
+        var errno = LookedFor(ResolveName(directory, path, out string[] fromParts, out string from, out var fromEnd));
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1716,9 +1732,14 @@ public sealed partial class LinuxSyscallHost
             return info.LinkTarget;
         }
 
-        return HasDrives && Path.IsPathFullyQualified(target) && Follow([], target, out string[] names) == LinuxErrno.None
-            ? "/" + string.Join('/', names)
-            : target.Replace('\\', '/');
+        if (!HasDrives || !Path.IsPathFullyQualified(target) || WindowsPaths.Follow([], target, (0, target.Length), out string[] names) != LinuxErrno.None)
+        {
+            return target.Replace('\\', '/');
+        }
+
+        // (who made the link has named the server that it leads to)
+        _windowsUser?.TakeServerOf(names);
+        return "/" + string.Join('/', names);
     }
 
     private long ReadLink(long directory, long path, long buffer, long length)

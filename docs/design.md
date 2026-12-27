@@ -2973,13 +2973,41 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
   machine, and `/tmp`, which C libraries know by that name, the directory for temporary files; there is nothing else
-  (`/etc/passwd` is not found). What a caller of a library has is a path as Windows writes it, and that is taken as it
-  is: `\` parts names as `/` does, and a name that is a drive begins the path anew wherever it stands. For a C library
-  takes `C:\data` for a path from its directory, and may put that before it: `/C:/Users/x/C:\data` is `C:\data`.
-  (`readlink` of a path that is so written tells the path as the program has it, as if it were a link to there:
-  `realpath` goes from `/` to `/`, and would take all of it for one name.) Any other name with a `:` is refused
-  (`EINVAL`), a stream of a file (`file.txt:stream`) and a path from a drive's own directory (`C:file.txt`) among them.
-  Upper and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
+  (`/etc/passwd` is not found). Upper and lower case are the file system's matter. Under a directory that is given as
+  a root nothing of this holds.
+- **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
+  may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
+  `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
+  like any other. So a path is read as Windows reads it only where it is known who wrote it, and otherwise these are
+  names here too, which no file has: nothing is found by them (`ENOENT`), and nothing can be made (`EINVAL`).
+  - **A program** (`LinuxSyscallHost.Run`, `--executable`) knows what its user wrote by its arguments (`WindowsUser`).
+    - One that is a whole path is given to it as Linux has it, `/C:/data` for `C:\data` and `/UNC/server/share` for
+      `\\server\share`, by which the program knows it for one. So is an environment variable. `echo C:\x` writes
+      `/C:/x`.
+    - Any other argument stays as it is, for nobody can tell a path from the current directory (`..\x`) from an
+      expression (`.\d`), and one may have a path in it (`--file=C:\x`, `-d @C:\x`). Where the program then opens
+      something by just that text, it is read as on Windows. The program may put behind it what begins with no `\`
+      (`x.db-journal`), or before it a directory that `getcwd` told it, as SQLite does with all that does not begin
+      with a `/`: `/C:/Users/x/C:\data\x.db` is `C:\data\x.db`.
+    - Files beside one that is named so are found if they are in a directory below the current one, for an argument
+      that stands for many (`frames\%03d.png`). Outside of it they are not, since who starts a server by `..\index.php`
+      does not give away all of `..`: there `/` is to be written (`../frames/%03d.png`).
+    - What the program reads somewhere else, in a file with settings or as something typed, is not known for its
+      user's. `/C:/data` is understood everywhere.
+    - It asks no other servers for a share than those in its arguments and variables, and that of the directory that it
+      was started in: Windows tells a server who the user is, and proves it.
+  - **A library** has C# code for a caller, which joins paths by `\` (`Path.Combine("data/db", "x.db")`). So `\` parts
+    names everywhere in its paths, but for a `..\` behind a `/`, and a path of its caller's may be behind the current
+    directory. Whoever gives such a library names that others have written looks through them first, as with any C#
+    code, or gives it a `RootDirectory`.
+  - **A link** (`symlink`) leads to what is written with a `/`, but for an argument of a program's: Windows would
+    follow the `..\..` of an archive.
+
+  (`readlink` of a path that is written as on Windows tells the path as the program has it, as if it were a link to
+  there: `realpath` goes from `/` to `/`, and would take all of it for one name.)
+- **Names that Windows has no files by** are refused in the same way, whoever wrote them: a stream of a file
+  (`file.txt:stream`), a path from a drive's own directory (`C:file.txt`), a drive that is not in the root, what has
+  one of `<>"|?*` or a control character in it, and what consists of dots and spaces.
 - **What a file is** (`stat`). On Linux `stat` says of a file what the system does (`statx`), but for its owner, who
   is the program's user: the device and the number of a file are its own, so that a program finds that two paths are
   of one file, and `lstat` tells a link. So it is on macOS with Apple silicon (`stat`) and on Windows
