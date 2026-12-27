@@ -323,6 +323,13 @@ public sealed partial class LinuxSyscallHost : IDisposable
         first.Signals.Mask = _blockedAtStart;
         first.Group.Add(first);
         t_thread = first;
+        if (IsTheProcess)
+        {
+            // (the program's memory is there until the process ends, as its threads are)
+            _program = first.Group;
+            _ = TryUse();
+        }
+
         try
         {
             start(WriteInitialBlock());
@@ -420,15 +427,20 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
         _threadsOfLibraries.End(0);
         ForgetChildren();
-        foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
-        {
-            descriptor?.Dispose();
-        }
 
-        // (the standard streams are the caller's to go on with)
-        for (int i = 0; i < _descriptors.Count; i++)
+        // (a thread of the program may be opening a file yet)
+        lock (_lock)
         {
-            _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
+            foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
+            {
+                descriptor?.Dispose();
+            }
+
+            // (the standard streams are the caller's to go on with)
+            for (int i = 0; i < _descriptors.Count; i++)
+            {
+                _descriptors[i] = _descriptors[i] is { StaysOpen: true } standard ? standard : null;
+            }
         }
 
         SystemDescriptors.Dispose();

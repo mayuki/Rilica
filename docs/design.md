@@ -1575,9 +1575,9 @@ starts many threads at once can throw and catch an exception itself first.
 
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
-leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
-between them that is C# has its `finally` blocks run. Where a thread of the caller's calls `pthread_exit` in a
-library, that exception is what the caller gets, and its thread goes on.
+leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does in a program
+that is not all of the process, so what is between them that is C# has its `finally` blocks run. Where a thread of the
+caller's calls `pthread_exit` in a library, that exception is what the caller gets, and its thread goes on.
 
 **How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
 `main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
@@ -1585,9 +1585,19 @@ thread of .NET's cannot be stopped from outside: one that waits for another thre
 and ends at once, and any other at its next system call, or where a program with handlers looks for
 [signals](#signals). One that waits in a read or for a connection ends when that is over, and a loop that does neither
 never does; what the program had is there for them until the last is gone (`LinuxSyscallHost._users`), also when the
-host is disposed. In a program that is the process (`--executable`) none of
-that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
-`Run`, and there ends the process, with the stack trace of that thread.
+host is disposed. What goes wrong in a thread (a trap, an access to null) is an exception of `Run`.
+
+**How a program ends that is the process** (`--executable`, `--main`). Linux stops all threads at once, and until then
+each may use what another has on its stack: a thread that works on what `main` has there does not have to end before
+`main` calls `exit`. Here one that computes goes on until .NET has ended the process, which takes some milliseconds. So
+no thread leaves its functions, and none ends: the one that ends the program, and each that makes a system call after
+that, stays where it is (`HostProcess.Stay`), and the process's first thread, which waits for this alone, goes on with
+the exit code (`HostProcess.End`). It returns it from `ProgramStart.Run`, whichever thread or signal has ended the
+program, so that a host of one's own can do something after it; what goes wrong as a stream of that host's is flushed
+for the end is an exception there. (The threads, with the addresses of their stacks, are there for as long as the
+process is, also where such a host goes on for long.) C# between the functions, a callback that called one
+which calls `exit`, has no `finally` blocks run, as with `Environment.Exit`. What goes wrong in a thread ends the
+process there, with the stack trace of that thread.
 
 **In a library** the threads that it starts belong to no call. They go on after the export that started them has
 returned, as natively, until they end themselves or the host is disposed. They are background threads, which keep no

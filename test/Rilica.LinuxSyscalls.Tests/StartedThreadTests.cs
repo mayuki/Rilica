@@ -851,4 +851,39 @@ public sealed class StartedThreadTests : IDisposable
         Thread.Sleep(100);
         Assert.Equal(before, library.Call<long>("done"));
     }
+
+    /// <summary>A program ends as another of its threads opens and closes files, and what is open is closed then.</summary>
+    [Fact]
+    public void AHostIsDisposedAsAnotherThreadOpensAndCloses()
+    {
+        const long Duplicate = 23, Close = 57;
+        for (int i = 0; i < 300; i++)
+        {
+            var host = new LinuxSyscallHost();
+            using var opened = new ManualResetEventSlim();
+            bool isDisposed = false;
+            var other = new Thread(() =>
+            {
+                using var scope = host.Enter();
+                while (!Volatile.Read(ref isDisposed))
+                {
+                    long descriptor = SyscallImports.__rilica_syscall(Duplicate, 1, 0, 0, 0, 0, 0);
+                    opened.Set();
+                    _ = SyscallImports.__rilica_syscall(Close, descriptor, 0, 0, 0, 0, 0);
+                }
+            })
+            { IsBackground = true };
+            other.Start();
+            opened.Wait(TestContext.Current.CancellationToken);
+            try
+            {
+                host.Dispose();
+            }
+            finally
+            {
+                Volatile.Write(ref isDisposed, true);
+                other.Join();
+            }
+        }
+    }
 }

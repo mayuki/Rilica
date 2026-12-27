@@ -16,22 +16,30 @@ public static class SyscallImports
     public static long __rilica_syscall(long n, long a, long b, long c, long d, long e, long f)
     {
         var host = LinuxSyscallHost.Current;
-        long result;
         try
         {
-            result = host.SystemCall(n, a, b, c, d, e, f);
-        }
-        catch (Exception exception) when (LinuxSyscallHost.ErrnoOf(exception) is { } errno)
-        {
-            result = -(long)errno;
-        }
+            long result;
+            try
+            {
+                result = host.SystemCall(n, a, b, c, d, e, f);
+            }
+            catch (Exception exception) when (LinuxSyscallHost.ErrnoOf(exception) is { } errno)
+            {
+                result = -(long)errno;
+            }
 
-        if (result == -(long)LinuxErrno.BrokenPipe)
-        {
-            result = host.AnswerClosedPipe(n, c, d);
-        }
+            if (result == -(long)LinuxErrno.BrokenPipe)
+            {
+                result = host.AnswerClosedPipe(n, c, d);
+            }
 
-        return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
+            return host.HasSignals ? host.AnswerWithSignals(n, result, a, b, c, d) : result;
+        }
+        catch (LinuxExitException exit) when (host.EndsProcess(exit))
+        {
+            // (what the host held is given back by now, and the program's own frames are as they were)
+            return host.EndProcess(exit.ExitCode);
+        }
     }
 
     // ---- malloc of the host's (eng/musl/src/host, for a program with addresses of the host) ----
