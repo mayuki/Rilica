@@ -234,13 +234,14 @@ translated, `PassedRegisters` takes out of each what no caller reads, and out of
 all that was computed for it (flags, mostly). A function that a pointer may lead to keeps everything.
 
 - The block belongs to the function that C calls first, as one of its variables, and goes from one function to the next.
-  So a function that C does not call has no variables in memory, which in the isolated model would lie on the stack that
+  So in the isolated model a function that C does not call has no variables in memory, which would lie on the stack that
   the machine code itself uses.
 - Where functions call each other in a circle, one of them is asked for its summary before it has one. It is taken to
   read and change everything then, which is always right: what a function does not change is in the block what it was.
 - **The way back** (`x30`) has a number that is a mark. A return by `x30` goes to the caller, as what was loaded into it is
   what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
-  error where the register may have anything else.
+  error where the register may have anything else. That what is loaded from the stack into `x30` is what was saved there is
+  taken for granted: code that puts an address of its own on the stack and returns by it would go back to its caller.
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
   (`x0` to `x18`, `v0` to `v7`, `v16` to `v31`, the flags) is lost after it. The type is that of its definition, or of a
   declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
@@ -280,6 +281,19 @@ together may have there, whatever they touch.
   position is written only before something is called that may ask for it.
 - A function of C's type that uses the stack, or calls one that does, puts it back in a `finally`, so that an exception
   or a `longjmp` that leaves the function does not leave it lower.
+- **What a function takes for itself is no matter of this stack** (`FunctionLifter.Frame.cs`). Most functions move the
+  stack pointer by numbers that are in the code, and nothing that they call looks for the stack. Such a function does not
+  ask where the stack is and puts nothing back. What it stores in one place of the code and loads after that is the value
+  that was stored, so a register that it keeps for its caller is neither a store nor a load. (Not where an address in the
+  frame goes elsewhere, to a function or into a computation: anything may be stored by it.) What is left is a variable of
+  the function with host addresses. In the isolated model such a function stays on the program's stack as it was, since a
+  variable would lie there too.
+  On x64, a call of a function that keeps four registers and computes two steps takes about 0.5 ns with this, and 2.6 to
+  3.6 ns with the machine's stack.
+- What a function calls is translated before it, so it is known whether that looks for the stack: a function in assembly
+  that finds arguments there, one that is called through a pointer, or one of a circle of functions that call each other.
+  The caller is on the machine's stack then. So is a function that moves the stack pointer by what is in a register, to a
+  multiple of 64, say.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
 - A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB

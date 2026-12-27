@@ -11,6 +11,9 @@ internal interface ILiftingContext
     /// </summary>
     bool MissingTraps { get; }
 
+    /// <summary>Whether any function may have memory of its own, which does not lie on the machine's stack.</summary>
+    bool HasFrames { get; }
+
     /// <summary>The function by a name that LLVM or the compiler gives a meaning to.</summary>
     Function Builtin(string name, FunctionType type);
 
@@ -218,7 +221,7 @@ internal sealed partial class FunctionLifter
             }
             else
             {
-                WaitingLoops.KeepLoads(function, lifter._block);
+                WaitingLoops.KeepLoads(function, [lifter._block, lifter._ownFrame]);
                 context.NotePassed(function, lifter.Taken(), lifter._given.Select(static given => (given.Register, given.Store)), lifter._calls);
                 return lifter.Summary();
             }
@@ -269,6 +272,7 @@ internal sealed partial class FunctionLifter
         GiveRegisters();
         var joinNothing = _registers.Finish(_replaced);
         JumpWithin();
+        TakeFrame();
         DropWhatIsKept();
         CleanUp();
         return new Findings(joinNothing, _stackUse, FindProblems());

@@ -44,6 +44,8 @@ internal sealed partial class MachineCodeBinding
     {
         public bool MissingTraps => binding._missing == MissingMachineCode.Trap;
 
+        public bool HasFrames => binding.UsesHostAddresses;
+
         public Function Builtin(string name, FunctionType type) => binding.BuiltinOf(source.Module, name, type);
 
         public Constant AddressOf(MachineCodeObject source, Reference reference) => binding.AddressOf(source, reference);

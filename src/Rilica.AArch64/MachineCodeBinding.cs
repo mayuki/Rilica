@@ -18,6 +18,9 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     private sealed record Version(MachineCodeObject Source, CodePlace Place, string? Type, Function Function);
 
     private readonly MissingMachineCode _missing = missing;
+
+    private bool UsesHostAddresses => request.AddressModel == AddressModel.Host;
+
     private readonly List<MachineCodeObject> _objects = [.. request.Modules.Select(static module => module.MachineCode).OfType<MachineCodeObject>()];
 
     /// <summary>The functions without content that stand for the names of code, with where that is.</summary>
