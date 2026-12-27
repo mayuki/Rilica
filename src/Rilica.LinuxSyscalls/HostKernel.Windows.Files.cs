@@ -15,6 +15,19 @@ internal static unsafe partial class HostKernel
             return ((access & ReadData) != 0 ? FileAccess.Read : 0) | ((access & (WriteData | AppendData)) != 0 ? FileAccess.Write : 0);
         }
 
+        public static bool AreOfOneOpenFile(SafeFileHandle first, SafeFileHandle second)
+        {
+            try
+            {
+                return CompareObjectHandles(first, second);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // (Windows Server 2012, which .NET still runs on, cannot tell)
+                return false;
+            }
+        }
+
         public static long Read(SafeFileHandle file, ReadOnlySpan<Buffer> buffers)
         {
             const int EndOfFile = 38, BrokenPipe = 109;
@@ -149,6 +162,10 @@ internal static unsafe partial class HostKernel
                 return SetFilePointerEx(file, offset, out long place, from) ? place : LastError();
             }
         }
+
+        [LibraryImport("kernelbase")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool CompareObjectHandles(SafeFileHandle first, SafeFileHandle second);
 
         [LibraryImport("kernel32", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
