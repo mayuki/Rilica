@@ -5,6 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Rilica.IR\Rilica.IR.csproj" />
+    <ProjectReference Include="..\Rilica.Linker\Rilica.Linker.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Rilica.AArch64.Tests" />
   </ItemGroup>
 

@@ -9,11 +9,7 @@ public sealed class DecoderTests
     /// The features for which the table is to know the values that are reserved (<c>omitted.txt</c>): those of the
     /// processor that Rilica presents to a program, or may present.
     /// </summary>
-    private static readonly HashSet<A64Feature> s_presented =
-    [
-        A64Feature.FP, A64Feature.AdvSIMD, A64Feature.CRC32, A64Feature.LSE, A64Feature.RDM, A64Feature.DotProd,
-        A64Feature.I8MM, A64Feature.FP16, A64Feature.AES, A64Feature.PMULL, A64Feature.SHA1, A64Feature.SHA256,
-    ];
+    private static readonly IReadOnlySet<A64Feature> s_presented = A64Processor.Features;
 
     /// <summary>The names that LLVM prints in place of an instruction's own, with the instructions that they are of.</summary>
     private static readonly FrozenDictionary<string, string[]> s_aliases = new Dictionary<string, string[]>

@@ -10,4 +10,9 @@
     <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
   </ItemGroup>
 
+  <!-- What instructions do on a processor -->
+  <ItemGroup>
+    <None Include="Instructions\*.expected" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
