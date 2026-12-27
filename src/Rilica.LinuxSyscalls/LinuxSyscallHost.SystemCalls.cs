@@ -96,7 +96,7 @@ public sealed partial class LinuxSyscallHost
                 return FindName(a, b, c, d, e);
         }
 
-        if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
+        if ((AnswerOfTheSystem(number, a, b, c, d, e, f) ?? AnswerOfFiles(number, a, b, c, d, e)) is { } answer)
         {
             return answer;
         }
@@ -211,6 +211,79 @@ public sealed partial class LinuxSyscallHost
         };
     }
 
+    /// <summary>
+    /// The calls that ask for files by their paths, or change what is open: null for any other. The host's own state is
+    /// looked at for a moment only (<see cref="Find"/>), and its lock is not kept while the system is asked, which takes
+    /// Windows long. For .NET does not say which thread has a lock next: it is again and again the one that has just given
+    /// it back, and beside a few that look for files others would wait for seconds.
+    /// </summary>
+    private long? AnswerOfFiles(long number, long a, long b, long c, long d, long e)
+    {
+        try
+        {
+            switch (number)
+            {
+                case 34: // mkdirat
+                    return MakeDirectory(a, b, c);
+                case 35: // unlinkat
+                    return Unlink(a, b, c);
+                case 36: // symlinkat
+                    return MakeSymbolicLink(a, b, c);
+                case 37: // linkat
+                    return Link(a, b, c, d, e);
+                case 38: // renameat
+                    return Rename(a, b, c, d, 0);
+                case 45: // truncate
+                    return Truncate(a, b);
+                case 46: // ftruncate
+                    return TruncateDescriptor(a, b);
+                case 47: // fallocate
+                    return Allocate(a, (int)b, c, d);
+                case 48: // faccessat
+                    return AccessAt(a, b, c);
+                case 49: // chdir
+                    return ChangeDirectory(a);
+                case 52: // fchmod
+                    return ChangeMode(a, b);
+                case 53: // fchmodat
+                    return ChangeMode(a, b, c, 0);
+                case 54: // fchownat
+                    return ChangeOwner(a, b, (uint)c, (uint)d, e);
+                case 55: // fchown
+                    return ChangeOwner(a, (uint)b, (uint)c);
+                case 57: // close
+                    return Close(a);
+                case 61: // getdents64
+                    return ReadDirectory(a, b, c);
+                case 62: // lseek
+                    return Seek(a, b, c);
+                case 78: // readlinkat
+                    return ReadLink(a, b, c, d);
+                case 79: // newfstatat
+                    return StatAt(a, b, c, d);
+                case 80: // fstat
+                    return StatDescriptor(a, b);
+                case 82: // fsync
+                case 83: // fdatasync
+                    return Synchronize(a);
+                case 84: // sync_file_range
+                    return WriteBack(a, b, c, (uint)d);
+                case 88: // utimensat
+                    return ChangeTimes(a, b, c, d);
+                case 276: // renameat2
+                    return Rename(a, b, c, d, e);
+                case 452: // fchmodat2
+                    return ChangeMode(a, b, c, d);
+                default:
+                    return null;
+            }
+        }
+        finally
+        {
+            GiveLockBack();
+        }
+    }
+
     private long Answer(long number, long a, long b, long c, long d, long e, long f)
     {
         switch (number)
@@ -230,59 +303,8 @@ public sealed partial class LinuxSyscallHost
                 return ControlDescriptor(a, b, c);
             case 29: // ioctl
                 return Control(a, b, c);
-            case 34: // mkdirat
-                return MakeDirectory(a, b, c);
-            case 35: // unlinkat
-                return Unlink(a, b, c);
-            case 36: // symlinkat
-                return MakeSymbolicLink(a, b, c);
-            case 37: // linkat
-                return Link(a, b, c, d, e);
-            case 38: // renameat
-                return Rename(a, b, c, d, 0);
-            case 45: // truncate
-                return Truncate(a, b);
-            case 46: // ftruncate
-                return TruncateDescriptor(a, b);
-            case 47: // fallocate
-                return Allocate(a, (int)b, c, d);
-            case 48: // faccessat
-                return AccessAt(a, b, c);
-            case 49: // chdir
-                return ChangeDirectory(a);
-            case 52: // fchmod
-                return ChangeMode(a, b);
-            case 53: // fchmodat
-                return ChangeMode(a, b, c, 0);
-            case 54: // fchownat
-                return ChangeOwner(a, b, (uint)c, (uint)d, e);
-            case 55: // fchown
-                return ChangeOwner(a, (uint)b, (uint)c);
-            case 57: // close
-                return Close(a);
-            case 61: // getdents64
-                return ReadDirectory(a, b, c);
-            case 62: // lseek
-                return Seek(a, b, c);
-            case 78: // readlinkat
-                return ReadLink(a, b, c, d);
-            case 79: // newfstatat
-                return StatAt(a, b, c, d);
-            case 80: // fstat
-                return StatDescriptor(a, b);
-            case 82: // fsync
-            case 83: // fdatasync
-                return Synchronize(a);
-            case 84: // sync_file_range
-                return WriteBack(a, b, c, (uint)d);
-            case 88: // utimensat
-                return ChangeTimes(a, b, c, d);
             case 166: // umask
                 return SetCreationMask(a);
-            case 276: // renameat2
-                return Rename(a, b, c, d, e);
-            case 452: // fchmodat2
-                return ChangeMode(a, b, c, d);
 
             // Memory
             case 194: // shmget

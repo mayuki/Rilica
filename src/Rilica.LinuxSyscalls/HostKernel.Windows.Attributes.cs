@@ -11,6 +11,11 @@ internal static unsafe partial class HostKernel
         private const uint ReadAttributes = 0x80, WriteAttributes = 0x100, DeleteAccess = 0x10000;
         private const uint ShareAll = 7, OpenExisting = 3, Directories = 0x02000000, TheLinkItself = 0x00200000;
 
+        public static long MakeDirectory(string path) => CreateDirectory(Extended(path), 0) ? 0 : LastError();
+
+        /// <summary>Deletes a file where the file system cannot do that as Linux has it (<see cref="Rilica.Runtime.WindowsFiles.Delete"/>).</summary>
+        public static long Delete(string path) => DeleteFile(Extended(path)) ? 0 : LastError();
+
         public static long Link(string path, string newPath, bool follows)
         {
             // (Windows gives a symbolic link itself the other name)
@@ -93,6 +98,14 @@ internal static unsafe partial class HostKernel
             static DateTime TimeOf(NewTime time, DateTime now) =>
                 time.Nanoseconds == NewTime.Now ? now : DateTime.UnixEpoch.AddSeconds(time.Seconds).AddTicks(time.Nanoseconds / 100);
         }
+
+        [LibraryImport("kernel32", EntryPoint = "CreateDirectoryW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool CreateDirectory(string path, nint security);
+
+        [LibraryImport("kernel32", EntryPoint = "DeleteFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool DeleteFile(string path);
 
         [LibraryImport("kernel32", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
         [return: MarshalAs(UnmanagedType.Bool)]

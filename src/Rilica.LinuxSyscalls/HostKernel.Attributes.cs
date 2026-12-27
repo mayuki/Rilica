@@ -64,14 +64,20 @@ internal static unsafe partial class HostKernel
         return 0;
     }
 
-    /// <summary>Takes away the name of a file or of a link, and not of what the link leads to.</summary>
-    public static void Delete(string path)
-    {
-        if (!s_isWindows || !WindowsFiles.Delete(path))
-        {
-            File.Delete(path);
-        }
-    }
+    /// <summary>
+    /// Takes away the name of a file or of a link, and not of what the link leads to: 0, or an error, also where somebody
+    /// else has just taken it away, of which .NET says nothing.
+    /// </summary>
+    public static long Delete(string path) =>
+        !OperatingSystem.IsWindows() ? Answer(unlink(path)) : s_isWindows && WindowsFiles.Delete(path) ? 0 : Windows.Delete(path);
+
+    /// <summary>
+    /// Makes a directory: 0, or an error, also where there is one. (.NET does not say so, and a program may take who makes
+    /// a directory for the one whose turn it is.)
+    /// </summary>
+    /// <param name="mode">Its mode, but for what the process's own mask takes away. Windows has none.</param>
+    public static long MakeDirectory(string path, int mode) =>
+        OperatingSystem.IsWindows() ? Windows.MakeDirectory(path) : Answer(mkdir(path, (uint)mode));
 
     /// <summary>Gives a file one more name: 0, or an error.</summary>
     /// <param name="follows">Whether the file is meant that a symbolic link leads to, and not the link.</param>
@@ -209,6 +215,12 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int rename(string from, string to);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int unlink(string path);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int mkdir(string path, uint mode);
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int linkat(int directory, string path, int newDirectory, string newPath, int flags);

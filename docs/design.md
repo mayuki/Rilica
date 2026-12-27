@@ -2951,10 +2951,20 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   reads, of a pipe or a socket too, where Linux may say `EFAULT` and keep what there is to read. It does not know which
   pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
-  closing, paths, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
+  thread, and since a program starts some. The host answers one at a time what is about its own state: which descriptors
+  there are, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
   on a file, all reads and writes, and all that is done with a socket or a pipe
-  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
+  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often,
+  and all that the system is asked about files and their paths (`stat`, `open`, `close`, `unlink`, `fsync`). That
+  takes Windows long, and .NET does not have a lock go to whoever waited longest for it: threads that asked for files
+  again and again kept the host's to themselves so, and `getppid` beside six of them took up to 1.8 s there.
+  Only a call whose path is of a descriptor (`/dev/fd/5`) keeps the lock to its end, but for an `open` that waits,
+  since the number may be another's otherwise.
+- **Threads that change the same name** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) do so one after the other, in
+  all programs that the process runs, and one of them is told that it did. Linux and macOS see to that themselves.
+  Windows opens a file and renames or deletes what it has opened, so that two threads can both have done it: other
+  processes there may still be told so. What does not change a name does not wait for it. On Windows it may find
+  nothing for a moment where a directory or a link is replaced, which takes more than one step there.
 - **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
   host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
   open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows

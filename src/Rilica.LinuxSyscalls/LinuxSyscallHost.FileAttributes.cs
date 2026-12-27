@@ -15,7 +15,11 @@ public sealed partial class LinuxSyscallHost
     /// What the program's new files are not given of the mode they are made with, once the program has said it
     /// (<c>umask</c>). The process's own mask is that of other code too, and is set only where the program is all of it.
     /// </summary>
-    private int? _creationMask;
+    private volatile int _creationMask = NotSaid;
+
+    private const int NotSaid = -1;
+
+    private bool HasCreationMask => _creationMask != NotSaid;
 
     private long SetCreationMask(long mask)
     {
@@ -26,13 +30,13 @@ public sealed partial class LinuxSyscallHost
             return HostKernel.SetCreationMask((int)mask & Permissions);
         }
 
-        int before = _creationMask ?? HostKernel.CreationMask;
+        int before = HasCreationMask ? _creationMask : HostKernel.CreationMask;
         _creationMask = (int)mask & Permissions;
         return before;
     }
 
     /// <summary>The mode for what the program makes with one, as far as the program's own mask has it.</summary>
-    private int ModeOfNew(long mode) => (int)mode & ModePermissions & ~(_creationMask ?? 0);
+    private int ModeOfNew(long mode) => (int)mode & ModePermissions & ~Math.Max(_creationMask, 0);
 
     /// <summary>Whether a path is that of a symbolic link, wherever it leads and whether there is anything.</summary>
     private bool IsLink(string hostPath) => !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath) && new FileInfo(hostPath).LinkTarget is not null;
@@ -72,7 +76,7 @@ public sealed partial class LinuxSyscallHost
 
     private long ChangeMode(long descriptor, long mode)
     {
-        switch (Get(descriptor))
+        switch (Find(descriptor))
         {
             case null:
                 return Error(LinuxErrno.BadDescriptor);
@@ -116,7 +120,7 @@ public sealed partial class LinuxSyscallHost
         return error != 0 ? error : LeaveOwner(user, group);
     }
 
-    private long ChangeOwner(long descriptor, uint user, uint group) => Get(descriptor) switch
+    private long ChangeOwner(long descriptor, uint user, uint group) => Find(descriptor) switch
     {
         null => Error(LinuxErrno.BadDescriptor),
         FileDescriptor file when HasOwners => HostKernel.SetOwner(file.Handle, user, group),
@@ -157,7 +161,7 @@ public sealed partial class LinuxSyscallHost
         }
         else
         {
-            switch (Get((int)directory))
+            switch (Find((int)directory))
             {
                 case null:
                     return Error((int)directory == CurrentDirectoryDescriptor ? LinuxErrno.Fault : LinuxErrno.BadDescriptor);
@@ -240,8 +244,13 @@ public sealed partial class LinuxSyscallHost
         }
 
         errno = ResolveName(newDirectory, newPath, out _, out string to, out var end);
-        return errno != LinuxErrno.None ? Error(errno)
-            : end != PathEnd.Name ? Error(Path.Exists(to) ? LinuxErrno.Exists : MissingEntry(to))
+        if (errno != LinuxErrno.None)
+        {
+            return Error(errno);
+        }
+
+        using var name = Use(to);
+        return end != PathEnd.Name ? Error(Path.Exists(to) ? LinuxErrno.Exists : MissingEntry(to))
             : EndsAsDirectory(path) ? Error(LinuxErrno.NotPermitted)
             : IsOfTheProgramAlone(from) || IsOfTheProgramAlone(to) || IsDevice(from) || IsDevice(to) ? Error(LinuxErrno.NotPermitted)
             : HostKernel.Link(from, to, follows: (flags & AtSymbolicLinkFollow) != 0);
@@ -268,6 +277,7 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        using var name = Use(hostPath);
         if (Path.Exists(hostPath) || IsOfTheProgramAlone(hostPath) || IsDevice(hostPath))
         {
             return Error(LinuxErrno.Exists);
