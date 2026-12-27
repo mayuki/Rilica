@@ -2653,11 +2653,12 @@ nothing. Without `sigaction` in the program nothing is put anywhere. With it, th
 to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
 There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
 
-The library has one such variable for all threads, and the one that sees it first may not be the one that the signal is
-for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has looked
-last (`signals_seen`). A signal may stay for long, where its thread makes no system call and reads no such variable:
-until then a read costs the others 2 to 5 ns more, and not a system call each time (150 ns). When the program ends the
-number stays too, so that every thread that computes ends where it looks next.
+The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
+is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
+looked last (`signals_seen`). A signal may stay for long, where its thread makes no system call and reads no such
+variable: until then a read costs the others 2 to 5 ns more, and not a system call each time (150 ns). When the
+program ends the number stays too, so that every thread that computes ends where it looks next. A thread of the host's
+that is new to a library does not look before its first system call: it has no signal to take until then.
 
 **The library calls it.** The host cannot: the address of a handler is a number of the program's, and the types of the
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is

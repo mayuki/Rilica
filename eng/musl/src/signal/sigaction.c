@@ -34,7 +34,9 @@ static _Thread_local int signals_seen;
 
 static __attribute__((__noinline__, __cold__)) void take_signals(int come)
 {
-	if (come != signals_seen) signals_seen = __syscall(RILICA_LOOK);
+	/* (a thread of the host's that is new to the library has no signal to take before its first system call. That call makes
+	 * it known here, and reads such a variable as it does: it would come back to this place without an end) */
+	if (come != signals_seen && __rilica_thread_pointer) signals_seen = __syscall(RILICA_LOOK);
 }
 
 /* The compiler has this called before each read of a variable that is volatile or atomic, by its name, in a program that
