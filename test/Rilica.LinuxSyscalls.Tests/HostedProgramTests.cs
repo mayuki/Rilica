@@ -105,6 +105,18 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 }
             }
 
+            /* Waits until the epoll tells of both descriptors at once: it may tell of either a moment before the other */
+            static int tellsOfBoth(void)
+            {
+                struct epoll_event got[3];
+                int count;
+                while ((count = epoll_wait(epoll, got, 3, -1)) == 1)
+                {
+                }
+
+                return count == 2 && got[0].data.fd != got[1].data.fd;
+            }
+
             static int watches(void)
             {
                 char c;
@@ -115,8 +127,8 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 CHECK(watch(EPOLL_CTL_ADD, 0) == -1 && errno == EEXIST);
 
                 /* an error is told as anything is that a read does not wait for, and so is what comes after it */
-                CHECK(epoll_wait(epoll, got, 3, -1) == 2 && read(0, &c, 1) == -1 && errno == EIO);
-                CHECK(epoll_wait(epoll, got, 3, -1) == 2 && read(second, &c, 1) == 1 && c == 'a');
+                CHECK(tellsOfBoth() && read(0, &c, 1) == -1 && errno == EIO);
+                CHECK(tellsOfBoth() && read(second, &c, 1) == 1 && c == 'a');
 
                 /* one that is closed is watched no more, and the other one still is */
                 CHECK(close(0) == 0);
