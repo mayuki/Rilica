@@ -124,6 +124,9 @@ calls nothing** ([What is translated](#what-is-translated-of-it)), which is why 
 counts the instructions of such objects by the names of their encodings, and the features that they need, so that one can
 see what a library asks for.
 
+Assembly that is written into C goes the same way, and nobody has to ask for it
+([Assembly in C](#assembly-in-c)).
+
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
 
@@ -199,6 +202,46 @@ kind of instruction once, with the functions that have it and the first place in
 `--machine-code-missing trap` makes such instructions ones at which the program ends, for a program that has the function
 and does not call it. An instruction of a feature that [the processor](#reading-it) does not have is
 that in either case, with a warning: libraries have code for processors that they ask for first.
+
+### Assembly in C
+
+A module of IR has assembly in three forms. LLVM's own assembler makes machine code of each when the module is read
+(`AssemblyOutliner` in `Rilica.Llvm`), and the rest is as above: the machine code is a module beside that of the IR
+(`Module.AssemblyPart`), and as the two were one file, the linker has both in a program or neither.
+
+- **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
+  module calls that function. What the text means depends on the registers that the operands get, by their constraints,
+  and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
+  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
+  those that put something in another section, which is a variable of each.
+- **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
+  for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
+  with another number is another function.
+- **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
+  by a `switch`.
+- **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
+  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
+  reads itself ([The linker](#the-linker-rilicalinker)).
+
+Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
+is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
+the hash of the file. A line of the source is that of the call.
+
+What the compiler knows by its text (`Compiler.IsCompiled`: empty templates, barriers, the instructions for a CRC, and a
+few others, [The calling convention](#aggregates-and-the-calling-convention-of-aarch64)) stays in the IR. It is code in its place, where a translated piece
+is a call.
+
+What LLVM refuses is an error with its words; what is not translated names the text of the assembly. What is not there:
+
+- Assembly that needs the stack, which is also one that says it changes a register that a function has to keep (`x19`),
+  and one of more than eight arguments, like [the rest that uses the stack](#what-is-translated-of-it).
+- An address of a label of C (`&&label`) as an operand, and assembly after which an exception may leave (`invoke`).
+- Assembly that notes its own place in another section (the kernel's tables of alternatives), as code has no place here.
+
+mbedTLS (its products of large numbers, and choices that take one time whatever the values are) and the arithmetic of
+PHP's engine, which notices an overflow by `asm goto`, were run so, with the results of a native build in both address
+models.
 
 ### What is translated of it
 
@@ -1774,9 +1817,10 @@ function that has none of it is not touched, and an assembly of a WebAssembly pr
 - **A table of strings** is a table of distances for AArch64, unless clang is told that the code is not to be
   moved: `llvm.load.relative` is a load and an addition.
 
-Assembly of AArch64 is not compiled, but for single instructions that libraries write so: `umaddl` (a product of 32 bits
+Of assembly in C the compiler knows single instructions that libraries write so: `umaddl` (a product of 32 bits
 by 32 added to 64), which xxHash has, those for a CRC (below), which zlib has, and those by which threads wait for each
-other and know themselves (below), which mimalloc has.
+other and know themselves (below), which mimalloc has. Other assembly is
+[translated from its machine code](#assembly-in-c).
 clang vectorizes for AArch64 by itself, also to vectors of more bits than a processor has ([Vectors](#vectors)), and no option is
 needed for that. `-march=armv8-a+nosimd` has it make none. The results are the same, and so is the time of a library
 that computes little by loops, while loops of arithmetic take several times as long without
@@ -1942,8 +1986,9 @@ A variable of the program's state that is no part of its memory: the stack point
 flags. They are static fields of `State`. The program names them in three ways, all found before code is
 generated: module-level assembly (`.globaltype current, i64`), inline assembly (`global.get current`,
 `global.set current`: what `arch/wasm` has), and calls of `rilica.global.get.NAME` and `rilica.global.set.NAME`.
-Other inline assembly is the empty templates of C and a few instructions
-[of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error. An empty template is a
+Other inline assembly that the compiler knows is the empty templates of C and a few instructions
+[of AArch64](#aggregates-and-the-calling-convention-of-aarch64). The rest is translated from its machine code for AArch64
+([Assembly in C](#assembly-in-c)) and an error for WebAssembly. An empty template is a
 barrier, or hides values from the optimizer: each output, a result or in memory, has the value of the input that is tied
 to it, wherever that is among the operands. An output without one has no value that anything says, and is an error.
 Comments are taken out first, and a `;` is the end of a line, as for LLVM's assembler (`InlineAsm.Statements`), so a

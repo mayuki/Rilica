@@ -30,6 +30,9 @@ internal sealed class ModuleConverter
 
     private MetadataValue? _metadata;
 
+    /// <summary>The inline assembly of which no machine code could be made, with why.</summary>
+    private IReadOnlyDictionary<IntPtr, string> _refused = new Dictionary<IntPtr, string>();
+
     // Debug information, by LLVM's nodes: a location is one node however many instructions are from it
     private readonly Dictionary<IntPtr, DebugLocation> _locations = [];
     private readonly Dictionary<IntPtr, SourceFile?> _files = [];
@@ -43,8 +46,11 @@ internal sealed class ModuleConverter
 
     private static uint AttributeKind(string name) => LLVMContextRef.GetEnumAttributeKindForName(name);
 
-    public Module Convert()
+    /// <summary>Converts the module.</summary>
+    /// <param name="outlined">What became of the assembly in it, or null where that stays as it is.</param>
+    public Module Convert(OutlinedAssembly? outlined = null)
     {
+        _refused = outlined?.Refused ?? _refused;
         var pointer = (PointerType)ConvertType(_module.Context.CreatePointerType(0));
         var result = new Module
         {
@@ -53,6 +59,7 @@ internal sealed class ModuleConverter
             DataLayout = _module.DataLayout,
             ModuleAsm = _module.InlineAsm ?? "",
             PointerType = pointer,
+            Assembled = outlined?.Code,
         };
 
         // Every symbol first: an initializer or an instruction may name any of them
@@ -812,7 +819,7 @@ internal sealed class ModuleConverter
                 var opcode = ConvertOpcode(llvmOpcode);
                 if (opcode == Opcode.Unsupported)
                 {
-                    return new UnsupportedInst { Type = type, Op = opcode, Description = llvmOpcode.ToString() };
+                    return new UnsupportedInst { Type = type, Op = opcode, Description = DescribeUnsupported(i) };
                 }
 
                 return new Instruction { Type = type, Op = opcode };
@@ -887,6 +894,25 @@ internal sealed class ModuleConverter
         }
     }
 
+    /// <summary>LLVM's name of an instruction, and why no machine code was made of it where that was asked for (<c>asm goto</c>).</summary>
+    private unsafe string DescribeUnsupported(LLVMValueRef instruction)
+    {
+        string name = instruction.InstructionOpcode.ToString();
+        return instruction.InstructionOpcode == LLVMOpcode.LLVMCallBr && _refused.TryGetValue((nint)LLVM.GetCalledValue(instruction), out string? why)
+            ? $"{name}: {why}"
+            : name;
+    }
+
+    public InlineAsm ConvertInlineAssembly(LLVMValueRef value) => new()
+    {
+        Type = ConvertType(value.TypeOf),
+        AsmString = value.InlineAsmString,
+        Constraints = value.InlineAsmConstraintString,
+        HasSideEffects = value.InlineAsmHasSideEffects,
+        FunctionType = (FunctionType)ConvertType(value.InlineAsmFunctionType),
+        Problem = _refused.GetValueOrDefault(value.Handle),
+    };
+
     private Value ConvertOperand(LLVMValueRef value)
     {
         if (_locals.TryGetValue(value.Handle, out var local))
@@ -897,14 +923,7 @@ internal sealed class ModuleConverter
         switch (value.Kind)
         {
             case LLVMValueKind.LLVMInlineAsmValueKind:
-                return new InlineAsm
-                {
-                    Type = ConvertType(value.TypeOf),
-                    AsmString = value.InlineAsmString,
-                    Constraints = value.InlineAsmConstraintString,
-                    HasSideEffects = value.InlineAsmHasSideEffects,
-                    FunctionType = (FunctionType)ConvertType(value.InlineAsmFunctionType),
-                };
+                return ConvertInlineAssembly(value);
 
             case LLVMValueKind.LLVMMetadataAsValueValueKind:
                 return TextOf(value) is { } text

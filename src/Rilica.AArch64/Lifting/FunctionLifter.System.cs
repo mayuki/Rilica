@@ -47,6 +47,19 @@ internal sealed partial class FunctionLifter
         }
     }
 
+    /// <summary>The names, for messages, of registers that programs read.</summary>
+    private static readonly Dictionary<string, string> s_registerNames = new()
+    {
+        ["S3_0_C0_C0_0"] = "midr_el1",
+        ["S3_3_C0_C0_1"] = "ctr_el0",
+        ["S3_3_C0_C0_7"] = "dczid_el0",
+        ["S3_3_C4_C4_0"] = "fpcr",
+        ["S3_3_C4_C4_1"] = "fpsr",
+        ["S3_3_C13_C0_2"] = "tpidr_el0",
+        ["S3_3_C14_C0_0"] = "cntfrq_el0",
+        ["S3_3_C14_C0_2"] = "cntvct_el0",
+    };
+
     private void MoveSystemRegister(A64Instruction instruction)
     {
         const string flags = "S3_3_C4_C2_0";
@@ -56,7 +69,7 @@ internal sealed partial class FunctionLifter
         if (register != flags)
         {
             // (which register it is makes more of a difference than the instruction)
-            Missing($"machine code that is not translated yet: {instruction.Mnemonic} of the register {register}");
+            Missing($"machine code that is not translated yet: {instruction.Mnemonic} of the register {s_registerNames.GetValueOrDefault(register, register)}");
             return;
         }
 

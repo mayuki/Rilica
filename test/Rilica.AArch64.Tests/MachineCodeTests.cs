@@ -681,6 +681,15 @@ public sealed class MachineCodeTests
         Assert.Equal(5L, program.Call<long>("f", 5L));
     }
 
+    [Theory]
+    [InlineData("long g(long); long (*const used)(long) = g;")]
+    [InlineData("long g(long); extern char f[]; long (*const used)(long) = g; char *address = f;")]
+    public void AFunctionThatOnlyTheHostIsToCallCanHaveItsTypeByAnotherName(string source)
+    {
+        using var program = Build(".globl f, g\nf:\ng: add x0, x0, #1\n ret\n", [source], link: static options => options.Exports.Add("f"));
+        Assert.Equal(6L, program.Call<long>("f", 5L));
+    }
+
     [Fact]
     public void AMemberOfAnArchiveIsTakenForAFunctionOfMachineCode()
     {

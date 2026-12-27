@@ -171,13 +171,22 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
     {
         foreach (string name in request.Exports)
         {
-            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is { } entry && !HasType(entry))
+            if (_entries.Keys.FirstOrDefault(function => function.Name == name && function.Resolved == function) is not { } entry ||
+                (_named.TryGetValue(entry, out var named) && named.Type is not null))
+            {
+                continue;
+            }
+
+            if (_versions.TryGetValue(_entries[entry], out var versions) && versions.Find(static version => version.Type is not null) is { } ofOtherName)
+            {
+                // (C knows the same place by another name)
+                _named[entry] = ofOtherName;
+            }
+            else
             {
                 _problems.Add($"{entry.Parent.Name}: {name} is to be made known to the host, and no C of the program says what it takes: a declaration that C uses does");
             }
         }
-
-        bool HasType(Function entry) => _versions.TryGetValue(_entries[entry], out var versions) && versions[0].Type is not null;
     }
 
     // ---- Versions ----
@@ -190,10 +199,12 @@ internal sealed class MachineCodeBinding(MachineCodeRequest request, MissingMach
         var version = _versions.GetValueOrDefault(_entries[entry])?.Find(version => version.Type == key);
         if (version is null)
         {
-            // Another type's has the same name, by which nothing else finds it
+            // Another type's has the same name, by which nothing else finds it. (Nor does the host find what the object
+            // hides: a program that makes all of its functions known has no use for the parts of its inline assembly)
             var (source, place) = _entries[entry];
             bool isFirst = !_versions.TryGetValue((source, place), out var others) || !others.Exists(other => other.Function.Name == entry.Name);
-            version = Add(source, place, key, Shell(entry.Name!, isFirst ? entry.Linkage : Linkage.Internal, type, attributes));
+            bool isKnown = isFirst && entry.Visibility != Visibility.Hidden;
+            version = Add(source, place, key, Shell(entry.Name!, isKnown ? entry.Linkage : Linkage.Internal, type, attributes));
         }
 
         _named.TryAdd(entry, version);

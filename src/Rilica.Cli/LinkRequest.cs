@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Rilica.AArch64;
 using Rilica.Linker;
 using Rilica.Linker.Script;
+using Rilica.Llvm;
 
 namespace Rilica.Cli;
 
@@ -72,7 +73,8 @@ internal sealed class LinkRequest
     public List<LoadedInput> Load(ILogger logger)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var inputs = InputFiles.Load(Inputs, LinkedPasses, MachineCode);
+        var assembly = new AssemblyOptions(Compiler.Compiler.IsCompiled, HasModuleLevel: MachineCode == MachineCodeMode.Lift);
+        var inputs = InputFiles.Load(Inputs, LinkedPasses, MachineCode, assembly);
         if (LinkedPasses is not null)
         {
             logger.LogInformation("Read the modules, those that are certainly of the program as one that LLVM linked and ran '{Passes}' over, in {Elapsed} ms", LinkedPasses, timer.ElapsedMilliseconds);
