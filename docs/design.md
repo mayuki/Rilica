@@ -124,7 +124,8 @@ instructions for ciphers, and those for other threads and the system ([What is t
 **A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
 says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
 that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
-has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+has too. (Where the C's definition is weak, the object's is taken without a word, as with any linker: a library's own C is
+often there for processors without the assembly.) Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
 rest of the objects is in the program then. The errors name the option that helps. Left out in any case, and told of:
 
 - objects for AArch64 among those of a program for WebAssembly, and any object for another processor
