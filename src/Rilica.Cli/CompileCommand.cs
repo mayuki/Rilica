@@ -32,7 +32,7 @@ internal static class CompileCommand
 
             if (executable is not null)
             {
-                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", ExecutableRequest.WriteRuntimeConfiguration(output), output);
+                logger.LogInformation("Wrote {Output}: `dotnet {Program}` runs the program", executable.WriteRuntimeConfiguration(output), output);
             }
 
             return 0;

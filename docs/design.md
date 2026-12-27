@@ -120,7 +120,8 @@ Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL
 make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
 (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
 and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
-registers and in vectors** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for.
+registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
+it has to be asked for.
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
 
@@ -353,8 +354,12 @@ models.
   narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`), sums of products of bytes (`sdot`, `usdot`,
   `smmla` and their like). Arguments and results of C in them are those of floating point, vectors, and structures of up to
   four of a kind.
-- Not yet: the instructions for encryption (the product of 128 bits among them), floating point, atomic instructions,
-  system calls, and the lines of the source (`.debug_line`).
+- **Instructions for ciphers**: the rounds of AES, SHA-1 and SHA-256, and the products of GCM
+  ([below](#the-processor-that-a-program-finds)).
+- **Registers of the system**: the flags, and the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which
+  are those of `Stopwatch`.
+- Not yet: floating point, atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
+  the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
@@ -372,9 +377,54 @@ Some of it is as it is because of what a program here is:
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), 2,708 for those of vectors (`VectorInstructions.cs`,
-`VectorArithmeticInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
-translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no
+`VectorArithmeticInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and
+jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no
 such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a run.
+
+### The processor that a program finds
+
+Libraries have more than one function for the same: for any processor, and for one with instructions that not all have.
+They find out in one of two ways what there is, and both have to come to one answer: by asking the system
+(`getauxval(AT_HWCAP)`), and, where nobody can be asked, by running such an instruction and seeing whether the signal of an
+illegal one comes (OpenSSL does that with any C library but glibc and a few others). `Rilica.Runtime.MachineCpu` decides
+it for a process, and the auxiliary vector and the machine code both ask there.
+
+- **What is there always** is what costs little without an instruction for it: vectors, the CRC, rounded products
+  (`sqrdmlah`), sums of products of bytes (DotProd, I8MM).
+- **The instructions for ciphers** are there if the host's processor has some for the same: AES and the products of GCM on
+  Arm64 and on nearly all of x64 (AES-NI, `pclmulqdq`), SHA-1 and SHA-256 on Arm64 only, as .NET has no method for x64's.
+  Without them the library's other code is the faster one: SHA-256 step by step takes longer than OpenSSL's in vectors.
+- **What is not translated yet** is not told of (floating point of half precision and atomic instructions are the
+  processor's, but no bit of `AT_HWCAP` says so): code that asks for these has another way.
+- **The setting** `Rilica.MachineCpu` of the process adds and takes away: `+crypto`, `+aes`, `+sha2` and the same with `-`,
+  several with commas, of which the last one counts. `rilica compile --executable --machine-cpu=+sha2` writes it into the
+  program's `runtimeconfig.json`, and as `MachineCpu` it is a property of `eng/executable`. For a library it is a
+  `RuntimeHostConfigurationOption` of the program that uses it, or `AppContext.SetData` before the first call. Code
+  that was built for a processor with SHA-2 and never asks needs `+sha2` on x64, and with it runs there step by step.
+
+**The instructions** are methods of `Ops` (`Ops.Ciphers.cs`), to which the intrinsics of `arm_neon.h` go as well
+(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64 each
+is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round with the key
+added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round consists of, is
+one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
+that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
+computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
+the key. That is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes to it that asks before.
+
+**Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
+the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what
+it asks is a field that is written once, which the JIT takes for a constant. Where they are not there, the program gets the
+signal (`SIGILL`, with the position of the machine's stack as it is there), if it has asked for signals at all; otherwise it
+ends with an exception that names the setting. The intrinsics of C have no check: who compiles for a processor with
+AES says that it has it.
+
+An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way.
+
+The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, those of wolfSSL's `testwolfcrypt`, those
+of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with
+these instructions, and gave what a native build gives; those of the ciphers in both address models, and with the
+setting both ways where the library asks. On an x64 processor AES-128-GCM of OpenSSL is 12 times as fast with them as
+without (1.9 GB/s for blocks of 16 KB; native code for x64 with AVX-512 comes to 15.6 GB/s).
 
 ## The linker (`Rilica.Linker`)
 
@@ -1944,9 +1994,10 @@ These are all functions of the header that plain ARMv8-A has, those that move an
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
 these are compiled: arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number),
 sums of products of bytes (`+dotprod`: `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its like
-(`armv8.1-a`), and the instructions for a CRC. The others are reported as not compiled: AES, SHA, complex numbers,
-products of `bfloat16_t`, SVE. A library that asks at run time what the machine has
-(`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
+(`armv8.1-a`), the instructions for a CRC, and those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`). The
+others are reported as not compiled: SHA-512, SHA-3, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
+that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told what [machine code finds as
+well](#the-processor-that-a-program-finds). (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
 of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
 them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
@@ -2426,6 +2477,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   is to run it.
 - `LongJumpException`: a `longjmp` on its way to the function that called `setjmp`
   ([above](#going-back-to-a-place-setjmp-and-longjmp)). A caller sees it only where no such function is there any more.
+- `MachineCpu`: which instructions a program for AArch64 finds that not every processor has
+  ([above](#the-processor-that-a-program-finds)).
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -2645,7 +2698,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   table). An error is the negative of its number, also one of the host's own work. A system call that is not there
   answers `ENOSYS`, and is told once to `LinuxSyscallHost.Log` with its number.
 - **The start.** `Run` writes the arguments, the environment and the auxiliary vector (the page's size, 16 random
-  bytes, the user) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
+  bytes, the user, [what the processor has](#the-processor-that-a-program-finds)) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
   and no vDSO: the program has no headers in memory.
 - **A library** has no end. `LinuxSyscallHost.Initialize` calls its `_initialize` with the same block, once, and its
   caller then calls what it exports inside `LinuxSyscallHost.Enter` (or on any thread, one at a time, where the host

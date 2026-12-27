@@ -160,6 +160,20 @@ internal sealed partial class FunctionCompiler
                 StoreResult(call);
                 break;
 
+            case MachineCodeFunctions.HasAes or MachineCodeFunctions.HasSha2:
+                _il.EmitToken(ILOpCode.Call, _module.MachineCpu(name == MachineCodeFunctions.HasAes ? "get_HasAes" : "get_HasSha2", SigType.Boolean), 0, 1);
+                StoreResult(call);
+                break;
+
+            case MachineCodeFunctions.Illegal:
+                _il.EmitToken(ILOpCode.Call, _module.MachineCpu("Refuse", SigType.Void), 0, 0);
+                break;
+
+            case MachineCodeFunctions.Clock or MachineCodeFunctions.ClockFrequency:
+                _il.EmitToken(ILOpCode.Call, _module.MachineCpu(name == MachineCodeFunctions.Clock ? "get_Clock" : "get_ClockFrequency", SigType.Int64), 0, 1);
+                StoreResult(call);
+                break;
+
             default:
                 throw new CompileException($"nothing is known by the name '{name}'");
         }

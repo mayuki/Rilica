@@ -28,6 +28,12 @@ internal sealed partial class MachineCodeBinding
     private readonly Dictionary<Function, Function> _bridgeTo = new(ReferenceEqualityComparer.Instance);
     private Function? _pointerCall;
 
+    /// <summary>The functions that check what the processor has, and the one that they call where it has not.</summary>
+    private readonly Dictionary<CipherInstructions, Function> _checks = [];
+    private Function? _illegal;
+
+    private static readonly FunctionType s_ofPosition = new() { Return = IRTypes.Void, Params = [IRTypes.I64] };
+
     // ---- What a function is translated with ----
 
     private sealed class Context(MachineCodeBinding binding, MachineCodeObject source) : ILiftingContext
@@ -45,16 +51,17 @@ internal sealed partial class MachineCodeBinding
         public Function PointerCall =>
             binding._pointerCall ??= TakingRegisters("machine code's call of a pointer", new FunctionType { Return = IRTypes.Void, Params = [IRTypes.Pointer, IRTypes.I64] });
 
+        public Function CheckOf(CipherInstructions instructions) => binding.CheckOf(instructions, Fault);
+
         public Function? Fault => source.Fault is { Resolved: { } resolved } fault && IsFunction(resolved) ? fault : null;
 
         public void NoteTable(ElfSection section, long offset) => binding._tables.Add((section, offset));
 
-        public void NoteLacking(string function, A64Requirement requirement)
+        public void NoteLacking(string function, string features)
         {
-            string name = requirement.ToString();
-            if (!binding._lacking.TryGetValue(name, out var functions))
+            if (!binding._lacking.TryGetValue(features, out var functions))
             {
-                binding._lacking.Add(name, functions = new SortedSet<string>(StringComparer.Ordinal));
+                binding._lacking.Add(features, functions = new SortedSet<string>(StringComparer.Ordinal));
             }
 
             functions.Add(function);
@@ -182,6 +189,62 @@ internal sealed partial class MachineCodeBinding
         build.Return(null);
         _bridges.Add(bridge);
         return bridge;
+    }
+
+    /// <summary>
+    /// Makes the function that has a program come to the signal of an illegal instruction where its processor has none of some
+    /// for ciphers, and else does nothing.
+    /// </summary>
+    private Function CheckOf(CipherInstructions instructions, Function? fault)
+    {
+        if (_checks.TryGetValue(instructions, out var check))
+        {
+            return check;
+        }
+
+        var (name, has) = instructions == CipherInstructions.Aes ? ("AES", MachineCodeFunctions.HasAes) : ("SHA", MachineCodeFunctions.HasSha2);
+        _checks.Add(instructions, check = Shell($"machine code's check for {name}", Linkage.Internal, s_ofPosition, []));
+        _bridges.Add(check);
+        var build = BuilderOf(check);
+        var (found, lacks) = AddBranch(build, check, build.Call(has, IRTypes.I1));
+        build.Block = found;
+        build.Return(null);
+
+        // (in a function of its own, so that the JIT finds this one small enough to have it in the place of its calls)
+        build.Block = lacks;
+        build.Call(_illegal ??= MakeIllegal(fault), s_ofPosition, [], [check.Arguments[0]]);
+        build.Return(null);
+        return check;
+    }
+
+    /// <summary>Makes the function that tells the program of an illegal instruction, with the position of the stack or 0.</summary>
+    private Function MakeIllegal(Function? fault)
+    {
+        var function = Shell("machine code's illegal instruction", Linkage.Internal, s_ofPosition, []);
+        _bridges.Add(function);
+        var build = BuilderOf(function);
+        if (fault is null)
+        {
+            FunctionLifter.EndIllegally(build, null);
+            return function;
+        }
+
+        var position = function.Arguments[0];
+        var (moved, known) = AddBranch(build, function, build.Compare(IntPredicate.Ne, position, InstructionBuilder.Constant(IRTypes.I64, 0)));
+        build.Block = moved;
+        build.Call(MachineCodeFunctions.SetStack, IRTypes.Void, position);
+        build.Branch(known);
+        build.Block = known;
+        FunctionLifter.EndIllegally(build, fault);
+        return function;
+    }
+
+    /// <summary>Ends a block with a branch to two new ones.</summary>
+    private static (BasicBlock WhenTrue, BasicBlock WhenFalse) AddBranch(InstructionBuilder build, Function function, Value condition)
+    {
+        BasicBlock whenTrue = function.AddBlock(new BasicBlock { Type = IRTypes.Label }), whenFalse = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+        build.Branch(condition, whenTrue, whenFalse);
+        return (whenTrue, whenFalse);
     }
 
     private InstructionBuilder BuilderOf(Function function) =>

@@ -276,9 +276,8 @@ internal sealed partial class FunctionLifter
                 WriteHalf(instruction, Neon(name, half, ReadVector(instruction.Rn, whole), ReadVector(instruction.Rm, whole)));
                 break;
 
-            case "pmull" when instruction.size != 0:
-                // (a product of 128 bits, which is among what is for encryption)
-                Missing(instruction);
+            case "pmull" when IsLongProduct(instruction):
+                MultiplyLong(instruction);
                 break;
 
             case "pmull":

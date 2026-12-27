@@ -21,11 +21,25 @@ internal sealed class FusedOperations : FunctionRewriting
     /// </summary>
     internal const string Neon = VectorIdioms.Prefix + "neon.";
 
+    /// <summary>Those for ciphers, which <see cref="FunctionLowering"/> makes as well.</summary>
+    internal const string Cipher = VectorIdioms.Prefix + "cipher.";
+
+    /// <summary>The products of polynomials of 64 bits: of the lower halves, and with the ends of the others.</summary>
+    internal const string Product = Cipher + "pmull", OfUpper = "2", OfBoth = ".both";
+
+    private const string AesEncryptLast = Cipher + "aese", AesDecryptLast = Cipher + "aesd", AesMix = Cipher + "aesmc", AesMixBack = Cipher + "aesimc";
+
+    /// <summary>The end of the name of a round of AES with the columns mixed, which x64 has as one instruction.</summary>
+    private const string AndMixed = ".mc";
+
     /// <summary>What there is, by the name of AArch64: the method that does it.</summary>
     private static readonly Dictionary<string, RuntimeMethod> s_methods = [];
 
-    /// <summary>The ends of the names: of the first halves of 128 bits, of the last ones, and of all to 256 bits.</summary>
-    private const string OfUpper = "2", OfAll = ".all";
+    /// <summary>
+    /// The end of the names for elements of 256 bits that are made of all of 128 (<see cref="OfUpper"/> is for the last halves
+    /// of these, and no end for the first ones).
+    /// </summary>
+    private const string OfAll = ".all";
 
     /// <summary>What the names of higher halves of products begin with where there are no more than four.</summary>
     private const string HighOfFour = VectorIdioms.Prefix + "fused.four.";
@@ -78,6 +92,25 @@ internal sealed class FusedOperations : FunctionRewriting
         s_methods[HighByTwice + ".sub"] = new("VectorMultiplyHighByTwiceAndSubtract", true, true);
         s_methods[HighOfOthers] = new("VectorMultiplyHighOfOthers", true, true);
         s_methods[HighOfOthers + ".add"] = new("VectorMultiplyHighOfOthersAndAdd", true, true);
+        s_methods[AesEncryptLast] = new("AesEncryptLast");
+        s_methods[AesDecryptLast] = new("AesDecryptLast");
+        s_methods[AesMix] = new("AesMixColumns");
+        s_methods[AesMixBack] = new("AesMixColumnsBack");
+        s_methods[AesEncryptLast + AndMixed] = new("AesEncrypt");
+        s_methods[AesDecryptLast + AndMixed] = new("AesDecrypt");
+        s_methods[Product] = new("MultiplyWithoutCarry");
+        s_methods[Product + OfUpper] = new("MultiplyWithoutCarryUpper");
+        s_methods[Product + OfBoth] = new("MultiplyWithoutCarryLowerUpper");
+        s_methods[Cipher + "sha1c"] = new("Sha1Choose");
+        s_methods[Cipher + "sha1p"] = new("Sha1Parity");
+        s_methods[Cipher + "sha1m"] = new("Sha1Majority");
+        s_methods[Cipher + "sha1h"] = new("Sha1Rotate");
+        s_methods[Cipher + "sha1su0"] = new("Sha1Schedule0");
+        s_methods[Cipher + "sha1su1"] = new("Sha1Schedule1");
+        s_methods[Cipher + "sha256h"] = new("Sha256Rounds");
+        s_methods[Cipher + "sha256h2"] = new("Sha256RoundsUpper");
+        s_methods[Cipher + "sha256su0"] = new("Sha256Schedule0");
+        s_methods[Cipher + "sha256su1"] = new("Sha256Schedule1");
         AddSum(ElementSums.Bytes, "VectorSumOfBytes");
         AddSum(ElementSums.SignedBytes, "VectorSumOfBytes", isSigned: true);
         AddSum(ElementSums.Bytes + ElementSums.To64, "VectorSumOfBytesTo64");
@@ -157,10 +190,22 @@ internal sealed class FusedOperations : FunctionRewriting
                 HighWithValue(code, type, left, right, isAdded: false) ??
                 WithProduct(code, type, left, right, "mls") ?? BothWidened(code, type, instruction, "subl"),
             { Op: Opcode.Mul } => ProductOf(code, instruction) is (var name, var factors) ? Call(code, name, type, factors) : null,
-            CallInst or ShuffleVectorInst => HighByConstant(code, type, instruction) ?? HighOfNoMoreThanFour(code, type, instruction) ?? ShiftedAndCut(code, type, instruction),
+            CallInst or ShuffleVectorInst => WholeRound(code, type, instruction) ?? HighByConstant(code, type, instruction) ?? HighOfNoMoreThanFour(code, type, instruction) ?? ShiftedAndCut(code, type, instruction),
             _ => null,
         };
     }
+
+    // ---- Ciphers ----
+
+    /// <summary>
+    /// A round of AES whose columns are mixed: two instructions of AArch64, which its processors do as one if one follows the
+    /// other, and one of x64.
+    /// </summary>
+    private CallInst? WholeRound(List<Instruction> code, VectorType type, Instruction instruction) =>
+        instruction is CallInst { IntrinsicName: { } mixing, Operands: [CallInst { IntrinsicName: { } round, Operands: [var state, var key] } last, ..] } &&
+        _uses[last] == 1 && (FunctionCompiler.BaseName(mixing), FunctionCompiler.BaseName(round)) is (AesMix, AesEncryptLast) or (AesMixBack, AesDecryptLast)
+            ? Call(code, FunctionCompiler.BaseName(round) + AndMixed, type, state, key)
+            : null;
 
     // ---- Elements that are widened ----
 

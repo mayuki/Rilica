@@ -32,4 +32,25 @@ public static class MachineCodeFunctions
     /// (<see cref="Function.CallShape"/>), or 0 for one of which nothing was, and for a pointer that is no function.
     /// </summary>
     public const string Shape = Prefix + "shape";
+
+    /// <summary>
+    /// <c>i1 rilica.machine.has.aes()</c>: whether the processor that the program finds has the instructions for AES and the
+    /// products of polynomials of 64 bits (<c>Rilica.Runtime.MachineCpu</c>).
+    /// </summary>
+    public const string HasAes = Prefix + "has.aes";
+
+    /// <summary><c>i1 rilica.machine.has.sha2()</c>: the same of those for SHA-1 and SHA-256.</summary>
+    public const string HasSha2 = Prefix + "has.sha2";
+
+    /// <summary>
+    /// <c>void rilica.machine.illegal()</c>: an instruction that the program's processor does not have, or none at all, in
+    /// a program that asks for no signal. It is a trap that says so.
+    /// </summary>
+    public const string Illegal = Prefix + "illegal";
+
+    /// <summary><c>i64 rilica.machine.clock()</c>: a count that grows with the time, the same for all threads.</summary>
+    public const string Clock = Prefix + "clock";
+
+    /// <summary><c>i64 rilica.machine.clock.frequency()</c>: by how much that grows in a second.</summary>
+    public const string ClockFrequency = Prefix + "clock.frequency";
 }

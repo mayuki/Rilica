@@ -32,6 +32,12 @@ internal interface ILiftingContext
     /// <summary>The function that calls whatever a pointer is: with a block of registers, and the pointer as a number.</summary>
     Function PointerCall { get; }
 
+    /// <summary>
+    /// The function that has the program find out whether its processor has instructions for ciphers: it takes the position
+    /// of the machine's stack, or 0 where that is known, and comes back if there are.
+    /// </summary>
+    Function CheckOf(CipherInstructions instructions);
+
     /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
     Function? Fault { get; }
 
@@ -39,7 +45,7 @@ internal interface ILiftingContext
     void NoteTable(ElfSection section, long offset);
 
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
-    void NoteLacking(string function, A64Requirement requirement);
+    void NoteLacking(string function, string features);
 }
 
 /// <summary>
@@ -95,6 +101,7 @@ internal sealed partial class FunctionLifter
         (_context, _source, _graph, _function, _findings) = (context, source, graph, function, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
+        _checkedBefore = FindChecks(graph);
 
         // The function's first block is one that nothing leads back to
         _entry = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
@@ -208,6 +215,7 @@ internal sealed partial class FunctionLifter
         {
             var block = _graph.Blocks[i];
             _build.Block = _blocks[i];
+            _checked = _checkedBefore[i];
             for (int n = 0; n < block.Instructions.Count; n++)
             {
                 _place = block.PlaceOf(n);
@@ -331,15 +339,27 @@ internal sealed partial class FunctionLifter
     /// </summary>
     private void Illegal()
     {
-        if (_context.Fault is not { } fault)
+        if (_context.Fault is not null)
         {
-            _build.Trap();
-            return;
+            SetStack();
         }
 
-        SetStack();
-        _build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
-        _build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
+        EndIllegally(_build, _context.Fault);
+    }
+
+    /// <summary>Ends a block by telling the program of an illegal instruction, or whoever runs it where it has not asked for that.</summary>
+    internal static void EndIllegally(InstructionBuilder build, Function? fault)
+    {
+        if (fault is null)
+        {
+            build.Call(MachineCodeFunctions.Illegal, IRTypes.Void);
+        }
+        else
+        {
+            build.Call(fault, fault.FunctionType, [], [InstructionBuilder.Constant(IRTypes.I32, IllegalInstruction), InstructionBuilder.Constant(IRTypes.I32, IllegalEncoding)]);
+        }
+
+        build.Append(new Instruction { Op = Opcode.Unreachable, Type = IRTypes.Void });
     }
 
     private void Missing(A64Instruction instruction) =>
@@ -437,7 +457,7 @@ internal sealed partial class FunctionLifter
         {
             if (instruction.Encoding is not (A64Encoding.None or A64Encoding.UDF_only_perm_undef))
             {
-                _context.NoteLacking(_function.Name!, instruction.Requirement);
+                _context.NoteLacking(_function.Name!, instruction.Requirement.ToString());
             }
 
             // (whatever address was to be put into it)
@@ -446,6 +466,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
+        CheckFor(instruction);
         switch (instruction.Group)
         {
             case A64Group.addsub_imm:
@@ -551,6 +572,9 @@ internal sealed partial class FunctionLifter
                 break;
             case A64Group.asimdimm:
                 VectorImmediate(instruction);
+                break;
+            case A64Group.cryptoaes or A64Group.cryptosha2 or A64Group.cryptosha3:
+                Encipher(instruction);
                 break;
             case A64Group.float2int:
                 MoveBetweenKinds(instruction);
