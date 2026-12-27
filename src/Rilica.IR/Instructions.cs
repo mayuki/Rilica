@@ -299,8 +299,18 @@ public sealed class FenceInst : Instruction
     public AtomicOrdering Ordering { get; init; }
 }
 
-/// <summary>An instruction that is not compiled, with LLVM's name for it.</summary>
+/// <summary>An instruction that is not compiled.</summary>
 public sealed class UnsupportedInst : Instruction
 {
+    /// <summary>
+    /// LLVM's name for it. Where <see cref="Place"/> says where it is, what it is in words: the same for all of a kind,
+    /// since they are told together.
+    /// </summary>
     public required string Description { get; init; }
+
+    /// <summary>Where it is in an object of machine code, which has no lines (<c>memcpy+0x48</c>); null for another.</summary>
+    public string? Place { get; init; }
+
+    /// <summary>What there is to say of this one alone, or null.</summary>
+    public string? Note { get; init; }
 }

@@ -73,6 +73,12 @@ public sealed class LinkOptions
 
     /// <summary>The most memory the program may be given, in bytes (wasm-ld's <c>--max-memory</c>); null: any amount.</summary>
     public long? MaxMemory { get; set; }
+
+    /// <summary>
+    /// What translates the machine code of the program's objects (<see cref="Module.MachineCode"/>). Without it a program
+    /// has none: a module with machine code is an error.
+    /// </summary>
+    public IMachineCodeBinder? MachineCode { get; set; }
 }
 
 /// <summary>
@@ -110,6 +116,9 @@ public sealed class Linker
     private readonly List<List<Module>> _archives = [];
     private readonly HashSet<Module> _members = [];
     private readonly Dictionary<string, Symbol> _symbols = new(StringComparer.Ordinal);
+
+    /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
+    private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
 
     public Linker(LinkOptions? options = null, ILogger? logger = null)
     {
@@ -226,6 +235,11 @@ public sealed class Linker
         AddJumps();
         AddConstructors();
         var definitions = Resolve();
+        if (BindMachineCode())
+        {
+            definitions = Resolve();
+        }
+
         var targets = ResolveFunctions(out var imports);
 
         var chunks = CollectChunks();
@@ -686,6 +700,39 @@ public sealed class Linker
         }
     }
 
+    // ---- Machine code ----
+
+    /// <summary>
+    /// Has the machine code of the program translated, now that it is known what every name is: what a function is called
+    /// with decides its type, which machine code does not say. The symbols are to be resolved again afterwards; whether
+    /// that is so is what is returned.
+    /// </summary>
+    private bool BindMachineCode()
+    {
+        var modules = _modules.FindAll(static module => module.MachineCode is not null);
+        if (modules.Count == 0)
+        {
+            return false;
+        }
+
+        if (_options.MachineCode is not { } binder)
+        {
+            throw new LinkException($"{modules[0].Name} is machine code, and nothing was given to translate it");
+        }
+
+        var bound = binder.Bind(new MachineCodeRequest(_modules, _options.Exports, _options.AddressModel, _logger));
+        foreach (var symbol in _symbols.Values)
+        {
+            if (symbol.Definition is Function function && bound.Definitions.TryGetValue(function, out var translated))
+            {
+                symbol.Definition = translated;
+            }
+        }
+
+        _bound = bound.Declarations;
+        return true;
+    }
+
     /// <summary>Sets <see cref="GlobalValue.Resolved"/> of every symbol of every module.</summary>
     private Dictionary<string, GlobalValue> Resolve()
     {
@@ -708,7 +755,7 @@ public sealed class Linker
                 }
                 else if (IsSymbol(value))
                 {
-                    value.Resolved = _symbols[value.Name!].Definition;
+                    value.Resolved = value is Function function && _bound.TryGetValue(function, out var version) ? version : _symbols[value.Name!].Definition;
                 }
             }
         }
@@ -1102,6 +1149,11 @@ public sealed class Linker
                     break;
                 case GlobalAlias alias:
                     Visit(alias.Aliasee);
+                    break;
+
+                // (what a variable is declared as may be a function: machine code does not say what it takes the address of)
+                case GlobalVariable { IsDeclaration: true, Resolved: { } and not GlobalVariable and var other }:
+                    Visit(other);
                     break;
                 case ConstantAggregate aggregate:
                     foreach (var element in aggregate.Elements)
