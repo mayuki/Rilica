@@ -239,7 +239,7 @@ public sealed class CallInst : Instruction
     public Value Callee { get; set; } = null!;
 
     /// <summary>The type the call is made with, which need not be the callee's own.</summary>
-    public required FunctionType FunctionType { get; init; }
+    public required FunctionType FunctionType { get; set; }
 
     /// <summary>The attributes of each argument at this call.</summary>
     public ParameterAttributes[] ArgumentAttributes { get; init; } = [];

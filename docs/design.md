@@ -180,7 +180,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
 
 - A function is translated to IR, once for **each type that C has for it**. The arguments are where AAPCS64 puts what the
   type says, and the result is taken from there; the function that C calls has C's type, and so nothing stands between a
-  caller and it. For a declaration without a prototype (`int f();`) the types are those of the calls.
+  caller and it. For a declaration without a prototype (`int f();`) or with any number of arguments (`int f(int, ...);`),
+  which are where others are, the types are those of the calls.
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
   is translated with each of them.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
@@ -235,12 +236,13 @@ among them if its values show that.
   declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
 - **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
   by it.
-- **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
-  neither whether machine code or C is behind the address nor how that is called. The type's number in the table of
-  functions does not say it: a pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each
-  function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
-  parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
-  of that type for each shape, or with the registers for a function of machine code.
+- **A call through a register** (`blr`) of an address that is known is a call of that function, and one by a table of
+  the object's own functions is a `switch` with a call of each (below). Of any other it is known neither whether machine
+  code or C is behind the address nor how that is called. The type's number in the table of functions does not say it: a
+  pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each function of C whose address
+  the program takes gets the number of its shape, which is its type and what is said of the parameters, in its entry of
+  the table (`Function.CallShape`), and one function of the program calls by it: with a call of that type for each
+  shape, or with the registers for a function of machine code.
   A function of assembly that C declares has the shape of its type there, so what it gives in other registers is lost.
 - **C's call through a pointer** of machine code that C does not declare: OpenSSL's assembly chooses a function for the
   processor and stores its address in a structure of C. The caller's type is all that a processor would go by, so each type
@@ -248,6 +250,8 @@ among them if its values show that.
   called where the type of the table's entry is not the call's and the entry is machine code. This is a second way out of the
   check, which costs the other calls something (`qsort` 1 to 3% with host addresses, 5 to 7% in the isolated model), so
   only a program that has the address of such a function is compiled with it.
+  A function that C declares as `void f(void)` and does not call by its name counts as one that it does not declare. FFmpeg
+  has such declarations for functions that take arguments, and converts the pointer.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
@@ -273,16 +277,33 @@ addresses. The register's value shows how the address is computed from an elemen
 element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
 element that the table does not have ends the program. The places are more code of the function, so it is translated
 again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
-element that is no place in the code; what is after its end in truth and looks like such a place only makes the function
-larger.
+element that is neither a place in the code nor 0, which may stand for what there is not; what is after its end in truth
+and looks like such a place only makes the function larger.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
-  place has a number then, and these are joined as the addresses are.
-- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
-  distance to code, of which a warning tells.
+  place has a number then, and these are joined as the addresses are. The same is done where not the address but that of
+  the element is one of several.
+- **A call by a table** (`blr`; dav1d has functions of a few instructions in one) is found the same way and is a branch to
+  a block with a call for each function. So it is known what these change, and that they can be in the table by a distance,
+  by which nothing could be called at run time. A call that nothing is known of may change every register, also the one
+  with the table's address, which the next call in a loop goes by. So the calls are looked for as if such calls changed
+  none, and then the function is translated with what was found, which shows whether it holds. Where it does not, and where
+  one of the table's elements is no function of the object, it is a call through a pointer. So it is where a table of
+  addresses has something else in it, or more than 16,384 elements.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory, and in that of distances by
+  which calls go. (The addresses of functions in a table of calls stay: the program may read them for something else.) So has
+  other data with a distance to code, of which a warning tells.
+- What comes after a table whose end does not show may be other data, such as the addresses of functions that C calls. So the
+  zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
+  in the object has the address of. What comes after that stays as it is, though the jump could go there.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
-  musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
+  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack. What is loaded
+  from memory may be where the caller goes on as well, saved on the stack and loaded into any register. That shows only
+  when the program runs, so such a jump looks for it first and is a return then.
+- A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
+  twelve libraries (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
+  [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
 
 **An instruction that the processor does not have** tells the program, if it can be told: a function `void
 __rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find

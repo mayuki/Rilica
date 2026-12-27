@@ -97,7 +97,7 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     {
         foreach (var module in ModulesOfC)
         {
-            var withoutPrototype = new Dictionary<Function, Function>(ReferenceEqualityComparer.Instance);
+            var ofItsCalls = new Dictionary<Function, Function>(ReferenceEqualityComparer.Instance);
             foreach (var function in module.Functions)
             {
                 if (EntryOf(function) is not { } entry)
@@ -105,26 +105,34 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
                     continue;
                 }
 
-                if (HasPrototype(function))
+                if (SaysItsType(function))
                 {
                     _declared.Add(function, VersionOf(entry, function.FunctionType, [.. function.Arguments.Select(static argument => argument.Attributes)]));
                 }
                 else
                 {
-                    withoutPrototype.Add(function, entry);
+                    ofItsCalls.Add(function, entry);
                 }
             }
 
-            if (withoutPrototype.Count > 0)
+            if (ofItsCalls.Count > 0)
             {
-                FindTypesOfCalls(module, withoutPrototype);
+                FindTypesOfCalls(module, ofItsCalls);
             }
         }
     }
 
     /// <summary>
-    /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), which are those of its calls. Of
-    /// more than one, each has a declaration of its own.
+    /// Whether the type of a declaration is to be believed. One of assembly that is only to have its address is often <c>void
+    /// f(void);</c>, and the pointer is of another type: that of a call by the name counts, of which there is mostly none.
+    /// </summary>
+    private bool SaysItsType(Function declaration) => declaration.FunctionType is { IsVarArg: false } type &&
+        (type.Params.Length > 0 || !type.Return.IsVoid || request.Exports.Contains(declaration.Name));
+
+    /// <summary>
+    /// Finds the types of functions that C declares without a prototype (<c>int f();</c>), or with any number of arguments,
+    /// which are where they are of a function that takes just these. The types are those of the calls. Of more than one,
+    /// each has a declaration of its own.
     /// </summary>
     private void FindTypesOfCalls(Module module, Dictionary<Function, Function> entries)
     {
@@ -138,6 +146,11 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         foreach (var call in calls)
         {
             var function = (Function)call.Callee;
+            if (call.FunctionType is { IsVarArg: true, Return: var result })
+            {
+                call.FunctionType = new FunctionType { Return = result, Params = [.. call.Operands.Select(static argument => argument.Type)] };
+            }
+
             var version = VersionOf(entries[function], call.FunctionType, call.ArgumentAttributes);
             if (_declared.TryAdd(function, version) || _declared[function] == version)
             {
@@ -157,8 +170,8 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
     }
 
     /// <summary>
-    /// Finds the functions of which C has the address and no type: a declaration without a prototype that is not called,
-    /// or one of a variable.
+    /// Finds the functions of which C has the address and no type: a declaration that does not say the arguments, and is
+    /// not called, or one of a variable.
     /// </summary>
     private void FindAddresses()
     {
@@ -494,12 +507,13 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         }
 
         var type = IRTypes.OfBits(bits);
-        bool isOfJump = _tables.Contains((section, (long)relocation.Offset));
-        if (reference.IsCode && (isDistance || isOfJump))
+        bool isOfTable = _tables.TryGetValue((section, (long)relocation.Offset), out bool isOfCall);
+        if (reference.IsCode && (isDistance || (isOfTable && !isOfCall)))
         {
             // Code has no place in memory from which a distance could be. The elements of a table of jumps are read from the
-            // object. (An address in one would be that of a function, which nobody calls)
-            if (!isOfJump)
+            // object. (An address in one would be that of a function, which nobody calls. That of one that is called is what
+            // it is: others may have the address from there as well)
+            if (!isOfTable)
             {
                 NoteDistanceToCode(source, $"{section.Name}+0x{relocation.Offset:x}");
             }

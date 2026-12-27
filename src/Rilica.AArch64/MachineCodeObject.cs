@@ -47,6 +47,12 @@ public sealed class MachineCodeObject
 
     /// <summary>Where the variables of data that is never written are from.</summary>
     private readonly Dictionary<GlobalVariable, (ElfSection Section, int Start)> _constants = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The relocations of the sections that were asked for, by their offsets.</summary>
+    private readonly Dictionary<ElfSection, ElfRelocation[]> _relocations = [];
+
+    /// <summary>The places in data that relocations have the addresses of, once they were asked for.</summary>
+    private HashSet<(ElfSection Section, long Offset)>? _referred;
     private readonly Dictionary<ElfSymbol, GlobalValue> _symbols = new(ReferenceEqualityComparer.Instance);
 
     /// <summary>The names that symbols have in the program where they have others in the object.</summary>
@@ -391,9 +397,10 @@ public sealed class MachineCodeObject
             return null;
         }
 
-        // (outside the section there is no code either)
-        int length = section.Data.Length, place = offset >= 0 && offset < length ? (int)offset : length;
-        if (place < length && !code.IsCodeAt((ulong)place))
+        // (outside the section there is no code either, but what is computed from the place may be in it again: an element of a
+        // table refers to a function with the distance from the table added, which is taken off once it is read)
+        int place = (int)Math.Clamp(offset, int.MinValue, int.MaxValue);
+        if (place >= 0 && place < section.Data.Length && !code.IsCodeAt((ulong)place))
         {
             var (range, inCode) = _dataInCode[section].Find(data => place >= data.Range.Start && place < data.Range.End);
             return new Reference(inCode, place - range.Start, default);
@@ -583,10 +590,52 @@ public sealed class MachineCodeObject
         return (known ?? end, known is not null);
     }
 
+    /// <summary>
+    /// Whether something in the object has the address of a place in a section, so that something begins there. (A distance
+    /// within a section that the assembler has computed says nothing of it.)
+    /// </summary>
+    internal bool IsReferredTo(ElfSection section, long offset)
+    {
+        _referred ??=
+        [
+            .. from of in Code.Object.Sections
+               from relocation in of.Relocations
+               where relocation.Type != ElfRelocationType.NONE
+               let reference = ReferenceOf(relocation)
+               where reference is not null && !reference.Value.IsCode
+               let place = AddressOf(reference.Value)
+               where place.In is ElfSection
+               select ((ElfSection)place.In, (long)place.Offset),
+        ];
+        return _referred.Contains((section, offset));
+    }
+
     /// <summary>The relocations that change bytes from one offset of a section up to another.</summary>
-    private static IEnumerable<ElfRelocation> RelocationsIn(ElfSection section, int start, int end) =>
-        section.Relocations.Where(relocation =>
-            relocation.Type != ElfRelocationType.NONE && relocation.Offset < (ulong)end && relocation.Offset + (ulong)SizeOf(relocation.Type) > (ulong)start);
+    private IEnumerable<ElfRelocation> RelocationsIn(ElfSection section, int start, int end)
+    {
+        if (!_relocations.TryGetValue(section, out var all))
+        {
+            // (a table may have thousands of elements, each of which is looked for)
+            _relocations.Add(section, all = [.. section.Relocations.Where(static relocation => relocation.Type != ElfRelocationType.NONE).OrderBy(static relocation => relocation.Offset)]);
+        }
+
+        int low = 0, high = all.Length;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            (low, high) = all[middle].Offset + LargestRelocation <= (ulong)start ? (middle + 1, high) : (low, middle);
+        }
+
+        for (; low < all.Length && all[low].Offset < (ulong)end; low++)
+        {
+            if (all[low].Offset + (ulong)SizeOf(all[low].Type) > (ulong)start)
+            {
+                yield return all[low];
+            }
+        }
+    }
+
+    private const int LargestRelocation = 8;
 
     /// <summary>The bytes that a relocation of data changes; those of code change an instruction.</summary>
     private static int SizeOf(ElfRelocationType type) => type switch
@@ -605,7 +654,7 @@ public sealed class MachineCodeObject
         ElfSymbol? nearest = null;
         foreach (var symbol in Code.Object.Symbols)
         {
-            if (ReferenceEquals(symbol.Section, place.Section) && symbol.Name.Length > 0 && symbol.Name[0] != '$' && symbol.Value <= (ulong)place.Offset &&
+            if (ReferenceEquals(symbol.Section, place.Section) && symbol.Name.Length > 0 && symbol.Name[0] != '$' && (long)symbol.Value <= place.Offset &&
                 (nearest is null || symbol.Value > nearest.Value || (symbol.Value == nearest.Value && nearest.Binding == ElfBinding.Local)))
             {
                 nearest = symbol;
@@ -621,7 +670,7 @@ public sealed class MachineCodeObject
         }
 
         int distance = place.Offset - (int)(nearest?.Value ?? 0);
-        return distance == 0 ? name : $"{name}+0x{distance:x}";
+        return distance == 0 ? name : distance < 0 ? $"{name}-0x{-(long)distance:x}" : $"{name}+0x{distance:x}";
     }
 
     // ---- Data ----

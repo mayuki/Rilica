@@ -184,6 +184,55 @@ public sealed class MachineCodeTests
         Assert.Equal(32L, program.Call<long>("three", 10L));
     }
 
+    /// <summary>Its variable arguments are where others are, so it is a function of the types of each call.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionThatIsDeclaredWithAnyNumberOfArgumentsIsOfTheTypesOfItsCalls(AddressModel model) => Check(
+        """
+            .globl sum, never
+        sum:
+            // (the number of those after the first: whole numbers, with the ninth and the tenth on the stack)
+            cbz w0, 9f
+            stp x1, x2, [sp, #-64]!
+            stp x3, x4, [sp, #16]
+            stp x5, x6, [sp, #32]
+            str x7, [sp, #48]
+            ldr x8, [sp, #64]
+            str x8, [sp, #56]
+            mov x9, sp
+            mov x10, #0
+        1:  ldr x11, [x9], #8
+            add x10, x10, x11
+            subs w0, w0, #1
+            b.ne 1b
+            add sp, sp, #64
+            mov x0, x10
+            ret
+        9:  mov x0, #-1
+            ret
+        never:
+            ret
+        """,
+        """
+        long sum(int n, ...);
+        void never(void *, ...);
+        static __attribute__((noinline)) long by_type(int n, long a, long b)
+        {
+            long (*sums)(int, long, long, int, int) = (long (*)(int, long, long, int, int))(void *)sum;
+            return sums(n, a, b, 5, 6);
+        }
+
+        int check(void)
+        {
+            CHECK(sum(0) == -1 && sum(1, 7L) == 7 && sum(3, 1L, 2L, 3L) == 6);
+            CHECK(sum(8, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 100L) == 128);
+            CHECK(sum(2, 1L, 2L, 0.5) == 3);
+            CHECK(by_type(2, 30, 12) == 42);
+            return 0;
+        }
+        """,
+        model);
+
     // ---- Code ----
 
     [Fact]
@@ -511,7 +560,10 @@ public sealed class MachineCodeTests
             leaves:
                 b elsewhere
             jumps:
-                br x0
+                adr x9, 1f
+                add x9, x9, x0
+                br x9
+            1:  ret
             unused:
                 fsub d0, d0, d1
                 ret
@@ -524,7 +576,7 @@ public sealed class MachineCodeTests
         Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in switches (test.o, switches+0x4)", error.Message);
         Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere), leaves (test.o, leaves: of elsewhere)", error.Message);
-        Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps: x0 has what the caller left there)", error.Message);
+        Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps+0x8: x9 is computed)", error.Message);
         Assert.DoesNotContain("fsub", error.Message);
 
         // (a function has a thing once, though it is there twice)
