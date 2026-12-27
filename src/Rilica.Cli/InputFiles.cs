@@ -59,7 +59,9 @@ internal static class InputFiles
     /// find; and an object of assembly is no IR.
     /// </param>
     /// <param name="machineCode">What is done with objects of AArch64's machine code.</param>
-    public static List<LoadedInput> Load(IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip)
+    /// <param name="assembly">What is to become of the assembly in modules of IR; null: it stays as it is.</param>
+    public static List<LoadedInput> Load(
+        IReadOnlyList<InputSource> sources, string? linkedPasses = null, MachineCodeMode machineCode = MachineCodeMode.Skip, AssemblyOptions? assembly = null)
     {
         // Each parse has an LLVM context of its own, so all members can be parsed at once
         var members = new List<(int Input, InputMember Member)>();
@@ -106,7 +108,8 @@ internal static class InputFiles
                 }
                 else if (IsIR(data.Span))
                 {
-                    modules[n] = ModuleLoader.Load(data.Span, name);
+                    modules[n] = ModuleLoader.Load(data.Span, name, assembly);
+                    MachineCodeObject.ReadAssembly(modules[n]!);
                 }
                 else if (machineCode == MachineCodeMode.Lift && ElfObject.Identify(data.Span) is { IsAArch64Object: true })
                 {
@@ -142,7 +145,8 @@ internal static class InputFiles
                 parts[i] = new ModuleSource(members[linked[i]].Member.Name, members[linked[i]].Member.Data);
             }
 
-            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses);
+            modules[linked[0]] = ModuleLoader.LoadLinked(parts, LinkedModuleName, linkedPasses, assembly);
+            MachineCodeObject.ReadAssembly(modules[linked[0]]!);
         }
 
         var inputs = sources.Select(static source => new LoadedInput(source, [], [])).ToList();

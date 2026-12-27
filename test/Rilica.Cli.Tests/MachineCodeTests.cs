@@ -226,4 +226,76 @@ public sealed class MachineCodeTests : IDisposable
 
         Assert.Equal(42L, Run<long>(Request(MissingMachineCode.Trap), "twice", 21L));
     }
+
+    // ---- Assembly in C ----
+
+    private const string Reversing =
+        """
+        unsigned long reversed(unsigned long v) { __asm__("rbit %0, %0" : "+r"(v)); return v; }
+        int is_zero(int v) { __asm__ goto("cbz %w0, %l1" : : "r"(v) : : zero); return 0; zero: return 1; }
+        """;
+
+    private static LinkRequest RequestFor(string source, MachineCodeMode mode = MachineCodeMode.Skip, params string[] exports)
+    {
+        var request = new LinkRequest { MachineCode = mode, AddressModel = AddressModel.Host };
+        request.Exports.AddRange(exports);
+        request.Inputs.Add(new InputSource("c.bc", IsArchive: false, WholeArchive: true, [new InputMember("c.bc", Compile(source))]));
+        return request;
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("default<O2>")]
+    public void InlineAssemblyIsTranslatedWithoutBeingAskedFor(string? linkedPasses)
+    {
+        LinkRequest Request()
+        {
+            var request = RequestFor(Reversing, exports: ["reversed", "is_zero"]);
+            request.LinkedPasses = linkedPasses;
+            return request;
+        }
+
+        Assert.Equal(1L << 62, Run<long>(Request(), "reversed", 2L));
+        Assert.Equal(1, Run<int>(Request(), "is_zero", 0));
+        Assert.Equal(0, Run<int>(Request(), "is_zero", 5));
+    }
+
+    [Fact]
+    public void ALinkerCommandLeavesInlineAssemblyForTheCompiler()
+    {
+        string bundle = Path.Combine(_directory, "linked");
+        Assert.Equal(0, LdCommand.Run(["--export=reversed", "-o", bundle, Write("c.o", Compile(Reversing))]));
+        var request = LinkBundle.Read(bundle);
+        request.AddressModel = AddressModel.Host;
+        Assert.Equal(1L << 62, Run<long>(request, "reversed", 2L));
+    }
+
+    [Fact]
+    public void AssemblyBetweenFunctionsIsLinkedWhereMachineCodeIs()
+    {
+        const string source = "__asm__(\".globl added\\nadded: add x0, x0, x1\\nret\"); " + Caller;
+        Assert.Equal(42L, Run<long>(RequestFor(source, MachineCodeMode.Lift, "twice"), "twice", 21L));
+
+        var program = RequestFor(source, MachineCodeMode.Skip, "twice").Link(NullLogger.Instance);
+        Assert.True(program.Modules.SelectMany(static m => m.Functions).Single(static f => f.Name == "added").IsDeclaration);
+    }
+
+    [Theory]
+    [InlineData("added")]
+    [InlineData("in_c")]
+    public void AMemberOfAnArchiveIsItsCAndItsAssembly(string wanted)
+    {
+        // What nothing asks for by its name is in the program because the rest of its file is
+        var request = RequestFor($"void {wanted}(void); void f(void) {{ {wanted}(); }}", MachineCodeMode.Lift, "f");
+        byte[] member = Compile(
+            """
+            __asm__(".globl added\nadded: ret");
+            void in_c(void) { }
+            """);
+        byte[] other = Compile("__asm__(\".globl unused\\nunused: ret\"); void not_used(void) { }");
+        request.Inputs.Add(new InputSource("lib.a", IsArchive: true, WholeArchive: false, [new InputMember("lib.a(other.o)", other), new InputMember("lib.a(member.o)", member)]));
+
+        string[] files = [.. request.Link(NullLogger.Instance).Modules.Select(static m => m.Name).Where(static name => name.StartsWith("lib.a", StringComparison.Ordinal))];
+        Assert.Equal(["lib.a(member.o)", "lib.a(member.o)"], files);
+    }
 }
