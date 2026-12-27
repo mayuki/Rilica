@@ -2729,7 +2729,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
   process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
   as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
-  `O_NONBLOCK`.
+  `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program may open meanwhile.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
@@ -2930,9 +2930,10 @@ those from 32 on are queued. While a handler runs its signal is blocked and what
 several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
 wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
 has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
-does that: reads, writes, connections, locks of files, waits for other programs and futexes without a time do, `poll`,
-`select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a
-process of its own also while it computes; those that would stop it are refused.
+does that: reads, writes, connections, locks of files, the `open` of a pipe that has a name, waits for other programs and
+futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without
+a handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop
+it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the
@@ -2979,7 +2980,7 @@ an address that is not there stays an exception of .NET's.
   more. A signal is late by up to that, and a timer of 10 ms goes off as rarely.
 - A handler runs on the stack that the thread is on: `sigaltstack` is noted, and told again. The registers in the context
   (`uc_mcontext`) are 0.
-- What is written to the standard output is not interrupted, and neither is `open` of a pipe that has a name.
+- What is written to the standard output is not interrupted.
 - A signal goes to a thread that waits before one that computes, where Linux prefers the first thread: that one would take
   it later.
 - A descriptor of signals is ready for every thread once one has come for a thread (`pthread_kill`), where on Linux it is
