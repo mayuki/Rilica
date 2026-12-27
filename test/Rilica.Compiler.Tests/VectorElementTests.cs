@@ -383,4 +383,61 @@ public sealed unsafe class VectorElementTests
             """);
         Assert.DoesNotContain("VectorStoreHalves", MethodCode.CallsOf(program, "run"));
     }
+
+    public static TheoryData<int, int, string, string, Func<ulong, ulong>> FirstOnes()
+    {
+        var all = new TheoryData<int, int, string, string, Func<ulong, ulong>>();
+        foreach (int size in (int[])[4, 8])
+        {
+            for (int bits = 8; bits <= 32; bits *= 2)
+            {
+                int count = size * 8 / bits, width = bits;
+                string vector = $"<{count} x i{bits}>";
+                all.Add(count, bits, $"i{size * 8}", $"%r = bitcast {vector} %v to i{size * 8}", static all => all);
+                all.Add(count, bits, vector, $"%r = or {vector} %v, zeroinitializer", static all => all);
+                if (count > 1)
+                {
+                    all.Add(count, bits, $"i{bits}", $"%r = extractelement {vector} %v, i32 0", all => all & (ulong.MaxValue >> (64 - width)));
+                }
+
+                if (count > 1 && bits < 32)
+                {
+                    all.Add(count, bits, "i32", $"%e = extractelement {vector} %v, i32 0\n%r = sext i{bits} %e to i32", all => (uint)((int)((uint)all << (32 - width)) >> (32 - width)));
+                    all.Add(count, bits, "i32", $"%e = extractelement {vector} %v, i32 1\n%r = zext i{bits} %e to i32", all => (all >> width) & (ulong.MaxValue >> (64 - width)));
+                }
+            }
+        }
+
+        return all;
+    }
+
+    /// <summary>
+    /// The first element, or all of them as one integer, of a vector that was read as floating point into a register of its own:
+    /// the JIT of .NET 10 moves that register as if it were one for integers, if the runtime's <c>ToScalar</c> asks for it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(FirstOnes))]
+    public void TheFirstElementIsReadFromItsRegister(int count, int bits, string type, string code, Func<ulong, ulong> expected)
+    {
+        int size = count * bits / 8;
+        string vector = $"<{count} x i{bits}>";
+        using var program = Build($$"""
+            declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+            define void @run(ptr %from, ptr %to) {
+              %a = alloca {{vector}}, align 8
+              call void @llvm.memcpy.p0.p0.i64(ptr align 8 %a, ptr align 1 %from, i64 {{size}}, i1 false)
+              %v = load {{vector}}, ptr %a, align 8
+              {{code}}
+              store {{type}} %r, ptr %to, align 1
+              %w = load {{vector}}, ptr %a, align 8
+              %behind = getelementptr i8, ptr %to, i64 8
+              store {{vector}} %w, ptr %behind, align 1
+              ret void
+            }
+            """);
+        ulong from = size == 4 ? 0x9A8B_7C6D : 0xF1E2_D3C4_9A8B_7C6D;
+        ulong* to = stackalloc ulong[2];
+        program.Call("run", (nint)(&from), (nint)to);
+        Assert.Equal((expected(from), from), (to[0], to[1]));
+    }
 }
