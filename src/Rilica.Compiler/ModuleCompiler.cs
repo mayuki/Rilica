@@ -710,6 +710,8 @@ internal sealed partial class ModuleCompiler
                 try
                 {
                     _compiling = _inlining[_inliningPositions[target.Function]].Facts;
+                    ShortComparisons.Run(target.Function);
+                    BytesAsNumbers.Run(target.Function);
                     VectorNarrowing.Run(target.Function);
                     NarrowComputations.Run(target.Function);
                     ElementSums.Run(target.Function);
