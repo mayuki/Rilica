@@ -1144,7 +1144,9 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   `ConditionalSelect` and the processor want; `PlanMaskLanes` decides the width for each such value before any
   code (a comparison and a truncation by their operands; `and`, `or`, `xor`, a phi and a `select` by theirs), and
   where a mask is used at another width it is widened or narrowed with its sign. As an integer (`bitcast` to
-  `i16`) it is `ExtractMostSignificantBits`.
+  `i16`) it is `ExtractMostSignificantBits`. An element is all ones or all zeros, whatever its width: what counts,
+  shifts, saturates or divides integers of one bit (`llvm.ctpop.v16i1`) is the logic that it comes to, not the operation
+  of the elements, and a sum of all is whether the number of those that hold is odd.
 - **Direct calls**: the arithmetic, the bitwise operations, shifts by one count, comparisons, `select`, the conversions
   between widths and between integers and floating point, the least and greatest, the saturating sums, `abs`, `sqrt`,
   the roundings, `fma`, the sums and the other reductions, the elements taken and put, and a `shufflevector` that is a
