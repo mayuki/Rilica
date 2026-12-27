@@ -107,8 +107,18 @@ internal static unsafe partial class HostKernel
     // ---- Signals ----
 
     /// <summary>Sends a process a signal, or all of a group (<c>kill</c>).</summary>
-    public static long SendSignal(int process, int signal) =>
-        s_isMacOS && signal != 0 && MacOS.SignalOf(signal) == 0 ? -(long)LinuxErrno.Invalid : Answer(kill(process, s_isMacOS ? MacOS.SignalOf(signal) : signal));
+    public static long SendSignal(int process, int signal)
+    {
+        if (!s_isMacOS)
+        {
+            return Answer(kill(process, signal));
+        }
+
+        // (Linux looks for the process before it looks at the signal, macOS after)
+        int number = MacOS.SignalOf(signal);
+        long answer = Answer(kill(process, number));
+        return answer == 0 && number == 0 && signal != 0 ? -(long)LinuxErrno.Invalid : answer;
+    }
 
     /// <summary>What was done with a signal of the process's before it was ignored, by the signal.</summary>
     private static readonly Dictionary<int, byte[]> s_ignored = [];
@@ -302,7 +312,8 @@ internal static unsafe partial class HostKernel
 
         public static ProcessNews Convert(in ProcessNews found)
         {
-            // (siginfo_t has no room between its third number and the process's here)
+            // (siginfo_t has no room between its third number and the process's here, and the user is always 0: a child has
+            // that of its parent, unless it was root's and has given that up)
             const int Exited = 1, Child = 17;
             var here = MemoryMarshal.Cast<ProcessNews, int>(new ReadOnlySpan<ProcessNews>(in found));
             return here[3] == 0 ? default : new()
@@ -310,7 +321,7 @@ internal static unsafe partial class HostKernel
                 Signal = Child,
                 Code = here[2],
                 Process = here[3],
-                User = (uint)here[4],
+                User = getuid(),
                 Status = here[2] == Exited ? here[5] : LinuxSignalOf(here[5]),
             };
         }
