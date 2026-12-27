@@ -25,6 +25,7 @@ public abstract class FileMappingTests : IDisposable
         long give_back(long from, long length) { return unmap(at + from, length); }
         long put(long place, long value) { return at[place] = (char)value; }
         long get(long place) { return at[place]; }
+        char *where(void) { return at; }
         long synchronize(long from, long length, long flags) { return CALL(227, at + from, length, flags, 0, 0); }
         long protect(long from, long length, long protection) { return CALL(226, at + from, length, protection, 0, 0); }
         long drop(long from, long length) { return CALL(233, at + from, length, 4, 0, 0); }
@@ -108,13 +109,16 @@ public abstract class FileMappingTests : IDisposable
     private readonly string _directory = Directory.CreateTempSubdirectory("rilica-mapping-").FullName;
     private readonly LinuxProgram _program;
 
-    protected FileMappingTests(AddressModel model)
+    /// <param name="model">Where the program's memory is.</param>
+    /// <param name="copies">Whether files are read into such pages by way of a copy, as macOS needs it.</param>
+    protected FileMappingTests(AddressModel model, bool copies = false)
     {
         Assert.SkipUnless(OtherProcess.SharesFiles, OtherProcess.SharesNoFiles);
         Assert.SkipWhen(model == AddressModel.Isolated && OperatingSystem.IsWindows(), "Windows puts no pages of a file in place of others.");
         File.WriteAllText(FilePath, new string('a', (int)Page) + "bcd");
         _program = LinuxProgram.BuildFreestanding(Source, model);
         _program.Host.RootDirectory = _directory;
+        _program.Host.CopiesPagesOfFiles |= copies;
     }
 
     private string FilePath => Path.Combine(_directory, "data");
@@ -478,6 +482,30 @@ public abstract class FileMappingTests : IDisposable
     }
 
     [Fact]
+    public unsafe void AreToldFromOtherMemory()
+    {
+        // (where a file is not to be read into such pages, the host has to know all of them)
+        long file = Open("data", 2);
+        Assert.Equal(0, Call("map_file", file, 2 * Large, ReadWrite, Shared, 0));
+        long pages = _program.CallForPointer("where");
+        Assert.True(AreOfFile(0, 1));
+        Assert.True(AreOfFile(2 * Large - 1, 1));
+        Assert.Equal(0, Call("give_back", Large, Large));
+        Assert.True(AreOfFile(Large - 1, 1));
+        Assert.False(AreOfFile(Large, 1));
+
+        Assert.Equal(0, Call("map_file", -1, Large, ReadWrite, Private | 0x20, 0));
+        pages = _program.CallForPointer("where");
+        Assert.False(AreOfFile(0, (int)Large));
+
+        bool AreOfFile(long place, int length)
+        {
+            var memory = _program.Host.Memory;
+            return memory.AreOfFile((byte*)memory.PointerTo(pages, 1, writes: false) + place, length);
+        }
+    }
+
+    [Fact]
     public void AreBesideOtherPages()
     {
         File.WriteAllBytes(FilePath, [.. Enumerable.Range(0, 40).SelectMany(static page => Enumerable.Repeat((byte)page, (int)Page))]);
@@ -490,6 +518,12 @@ public sealed class IsolatedFileMappingTests() : FileMappingTests(AddressModel.I
 
 /// <summary>For a program whose pointers are addresses of the host.</summary>
 public sealed class HostAddressFileMappingTests() : FileMappingTests(AddressModel.Host);
+
+/// <summary>As on macOS, which is given no such page to read a file into, or to write one from.</summary>
+public sealed class IsolatedCopiedFileMappingTests() : FileMappingTests(AddressModel.Isolated, copies: true);
+
+/// <inheritdoc cref="IsolatedCopiedFileMappingTests"/>
+public sealed class HostAddressCopiedFileMappingTests() : FileMappingTests(AddressModel.Host, copies: true);
 
 /// <summary>The pages of files in a memory of a program's own, without the program.</summary>
 public sealed class FilePagesTests
