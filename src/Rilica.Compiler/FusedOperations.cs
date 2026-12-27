@@ -13,7 +13,7 @@ namespace Rilica.Compiler;
 /// is for Arm64 only, and is to change nothing for x64.</para>
 /// <para>This is the last of the passes on vectors: what x64 has something for is found before.</para>
 /// </remarks>
-internal sealed class FusedOperations : FunctionRewriting
+internal sealed partial class FusedOperations : FunctionRewriting
 {
     /// <summary>
     /// The instructions of NEON's that the compiler has as intrinsics of its own: this and AArch64's name.
@@ -163,6 +163,11 @@ internal sealed class FusedOperations : FunctionRewriting
             {
                 _uses[operand] = _uses.GetValueOrDefault(operand) + 1;
             }
+
+            if (instruction is StoreInst store)
+            {
+                _stored.Add(store.Operands[0]);
+            }
         }
     }
 
@@ -178,7 +183,7 @@ internal sealed class FusedOperations : FunctionRewriting
     public static void Run(Function function)
     {
         // (few functions have any)
-        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Type is VectorType && (i.Op is Opcode.Add or Opcode.Sub or Opcode.Mul or Opcode.Shl or Opcode.LShr or Opcode.AShr || i is CallInst))))
+        if (function.Blocks.Any(static block => block.Instructions.Any(static i => i.Type is VectorType)))
         {
             var fused = new FusedOperations(function);
             fused.ReplaceEach(fused.Replace);
@@ -186,6 +191,25 @@ internal sealed class FusedOperations : FunctionRewriting
     }
 
     private Value? Replace(Instruction instruction, List<Instruction> code)
+    {
+        if (instruction is not { Type: VectorType { Size: 8 or 16 } type, Op: not (Opcode.Phi or Opcode.Load) } || FunctionCompiler.IsMask(type))
+        {
+            return Fuse(instruction, code);
+        }
+
+        var found = Fuse(instruction, code);
+        if (OnArm(instruction, found, type) is not (var method, var operands) || Array.Exists(operands, static operand => operand.Type.Size > 16))
+        {
+            return found;
+        }
+
+        // (the steps of a method that was called already are that one's)
+        var steps = instruction is CallInst { IntrinsicName: { } name } call && ArmInstructions.MethodIn(name) is not null ? call.Operands[^1] : found ?? Copy(code, instruction);
+        return Call(code, ArmInstructions.Prefix + method, type, [.. operands, steps]);
+    }
+
+    /// <summary>What the runtime has a method for.</summary>
+    private Value? Fuse(Instruction instruction, List<Instruction> code)
     {
         if (instruction.Type is not VectorType { Element: IntType { Bits: 8 or 16 or 32 or 64 } } type || SizeOf(type) is not (<= 16 or 32))
         {
@@ -278,6 +302,9 @@ internal sealed class FusedOperations : FunctionRewriting
     {
         Instruction { Op: Opcode.BitCast, Operands: [var same] } => IsOfHalf(same),
         ShuffleVectorInst { Operands: [var from, _] } => value.Type.Size < 16 || IsOfHalf(from),
+
+        // (the steps of one of Arm64's own instructions, which may be what is computed there as well)
+        CallInst { IntrinsicName: { } name } call when ArmInstructions.Is(FunctionCompiler.BaseName(name)) => value.Type.Size < 16 || IsOfHalf(call.Operands[^1]),
         CallInst or Instruction { Op: Opcode.Trunc or Opcode.FPTrunc } => value.Type.Size < 16,
 
         // (what is read, handed or computed by elements is of 128 bits, whatever of them the vector is)

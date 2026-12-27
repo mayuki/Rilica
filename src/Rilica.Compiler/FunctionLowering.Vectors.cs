@@ -49,13 +49,17 @@ internal sealed partial class FunctionLowering
         { Op: Opcode.ShuffleVector or Opcode.InsertElement } => IsOfWideVectors(instruction),
         { Op: Opcode.BitCast or Opcode.ExtractElement } =>
             IsOfWideVectors(instruction) || IsMaskInStretches(instruction.Operands[0]) || IsOfWideIntegers(instruction),
-        CallInst call when IsReduction(call) => IsOfWideVectors(call) || IsMaskInStretches(call.Operands[^1]),
+        CallInst call when IsReduction(call) => !IsReducedAtOnce(call) || IsOfWideVectors(call) || IsMaskInStretches(call.Operands[^1]),
         _ => ElementsAtOnce(instruction) > 0 || IsOfWideIntegers(instruction),
     };
 
     private bool IsOfWideVectors(Instruction instruction) =>
         (instruction.Type is VectorType && _aggregates.IsSplit(instruction.Type)) ||
         Array.Exists(instruction.Operands, operand => operand.Type is VectorType && _aggregates.IsSplit(operand.Type));
+
+    /// <summary>Whether the function compiler has all elements as one: integers, of which there are as many as fill a vector or half of it and so on.</summary>
+    private static bool IsReducedAtOnce(CallInst call) =>
+        call.Type is IntType && (FunctionCompiler.IsMask(call.Operands[0].Type) || int.IsPow2(CountOf(call.Operands[0])));
 
     private static bool IsReduction(CallInst call) => call.IntrinsicName?.StartsWith(ReductionPrefix, StringComparison.Ordinal) == true;
 
@@ -108,8 +112,26 @@ internal sealed partial class FunctionLowering
             type is VectorType vector && !FunctionCompiler.IsMask(type) ? _aggregates.MostElements(vector.Element) : int.MaxValue;
     }
 
+    /// <summary>Whether no vector operation of the runtime does what an instruction does to each element.</summary>
     private static bool IsOneByOne(Instruction instruction)
     {
+        switch (instruction.Op)
+        {
+            // (of truth values it is one operation of logic)
+            case Opcode.UDiv or Opcode.SDiv when FunctionCompiler.IsMask(instruction.Type):
+                return false;
+
+            // (a division by one constant is made a product after this)
+            case Opcode.UDiv or Opcode.SDiv or Opcode.URem or Opcode.SRem:
+                return !VectorDivisions.IsByOneConstant(instruction, out _, out _);
+            case Opcode.FRem:
+                return true;
+
+            // (a number of 64 bits as a double first would be rounded twice)
+            case Opcode.SIToFP or Opcode.UIToFP:
+                return BitsOf(instruction.Operands[0].Type) == 64 && BitsOf(instruction.Type) == 32;
+        }
+
         if (instruction is not CallInst { IntrinsicName: { } name })
         {
             return false;
@@ -663,26 +685,29 @@ internal sealed partial class FunctionLowering
 
     /// <summary>
     /// What an operation makes of all elements: of each stretch and the next, element by element, and then of the one
-    /// that is left. Numbers that are rounded are summed one after the other, as the IR has it.
+    /// that is left. Numbers that are rounded are summed one after the other, as the IR has it, and the least of such numbers
+    /// is that of both halves of a vector, of the halves of those and so on: the runtime has neither.
     /// </summary>
     private Value ComputeReduction(CallInst call, string operation, List<Instruction> code)
     {
         var source = call.Operands[^1];
         int length = LengthOf(source);
-        var stretches = StretchesOf(code, call, source, length);
         if (operation is "fadd" or "fmul")
         {
-            var result = Map(call.Operands[0]);
-            foreach (var stretch in stretches)
+            // (what is counted from is mostly what changes nothing: a zero below zero, or one)
+            var start = Map(call.Operands[0]);
+            Value? result = start is ConstantFloat { Value: var number, Type: FloatType { Bits: 32 or 64 } } &&
+                (operation == "fadd" ? number == 0 && double.IsNegative(number) : number == 1) ? null : start;
+            foreach (var element in StretchesOf(code, call, source, 1))
             {
-                result = Append(code, call, length == 1
-                    ? new Instruction { Type = call.Type, Op = operation == "fadd" ? Opcode.FAdd : Opcode.FMul, Operands = [result, stretch] }
-                    : Reduce(stretch, [result, stretch]));
+                result = result is null ? element : AppendOne(
+                    code, call, new Instruction { Type = call.Type, Op = operation == "fadd" ? Opcode.FAdd : Opcode.FMul, Operands = [result, element] });
             }
 
-            return result;
+            return result!;
         }
 
+        var stretches = StretchesOf(code, call, source, length);
         // (the last may be shorter, and is by itself then)
         bool isLastShorter = length > 1 && CountOf(stretches[^1]) < CountOf(stretches[0]);
         var made = stretches[0];
@@ -693,13 +718,34 @@ internal sealed partial class FunctionLowering
 
         if (length > 1)
         {
-            made = Append(code, call, Reduce(made, [made]));
+            made = Reduced(made);
         }
 
-        return isLastShorter ? Both(made, Append(code, call, Reduce(stretches[^1], [stretches[^1]]))) : made;
+        return isLastShorter ? Both(made, Reduced(stretches[^1])) : made;
 
-        CallInst Reduce(Value vector, Value[] operands) =>
-            Intrinsic($"{ReductionPrefix}{operation}.{SuffixOf(vector.Type)}", call.Type, operands);
+        Value Reduced(Value vector)
+        {
+            var reduction = Intrinsic($"{ReductionPrefix}{operation}.{SuffixOf(vector.Type)}", call.Type, [vector]);
+            if (IsReducedAtOnce(reduction))
+            {
+                return Append(code, call, reduction);
+            }
+
+            for (int half = CountOf(vector) / 2; half > 1 && CountOf(vector) == 2 * half; half /= 2)
+            {
+                vector = Both(
+                    Shuffle(code, call, vector, null, [.. Enumerable.Range(0, half)]),
+                    Shuffle(code, call, vector, null, [.. Enumerable.Range(half, half)]));
+            }
+
+            Value result = Element(code, call, vector, Int64(0));
+            for (int i = 1; i < CountOf(vector); i++)
+            {
+                result = Both(result, Element(code, call, vector, Int64(i)));
+            }
+
+            return result;
+        }
 
         Value Both(Value first, Value second)
         {

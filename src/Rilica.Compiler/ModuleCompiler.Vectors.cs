@@ -8,10 +8,10 @@ internal sealed partial class ModuleCompiler
 {
     // What an assembly with vectors refers to, and one without does not: made when the first vector is compiled
     private AssemblyReferenceHandle _intrinsics;
-    private readonly TypeReferenceHandle[] _vectorTypes = new TypeReferenceHandle[3];
-    private readonly TypeReferenceHandle[] _vectorMethods = new TypeReferenceHandle[3];
+    private readonly TypeReferenceHandle[] _vectorTypes = new TypeReferenceHandle[4];
+    private readonly TypeReferenceHandle[] _vectorMethods = new TypeReferenceHandle[4];
 
-    private static int WidthIndex(int width) => width switch { 128 => 0, 256 => 1, _ => 2 };
+    private static int WidthIndex(int width) => width switch { 128 => 0, 256 => 1, 512 => 2, _ => 3 };
 
     private TypeReferenceHandle VectorReference(TypeReferenceHandle[] references, int width, string suffix)
     {
@@ -44,7 +44,7 @@ internal sealed partial class ModuleCompiler
         _ => SigType.Double,
     };
 
-    /// <summary><c>Vector128&lt;T&gt;</c>, <c>Vector256&lt;T&gt;</c> or <c>Vector512&lt;T&gt;</c> in a signature.</summary>
+    /// <summary><c>Vector128&lt;T&gt;</c>, <c>Vector256&lt;T&gt;</c>, <c>Vector512&lt;T&gt;</c> or <c>Vector64&lt;T&gt;</c> in a signature.</summary>
     public SigType VectorSig(int width, SigType element) =>
         SigType.GenericValueType(VectorReference(_vectorTypes, width, "`1"), element);
 
@@ -52,7 +52,7 @@ internal sealed partial class ModuleCompiler
     public int VectorToken(CilType type) => MetadataTokens.GetToken(Writer.GetTypeSpecification(Sig(type)));
 
     /// <summary>
-    /// The token of a method of <c>Vector128</c>, <c>Vector256</c> or <c>Vector512</c>, for a call of it. A generic
+    /// The token of a method of <c>Vector128</c>, or of the class for another width, for a call of it. A generic
     /// method is given the types it is called with, and its signature names its type parameters
     /// (<see cref="SigType.MethodParameter"/>).
     /// </summary>
@@ -74,6 +74,36 @@ internal sealed partial class ModuleCompiler
         SigType[] parameters = [.. Enumerable.Repeat(vector, vectors), .. byCount ? [SigType.Int32] : (SigType[])[]];
         return Writer.GetMemberReference(Writer.GetTypeSpecification(VectorSig(width, element)), name, Signature.Method(vector, parameters));
     }
+
+    /// <summary>The token of a method of Arm64's instructions (<c>AdvSimd</c>), or of whether the processor has them where none is named.</summary>
+    public int ArmMethod(ArmInstructions.Method? method)
+    {
+        VectorReference(_vectorTypes, 128, "`1");
+        var type = Writer.GetTypeReference(_intrinsics, "System.Runtime.Intrinsics.Arm", "AdvSimd");
+        return method is null
+            ? Writer.GetMemberReference(type, "get_IsSupported", Signature.Method(SigType.Boolean, []))
+            : Writer.GetMemberReference(
+                method.IsOfArm64 ? Writer.GetTypeReference(type, "", "Arm64") : type,
+                method.Name,
+                Signature.Method(TypeOf(method.Result), [.. method.Parameters.Select(TypeOf)]));
+
+        SigType TypeOf(ArmInstructions.Parameter parameter) => parameter switch
+        {
+            { Width: 0 } => SigType.UInt8,
+            { Vectors: 1 } => VectorSig(parameter.Width, LaneSig(parameter.Lane, parameter.IsSigned)),
+            _ => TupleOf(parameter),
+        };
+    }
+
+    /// <summary>The token of the constructor of what an instruction takes several vectors as that follow each other.</summary>
+    public int ArmTuple(ArmInstructions.Parameter parameter) => Writer.GetMemberReference(
+        Writer.GetTypeSpecification(TupleOf(parameter)),
+        ".ctor",
+        Signature.Method(SigType.Void, [.. Enumerable.Range(0, parameter.Vectors).Select(SigType.TypeParameter)], hasThis: true));
+
+    private SigType TupleOf(ArmInstructions.Parameter parameter) => SigType.GenericValueType(
+        Writer.GetTypeReference(_systemRuntime, "System", $"ValueTuple`{parameter.Vectors}"),
+        [.. Enumerable.Repeat(VectorSig(parameter.Width, LaneSig(parameter.Lane, parameter.IsSigned)), parameter.Vectors)]);
 
     /// <summary>A method of the runtime's helpers that is generic in the elements of its vectors.</summary>
     public int VectorOps(string name, SigType returns, SigType[] parameters, SigType element)

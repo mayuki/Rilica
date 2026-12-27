@@ -564,15 +564,10 @@ public abstract unsafe class VectorIdiomTests(int widest)
             }
         }
 
+        // (one element after the other would be put into a vector again)
         void Of<T>(string op, T by, Func<T, T> expected) where T : unmanaged, IBinaryInteger<T> => Assert.DoesNotContain(
-            "VectorBinary",
+            "WithElement",
             Run<T, T>(count, $"%r = {op} <{count} x i{bits}> %a, {Repeat(count, bits, long.CreateTruncating(by))}", (a, _) => expected(a)));
-    }
-
-    [Fact]
-    public void ADivisionByOtherNumbersIsDoneByElements()
-    {
-        Assert.Contains("VectorBinary", Run<ushort, ushort>(8, $"%one = or <8 x i16> %b, {Repeat(8, 16, 1)}\n%r = udiv <8 x i16> %a, %one", static (a, b) => (ushort)(a / (b | 1))));
     }
 
     // ---- What a loop's vectors were given for how it was written (VectorNarrowing) ----
