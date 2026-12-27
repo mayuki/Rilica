@@ -2338,8 +2338,12 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
   blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
   taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods. Where no
-  choice makes every method fit (a function that is one long block), the function stays one method.
+  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods.
+- **A chain of blocks**, each of which leads to all the rest, has no such parts but its last blocks, and is taken apart
+  from there: the largest part is taken out, then the largest that there is without it, and so on. What several of these
+  lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
+  Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
+  function that is one long block), the function stays one method.
 - **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
   function's arguments and, after them, the locals that its code touches and that hold something where it is
   entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
@@ -3405,6 +3409,5 @@ What is not as on Linux there:
   in an object of WebAssembly (`v128`); in bitcode they are compiled ([Vectors](#vectors)).
 - **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
   blocks that one block dominates can be taken out of it ([A function as several
-  methods](#a-function-as-several-methods)). One that is a single long block, or a chain of blocks each of which
-  leads to all the rest, has no such parts and stays one method, which the JIT does not optimize: a part would
-  have to be entered at more than one place. None of the programs that are measured has such a function.
+  methods](#a-function-as-several-methods)). One that is a single long block has no such parts and stays one method, which
+  the JIT does not optimize. None of the programs that are measured has such a function.

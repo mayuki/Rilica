@@ -111,4 +111,53 @@ public class MethodPartTests
             Assert.True(Parts(parted) >= 3, $"{Parts(parted)} parts at {level}");
         }
     }
+
+    /// <summary>
+    /// Blocks each of which leads to all the rest: no part of them is the most that fits but the last ones, and what is before
+    /// those is still too much. One thing here is reached from everywhere (what counts an error), and so are the starts of loops.
+    /// </summary>
+    [Theory]
+    [InlineData(Linker.AddressModel.Isolated)]
+    [InlineData(Linker.AddressModel.Host)]
+    public void AChainOfBlocksIsSeveralMethods(Linker.AddressModel model)
+    {
+        var steps = Enumerable.Range(1, 40).Select(static i => $$"""
+                if ((x ^ {{i}}) % 5 == 1) { y += x * {{i}}; table[y & 15] ^= x; } else x -= y >> {{(i % 7) + 1}};
+                if (y % 97 == {{i}}) goto odd;
+                {{(i % 8 == 0 ? $"for (int i = 0; i < (int)(x & 7); i++) {{ y = y * 31 + table[i]; if (y % 89 == {i}) goto odd; }}" : "")}}
+            """);
+        string source = $$"""
+            static unsigned table[16];
+            unsigned run(unsigned x, unsigned y)
+            {
+                for (int turn = 0; turn < 3; turn++)
+                {
+            {{string.Join('\n', steps)}}
+                    continue;
+            odd:
+                    y ^= x * 77 + turn;
+                    table[turn] += y;
+                }
+                return x ^ y;
+            }
+            """;
+        CompiledProgram Build(int instructions) => CompiledProgram.Build(source, new CompiledProgram.Options
+        {
+            ClangOptions = ["-O1"],
+            Link = options => options.AddressModel = model,
+            Compile = options =>
+            {
+                options.MethodLimits.Instructions = instructions;
+                options.MethodLimits.SmallestPart = 12;
+            },
+        });
+        using var whole = Build(20_000);
+        Assert.Equal(0, Parts(whole));
+        using var parted = Build(1200);
+        Assert.InRange(Parts(parted), 2, 8);
+        for (int i = 0; i < 300; i++)
+        {
+            Assert.Equal(whole.Call<int>("run", i * 7919, i), parted.Call<int>("run", i * 7919, i));
+        }
+    }
 }
