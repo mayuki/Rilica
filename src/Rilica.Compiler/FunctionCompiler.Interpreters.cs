@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Numerics;
 using Rilica.Compiler.Emit;
 using Rilica.IR;
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
@@ -146,6 +147,9 @@ internal sealed partial class FunctionCompiler
         // A bit for each of them: there are never many, and what is beyond 64 stays as it is
         int blocks = _function.Blocks.Count;
         var held = Enumerable.Range(0, tracked.Count).Where(v => MaskOf(tracked[v]) != 0).ToArray();
+        var made = held.ToLookup(v => tracked[v].Parent.Index);
+        var isHeld = new BitArray(tracked.Count);
+        Array.ForEach(held, v => isHeld[v] = true);
         ulong MaskOf(Value value) =>
             value is Instruction instruction && number[instruction.Id] is >= 0 and var v && Array.IndexOf(changing, united[v]) is >= 0 and < 64 and var bit ? 1UL << bit : 0;
 
@@ -155,7 +159,8 @@ internal sealed partial class FunctionCompiler
         foreach (var block in _function.Blocks)
         {
             int b = block.Index;
-            var own = events[b] = [];
+            List<(int At, LocalEvent Kind, ulong Mask, CallInst? Call)> own = [];
+            int[]? here = null;
             foreach (var instruction in block.Instructions)
             {
                 if (instruction is PhiInst)
@@ -170,23 +175,35 @@ internal sealed partial class FunctionCompiler
                     read |= MaskOf(OperandOf(instruction, i));
                 }
 
+                bool isPlace = false;
                 if (instruction is CallInst call)
                 {
                     read |= MaskOf(call.Callee);
-                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(call, b, at) is not 0 and var across)
+                    isPlace = (EffectsOf(call) & Effects.Writes) != 0;
+                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(here ??= [.. HeldInto(b), .. made[b]], call, b, at) is not 0 and var across)
                     {
-                        own.Add((at, LocalEvent.Call, across, call));
+                        if (isPlace)
+                        {
+                            own.Add((at, LocalEvent.Call, across, call));
+                        }
+                        else
+                        {
+                            // One that only reads memory may be computed where it is used, before or after another, or not at all where
+                            // a condition does without it. So what it sets aside comes back at once, and nothing else counts on it
+                            _aroundCalls[call] = (LocalsOf(across), LocalsOf(across));
+                            read |= across;
+                        }
                     }
-                }
-                else if (read != 0)
-                {
-                    // (which may compute a call among its operands first)
-                    own.Add((at, LocalEvent.ReadAfterCall, read, null));
                 }
 
                 if (read != 0)
                 {
                     own.Add((at, LocalEvent.Read, read, null));
+                    if (!isPlace)
+                    {
+                        // (which may compute a call among its operands first)
+                        own.Add((at, LocalEvent.ReadAfterCall, read, null));
+                    }
                 }
 
                 if (MaskOf(instruction) is not 0 and var mask)
@@ -195,14 +212,15 @@ internal sealed partial class FunctionCompiler
                 }
             }
 
-            own.Sort(static (a, b) => a.At != b.At ? a.At.CompareTo(b.At) : a.Kind.CompareTo(b.Kind));
+            // (calls that are operands of one instruction stay in their order, which is that of the block)
+            events[b] = [.. own.OrderBy(static each => each.At).ThenBy(static each => each.Kind)];
         }
 
         // The values that are there before a call and needed after it
-        ulong MaskAcross(CallInst call, int b, int at)
+        ulong MaskAcross(int[] here, CallInst call, int b, int at)
         {
             ulong across = 0;
-            foreach (int v in held)
+            foreach (int v in here)
             {
                 bool isThere = liveIn[b][v] || (tracked[v].Parent.Index == b && written[v] < at && _evaluatedAt[tracked[v].Id] != _evaluatedAt[call.Id]);
                 if (isThere && (liveOut[b][v] || (lastRead.TryGetValue(((long)v * blocks) + b, out int last) && last > at)))
@@ -212,6 +230,20 @@ internal sealed partial class FunctionCompiler
             }
 
             return across;
+        }
+
+        // (of thousands of values few are there in any one block: they are looked for by 32 at a time)
+        IEnumerable<int> HeldInto(int b)
+        {
+            var words = new int[(tracked.Count + 31) / 32];
+            new BitArray(liveIn[b]).And(isHeld).CopyTo(words, 0);
+            for (int i = 0; i < words.Length; i++)
+            {
+                for (uint word = (uint)words[i]; word != 0; word &= word - 1)
+                {
+                    yield return (32 * i) + BitOperations.TrailingZeroCount(word);
+                }
+            }
         }
 
         // The edges: which of them they write, and which they read
@@ -254,23 +286,25 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        // Which are in their places where a block begins, whichever way led there
+        // Which are in their places where a block begins, whichever way led there. (A block takes what was found of those before it in
+        // the same round, so that the rounds are as many as loops are in each other, and not as many as blocks)
+        var into = edges.ToLookup(static edge => edge.To);
+        var outOf = edges.ToLookup(static edge => edge.From);
         var asideInto = new ulong[blocks];
         var asideOutOf = new ulong[blocks];
         Array.Fill(asideOutOf, ulong.MaxValue);
         for (bool changed = true; changed;)
         {
             changed = false;
-            Array.Fill(asideInto, ulong.MaxValue);
-            asideInto[0] = 0;
-            foreach (var (from, to, writes, _) in edges)
-            {
-                asideInto[to] &= asideOutOf[from] & ~writes;
-            }
-
             foreach (int b in dominators.Order)
             {
-                ulong aside = asideInto[b];
+                ulong aside = b == 0 ? 0 : ulong.MaxValue;
+                foreach (var (from, _, writes, _) in into[b])
+                {
+                    aside &= asideOutOf[from] & ~writes;
+                }
+
+                asideInto[b] = aside;
                 foreach (var (_, kind, mask, _) in events[b])
                 {
                     aside = AsideAfter(aside, kind, mask);
@@ -295,15 +329,15 @@ internal sealed partial class FunctionCompiler
         for (bool changed = true; changed;)
         {
             changed = false;
-            Array.Clear(readAfter);
-            foreach (var (from, to, writes, reads) in edges)
-            {
-                readAfter[from] |= (readFrom[to] & ~writes) | reads;
-            }
-
             for (int i = dominators.Order.Count - 1; i >= 0; i--)
             {
                 int b = dominators.Order[i];
+                readAfter[b] = 0;
+                foreach (var (_, to, writes, reads) in outOf[b])
+                {
+                    readAfter[b] |= (readFrom[to] & ~writes) | reads;
+                }
+
                 ulong needed = NeededFrom(b, isLast: false);
                 changed |= readFrom[b] != needed;
                 readFrom[b] = needed;

@@ -90,6 +90,12 @@ public class InterpreterRegisterTests
                 return (y, x);
             }),
             ("%x# = mul i64 %x, 3", "op#", "%y", "%x#", static (x, y, o, k, w) => (y, x * 3)),
+            // Comparisons of memory, which only read it: one that a condition may pass over, and two that are computed where they are
+            // used, in any order. What is needed after them is needed after a call then
+            ("%n# = load i64, ptr @length\n%f# = trunc i64 %x to i1\n%p# = and i64 %y, 3\n%q# = getelementptr i8, ptr @names, i64 %p#\n%m# = call i32 @rilica.memory.compare(ptr @names, ptr %q#, i64 %n#)\n%e# = icmp eq i32 %m#, 0\n%t# = and i1 %f#, %e#\nbr i1 %t#, label %both#, label %join#\nboth#:\n%b# = add i64 %y, 9\nbr label %join#\njoin#:\n%y# = phi i64 [ %y, %op# ], [ %b#, %both# ]\n%w# = call i64 @work(i64 %o#)\n%x# = add i64 %x, %w#",
+                "join#", "%x#", "%y#", static (x, y, o, k, w) => (x + w.Work(o), (x & 1) != 0 && (y & 3) == 0 ? y + 9 : y)),
+            ("%n# = load i64, ptr @length\n%s# = add i64 %x, %y\n%w# = call i64 @work(i64 %s#)\n%p# = and i64 %y, 3\n%q# = getelementptr i8, ptr @names, i64 %p#\n%m# = call i32 @rilica.memory.compare(ptr @names, ptr %q#, i64 %n#)\n%g# = and i64 %x, 3\n%h# = getelementptr i8, ptr @names, i64 %g#\n%l# = call i32 @rilica.memory.compare(ptr %h#, ptr @names, i64 %n#)\n%e# = icmp slt i32 %m#, 0\n%f# = icmp sgt i32 %l#, 0\n%a# = zext i1 %e# to i64\n%b# = zext i1 %f# to i64\n%c# = shl i64 %a#, 1\n%d# = sub i64 %b#, %c#\n%x# = add i64 %x, %d#\n%y# = xor i64 %y, %w#",
+                "op#", "%x#", "%y#", static (x, y, o, k, w) => (x + ((x & 3) != 0 ? 1 : 0) - ((y & 3) != 0 ? 2 : 0), y ^ w.Work(x + y))),
             // The interpreter itself, for a program that ends at once (the locals of a function that calls itself are shared)
             (callsItself ? "%w# = call i64 @run(ptr @nothing, i64 %o#, ptr %constants)\n%x# = add i64 %x, %w#" : "%x# = add i64 %o#, %x", "op#", "%x#", "%y", static (x, y, o, k, w) => (x + o, y)),
         ];
@@ -132,6 +138,9 @@ public class InterpreterRegisterTests
             target triple = "aarch64-unknown-linux-musl"
             @calls = internal global i64 0
             @nothing = internal constant i32 255
+            @names = internal global [16 x i8] c"abcdefghijklmnop"
+            @length = global i64 4
+            declare i32 @rilica.memory.compare(ptr, ptr, i64)
             define internal i64 @work(i64 %value) noinline {
               %before = load i64, ptr @calls
               %after = add i64 %before, 1
@@ -204,23 +213,27 @@ public class InterpreterRegisterTests
             },
         });
 
-    private static bool HasParts(CompiledProgram program) =>
-        program.Type("Module").GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Any(static method => method.Name.StartsWith("run$", StringComparison.Ordinal));
+    private static MethodInfo[] PartsOf(CompiledProgram program) =>
+        [.. program.Type("Module").GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic).Where(static method => method.Name.StartsWith("run$", StringComparison.Ordinal))];
 
     [Theory]
     [InlineData(AddressModel.Host, false, 20_000)]
     [InlineData(AddressModel.Host, true, 20_000)]
-    [InlineData(AddressModel.Host, false, 1050)]
-    [InlineData(AddressModel.Host, true, 1050)]
+    [InlineData(AddressModel.Host, false, 1250)]
+    [InlineData(AddressModel.Host, true, 1250)]
     [InlineData(AddressModel.Isolated, false, 20_000)]
     [InlineData(AddressModel.Isolated, true, 20_000)]
-    [InlineData(AddressModel.Isolated, false, 1050)]
-    [InlineData(AddressModel.Isolated, true, 1050)]
+    [InlineData(AddressModel.Isolated, false, 1300)]
+    [InlineData(AddressModel.Isolated, true, 1300)]
     public unsafe void ItRunsAsTheModel(AddressModel model, bool callsItself, int limit)
     {
         var instructions = Instructions(callsItself);
         using var program = Build(Interpreter(Constants, more: 0, callsItself), model, limit);
-        Assert.Equal(limit < 20_000, HasParts(program));
+        var parts = PartsOf(program);
+        Assert.Equal(limit < 20_000, parts.Length > 0);
+
+        // (the function's frame is not one of theirs)
+        Assert.All(parts, static part => Assert.DoesNotContain(part.GetMethodBody()!.LocalVariables, static local => local.LocalType is { IsValueType: true, IsPrimitive: false }));
         var random = new Random(12);
         for (int round = 0; round < 40; round++)
         {

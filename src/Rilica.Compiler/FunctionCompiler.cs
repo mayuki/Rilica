@@ -643,6 +643,8 @@ internal sealed partial class FunctionCompiler
             prologue.StoreLocal(_maskLocal);
         }
 
+        // (before the frame, which is the last local: a part has all but that)
+        EmitPlacesInMemory(prologue);
         EmitNoJump(prologue);
         EmitEnterMachineStack(prologue);
         if (_module.UsesHostAddresses)
@@ -688,7 +690,6 @@ internal sealed partial class FunctionCompiler
             }
         }
 
-        EmitPlacesInMemory(prologue);
         _il.Prepend(prologue);
     }
 
