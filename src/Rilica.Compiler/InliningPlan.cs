@@ -99,6 +99,12 @@ internal sealed class InliningFunction
     /// </summary>
     public int CallSites { get; set; }
 
+    /// <summary>
+    /// It has a call of itself by name (told where <see cref="CallSites"/> is). Its frame is on the stack many times, and before
+    /// the JIT optimizes it each local has a place there.
+    /// </summary>
+    public bool CallsItself { get; set; }
+
     /// <summary>Each of its values has a local of its own.</summary>
     public bool HasLocalsNotShared { get; set; }
 
@@ -110,8 +116,9 @@ internal sealed class InliningFunction
 /// <param name="Never">The functions it is told not to.</param>
 /// <param name="KeptOut">The functions with one call that are not inlined for the locals of their caller.</param>
 /// <param name="OverBudget">The methods that are estimated to come to more locals than the options allow all the same.</param>
+/// <param name="Budget">What the options allow them, the least of it where that is not the same for all.</param>
 /// <param name="Largest">The method with the largest estimate among those, and that estimate.</param>
-internal readonly record struct InliningSummary(int Inlined, int Never, int KeptOut, int OverBudget, string? Largest, int LargestLocals);
+internal readonly record struct InliningSummary(int Inlined, int Never, int KeptOut, int OverBudget, int Budget, string? Largest, int LargestLocals);
 
 /// <summary>
 /// Decides what the JIT is told about each function of a program.
@@ -176,7 +183,7 @@ internal static class InliningPlan
         long[] expanded = new long[count], frame = new long[count];
         byte[] state = new byte[count];
         bool[] cyclic = new bool[count];
-        int keptOut = 0, overBudget = 0, largestLocals = 0;
+        int keptOut = 0, overBudget = 0, budget = 0, largestLocals = 0;
         string? largest = null;
         const byte InProgress = 1, Done = 2;
 
@@ -226,9 +233,10 @@ internal static class InliningPlan
             }
 
             int inlined = estimate - own - (PerHelper * function.Helpers);
-            if (estimate > (function.HasLocalsNotShared ? options.RootLocalsNotShared : options.RootLocals) && inlined > 0)
+            int allowed = function.HasLocalsNotShared ? options.RootLocalsNotShared : options.RootLocals;
+            if (estimate > allowed && inlined > 0)
             {
-                overBudget++;
+                budget = overBudget++ == 0 ? allowed : Math.Min(budget, allowed);
                 if (estimate > largestLocals)
                 {
                     (largest, largestLocals) = (function.Name, estimate);
@@ -299,6 +307,6 @@ internal static class InliningPlan
             never += function.Decision == InliningDecision.Never ? 1 : 0;
         }
 
-        return new InliningSummary(inlinedCount, never, keptOut, overBudget, largest, largestLocals);
+        return new InliningSummary(inlinedCount, never, keptOut, overBudget, budget, largest, largestLocals);
     }
 }

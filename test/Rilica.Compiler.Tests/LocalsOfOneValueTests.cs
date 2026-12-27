@@ -153,6 +153,89 @@ public class LocalsOfOneValueTests
         Assert.Equal(expected, plain.Call<long>("first", 77L));
     }
 
+    /// <summary>A function that squares a value so many times: four bytes of CIL for each if they share a local, and seven if they do not.</summary>
+    private static string Squares(string name, int length)
+    {
+        var text = new StringBuilder($"define i64 @{name}(i64 %v0) {{\n");
+        for (int i = 1; i <= length; i++)
+        {
+            text.Append($"  %v{i} = mul i64 %v{i - 1}, %v{i - 1}\n");
+        }
+
+        return text.Append($"  ret i64 %v{length}\n}}\n").ToString();
+    }
+
+    [Theory]
+    [InlineData(180, true)]
+    [InlineData(260, false)]
+    public void AFunctionThatIsInlinedOnlyWithTheShorterCodeOfFewLocalsHasFew(int length, bool isInlined)
+    {
+        // It is more than the 1,000 bytes that are inlined where the one call is, and with locals that are shared it may be less
+        using var program = Build(Squares("squares", length) + """
+            define i64 @caller(i64 %a) {
+              %x = call i64 @squares(i64 %a)
+              %y = add i64 %x, 1
+              ret i64 %y
+            }
+            """, exports: ["caller"]);
+        Assert.Equal(isInlined, IsInlined(program, "squares"));
+        Assert.InRange(Locals(program, "squares"), isInlined ? 1 : length - 1, isInlined ? 2 : length);
+        long expected = 3;
+        for (int i = 0; i < length; i++)
+        {
+            expected = unchecked(expected * expected);
+        }
+
+        Assert.Equal(unchecked(expected + 1), program.Call<long>("caller", 3L));
+    }
+
+    [Fact]
+    public void AFunctionThatATailCallCallsHasThemWhereverItIs()
+    {
+        // The JIT does not inline it there, so few locals gain nothing, whether it is compiled before its caller or after it
+        const string Caller = """
+            define i64 @caller(i64 %a, i64 %b) {
+              %x = musttail call i64 @callee(i64 %a, i64 %b)
+              ret i64 %x
+            }
+
+            """;
+        foreach (string functions in (string[])[Caller + Chain("callee", 40), Chain("callee", 40) + Caller])
+        {
+            using var program = Build(functions, exports: ["caller"]);
+            Assert.InRange(Locals(program, "callee"), 40, 42);
+            Assert.Equal(ChainOf(40, 3, 5), program.Call<long>("caller", 3L, 5L));
+        }
+    }
+
+    [Fact]
+    public void AFunctionThatCallsItselfKeepsItsFrameSmall()
+    {
+        // Before the JIT optimizes a method each local is a place on the stack, and this one is there as often as it is entered
+        string chain = Chain("again", 40).Replace("""
+              ret i64 %end
+            """, """
+              %left = sub i64 %b, 1
+              %is = icmp eq i64 %left, 0
+              br i1 %is, label %last, label %more
+            more:
+              %deeper = call i64 @again(i64 %end, i64 %left)
+              br label %last
+            last:
+              %all = phi i64 [ %end, %0 ], [ %deeper, %more ]
+              ret i64 %all
+            """, StringComparison.Ordinal);
+        using var program = Build(chain);
+        Assert.InRange(Locals(program, "again"), 1, 4);
+        long expected = 7;
+        for (int b = 3; b >= 1; b--)
+        {
+            expected = ChainOf(40, expected, b);
+        }
+
+        Assert.Equal(expected, program.Call<long>("again", 7L, 3L));
+    }
+
     [Fact]
     public void AFunctionAsSeveralMethodsHasThemToo()
     {

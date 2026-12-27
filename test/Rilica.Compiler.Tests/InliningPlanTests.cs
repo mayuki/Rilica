@@ -245,7 +245,13 @@ public class InliningPlanTests
         Assert.Equal((1, 0), (summary.KeptOut, summary.OverBudget));
 
         summary = Decide(static options => options.RootLocalsNotShared = 430);
-        Assert.Equal((1, 1), (summary.KeptOut, summary.OverBudget));
+        Assert.Equal((1, 1, 430), (summary.KeptOut, summary.OverBudget, summary.Budget));
+
+        // What is said of several is true of each
+        var another = Add("another", codeSize: 5000, locals: 410, parameters: 5);
+        Call(another, small);
+        summary = Decide(static options => options.RootLocalsNotShared = 430);
+        Assert.Equal((2, 400), (summary.OverBudget, summary.Budget));
     }
 
     [Fact]
