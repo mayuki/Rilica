@@ -114,6 +114,50 @@ held against the same native runs.
 For a port's assembly it is a bridge. The study's direction is C with built-ins in place of the assembly, and the
 same register globals serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
 
+## Machine code for AArch64 (`Rilica.AArch64`)
+
+Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their
+builds make ELF objects of it, beside the bitcode of the C. Those objects are read and their instructions are decoded;
+**they are not translated yet**. A link leaves them out as before, says of each how many functions it has, and a function
+that is only there is undefined. `rilica inspect` counts the instructions of such objects by the names of their encodings,
+and the features that they need, so that one can see what a translation of a library has to know.
+
+What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
+conditions are the assembler's work, which a build has done already.
+
+- **Reading an object** (`ElfObject`): its sections, symbols and relocations, with the names that the ELF supplement for
+  AArch64 has for them. A damaged file is an `ElfException` that says what is wrong. So are relocations in the forms
+  without an addend (`SHT_REL`) and in LLVM's compact one (`SHT_CREL`), which no build makes unless it is told to: an
+  object that was read without them would be another program.
+- **What is code** (`MachineCode`): constants and tables stand between instructions, and the assembler marks where each
+  begins (`$x`, `$d`). What comes before the first mark is code.
+- **An instruction** (`A64Instruction`) is a word, the encoding it has and the encoding's fields by Arm's names
+  (`add.Rn`). To ask for a field that the encoding does not have is an exception, since it is a mistake in what asks.
+
+**The table of the encodings is made from Arm's own.** `eng/aarch64/encodings.sh` writes `A64Encodings.g.cs` from Arm's
+machine readable description of the instruction set (AARCHMRS, whose open source edition is under the BSD license; its
+notice is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)). For each of the 4,485 encodings it has the bits that
+are fixed, the fields, and the features that a processor needs to have it. The description has 118 MB and is fetched by
+the script; what the script writes is in the repository, so a build needs neither it nor a network.
+
+That edition does not say what the instructions do, and so lacks what Arm says in those parts: which values of the fields
+are reserved, and which features only some values need (`scvtf` of half floats). `eng/aarch64/encodings/omitted.txt` has
+these, written by hand, for the instructions of the processor that programs are to find:
+
+| | |
+|---|---|
+| Always | Armv8.0 with FP and AdvSIMD, and CRC32, LSE, RDM, DotProd, I8MM, FP16 |
+| Where the host has it | AES, PMULL, SHA1, SHA256 |
+| Not | All else, SVE and SME among it: a program asks for these before it uses them |
+
+For the rest the decoder knows the encodings too, so that a message can name them, but may take a reserved word for an
+instruction. It makes no difference: the processor has neither.
+
+`Rilica.AArch64.Tests` holds the decoder against LLVM's disassembler, whose table is from elsewhere: 1,000 words of each
+encoding and two million of any kind have to be the same instruction for both, or none for both. The few kinds of words
+where LLVM is the one that is less strict are named in the test (`IsLessStrict`), as are loads and stores whose registers
+overlap, of which Arm leaves open what they do.
+
 ## The linker (`Rilica.Linker`)
 
 It does what a linker of objects does up to the point where that one would write code: nothing is relocated,
@@ -2651,9 +2695,10 @@ What is not as on Linux there:
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
   `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, exceptions of C++ and a
-  libc++ that comes with the sysroot. The compiler tells a call of what is not there ([Calls that cannot
-  work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker warns
-  of; those of `atexit` are.
+  libc++ that comes with the sysroot, and functions in assembly, whose machine code is read and not translated ([Machine
+  code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call of what is not there ([Calls that
+  cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker
+  warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

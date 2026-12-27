@@ -28,8 +28,8 @@ internal sealed record InputSource(string Path, bool IsArchive, bool WholeArchiv
     }
 }
 
-/// <summary>An input with its members read into modules.</summary>
-internal sealed record LoadedInput(InputSource Source, List<Module> Modules, List<string> Skipped);
+/// <summary>An input with its members read into modules, and those that none is made of.</summary>
+internal sealed record LoadedInput(InputSource Source, List<Module> Modules, List<LeftOutMember> LeftOut);
 
 /// <summary>Reads the members of inputs: bitcode, IR as text, and the objects an assembler makes.</summary>
 internal static class InputFiles
@@ -76,6 +76,7 @@ internal static class InputFiles
         }
 
         var modules = new Module?[members.Count];
+        var leftOut = new LeftOutMember?[members.Count];
         var errors = new Exception?[members.Count];
         var isLinked = new bool[members.Count];
         foreach (int n in linked)
@@ -104,6 +105,10 @@ internal static class InputFiles
                 else if (IsIR(data.Span))
                 {
                     modules[n] = ModuleLoader.Load(data.Span, name);
+                }
+                else
+                {
+                    leftOut[n] = LeftOutMember.Of(name, data);
                 }
             }
             catch (Exception e) when (e is ModuleLoadException or WasmObjectException)
@@ -142,9 +147,9 @@ internal static class InputFiles
             {
                 input.Modules.Add(module);
             }
-            else if (!(WasmObjectReader.IsWasm(members[n].Member.Data.Span) && members[n].Member.Data.Length <= 8))
+            else if (leftOut[n] is { } member)
             {
-                input.Skipped.Add(members[n].Member.Name);
+                input.LeftOut.Add(member);
             }
         }
 
