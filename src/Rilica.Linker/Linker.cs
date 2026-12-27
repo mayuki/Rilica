@@ -43,10 +43,13 @@ public sealed class LinkOptions
     /// </summary>
     public long? DefaultStackSize { get; set; }
 
-    /// <summary>Symbols made known to the host. A name that nothing defines is an error.</summary>
+    /// <summary>
+    /// Symbols made known to the host. The member of an archive that defines one is linked for it, and a name that nothing
+    /// defines is an error.
+    /// </summary>
     public List<string> Exports { get; } = [];
 
-    /// <summary>Symbols made known to the host where the program defines them.</summary>
+    /// <summary>Symbols made known to the host where the program or an archive defines them.</summary>
     public List<string> ExportsIfDefined { get; } = [];
 
     /// <summary>
@@ -120,6 +123,9 @@ public sealed class Linker
     /// <summary>The declarations that have a definition of their own (<see cref="BoundMachineCode.Declarations"/>).</summary>
     private IReadOnlyDictionary<Function, Function> _bound = new Dictionary<Function, Function>();
 
+    /// <summary>What was named since the archives were last looked through for it (<see cref="ExtractArchiveMembers"/>).</summary>
+    private readonly HashSet<string> _named = new(StringComparer.Ordinal);
+
     public Linker(LinkOptions? options = null, ILogger? logger = null)
     {
         _options = options ?? new LinkOptions();
@@ -131,6 +137,13 @@ public sealed class Linker
         public GlobalValue? Definition;
         public bool IsWeak;
         public bool IsReferenced;
+
+        /// <summary>
+        /// Whether a definition is to be found for the symbol: a reference that is not weak names it, or the host is to
+        /// know it. A weak reference uses a definition that is there and brings none: by it a program finds out whether it
+        /// is linked with what it names.
+        /// </summary>
+        public bool IsNeeded;
     }
 
     /// <summary>Adds a module that is part of the program whatever refers to it.</summary>
@@ -223,8 +236,8 @@ public sealed class Linker
 
     /// <summary>
     /// Adds the members of an archive: a member becomes part of the program only when it defines a symbol that the
-    /// program refers to and does not define. One that says it is for another address model than the program's is as if it
-    /// were not there, and one that is for the program's comes before those that are for any.
+    /// program refers to (not only weakly) or exports, and does not define. One that says it is for another address model
+    /// than the program's is as if it were not there, and one that is for the program's comes before those that are for any.
     /// </summary>
     public void AddArchive(IEnumerable<Module> members) =>
         _archives.Add([.. members.Where(IsForThisModel).OrderBy(static member => ModelOf(member) is null)]);
@@ -434,18 +447,26 @@ public sealed class Linker
     private static bool IsSymbol(GlobalValue value) =>
         !value.IsLocal && value.Linkage != Linkage.Appending && value is not Function { IsBuiltin: true };
 
+    /// <summary>The symbol of a name that something of the program refers to, defines or exports.</summary>
+    private Symbol SymbolOf(string name)
+    {
+        _named.Add(name);
+        if (!_symbols.TryGetValue(name, out var symbol))
+        {
+            _symbols[name] = symbol = new Symbol();
+        }
+
+        return symbol;
+    }
+
     private void AddSymbols(Module module)
     {
         // A call of a C library's function, by another name: a library that has the function is asked for it, and a
         // program without one is not wrong for that
         void AskFor(string function)
         {
-            if (!_symbols.TryGetValue(function, out var called))
-            {
-                _symbols[function] = called = new Symbol();
-            }
-
-            called.IsReferenced = true;
+            var called = SymbolOf(function);
+            called.IsReferenced = called.IsNeeded = true;
         }
 
         if (ProgramTargets.Of(module.TargetTriple) == ProgramTarget.AArch64Linux && module.Functions.Exists(ReadsThreadPointer))
@@ -468,15 +489,12 @@ public sealed class Linker
                 continue;
             }
 
-            if (!_symbols.TryGetValue(value.Name!, out var symbol))
-            {
-                _symbols[value.Name!] = symbol = new Symbol();
-            }
-
+            var symbol = SymbolOf(value.Name!);
             bool isDefinition = !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally;
             if (!isDefinition)
             {
                 symbol.IsReferenced = true;
+                symbol.IsNeeded |= value.Linkage != Linkage.ExternalWeak;
                 continue;
             }
 
@@ -518,42 +536,52 @@ public sealed class Linker
 
     private void ExtractArchiveMembers()
     {
-        var pending = _archives.SelectMany(static a => a).ToList();
+        var members = _archives.SelectMany(static a => a).ToList();
 
         // A name that members of two archives define is taken from the first of them, whichever member asks for it
         // and wherever that one is: a library that is put before another replaces what it defines of the other's
-        var first = new Dictionary<string, Module>(StringComparer.Ordinal);
-        foreach (var member in pending)
+        var first = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < members.Count; i++)
         {
-            foreach (var value in ValuesOf(member))
+            foreach (var value in ValuesOf(members[i]))
             {
                 if (IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally)
                 {
-                    first.TryAdd(value.Name!, member);
+                    first.TryAdd(value.Name!, i);
                 }
             }
         }
 
-        bool changed = true;
-        while (changed && pending.Count > 0)
+        // What the host is to know is needed, whether the program names it or not. (That is no reference: the linker makes
+        // CallConstructorsSymbol for one that the program has.)
+        foreach (string name in _options.Exports.Concat(_options.ExportsIfDefined))
         {
-            changed = false;
-            for (int i = 0; i < pending.Count; i++)
+            SymbolOf(name).IsNeeded = true;
+        }
+
+        // What a member needs of those before it is taken before anything after it: of the members that define a name
+        // weakly, the first that is taken has it
+        var names = new PriorityQueue<string, int>();
+        do
+        {
+            foreach (string name in _named)
             {
-                var member = pending[i];
-                bool needed = ValuesOf(member).Any(value =>
-                    IsSymbol(value) && !value.IsDeclaration && value.Linkage != Linkage.AvailableExternally &&
-                    _symbols.TryGetValue(value.Name!, out var symbol) && symbol.IsReferenced &&
-                    (symbol.Definition is null || TakesThePlaceOf(member, symbol)) && first[value.Name!] == member);
-                if (needed)
+                if (first.TryGetValue(name, out int place))
                 {
-                    pending.RemoveAt(i--);
-                    _members.Add(member);
-                    Add(member);
-                    changed = true;
+                    names.Enqueue(name, place);
                 }
             }
+
+            _named.Clear();
+            if (names.TryDequeue(out string? next, out int index) && IsWanted(members[index], _symbols[next]) && _members.Add(members[index]))
+            {
+                Add(members[index]);
+            }
         }
+        while (names.Count > 0 || _named.Count > 0);
+
+        bool IsWanted(Module member, Symbol symbol) =>
+            symbol.Definition is null ? symbol.IsNeeded : (symbol.IsReferenced || symbol.IsNeeded) && TakesThePlaceOf(member, symbol);
 
         // (what the assembly in a member defines is the member's too)
         static IEnumerable<GlobalValue> ValuesOf(Module member) =>
@@ -675,14 +703,14 @@ public sealed class Linker
 
     /// <summary>
     /// Makes the functions that note a place of a function and go back to it (<see cref="Jumps"/>): those that the
-    /// program refers to and that nothing of it defines, its libraries included.
+    /// program refers to, not only weakly, and that nothing of it defines, its libraries included.
     /// </summary>
     private void AddJumps()
     {
         Module? made = null;
         foreach (string name in Jumps.Names)
         {
-            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsReferenced)
+            if (!_symbols.TryGetValue(name, out var symbol) || symbol.Definition is not null || !symbol.IsNeeded)
             {
                 continue;
             }

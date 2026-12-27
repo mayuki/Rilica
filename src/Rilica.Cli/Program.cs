@@ -26,7 +26,7 @@ var output = new Option<string>("--output", "-o") { Description = "The assembly 
 var wholeArchives = new Option<string[]>("--whole-archive") { Description = "An archive whose members are all linked" };
 var script = new Option<string?>("--script", "-T") { Description = "A linker script that lays the data out" };
 var exports = new Option<string[]>("--export") { Description = "A symbol to make known to the host" };
-var exportsIfDefined = new Option<string[]>("--export-if-defined") { Description = "A symbol to make known to the host if the program defines it" };
+var exportsIfDefined = new Option<string[]>("--export-if-defined") { Description = "A symbol to make known to the host if the program or an archive defines it" };
 var exportAll = new Option<bool>("--export-all") { Description = "Make every function that is not local to its module known to the host" };
 var imports = new Option<string[]>("--import") { Description = "MODULE=TYPE,ASSEMBLY: the functions of an import module are static methods of a type" };
 var references = new Option<string[]>("--reference") { Description = "An assembly that --import or --start names the types of: an import that its type does not have is an error then, and not an exception when the function that calls it is first run" };
