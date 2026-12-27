@@ -65,6 +65,12 @@ public sealed unsafe partial class LinuxSyscallHost
         /// </summary>
         private readonly List<long> _lookedAt = [];
 
+        /// <summary>
+        /// The number of the last signal for which the threads are to look, which is written there: a thread that has
+        /// looked for it does not ask the host again before the next one.
+        /// </summary>
+        private int _look;
+
         public LinuxSyscallHost Host { get; } = host;
 
         /// <summary>The signals that have come to the program, for any of its threads.</summary>
@@ -212,9 +218,36 @@ public sealed unsafe partial class LinuxSyscallHost
         /// </summary>
         public void HaveProgramLook()
         {
+            _look = _look == int.MaxValue ? 1 : _look + 1;
+            TellProgram(_look);
+        }
+
+        /// <summary>
+        /// A thread has looked, and has taken what was its own: the number for which it need not look again. No thread
+        /// looks any more once nobody has a signal to take. With the lock of the signals.
+        /// </summary>
+        public int EndLook()
+        {
+            if (HasEnded)
+            {
+                // (since this system call began: the next look ends the thread)
+                return 0;
+            }
+
+            if (IsAnyDeliverable)
+            {
+                return _look;
+            }
+
+            TellProgram(0);
+            return 0;
+        }
+
+        private void TellProgram(int look)
+        {
             foreach (long address in Host._hasMemory ? _lookedAt : [])
             {
-                MemoryMarshal.Write(Host._memory.GetWritableSpan(address, sizeof(int)), 1);
+                MemoryMarshal.Write(Host._memory.GetWritableSpan(address, sizeof(int)), look);
             }
         }
 

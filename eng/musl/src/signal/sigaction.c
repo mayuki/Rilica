@@ -24,20 +24,27 @@ void __get_handler_set(sigset_t *set)
 
 volatile int __eintr_valid_flag;
 
+/* Another number whenever a signal has come for a thread that may only compute, and 0 once none of them has one to take.
+ * The host alone writes it. */
 static volatile int signals_come;
 
-static __attribute__((__noinline__, __cold__)) void take_signals(void)
+/* The number for which this thread has looked last. The signal of a thread that makes no system call for long stays for
+ * as long: the other threads are not to ask the host at each read. */
+static _Thread_local int signals_seen;
+
+static __attribute__((__noinline__, __cold__)) void take_signals(int come)
 {
-	/* (0 first: one that comes from here on makes it 1 again) */
-	signals_come = 0;
-	__syscall(RILICA_LOOK);
+	/* (a thread of the host's that is new to the library has no signal to take before its first system call. That call makes
+	 * it known here, and reads such a variable as it does: it would come back to this place without an end) */
+	if (come != signals_seen && __rilica_thread_pointer) signals_seen = __syscall(RILICA_LOOK);
 }
 
 /* The compiler has this called before each read of a variable that is volatile or atomic, by its name, in a program that
  * has it. A loop that waits for what a handler writes there makes no system call. */
 hidden void __rilica_look_for_signals(void)
 {
-	if (__builtin_expect(signals_come, 0)) take_signals();
+	int come = signals_come;
+	if (__builtin_expect(come, 0)) take_signals(come);
 }
 
 int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigaction *restrict old)

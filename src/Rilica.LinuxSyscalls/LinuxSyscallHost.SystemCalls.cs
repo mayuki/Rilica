@@ -70,7 +70,7 @@ public sealed partial class LinuxSyscallHost
             case Fault:
                 return TakeFault(a, b, c);
             case LookForSignals:
-                return TellOthers();
+                return EndLook();
 
             case StackBounds:
                 return GetStackBounds(a);

@@ -176,20 +176,16 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Is asked by a thread that looked for signals as it computed, after any of its own were taken. It may not have been
-    /// the one that they are for: the program is to go on looking then, until that thread has.
+    /// the one that they are for: the others go on looking then, until that thread has.
     /// </summary>
-    private long TellOthers()
+    /// <returns>For which signals the thread has looked now (<see cref="ThreadGroup.EndLook"/>).</returns>
+    private long EndLook()
     {
         var group = CurrentSignals.Group;
         lock (_signalLock)
         {
-            if (group.IsAnyDeliverable)
-            {
-                group.HaveProgramLook();
-            }
+            return group.EndLook();
         }
-
-        return 0;
     }
 
     /// <summary>
