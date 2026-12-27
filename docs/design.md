@@ -447,9 +447,12 @@ dotnet program.dll ARGUMENTS
 - **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](#addresses-of-the-host))
   unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
   program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
-- **The stack** is 8 MiB, which Linux gives a process and C programs are written for: the program runs on a thread of its
-  own, since the first one has what the system says, which on Windows is less; and in a memory of its own the linker gives
-  it as much (`--stack-size`), for 1 MiB otherwise.
+- **The stack** is as deep as the 8 MiB that Linux gives a process, which C programs are written for. In a memory of its
+  own the linker gives the program as much (`--stack-size`), for 1 MiB otherwise. Its methods run on a thread of its
+  own, since the first one has what the system says, which on Windows is less, and that thread has 64 MiB: a frame of
+  .NET's is larger than a C compiler's, often twice as large, and with a memory of its own the program's variables are
+  not even in it. PostgreSQL recurses until it has used 2 MiB of its stack and then reports an error: by then it has
+  used more than 8 MiB of this one. What is not used of it takes no memory.
 - **Another host.** `--main TYPE,ASSEMBLY` names the type whose `Run` is called instead. It has the parameters above and
   can leave the work to `ProgramStart`, which takes what is to be changed as one more argument:
 
