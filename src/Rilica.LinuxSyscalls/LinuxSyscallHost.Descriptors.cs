@@ -154,6 +154,7 @@ public sealed partial class LinuxSyscallHost
         var wait = thread.Enter();
         try
         {
+            SystemWait.LookBeforeCall();
             foreach (var buffer in buffers)
             {
                 if (buffer.Length == 0)
@@ -166,7 +167,7 @@ public sealed partial class LinuxSyscallHost
                     return total == 0 ? Error(LinuxErrno.Again) : total;
                 }
 
-                long done = total == 0 && !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : Read(standard, buffer);
+                long done = Read(standard, buffer);
                 if (done < 0)
                 {
                     return total == 0 ? done : total;
@@ -224,7 +225,8 @@ public sealed partial class LinuxSyscallHost
     private long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
     {
         using var wait = CurrentSignals.Enter();
-        return !SystemWait.GoesOn ? Error(LinuxErrno.Interrupted) : write ? open.Write(buffers) : open.Read(buffers);
+        SystemWait.LookBeforeCall();
+        return write ? open.Write(buffers) : open.Read(buffers);
     }
 
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>

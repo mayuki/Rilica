@@ -404,13 +404,7 @@ public sealed partial class LinuxSyscallHost
         {
             using var wait = CurrentSignals.Enter();
 
-            // A file that is there is opened whatever has come by now, and so is a pipe whose other end is open: a program
-            // does not expect anything else
-            if (!SystemWait.GoesOn)
-            {
-                SystemWait.EndIfItWaits();
-            }
-
+            SystemWait.LookBeforeCall();
             long result = Open(in file, out opened);
             if (result < 0)
             {
@@ -742,9 +736,9 @@ public sealed partial class LinuxSyscallHost
         }
 
         using var wait = file.MayWait ? CurrentSignals.Enter() : default;
-        if (file.MayWait && !SystemWait.GoesOn)
+        if (file.MayWait)
         {
-            return Error(LinuxErrno.Interrupted);
+            SystemWait.LookBeforeCall();
         }
 
         long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);

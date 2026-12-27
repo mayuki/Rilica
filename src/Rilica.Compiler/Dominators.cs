@@ -185,7 +185,7 @@ internal sealed class Dominators
         return false;
     }
 
-    private static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch
+    internal static IEnumerable<BasicBlock> SuccessorsOf(Instruction terminator) => terminator switch
     {
         BranchInst branch => branch.IsConditional ? [branch.TrueTarget, branch.FalseTarget!] : [branch.TrueTarget],
         SwitchInst @switch => @switch.Cases.Select(static c => c.Target).Append(@switch.DefaultTarget),

@@ -46,9 +46,10 @@ public sealed class BasicBlock : Value
 
     /// <summary>
     /// The address of the block (<see cref="BlockAddress"/>), by which an <c>indirectbr</c> finds it: a number that no
-    /// other block of the function has, from 1 so that no block's address is null. It is not the block's position, which
-    /// changes: the program's data, with the addresses in it, is laid out before the function is compiled, and a rewriting
-    /// of the function can put blocks before others then.
+    /// other block of the function has, from 1 so that no block's address is null, and 0 for one whose address nothing takes.
+    /// The blocks are numbered in the order in which their addresses are met, so that there are no gaps between the numbers.
+    /// It is not the block's position, which changes: the program's data, with the addresses in it, is laid out before the
+    /// function is compiled, and a rewriting of the function can put blocks before others then.
     /// </summary>
     public int Number { get; internal set; }
 
@@ -219,11 +220,17 @@ public sealed class ConstantExpr : Constant
     public IntPredicate Predicate { get; init; }
 }
 
-/// <summary>The address of a basic block (for <c>indirectbr</c>).</summary>
+/// <summary>The address of a basic block (for <c>indirectbr</c>). It gives the block its <see cref="BasicBlock.Number"/>.</summary>
 public sealed class BlockAddress : Constant
 {
-    public required Function Function { get; init; }
-    public required BasicBlock Block { get; init; }
+    public BlockAddress(Function function, BasicBlock block)
+    {
+        (Function, Block) = (function, block);
+        function.NumberBlock(block);
+    }
+
+    public Function Function { get; }
+    public BasicBlock Block { get; }
 }
 
 public enum Linkage
@@ -309,7 +316,7 @@ public sealed class GlobalAlias : GlobalValue
 
 public sealed class Function : GlobalValue
 {
-    private int _numberOfBlocks;
+    private int _numberedBlocks;
 
     public required FunctionType FunctionType { get; init; }
     public Argument[] Arguments { get; set; } = [];
@@ -383,19 +390,33 @@ public sealed class Function : GlobalValue
     /// </summary>
     public bool IsCallByRegisters => Name == "rilica.call.by.registers";
 
+    /// <summary>
+    /// True for the function <c>rilica.memory.compare</c>, which compares two runs of bytes as C's <c>memcmp</c> does. A C
+    /// library defines that by it (<c>eng/musl/src/string/memcmp.c</c>).
+    /// </summary>
+    public bool IsMemoryComparison => Name == "rilica.memory.compare";
+
     /// <summary>True for a function that code which was machine code asks something of the compiler by (<see cref="MachineCodeFunctions"/>).</summary>
     public bool IsForMachineCode => Name is not null && Name.StartsWith(MachineCodeFunctions.Prefix, StringComparison.Ordinal);
 
     /// <summary>True for a name the compiler gives a meaning to, which no linker resolves.</summary>
-    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsForMachineCode;
+    public bool IsBuiltin => IsIntrinsic || IsRegisterAccessor || IsMethodAddress || IsCallByRegisters || IsMemoryComparison || IsForMachineCode;
 
     public string? GetAttribute(string name) => Attributes.GetValueOrDefault(name);
+
+    /// <summary>Gives a block of the function its number (<see cref="BasicBlock.Number"/>), if it has none.</summary>
+    internal void NumberBlock(BasicBlock block)
+    {
+        if (block.Number == 0)
+        {
+            block.Number = ++_numberedBlocks;
+        }
+    }
 
     /// <summary>Appends a block to the function.</summary>
     public BasicBlock AddBlock(BasicBlock block)
     {
         block.Parent = this;
-        block.Number = ++_numberOfBlocks;
         block.Index = Blocks.Count;
         Blocks.Add(block);
         return block;
@@ -405,7 +426,6 @@ public sealed class Function : GlobalValue
     public BasicBlock InsertBlock(int index, BasicBlock block)
     {
         block.Parent = this;
-        block.Number = ++_numberOfBlocks;
         Blocks.Insert(index, block);
         for (int i = index; i < Blocks.Count; i++)
         {
@@ -413,6 +433,16 @@ public sealed class Function : GlobalValue
         }
 
         return block;
+    }
+
+    /// <summary>Takes a block out of the function that nothing leads to any more: those after it are one place less far.</summary>
+    public void RemoveBlock(BasicBlock block)
+    {
+        Blocks.RemoveAt(block.Index);
+        for (int i = block.Index; i < Blocks.Count; i++)
+        {
+            Blocks[i].Index = i;
+        }
     }
 }
 

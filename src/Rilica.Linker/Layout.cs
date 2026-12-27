@@ -11,7 +11,7 @@ namespace Rilica.Linker;
 /// </summary>
 internal sealed class InputChunk
 {
-    public required string Section { get; init; }
+    public required string Section { get; set; }
     public required Module Module { get; init; }
     public List<(GlobalVariable Variable, long Offset)> Members { get; } = [];
     public int Align { get; set; } = 1;

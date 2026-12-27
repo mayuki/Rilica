@@ -52,6 +52,14 @@ internal sealed class VectorIdioms : FunctionRewriting
     internal const string SignedUpper = Prefix + "sxtl2", UnsignedUpper = Prefix + "uxtl2";
 
     /// <summary>
+    /// Points of three or four elements in memory, from and to a vector for each element of a point (<c>Ops.VectorLoadPoints</c>):
+    /// what is loaded is a structure of the vectors, and an address and the bytes of an element are the operands; what is stored
+    /// are the vectors, which come before those two. And one such point, from the place of the vectors that is the last operand.
+    /// All vectors are of bytes. (These read and write memory, so they are no idioms of a value.)
+    /// </summary>
+    internal const string LoadPoints = "rilica.points.load", StorePoints = "rilica.points.store", StorePoint = "rilica.points.store.one";
+
+    /// <summary>
     /// The steps that take points of three or four elements apart and put them together (<see cref="ElementGroups"/>): the
     /// elements of a vector in other places where a processor has no <c>uzp1</c>; then elements of two vectors, by pairs
     /// and by halves of what they are then; and those of three.
