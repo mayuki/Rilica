@@ -459,6 +459,37 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal("error", File.ReadAllText(At("second.txt")));
     }
 
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void SharesItsPlacesInFilesWithTheProcessesBesideIt(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that starts several with one file.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <string.h>
+            #include <sys/stat.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                struct stat in, out;
+                char text[8];
+                if (fstat(0, &in) || !S_ISREG(in.st_mode) || in.st_size != 14 || fstat(1, &out) || !S_ISREG(out.st_mode)) return 1;
+
+                /* What it has read too much it leaves to the next, as a shell does with its script */
+                if (read(0, text, 8) != 8 || memcmp(text, "one\ntwo\n", 8) || lseek(0, -4, SEEK_CUR) != 4) return 2;
+                if (lseek(1, 0, SEEK_CUR) != 7 || write(1, "program\n", 8) != 8 || lseek(1, 0, SEEK_END) != 15) return 3;
+                return fstat(2, &out) || !S_ISCHR(out.st_mode) ? 4 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        File.WriteAllText(At("in"), "one\ntwo\nthree\n");
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"{{ echo before; {Dotnet} program.dll 2>/dev/null && cat; }} <in >out"));
+        Assert.Equal("before\nprogram\ntwo\nthree\n", File.ReadAllText(At("out")));
+    }
+
     [Fact]
     public void IsOfTheUserAndHasTheNumberOfTheProcess()
     {

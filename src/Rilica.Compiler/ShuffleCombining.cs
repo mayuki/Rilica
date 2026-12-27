@@ -24,6 +24,9 @@ internal sealed class ShuffleCombining : FunctionRewriting
 
     private readonly Dictionary<Value, int> _uses = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>What something else takes than an instruction that widens its elements.</summary>
+    private readonly HashSet<Value> _isTakenAsIs = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>What stands for all zeros of the IR, so that they are one vector.</summary>
     private readonly ConstantZero _zeros = new() { Type = Aggregates.VectorOf(FunctionLowering.IntegerOf(8), MostBytes) };
 
@@ -32,9 +35,16 @@ internal sealed class ShuffleCombining : FunctionRewriting
 
     private ShuffleCombining(Function function) : base(function)
     {
-        foreach (var operand in Instructions.SelectMany(static i => i.Operands))
+        foreach (var instruction in Instructions)
         {
-            _uses[operand] = _uses.GetValueOrDefault(operand) + 1;
+            foreach (var operand in instruction.Operands)
+            {
+                _uses[operand] = _uses.GetValueOrDefault(operand) + 1;
+                if (instruction.Op is not (Opcode.ZExt or Opcode.SExt))
+                {
+                    _isTakenAsIs.Add(operand);
+                }
+            }
         }
     }
 
@@ -153,7 +163,9 @@ internal sealed class ShuffleCombining : FunctionRewriting
             return null;
         }
 
-        int cost = CostOf(first);
+        // The upper half of a vector is nothing to do where its elements are widened (OfUpperHalf)
+        bool isWidened = !_isTakenAsIs.Contains(shuffle);
+        int cost = Cost(first);
         Origin[]? best = isCut ? first : null;
 
         // Through all of them, and else through as many as leave two vectors
@@ -188,13 +200,19 @@ internal sealed class ShuffleCombining : FunctionRewriting
             // (a shuffle that nothing else takes from is not made any more)
             int spared = VectorsOf(first).Except(VectorsOf(origins)).Where(vector => IsShuffle(vector) && _uses.GetValueOrDefault(vector) == 1)
                 .Sum(vector => CostOf(OriginsOf((Instruction)vector)));
-            int now = CostOf(origins);
-            if (now <= cost + spared && (best is null || now < CostOf(best)))
+            int now = Cost(origins);
+            if (now <= cost + spared && (best is null || now < Cost(best)))
             {
                 best = origins;
             }
         }
+
+        int Cost(Origin[] origins) => isWidened && IsUpperHalf(origins) ? 0 : CostOf(origins);
     }
+
+    private static bool IsUpperHalf(Origin[] origins) =>
+        origins is [{ Vector: { } vector }, ..] && origins.Length == MostBytes / 2 && SizeOf(vector.Type) == MostBytes &&
+        Array.TrueForAll([.. origins.Index()], each => each.Item.Vector == vector && each.Item.Place == origins.Length + each.Index);
 
     /// <summary>The same bytes, where those of the shuffles that are chosen are what the shuffle has them from.</summary>
     private Origin[] Through(Origin[] origins, Func<Value, bool> isChosen)

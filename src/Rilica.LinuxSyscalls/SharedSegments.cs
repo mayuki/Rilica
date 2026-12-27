@@ -57,7 +57,7 @@ internal sealed unsafe class SystemSegments(ProgramMemory memory) : SharedSegmen
             _ => null,
         };
         return size is not { } length ? -(long)LinuxErrno.Invalid
-            : HostKernel.ControlSegment(segment, command, length == 0 ? null : memory.PointerTo(argument, length));
+            : HostKernel.ControlSegment(segment, command, length == 0 ? null : memory.PointerTo(argument, length, writes: command != Set));
     }
 }
 
@@ -69,7 +69,7 @@ internal sealed unsafe class SystemSegments(ProgramMemory memory) : SharedSegmen
 /// <remarks>So one that the program asks for only to read it can be written to as well.</remarks>
 internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) : SharedSegments
 {
-    private const int NoKey = 0, Rights = 0x1ff;
+    private const int NoKey = 0, Rights = 0x1ff, ReadWrite = 3;
 
     /// <summary><c>struct shmid_ds</c>.</summary>
     [StructLayout(LayoutKind.Sequential, Size = HostKernel.SegmentStatusSize)]
@@ -91,8 +91,8 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
 
         public Status Status = status;
 
-        /// <summary>What the program has not unmapped of it, of the last time that it asked for it.</summary>
-        public List<(long Start, long End)> Mapped { get; } = [];
+        /// <summary>For each time that the program asked for it and has not given it back: what of it the program has not unmapped.</summary>
+        public List<List<(long Start, long End)>> Attached { get; } = [];
     }
 
     private readonly Dictionary<int, Segment> _segments = [];
@@ -132,7 +132,6 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
             return -(long)LinuxErrno.NoMemory;
         }
 
-        const int ReadWrite = 3;
         long address = memory.MapShared(ProgramMemory.PageUp(size), ReadWrite);
         if (address < 0)
         {
@@ -168,10 +167,17 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
             return -(long)LinuxErrno.Access;
         }
 
+        // (what the program said of the pages, for as long as it had them, does not hold for those that it is given now)
+        var errno = memory.Protect(found.Address, found.End, ReadWrite);
+        if (errno != LinuxErrno.None)
+        {
+            return -(long)errno;
+        }
+
+        found.Attached.Add([(found.Address, found.End)]);
         found.Status.Count++;
         found.Status.Attached = Now;
         found.Status.Last = host.Identity.Process;
-        IsWhole(found);
         return found.Address;
     }
 
@@ -179,9 +185,11 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
     {
         foreach (var (number, segment) in _segments)
         {
-            if (segment.Address == address && segment.Status.Count > 0)
+            if (segment.Address == address && segment.Attached.Count > 0)
             {
-                GiveBack(number, segment);
+                // (the first, of which a part may be unmapped: more is left with the others)
+                segment.Attached.RemoveAt(0);
+                HasLess(number, segment);
                 return 0;
             }
         }
@@ -196,13 +204,31 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
         {
             // (a segment that the program does not have now is none of what it unmaps, though it lies in between)
             PageRanges.Remove(others, segment.Address, segment.End);
-            if (segment.Status.Count > 0)
+
+            // The program has it at one place however often it asked for it, and unmaps each page of that once at a time
+            List<(long Start, long End)> asked = [(start, end)];
+            for (int i = 0; i < segment.Attached.Count;)
             {
-                PageRanges.Remove(segment.Mapped, start, end);
-                if (segment.Mapped.Count == 0)
+                var mapped = segment.Attached[i];
+                (long Start, long End)[] before = [.. mapped];
+                foreach (var range in asked.ToArray())
                 {
-                    GiveBack(number, segment);
+                    PageRanges.Remove(mapped, range.Start, range.End);
                 }
+
+                foreach (var range in before)
+                {
+                    PageRanges.Remove(asked, range.Start, range.End);
+                }
+
+                if (mapped.Count > 0)
+                {
+                    i++;
+                    continue;
+                }
+
+                segment.Attached.RemoveAt(i);
+                HasLess(number, segment);
             }
         }
 
@@ -212,19 +238,12 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
         }
     }
 
-    private static void IsWhole(Segment segment)
-    {
-        segment.Mapped.Clear();
-        segment.Mapped.Add((segment.Address, segment.End));
-    }
-
-    /// <summary>The program has a segment one time less.</summary>
-    private void GiveBack(int number, Segment segment)
+    /// <summary>The program has a segment one time less than before.</summary>
+    private void HasLess(int number, Segment segment)
     {
         segment.Status.Count--;
         segment.Status.Detached = Now;
         segment.Status.Last = host.Identity.Process;
-        IsWhole(segment);
         EndIfUnused(number, segment);
     }
 
@@ -280,7 +299,7 @@ internal sealed class OwnSegments(ProgramMemory memory, LinuxSyscallHost host) :
                 break;
 
             default:
-                MemoryMarshal.Write(memory.GetSpan(argument, HostKernel.SegmentStatusSize), in found.Status);
+                MemoryMarshal.Write(memory.GetWritableSpan(argument, HostKernel.SegmentStatusSize), in found.Status);
                 break;
         }
 

@@ -124,10 +124,29 @@ public sealed partial class LinuxSyscallHost
     /// file or for several processes, which are as they were asked for; all other memory can be read and written, whatever
     /// the program says of it.
     /// </summary>
-    private long Protect(long address, long length, long protection) =>
-        address < 0 || length < 0 || length > long.MaxValue - address - PageSize
-            ? Error(LinuxErrno.NoMemory)
-            : Error(_memory.Protect(address, ProgramMemory.PageUp(address + length), (int)(protection & ProtectionReadWrite)));
+    private long Protect(long address, long length, long protection)
+    {
+        // Reading, writing, running, and for atomic operations
+        const long Known = 0xf;
+        if ((address & (PageSize - 1)) != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        if (length == 0)
+        {
+            return 0;
+        }
+
+        if (address < 0 || length < 0 || length > long.MaxValue - address - PageSize)
+        {
+            return Error(LinuxErrno.NoMemory);
+        }
+
+        return (protection & ~Known) != 0
+            ? Error(LinuxErrno.Invalid)
+            : Error(_memory.Protect(address, address + ProgramMemory.PageUp(length), (int)(protection & ProtectionReadWrite)));
+    }
 
     /// <summary>Writes what the program changed in the pages of a file to where the file is kept: the file itself has it already.</summary>
     private long SynchronizeMemory(long address, long length, long flags)

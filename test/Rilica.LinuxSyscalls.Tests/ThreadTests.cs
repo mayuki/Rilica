@@ -397,10 +397,11 @@ public sealed class ThreadTests : IDisposable
         library.Call<object?>("enter");
         Assert.Equal(1, library.Call<int>("is_known"));
 
-        // (a system may give a thread more than it is asked for, but not another size to one and to the other)
+        // (a system may give a thread more than it is asked for: glibc hands on the stack of a thread that has ended, as long
+        // as that is no more than four times as large)
         long small = SizeWith(1 << 20), large = SizeWith(1 << 24);
-        Assert.InRange(small, 900_000, 4_000_000);
-        Assert.InRange(large, 15_000_000, 20_000_000);
+        Assert.InRange(small, 900_000, 5 << 20);
+        Assert.InRange(large, 15_000_000, 5 << 24);
 
         long SizeWith(int bytes)
         {
