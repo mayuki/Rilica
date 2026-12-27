@@ -2149,7 +2149,7 @@ public sealed class SignalTests : IDisposable
 
             enum { Turns = 500, Ending = 4 };
             static pthread_t first;
-            static _Atomic int there, elsewhere, turns, end, is_over;
+            static _Atomic int there, elsewhere, turns, end;
 
             static void handler(int signal)
             {
@@ -2185,8 +2185,10 @@ public sealed class SignalTests : IDisposable
                     for (int k = 0; k < Ending; k++) pthread_join(threads[k], 0);
                 }
 
-                is_over = 1;
-                return 0;
+                // (now and then the first thread does not wait yet when the signal comes)
+                printf("%d %d\n", there + elsewhere == turns + 1, elsewhere <= turns / 50);
+                fflush(stdout);
+                _exit(0);
             }
 
             int main(void)
@@ -2197,12 +2199,9 @@ public sealed class SignalTests : IDisposable
                 raise(SIGTERM);
                 pthread_create(&sleeper, 0, sleeps, 0);
                 pthread_create(&sender, 0, sends, 0);
-                while (!is_over) usleep(20000);
 
-                // (now and then it does not wait yet when the signal comes)
-                printf("%d %d\n", there + elsewhere == turns + 1, elsewhere <= turns / 50);
-                fflush(stdout);
-                _exit(0);
+                // (no wait that ends by itself: on Windows it would do so at the same tick as the sender's, so just as the signal comes)
+                for (;;) sleep(1000);
             }
             """;
         using var program = Build(Source, AddressModel.Host);
