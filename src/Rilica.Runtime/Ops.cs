@@ -402,8 +402,8 @@ public static unsafe partial class Ops
 
     /// <summary>Compares bytes at addresses of the host (<see cref="CopyBlock"/>).</summary>
     /// <remarks>
-    /// The first byte is compared in the caller: most runs that differ do so in that (a sort's keys, a name that is looked up),
-    /// and the others are most often the same or short.
+    /// The first byte is compared in the caller: where a program compares what is mostly different (a name with those of a list),
+    /// it is in that.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int CompareBlocks(nint left, nint right, long count)
@@ -417,80 +417,91 @@ public static unsafe partial class Ops
         return first != 0 ? first : CompareAll(left, right, count);
     }
 
-    /// <summary>Compares runs of bytes of which the first is the same.</summary>
+    /// <summary>Compares a byte or more.</summary>
+    /// <remarks>
+    /// Most runs are short: a sort's keys, a name that is looked up. How long they are and where they differ is then as good as
+    /// random to a processor, and a jump that it predicts wrongly takes longer than all of the comparison. So there is none on
+    /// either below 16 bytes, but those that tell three kinds of length apart.
+    /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int CompareAll(nint left, nint right, long count)
     {
-        // Four or eight bytes at once, and then the last as many, which may be some of the first
-        if ((ulong)count >= sizeof(ulong))
+        if ((ulong)count >= (ulong)Vector128<byte>.Count)
         {
-            ulong a = Unsafe.ReadUnaligned<ulong>((void*)left), b = Unsafe.ReadUnaligned<ulong>((void*)right);
-            return a != b ? Order(a, b) : count == sizeof(ulong) ? 0 : CompareRest(left, right, count);
+            return CompareVectors(left, right, count);
         }
 
         if (count >= sizeof(uint))
         {
-            uint a = Unsafe.ReadUnaligned<uint>((void*)left), b = Unsafe.ReadUnaligned<uint>((void*)right);
-            if (a == b)
-            {
-                a = Unsafe.ReadUnaligned<uint>((void*)(left + (nint)count - sizeof(uint)));
-                b = Unsafe.ReadUnaligned<uint>((void*)(right + (nint)count - sizeof(uint)));
-                if (a == b)
-                {
-                    return 0;
-                }
-            }
-
-            return Order((ulong)a << 32, (ulong)b << 32);
+            // The first four bytes and the last four, and between them the four after the first and the four before the last
+            // where there are eight or more
+            nint second = (nint)((count & sizeof(ulong)) >> 1), last = (nint)count - sizeof(uint), third = last - second;
+            return (Order(Eight(left, 0, second), Eight(right, 0, second)) * 2) + Order(Eight(left, third, last), Eight(right, third, last));
         }
 
-        int middle = ((byte*)left)[count >> 1] - ((byte*)right)[count >> 1];
-        return middle != 0 ? middle : ((byte*)left)[count - 1] - ((byte*)right)[count - 1];
+        return Three(left, (nint)count) - Three(right, (nint)count);
+
+        // One, two or three bytes as a number that is greater where the first that differs is: some are in it twice
+        static int Three(nint from, nint count) => (*(byte*)from << 16) | (((byte*)from)[count >> 1] << 8) | ((byte*)from)[count - 1];
+
+        static ulong Eight(nint from, nint first, nint second) =>
+            Unsafe.ReadUnaligned<uint>((void*)(from + first)) | ((ulong)Unsafe.ReadUnaligned<uint>((void*)(from + second)) << 32);
     }
 
-    /// <summary>Compares more than eight bytes, of which the first eight are the same.</summary>
-    private static int CompareRest(nint left, nint right, long count)
+    /// <summary>Compares 16 bytes or more.</summary>
+    private static int CompareVectors(nint left, nint right, long count)
     {
-        // (above this .NET's own is faster, which compares vectors)
-        const int Few = 40;
-        long at = sizeof(ulong);
-        if (count > Few)
+        // (above this .NET's own is faster, which compares longer vectors)
+        const int Few = 64;
+        nint at = 0, last = (nint)count - Vector128<byte>.Count;
+        while (Vector128.Load((byte*)left + at) == Vector128.Load((byte*)right + at))
         {
-            for (; count - at > int.MaxValue; at += int.MaxValue)
-            {
-                if (Compare(at, int.MaxValue) is not 0 and var first)
-                {
-                    return first;
-                }
-            }
-
-            return Compare(at, (int)(count - at));
-        }
-
-        while (true)
-        {
-            at = Math.Min(at, count - sizeof(ulong));
-            ulong a = Unsafe.ReadUnaligned<ulong>((void*)(left + (nint)at)), b = Unsafe.ReadUnaligned<ulong>((void*)(right + (nint)at));
-            if (a != b)
-            {
-                return Order(a, b);
-            }
-
-            at += sizeof(ulong);
-            if (at == count)
+            if (at == last)
             {
                 return 0;
             }
+
+            at += Vector128<byte>.Count;
+            if (count > Few)
+            {
+                return CompareSpans(left + at, right + at, count - at);
+            }
+
+            // (the last 16 may be some of those before)
+            at = Math.Min(at, last);
         }
 
-        int Compare(long from, int length) =>
-            new ReadOnlySpan<byte>((byte*)left + from, length).SequenceCompareTo(new ReadOnlySpan<byte>((byte*)right + from, length));
+        return (Order(Eight(left + at), Eight(right + at)) * 2) + Order(Eight(left + at + sizeof(ulong)), Eight(right + at + sizeof(ulong)));
+
+        static ulong Eight(nint from) => Unsafe.ReadUnaligned<ulong>((void*)from);
     }
 
-    /// <summary>What the first of eight bytes that differ says of two runs: as numbers with that in the highest place they compare so.</summary>
+    private static int CompareSpans(nint left, nint right, long count)
+    {
+        for (; count > int.MaxValue; left += int.MaxValue, right += int.MaxValue, count -= int.MaxValue)
+        {
+            if (Compare(left, right, int.MaxValue) is not 0 and var first)
+            {
+                return first;
+            }
+        }
+
+        return Compare(left, right, (int)count);
+
+        static int Compare(nint left, nint right, int count) =>
+            new ReadOnlySpan<byte>((void*)left, count).SequenceCompareTo(new ReadOnlySpan<byte>((void*)right, count));
+    }
+
+    /// <summary>
+    /// -1, 0 or 1, as the first of eight bytes that differ says: as numbers with that in the highest place they compare so. Two
+    /// of these are one without a jump, twice the first and the second.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Order(ulong left, ulong right) =>
-        BinaryPrimitives.ReverseEndianness(left) < BinaryPrimitives.ReverseEndianness(right) ? -1 : 1;
+    private static int Order(ulong left, ulong right)
+    {
+        (left, right) = (BinaryPrimitives.ReverseEndianness(left), BinaryPrimitives.ReverseEndianness(right));
+        return (left > right ? 1 : 0) - (left < right ? 1 : 0);
+    }
 
     // ---- The initial memory of a memory that several instances of a program run on ----
 

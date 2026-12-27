@@ -1086,7 +1086,8 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <param name="path">The path as the program gave it.</param>
-    private long StatPath(string path, string hostPath, long buffer, long flags = 0)
+    /// <param name="parts">The names from the root down that it is.</param>
+    private long StatPath(string path, string[] parts, string hostPath, long buffer, long flags = 0)
     {
         if (IsOfTheProgramAlone(hostPath))
         {
@@ -1102,7 +1103,7 @@ public sealed partial class LinuxSyscallHost
                 if (OperatingSystem.IsWindows() && (status.Mode & ModeKind) == ModeSymbolicLink)
                 {
                     // (its size is the length of what it leads to, which a program makes room for before it reads it)
-                    status.Size = LinkTargetOf(path, hostPath) is { } target ? Encoding.UTF8.GetByteCount(target) : 0;
+                    status.Size = LinkTargetOf(path, parts, hostPath) is { } target ? Encoding.UTF8.GetByteCount(target) : 0;
                 }
 
                 WriteStat(buffer, in status);
@@ -1152,7 +1153,7 @@ public sealed partial class LinuxSyscallHost
                 return 0;
 
             case DirectoryDescriptor directory:
-                return StatPath("/", HostPathOf(directory.Parts), buffer);
+                return StatPath("/", directory.Parts, HostPathOf(directory.Parts), buffer);
             case SystemDescriptor system:
                 return StatSystemDescriptor(system, buffer);
             default:
@@ -1167,7 +1168,7 @@ public sealed partial class LinuxSyscallHost
             return StatDescriptor((int)directory, buffer);
         }
 
-        var errno = Resolve(directory, path, out _, out string hostPath);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -1178,7 +1179,7 @@ public sealed partial class LinuxSyscallHost
             flags &= ~AtSymbolicLinkNoFollow;
         }
 
-        return StatPath(_memory.ReadCString(path, 4097), hostPath, buffer, flags);
+        return StatPath(_memory.ReadCString(path, 4097), parts, hostPath, buffer, flags);
     }
 
     /// <summary>Whether there is something at a path that the program may read, write or execute, as it asks.</summary>
@@ -1476,13 +1477,14 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>What a symbolic link leads to, as a path of the program's, or null for what is none.</summary>
     /// <param name="path">The path as the program gave it.</param>
-    private string? LinkTargetOf(string path, string hostPath)
+    /// <param name="parts">The names from the root down that it is.</param>
+    private string? LinkTargetOf(string path, string[] parts, string hostPath)
     {
         if (HasDrives && WindowsPaths.IsWrittenAsOnWindows(path) && (IsDirectory(hostPath) || File.Exists(hostPath)))
         {
             // One name that leads to a path of the program's own, for realpath: a C library follows a path from slash to
             // slash, and would put what a link leads to in place of all that it takes for the link's name
-            return Follow(_currentDirectory, path, out string[] names) == LinuxErrno.None ? "/" + string.Join('/', names) : null;
+            return "/" + string.Join('/', parts);
         }
 
         if (IsOfTheProgramAlone(hostPath))
@@ -1496,20 +1498,20 @@ public sealed partial class LinuxSyscallHost
             return info.LinkTarget;
         }
 
-        return HasDrives && Path.IsPathFullyQualified(target) && Follow([], target, out string[] parts) == LinuxErrno.None
-            ? "/" + string.Join('/', parts)
+        return HasDrives && Path.IsPathFullyQualified(target) && Follow([], target, out string[] names) == LinuxErrno.None
+            ? "/" + string.Join('/', names)
             : target.Replace('\\', '/');
     }
 
     private long ReadLink(long directory, long path, long buffer, long length)
     {
-        var errno = Resolve(directory, path, out _, out string hostPath);
+        var errno = Resolve(directory, path, out string[] parts, out string hostPath);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
         }
 
-        if (EndsAsDirectory(path) || LinkTargetOf(_memory.ReadCString(path, 4097), hostPath) is not { } target)
+        if (EndsAsDirectory(path) || LinkTargetOf(_memory.ReadCString(path, 4097), parts, hostPath) is not { } target)
         {
             return Error(IsDirectory(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));
         }
