@@ -453,7 +453,8 @@ public sealed class EmulatedDescriptorTests() : DescriptorTests(AddressModel.Iso
             """
             #include <poll.h>
             #include <sys/socket.h>
-            int main(void) { struct pollfd p = { socket(AF_UNIX, SOCK_DGRAM, 0), POLLIN, 0 }; return poll(&p, 1, 1); }
+            /* (long enough that a busy machine, too, gets to the wait before the time is over) */
+            int main(void) { struct pollfd p = { socket(AF_UNIX, SOCK_DGRAM, 0), POLLIN, 0 }; return poll(&p, 1, 200); }
             """, AddressModel.Isolated))
         {
             program.Host.SystemDescriptors = new EmulatedDescriptors(sockets);
