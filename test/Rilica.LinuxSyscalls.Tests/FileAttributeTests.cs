@@ -289,10 +289,11 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             // (Windows gives no other name to a directory with a file in it that is open)
             long check(void)
             {
+                const char *empty = access("EMPTY", 0) ? "empty" : "EMPTY";
                 if (make_directory("used", 0755)) return 1;
                 long fd = open_at("used/file", 0102);
                 if (fd < 0) return 2;
-                if (rename("used", "empty") == 0) return access("used", 0) != -2 || access("empty/file", 0);
+                if (rename("used", empty) == 0) return access("used", 0) != -2 || access("empty/file", 0);
                 return access("used/file", 0) || access("empty", 0) ? 3 : close_it(fd);
             }
             """);
@@ -304,9 +305,12 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
 
         Assert.Equal(0, program.Call<long>("check"));
 
-        // What is still there is what it was, and nothing is left over
+        // What is still there is what it was, its name included, and nothing is left over
         bool isRenamed = !Directory.Exists(PathOf("used"));
-        Assert.Equal(isRenamed ? ["empty"] : ["empty", "used"], Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(
+            isRenamed ? ["empty"] : ["empty", "used"],
+            Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order(),
+            isRenamed ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         Assert.True(!OperatingSystem.IsWindows() || isRenamed || new DirectoryInfo(PathOf("empty")).Attributes.HasFlag(FileAttributes.Hidden));
     }
 

@@ -5,6 +5,9 @@ namespace Rilica.Runtime;
 /// <summary>What programs of C ask of a directory and .NET does not do as they expect it.</summary>
 internal static partial class HostDirectory
 {
+    /// <summary>Linux's numbers for what the host finds out itself.</summary>
+    private const int OtherDevice = 18, NotDirectory = 20, IsDirectory = 21, Invalid = 22, NotEmpty = 39;
+
     /// <summary>
     /// Gives a directory another name, as <c>rename</c> does: in place of an empty directory too, and of nothing else.
     /// </summary>
@@ -13,7 +16,16 @@ internal static partial class HostDirectory
     {
         if (OperatingSystem.IsWindows())
         {
-            return RenameOnWindows(from, to);
+            const int NotTheSameDevice = unchecked((int)0x80070011);
+            try
+            {
+                return RenameOnWindows(from, to);
+            }
+            catch (IOException exception) when (exception.HResult == NotTheSameDevice)
+            {
+                // (a volume that is mounted in a directory has no root of its own to be told by)
+                return OtherDevice;
+            }
         }
 
         // Directory.Move puts no directory in the place of another, and to take that away before is not the same: it may
@@ -23,7 +35,6 @@ internal static partial class HostDirectory
 
     private static int RenameOnWindows(string from, string to)
     {
-        const int OtherDevice = 18, NotDirectory = 20, IsDirectory = 21, Invalid = 22, NotEmpty = 39;
         if (IsIn(from, to))
         {
             return Invalid;
@@ -84,8 +95,9 @@ internal static partial class HostDirectory
     public static void Replace(string path, Action move)
     {
         // Not deleted before the move is done: a file that is open, say, may be in the way of that, and what a directory or
-        // a link was could not all be made again
-        string aside = Path.Join(Path.GetDirectoryName(path), $".{Guid.NewGuid():N}");
+        // a link was could not all be made again. (Its name neither, from a path that writes it otherwise)
+        string? directory = Path.GetDirectoryName(path);
+        string name = WindowsFiles.NameOf(path), aside = Path.Join(directory, $".{Guid.NewGuid():N}");
         Directory.Move(path, aside);
         try
         {
@@ -93,8 +105,13 @@ internal static partial class HostDirectory
         }
         catch
         {
-            Directory.Move(aside, path);
+            Directory.Move(aside, Path.Join(directory, name));
             throw;
+        }
+
+        if (WindowsFiles.Delete(aside))
+        {
+            return;
         }
 
         // (that it may not be written is no matter to who takes its name, as on Linux)

@@ -332,7 +332,7 @@ public sealed class FileTests : IDisposable
     public void MovesNoDirectoryToAnotherFileSystem()
     {
         const string Other = "/dev/shm";
-        Assert.SkipUnless(OperatingSystem.IsLinux() && Directory.Exists(Other), "There is no other file system that is known.");
+        Assert.SkipUnless(OperatingSystem.IsLinux() && Directory.Exists(Other) && !_directory.StartsWith(Other, StringComparison.Ordinal), "There is no other file system that is known.");
         Directory.CreateDirectory(Path.Combine(_directory, "box"));
         using var program = Build("""int move(void) { return path_rename(3, "box", 3, 4, "box", 3); }""");
         string other = Path.Combine(Other, Path.GetFileName(_directory));
