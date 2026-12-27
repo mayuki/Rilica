@@ -447,6 +447,13 @@ internal sealed partial class FunctionCompiler
         {
             EmitUnreachable();
         }
+
+        // What was kept for the hand-overs is for all locals. Nothing has the size of a frame on the thread's stack in it yet,
+        // and the JIT needs one more instruction on Arm64 for each variable of its own that lies more than 256 bytes away
+        if (_module.UsesHostAddresses)
+        {
+            _frameSize = AlignUp(_handedBase + _handedSize, 16);
+        }
     }
 
     /// <summary>
@@ -466,7 +473,7 @@ internal sealed partial class FunctionCompiler
         if (_plan is null)
         {
             var whole = _il.Measure();
-            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length) || _needsEntryStack)
+            if (!MethodPlan.IsPast(limits, whole, method.Body!.Code.Length))
             {
                 return;
             }
@@ -483,7 +490,7 @@ internal sealed partial class FunctionCompiler
             long wide = _locals.Sum(static type => (long)(CilTypes.SizeOf(type) / 8) - 1);
             NextPlan = MethodPlan.Make(
                 _function, costs, (double)method.Body.Code.Length / Math.Max(whole.Instructions, 1), limits, share: 0.75,
-                reserve: 16 + (8 * (_locals.Count + wide + 32)));
+                reserve: 16 + (8 * (_locals.Count + wide + 32)), ownsAllocas: _module.UsesHostAddresses);
             return;
         }
 
@@ -502,7 +509,7 @@ internal sealed partial class FunctionCompiler
         // Smaller methods, and at last the one method that it was
         _module.Writer.DropLateMethods(_parts.Length - 1);
         NextPlan = (_plan.Share > 0.4
-            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, _plan.Share - 0.15, _plan.Reserve)
+            ? MethodPlan.Make(_function, _plan.Costs, _plan.BytesPerInstruction, limits, _plan.Share - 0.15, _plan.Reserve, _plan.OwnsAllocas)
             : null) ?? MethodPlan.Whole;
     }
 }

@@ -1999,9 +1999,16 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
   as the function with `$` and a number, and are not inlined.
 
-A function with a frame whose size is known only when it runs (a variable-length array) is not split, nor is one that
-[calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp), and neither is any function of an assembly for Rulidot's
-host, which says of itself that its functions are whole.
+A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
+stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
+memory is the method's own (`localloc`) and gone when that returns, while the function may go on to use it. So a block that
+allocates, and each block that dominates one, stays in the function's method. The loop of QuickJS's interpreter needs this
+(`JS_CallInternal`, whose stack is an `alloca` at its start): it is one method of 15,954 instructions and 37 parts, and a script of
+calls runs 2.2 times the instructions of native code on Arm64, not 26 times as many, together with
+[what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
+
+A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
+assembly for Rulidot's host, which says of itself that its functions are whole.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths

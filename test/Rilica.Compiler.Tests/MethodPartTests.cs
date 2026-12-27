@@ -91,6 +91,8 @@ public class MethodPartTests
     [InlineData("dispatch.c", "-O2", 800)]
     [InlineData("relocations.c", "-O0", 800)]
     [InlineData("relocations.c", "-O2", 700)]
+    [InlineData("variable_frames.c", "-O0", 1400)]
+    [InlineData("variable_frames.c", "-O2", 1200)]
     public void RunsTheSameInPartsWithAddressesOfTheHost(string program, string level, int instructions)
     {
         using var whole = Build(program, level, Clang.Triple, shareLocals: true, instructions: 20_000, Linker.AddressModel.Host);
@@ -110,5 +112,9 @@ public class MethodPartTests
             using var parted = Build("dispatch.c", level, Clang.Triple32, shareLocals: true, instructions);
             Assert.True(Parts(parted) >= 3, $"{Parts(parted)} parts at {level}");
         }
+
+        // One whose frame has a size that is known only when it runs is no other in this
+        using var variable = Build("variable_frames.c", "-O2", Clang.Triple32, shareLocals: true, instructions: 1000);
+        Assert.NotEqual(0, Parts(variable));
     }
 }
