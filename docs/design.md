@@ -441,6 +441,8 @@ dotnet program.dll ARGUMENTS
     macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
     program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls
     all the same, so a file with such a name is not found by it.
+  - Its escape sequences (colors, bold text) are taken by a console of Windows, which is put back as it was at the end
+    ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
   - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
     ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
     size.
@@ -2630,6 +2632,16 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   is, and a line ends with a line feed as a terminal's does. To set the code page would be less to write, but it is the
   console's: every program in the same window has it, also when this one has ended or was killed. The same is so
   for [WASI](#the-host-of-wasi-rilicawasi).
+- **Escape sequences in a console of Windows** (`ESC [1m` and the others that every terminal of Linux knows) are shown as
+  characters until the console is told to take them, and that is a setting of the console's too
+  (`ENABLE_VIRTUAL_TERMINAL_PROCESSING`). A program that [starts by itself](#a-program-that-starts-by-itself) sets it, but
+  as little as it can (`ConsoleEscapes`): with the first text that has the escape character, so that a program without such
+  sequences leaves the console alone, and until it ends, by itself, by a .NET exception that nobody catches or by Ctrl+C.
+  Whether it is still set is looked at with each text that has one, because the program of a pipe that ends first
+  (`a | b`) puts back what the other needs yet. A process that is killed, or
+  that .NET ends at once (`Environment.FailFast`, a fault in memory), leaves the console as it is then. In a process that is
+  not the program's, a library's host or one that a caller makes, the console is the caller's, and nothing would tell when
+  to put it back: there the caller sets it. Consoles before Windows 10 do not know the setting, and show the characters.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
