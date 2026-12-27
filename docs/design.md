@@ -3164,7 +3164,8 @@ the call ends with `EINTR`. Two things make that right:
 A native thread that calls a library and blocks that signal is not woken, and native code that sets what the signal does
 back to the default, after the host took it, has the next one end the process. On Windows the host's own descriptors and locks
 look by themselves whether the wait is to end; a read of a console or a pipe looks every 10 ms, once the program has a
-handler.
+handler. A call that waits for one of the host's own descriptors may have to wait once more, because what came was not
+enough or another thread took it. If a signal came with it, the call looks for what it needs that once, and ends then.
 
 **The timer** is .NET's clock on a thread of the host's (`DueWork`), and not the pool's, which a program that computes on
 all of its threads would keep waiting. It begins with the first timer that is set.
