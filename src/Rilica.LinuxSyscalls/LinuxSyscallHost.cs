@@ -155,6 +155,9 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// <summary>The host of the threads that entered none: a program that is called from any thread has its host here.</summary>
     public static LinuxSyscallHost? Default { get; set; }
 
+    /// <summary>What the program has for its memory.</summary>
+    internal ProgramMemory Memory => _memory;
+
     /// <summary>Whether the host is for programs whose pointers are addresses of the host.</summary>
     internal bool TakesHostAddresses => _memory is HostProgramMemory;
 
@@ -227,6 +230,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private bool HasOwners { get; set; }
 
+    /// <summary>Whether the program has what is around the process that it is in (<see cref="TakeSurroundings"/>).</summary>
+    private bool HasSurroundings { get; set; }
+
+    /// <summary>The numbers of the user and the group by whose rights the program runs, and of its process.</summary>
+    internal (uint User, uint Group, int Process) Identity => (_user.EffectiveUser, _user.EffectiveGroup, _processId);
+
     /// <summary>The numbers of the program's process, its user and its group, the two with those by whose rights it runs.</summary>
     private int _processId = OnlyProcess;
     private (uint User, uint EffectiveUser, uint Group, uint EffectiveGroup) _user = (OnlyUser, OnlyUser, OnlyUser, OnlyUser);
@@ -248,7 +257,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             (HasOwners, _user) = (true, HostKernel.GetUser());
         }
 
-        HasNetwork = true;
+        HasNetwork = HasSurroundings = true;
         RootDirectory = FileSystemRoot;
         try
         {
