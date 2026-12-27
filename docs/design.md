@@ -1230,6 +1230,13 @@ programs ask for as little as 16, by what machine code needs; the frames of meth
 JIT has optimized them, and the JIT itself works on the same stack. Only what is used takes memory. A stack that the
 program allocated itself (`pthread_attr_setstack`) is not used, but for its size.
 
+**With the .NET of a Linux distribution** the process can end with "Internal CLR error. (0x80131506)", rarely, soon after
+its first threads start. It is no fault of the program: a distribution may build the runtime with the system's
+libunwind, as Ubuntu 26.04 does (Microsoft's build has a copy of its own), and libunwind 1.8 has a race where it is
+first used, which the runtime does for an exception and to go on in optimized code in the middle of a loop. One
+exception that is thrown and caught before the first thread starts avoids it, as `rilica` does for itself
+(`InputFiles.UnwindOnce`). An application in C# can do the same; the programs that Rilica makes do not.
+
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
 leaves the functions that are being run by an exception of .NET (`LinuxExitException`), as `exit` does, so what is
