@@ -36,6 +36,18 @@ public unsafe class Crc32Tests
         Assert.True(line == 0, $"crc32.c, line {line}");
     }
 
+    [Fact]
+    public void AStatementMayHaveItsEndAndACommentWithIt()
+    {
+        using var program = CompiledProgram.Build(
+            """
+            unsigned plain(unsigned sum, unsigned long data) { __asm__("crc32x %w0, %w0, %x1" : "+r"(sum) : "r"(data)); return sum; }
+            unsigned ended(unsigned sum, unsigned long data) { __asm__("crc32x %w0, %w0, %x1; // the sum" : "+r"(sum) : "r"(data)); return sum; }
+            """,
+            Options("-O2"));
+        Assert.Equal(program.Call<int>("plain", 5, 0x123456789ABCDEFL), program.Call<int>("ended", 5, 0x123456789ABCDEFL));
+    }
+
     /// <summary>What is no instruction of these, or has its registers otherwise, is an error, as other assembly is.</summary>
     [Theory]
     [InlineData("""__asm__("crc32b %w0, %w0, %w0" : "+r"(sum));""")]

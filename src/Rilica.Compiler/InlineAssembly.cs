@@ -73,7 +73,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// <summary>
     /// Reads inline assembly. The only assembly a program compiled this way can have is what reads and writes the
     /// globals of a WebAssembly module, which are the register globals here, the empty templates that C code hides
-    /// values from its compiler with, and the few instructions of AArch64 that libraries write so: one beside functions
+    /// values from its compiler with (or templates of comments alone), and the few instructions of AArch64 that libraries write so: one beside functions
     /// of <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash), those for a checksum (zlib),
     /// and those by which threads wait for each other and know themselves (mimalloc). Anything else is an error: it
     /// cannot be compiled.
@@ -84,25 +84,26 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// <summary>Reads inline assembly, and returns null for what cannot be compiled.</summary>
     public static InlineAssembly? TryParse(InlineAsm asm)
     {
-        string[] words = asm.AsmString.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
+        if (asm.Statements is [])
         {
             return TryParseEmpty(asm);
         }
 
+        string[][] words = [.. asm.Statements.Select(static statement => statement.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))];
+
         // "$0" is the operand; clang writes "%0" in C as "$0" in the IR
-        if (words is ["global.get", var read, "local.set", "$0"])
+        if (words is [["global.get", var read], ["local.set", "$0"]])
         {
             return new InlineAssembly(InlineAssemblyKind.GlobalGet, read);
         }
 
-        if (words is ["local.get", "$0", "global.set", var written])
+        if (words is [["local.get", "$0"], ["global.set", var written]])
         {
             return new InlineAssembly(InlineAssemblyKind.GlobalSet, written);
         }
 
         // (":x" is the register of 64 bits, ":w" its low 32)
-        if (words is ["umaddl", "${0:x},", "${1:w},", "${2:w},", "${3:x}"] && asm.Constraints == "=r,r,r,r")
+        if (words is [["umaddl", "${0:x},", "${1:w},", "${2:w},", "${3:x}"]] && asm.Constraints == "=r,r,r,r")
         {
             return new InlineAssembly(InlineAssemblyKind.MultiplyAndAdd);
         }
@@ -166,7 +167,12 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             return null;
         }
 
-        return asm.AsmString.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) switch
+        if (asm.Statements is not [var statement])
+        {
+            return null;
+        }
+
+        return statement.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) switch
         {
             // isb is no hint by its name: it empties the processor's pipeline, and loops that wait have it for the time
             // that takes, since many processors do nothing for yield. wfe may always return without an event
@@ -187,8 +193,9 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// </summary>
     private static InlineAssembly? TryParseChecksum(InlineAsm asm)
     {
-        string[] words = asm.AsmString.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries);
-        if (words is not [var instruction, "${0:w}", var sum, var data] || FunctionCompiler.ChecksumMethod(instruction) is null)
+        if (asm.Statements is not [var statement] ||
+            statement.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries) is not [var instruction, "${0:w}", var sum, var data] ||
+            FunctionCompiler.ChecksumMethod(instruction) is null)
         {
             return null;
         }

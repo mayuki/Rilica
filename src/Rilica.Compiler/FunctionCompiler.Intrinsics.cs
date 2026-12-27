@@ -7,12 +7,15 @@ namespace Rilica.Compiler;
 
 internal sealed partial class FunctionCompiler
 {
-    /// <summary>The intrinsics that are nothing once the code is CIL: hints to LLVM's own passes.</summary>
+    /// <summary>
+    /// The intrinsics that are nothing once the code is CIL: hints to LLVM's own passes, and what a processor has to be
+    /// told before it runs machine code that the program has written, which no program does here.
+    /// </summary>
     private static readonly string[] s_ignoredIntrinsics =
     [
         "llvm.lifetime.", "llvm.dbg.", "llvm.experimental.noalias.scope.decl", "llvm.assume",
         "llvm.donothing", "llvm.invariant.", "llvm.va_end", "llvm.var.annotation", "llvm.codeview.annotation",
-        "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.",
+        "llvm.sideeffect", "llvm.pseudoprobe", "llvm.fake.use", "llvm.instrprof.", "llvm.clear_cache",
     ];
 
     internal static bool IsIgnoredIntrinsic(string name) => s_ignoredIntrinsics.Any(ignored => name.StartsWith(ignored, StringComparison.Ordinal));

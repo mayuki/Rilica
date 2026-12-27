@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Rilica.IR;
 
 /// <summary>Anything an instruction can have as an operand.</summary>
@@ -60,10 +62,54 @@ public sealed class BasicBlock : Value
 /// <summary>A call's callee that is inline assembly.</summary>
 public sealed class InlineAsm : Value
 {
+    private string[]? _statements;
+
+    /// <summary>The template as the C code has it.</summary>
     public required string AsmString { get; init; }
+
+    /// <summary>
+    /// The statements of the template as an assembler takes them, without comments and without empty ones. What a template
+    /// does is read from these.
+    /// </summary>
+    public IReadOnlyList<string> Statements => _statements ??= ReadStatements(AsmString);
+
     public required string Constraints { get; init; }
     public bool HasSideEffects { get; init; }
     public required FunctionType FunctionType { get; init; }
+
+    /// <summary>
+    /// Takes comments out as LLVM's assembler does for all of its targets: <c>//</c> to the end of the line and what is
+    /// between <c>/*</c> and <c>*/</c>, and a line's rest from <c>#</c> on where a statement would begin (after a
+    /// mnemonic it is AArch64's sign of a number). <c>;</c> ends a statement as the end of a line does.
+    /// </summary>
+    private static string[] ReadStatements(string template)
+    {
+        var text = new StringBuilder(template.Length);
+        bool isAtStart = true;
+        for (int i = 0; i < template.Length; i++)
+        {
+            char c = template[i];
+            var rest = template.AsSpan(i);
+            if (rest.StartsWith("/*", StringComparison.Ordinal) && rest[2..].IndexOf("*/", StringComparison.Ordinal) is >= 0 and var length)
+            {
+                // (one without an end is an error to an assembler: it stays, and is no statement that anything knows)
+                text.Append(' ');
+                i += length + 3;
+            }
+            else if (rest.StartsWith("//", StringComparison.Ordinal) || (c == '#' && isAtStart))
+            {
+                int end = rest.IndexOfAny('\r', '\n');
+                i = end < 0 ? template.Length : i + end - 1;
+            }
+            else
+            {
+                text.Append(c is ';' or '\r' ? '\n' : c);
+                isAtStart = c is ';' or '\r' or '\n' || (isAtStart && char.IsWhiteSpace(c));
+            }
+        }
+
+        return text.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
 }
 
 /// <summary>Metadata as an operand (debug intrinsics, scope declarations). Of its content only a string is read.</summary>
