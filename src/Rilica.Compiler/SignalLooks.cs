@@ -68,7 +68,7 @@ internal static class SignalLooks
     private static GlobalVariable? NumberOf(Function look) =>
         look is
         {
-            Blocks: [{ Instructions: [LoadInst { IsVolatile: true, Type: IntType { Bits: 32 }, Operands: [GlobalVariable { IsThreadLocal: false } variable] } number, ICmpInst { Predicate: IntPredicate.Eq or IntPredicate.Ne } compare, BranchInst { FalseTarget: { } otherwise } branch] }, ..],
+            Blocks: [{ Instructions: [LoadInst { IsVolatile: true, Type: IntType { Bits: 32 }, Operands: [GlobalVariable { IsThreadLocal: false, ValueType: IntType { Bits: 32 } } variable] } number, ICmpInst { Predicate: IntPredicate.Eq or IntPredicate.Ne } compare, BranchInst { FalseTarget: { } otherwise } branch] }, ..],
         } &&
         branch.Operands[0] == compare && compare.Operands[0] == number && compare.Operands[1] is ConstantInt { IsZero: true } &&
         (compare.Predicate == IntPredicate.Eq ? branch.TrueTarget : otherwise).Instructions is [{ Op: Opcode.Ret }]
@@ -83,7 +83,7 @@ internal static class SignalLooks
 
         // (a structure that is volatile is copied so as a whole)
         CallInst { IntrinsicName: { } name, Operands: [_, var from, _, ConstantInt { IsZero: false }] }
-            when name.StartsWith("llvm.memcpy.", StringComparison.Ordinal) => from,
+            when name.StartsWith("llvm.memcpy.", StringComparison.Ordinal) || name.StartsWith("llvm.memmove.", StringComparison.Ordinal) => from,
         _ => null,
     };
 

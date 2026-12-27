@@ -3435,7 +3435,8 @@ load and a jump that is not taken, and the function is called only where it is a
 queries take the time that they took without. (The function is small enough for the JIT to put it in line, but in a
 large function the JIT does that only until its budget is spent. Lua reads such a variable at each call of a function
 and each return, and an eighth of what `fib` ran were these calls.) There is no look in every loop: it would cost the
-short ones, and only a program that is wrong by C's rules needs it.
+short ones, and what a handler writes for a loop to see is volatile or atomic by C's rules. (So a loop that reads
+nothing of the kind and calls nothing, `for (;;) { }`, does not end where a handler would end the program itself.)
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has

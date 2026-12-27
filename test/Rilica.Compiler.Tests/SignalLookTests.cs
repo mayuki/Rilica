@@ -126,6 +126,45 @@ public class SignalLookTests
         }
     }
 
+    /// <summary>A program may have a function of that name itself, with a variable of another type, and calls of its own.</summary>
+    [Fact]
+    public void WithAFunctionOfTheProgramsOwn()
+    {
+        foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
+        {
+            foreach (string type in (string[])["i32", "[4 x i8]", "{ i16, i16 }"])
+            {
+                using var program = Build(model, $$"""
+                    @come = internal global {{type}} zeroinitializer, align 4
+
+                    define void @__rilica_look_for_signals() {
+                      %n = load volatile i32, ptr @come, align 4
+                      %is = icmp eq i32 %n, 0
+                      br i1 %is, label %done, label %some
+                    some:
+                      store i32 %n, ptr @looked, align 4
+                      br label %done
+                    done:
+                      ret void
+                    }
+
+                    define void @last() {
+                      store i32 7, ptr @come, align 4
+                      musttail call void @__rilica_look_for_signals()
+                      ret void
+                    }
+
+                    define i32 @run() {
+                      call void @last()
+                      %n = load i32, ptr @looked, align 4
+                      ret i32 %n
+                    }
+                    """);
+                Assert.Equal(7, program.Call<int>("run"));
+            }
+        }
+    }
+
     /// <summary>C has any type be volatile, and programs have times, counts and pairs of words so.</summary>
     [Theory]
     [InlineData("load volatile i8, ptr @wide, align 16", "i8")]
@@ -137,6 +176,7 @@ public class SignalLookTests
     [InlineData("load atomic i128, ptr @wide acquire, align 16", "i128")]
     [InlineData("load volatile <2 x i64>, ptr @wide, align 16", "<2 x i64>")]
     [InlineData("load i64, ptr @wide\n  call void @llvm.memcpy.p0.p0.i64(ptr @place, ptr @wide, i64 8, i1 true)", "i64")]
+    [InlineData("load i64, ptr @wide\n  call void @llvm.memmove.p0.p0.i64(ptr @place, ptr @wide, i64 8, i1 true)", "i64")]
     public void WhateverTypeItHas(string read, string type)
     {
         foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
@@ -144,6 +184,7 @@ public class SignalLookTests
             using var program = Build(model, Look + $$"""
 
                 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+                declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)
 
                 define i32 @run() {
                   %r = {{read}}

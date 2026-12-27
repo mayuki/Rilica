@@ -77,7 +77,7 @@ internal sealed partial class FunctionCompiler
                 }
 
                 // The library's look for signals (SignalLooks): nothing as long as its variable is 0
-                if (_module.SignalLook is var (look, number) && look == function)
+                if (_module.SignalLook is var (look, number) && look == function && !call.IsMustTail)
                 {
                     var nothing = _il.DefineLabel();
                     EmitAddress(number);
