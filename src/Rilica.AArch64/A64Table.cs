@@ -88,6 +88,20 @@ internal static partial class A64Table
         throw new InvalidOperationException($"{encoding} has no field {field}");
     }
 
+    /// <summary>Whether an encoding has a field, rather than bits that are the same in all of its words.</summary>
+    internal static bool HasField(A64Encoding encoding, A64Field field)
+    {
+        foreach (var (name, _, _) in Layouts[Column(encoding, ColumnLayout)])
+        {
+            if (name == field)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The bits that are the same in every word of an encoding: which they are, and what they are.</summary>
     internal static (uint Mask, uint Value) FixedBitsOf(A64Encoding encoding) =>
         (Column(encoding, ColumnMask), Column(encoding, ColumnValue));

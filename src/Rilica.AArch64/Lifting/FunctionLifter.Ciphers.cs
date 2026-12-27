@@ -86,7 +86,7 @@ internal sealed partial class FunctionLifter
         }
 
         var check = _context.CheckOf(needed);
-        _build.Call(check, check.FunctionType, [], [stack]);
+        _callsWithPosition.Add((CallInst)_build.Call(check, check.FunctionType, [], [stack]));
     }
 
     /// <summary>The instructions for AES and the hashes: each is an intrinsic of LLVM's by its name.</summary>

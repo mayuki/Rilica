@@ -53,4 +53,16 @@ public static class MachineCodeFunctions
 
     /// <summary><c>i64 rilica.machine.clock.frequency()</c>: by how much that grows in a second.</summary>
     public const string ClockFrequency = Prefix + "clock.frequency";
+
+    /// <summary>
+    /// <c>i64 rilica.machine.identity(i32 number)</c>: what a register has by which the processor says what it is and has: of
+    /// those with <c>op0</c> 3, <c>op1</c> 0 and <c>CRn</c> 0 the one with <c>CRm</c> and <c>op2</c> in the number's bits.
+    /// </summary>
+    public const string Identity = Prefix + "identity";
+
+    /// <summary>
+    /// <c>void rilica.machine.point.control(i64)</c>: sets the register that says how numbers of floating point are rounded
+    /// (<c>fpcr</c>), which can only have zero.
+    /// </summary>
+    public const string SetPointControl = Prefix + "point.control";
 }
