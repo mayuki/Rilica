@@ -1341,6 +1341,12 @@ public sealed class Linker
 
             foreach (var (variable, offset) in chunk.Members)
             {
+                // One without a size is at an address that may be outside the image: past its last byte, or before its first
+                if (variable.ValueType.Size == 0)
+                {
+                    continue;
+                }
+
                 long address = chunk.Address + offset;
                 try
                 {
