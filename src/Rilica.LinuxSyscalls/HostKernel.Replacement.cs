@@ -106,15 +106,15 @@ internal static unsafe partial class HostKernel
                 byte nothing = 0;
                 Place none = new() { Number = -1, Source = int.MaxValue, Before = -1 };
                 byte* list = null;
-                _ = Execute(&calls, &none, 1, 0, resetsPipe, &nothing, -1, &list, &list);
-                _ = Execute(&calls, null, 0, 0, resetsPipe, path is null ? null : &nothing, -1, &list, &list);
+                _ = Execute(&calls, &none, 1, 0, resetsPipe, isTrial: true, &nothing, -1, &list, &list);
+                _ = Execute(&calls, null, 0, 0, resetsPipe, isTrial: true, path is null ? null : &nothing, -1, &list, &list);
 
                 if (path is null || access(path, IsProgram) == 0)
                 {
                     RemoveFilesOfRuntime();
                 }
 
-                int error = Execute(&calls, first, places.Length, _mask, resetsPipe, path, descriptor, arguments, variables);
+                int error = Execute(&calls, first, places.Length, _mask, resetsPipe, isTrial: false, path, descriptor, arguments, variables);
                 if (before is not null)
                 {
                     _ = chdir(before);
@@ -208,7 +208,8 @@ internal static unsafe partial class HostKernel
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.NoInlining)]
         private static int Execute(
-            Calls* calls, Place* places, int count, ulong mask, bool resetsPipe, byte* path, int descriptor, byte** arguments, byte** variables)
+            Calls* calls, Place* places, int count, ulong mask, bool resetsPipe, bool isTrial,
+            byte* path, int descriptor, byte** arguments, byte** variables)
         {
             const int Pipe = 13, Sets = 2, Signals = 32;
 
@@ -255,12 +256,13 @@ internal static unsafe partial class HostKernel
                     ulong* now = actions + (signal * WordsOfAction);
                     if ((Faults >> signal & 1) == 0 && calls->SetAction(signal, null, now) == 0 && (*now > Ignores || (signal == Pipe && resetsPipe)))
                     {
-                        calls->SetAction(signal, byDefault, null);
+                        // (a trial makes the same calls and changes nothing: what comes meanwhile is to find its handler)
+                        calls->SetAction(signal, isTrial ? now : byDefault, null);
                         reset |= 1u << signal;
                     }
                 }
 
-                calls->SetMask(Sets, signals, null);
+                calls->SetMask(Sets, isTrial ? all : signals, null);
                 if (path is null)
                 {
                     calls->ExecuteOpened(descriptor, arguments, variables);

@@ -2720,7 +2720,8 @@ their own (that of the memory for compiled code is one). So on Linux (`HostKerne
   before `execve`, or the other program would not take them. So the handlers are taken away for that moment, but for
   those of faults: a signal does then what it does after `execve` anyway.
 - **After an error the descriptors and the handlers go back**, and the thread ends. A call that fails takes about
-  0.3 ms.
+  0.3 ms. A signal that comes in the few microseconds without handlers ends the program or is lost, as it would be if
+  the call did not fail.
 
 macOS does all of it in one call (`posix_spawn` with `POSIX_SPAWN_SETEXEC`), but moves the descriptors of the whole
 process before it looks for the program. So the program is started beside this one first, suspended, and killed: every
