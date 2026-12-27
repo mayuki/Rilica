@@ -295,7 +295,7 @@ public sealed partial class LinuxSyscallHost
             _ => false,
         };
         var action = _signalActions[SignalSet.Pipe];
-        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler ? action.IsCallable : effect == SignalEffect.End && IsTheProcess))
+        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler ? action.IsCallable : effect == SignalEffect.End && (IsTheProcess || _hosted is not null)))
         {
             var thread = CurrentSignals;
             Raise(SentByProgram(SignalSet.Pipe, SignalInfo.ByUser), thread.Group, thread);

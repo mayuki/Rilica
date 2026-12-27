@@ -142,6 +142,20 @@ internal sealed class LinuxProgram : IDisposable
             options.PublicTypes.AddRange(publicTypes);
         });
 
+    /// <summary>A program for an application to run inside of its own process (<see cref="CompilerOptions.Hosted"/>).</summary>
+    public static CompiledProgram BuildHosted(string source, params string[] clangOptions) => CompileWithLibc(
+        source, ["crt1.o"], ["_start_c"], clangOptions, AddressModel.Host, new WarningLog(), initialize: false, static options =>
+        {
+            options.Hosted = new HostedClass("Rilica.Test.Hosted");
+            options.StateMode = StateMode.Instance;
+            options.ImportBindings["env"] = options.Hosted.Imports;
+            options.References.AddRange([s_reference, s_runtime]);
+        });
+
+    /// <summary>What such a program shows of itself.</summary>
+    public static HostedProgram HostedIn(CompiledProgram program) =>
+        (HostedProgram)program.Assembly.GetType("Rilica.Test.Hosted", throwOnError: true)!.GetProperty("Program")!.GetValue(null)!;
+
     private static LinuxProgram BuildWithLibc(
         string source, string start, string[] exports, string[] clangOptions, AddressModel model, Action<CompilerOptions>? compile = null)
     {

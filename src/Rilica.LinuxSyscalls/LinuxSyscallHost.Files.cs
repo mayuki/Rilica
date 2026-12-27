@@ -73,13 +73,29 @@ public sealed partial class LinuxSyscallHost
         public bool IsTerminal { get; } = isTerminal;
         public bool IsOfTheSystem { get; } = isOfTheSystem;
 
+        /// <summary>By what the program reads and writes the stream of an application that it runs in, or null for the stream itself.</summary>
+        public StreamChannel? Channel { get; init; }
+
         /// <summary>The system's descriptor, where that is read and not the stream: a signal ends a wait for it.</summary>
         public SafeFileHandle? Handle { get; init; }
 
         /// <summary>Whether the program would not wait for something to read. (The process's own is not changed, which other code reads too.)</summary>
-        public bool IsNonBlocking { get; set; }
+        public bool IsNonBlocking
+        {
+            get => Channel?.IsNonBlocking ?? field;
+            set
+            {
+                field = value;
+                Channel?.IsNonBlocking = value;
+            }
+        }
+
+        /// <summary>Whether the program has closed it. With the lock of the channel, which alone asks for it.</summary>
+        public bool IsClosed { get; set; }
 
         public override bool StaysOpen => true;
+
+        public override void Dispose() => Channel?.Close(this);
     }
 
     /// <summary>A file. Its place, and whether it is written behind its end, are the system's to keep, for all that have it open.</summary>
@@ -838,7 +854,7 @@ public sealed partial class LinuxSyscallHost
         _descriptors[(int)descriptor] = null;
         _lowestFree = Math.Min(_lowestFree, (int)descriptor);
         _closedOnExecute.Remove((int)descriptor);
-        if (open is StreamDescriptor standard && standard.Stream.CanWrite)
+        if (open is StreamDescriptor { Channel: null } standard && standard.Stream.CanWrite)
         {
             // The stream is the host's: it stays open
             standard.Stream.Flush();
@@ -852,6 +868,13 @@ public sealed partial class LinuxSyscallHost
         else if (open is FileDescriptor file)
         {
             HostKernel.EndLocks(file.Handle, staysOpen: true);
+        }
+
+        if (open is SystemDescriptor { Kind: SystemKind.Epoll } && _channels.Count > 0
+            && !_descriptors.Exists(static other => other is SystemDescriptor { Kind: SystemKind.Epoll }))
+        {
+            // (of one that is left it is not known what it watches: it may be another descriptor of the same epoll)
+            _channels.ForEach(static channel => channel.EndWatches());
         }
 
         return 0;
@@ -889,10 +912,12 @@ public sealed partial class LinuxSyscallHost
             : read && canRead ? Another(open, out opened) : Error(LinuxErrno.Access);
     }
 
-    /// <summary>What another descriptor of the same thing has: the same, or one of the system's of its own.</summary>
+    /// <summary>What another descriptor of the same thing has: the same, or one of its own by which it is waited for.</summary>
     private static long Another(Descriptor open, out Descriptor another)
     {
-        another = open;
+        another = open is StreamDescriptor { Channel: { } channel } standard
+            ? new StreamDescriptor(standard.Number, standard.Stream, standard.IsTerminal) { Channel = channel }
+            : open;
         if (open is not SystemDescriptor system)
         {
             return 0;
@@ -1100,6 +1125,11 @@ public sealed partial class LinuxSyscallHost
         if (!standard.Stream.CanWrite)
         {
             return Error(LinuxErrno.BadDescriptor);
+        }
+
+        if (standard.Channel is { } channel)
+        {
+            return channel.Write(buffers);
         }
 
         long total = 0;

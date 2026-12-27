@@ -37,6 +37,12 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private void DefineFunctionPointers()
     {
+        if (IsHosted)
+        {
+            // (its caller is its host alone, which calls nothing but its start)
+            return;
+        }
+
         int slots = Options.CallbackSlots ?? (UsesHostAddresses && Options.Main is null ? CompilerOptions.DefaultCallbackSlots : 0);
         if (slots == 0 && !UsesHostAddresses)
         {
