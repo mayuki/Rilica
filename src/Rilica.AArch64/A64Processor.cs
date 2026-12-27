@@ -5,7 +5,8 @@ internal static class A64Processor
 {
     /// <summary>
     /// The features. Libraries have code for others too (SVE, SM4) and ask the processor before they run it, so an
-    /// instruction of a feature that is not here is an illegal one when the program comes to it, and no error before.
+    /// instruction of a feature that is not here is an illegal one when the program comes to it, and no error before. Those
+    /// for ciphers are here, but whether there are any the program finds out (<see cref="Lifting.CipherInstructions"/>).
     /// </summary>
     public static IReadOnlySet<A64Feature> Features { get; } = new HashSet<A64Feature>
     {

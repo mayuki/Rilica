@@ -119,8 +119,14 @@ internal static class CallInstructions
         __attribute__((noinline)) u64 c_sum(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h) { return a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * f + 17 * g + 19 * h; }
         u64 c_nine(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 i, u64 j) __asm__("c_nine");
         __attribute__((noinline)) u64 c_nine(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 i, u64 j) { return (a ^ i) + (h ^ j) * 3; }
+        #ifdef __APPLE__
+        /* (there the caller widens such arguments, which the assembly does not: it is written for the convention of Linux) */
+        int c_narrow(int a, int b, int c, int d) __asm__("c_narrow");
+        __attribute__((noinline)) int c_narrow(int a, int b, int c, int d) { return (int)((unsigned)(signed char)a + (unsigned short)b + (unsigned)c * 3u + (unsigned char)d); }
+        #else
         int c_narrow(signed char a, unsigned short b, int c, unsigned char d) __asm__("c_narrow");
         __attribute__((noinline)) int c_narrow(signed char a, unsigned short b, int c, unsigned char d) { return (int)((unsigned)a + b + (unsigned)c * 3u + d); }
+        #endif
         unsigned __int128 c_product(unsigned __int128 a, u64 b) __asm__("c_product");
         __attribute__((noinline)) unsigned __int128 c_product(unsigned __int128 a, u64 b) { return a * b + 1; }
         struct five { u64 of[5]; };

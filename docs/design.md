@@ -119,10 +119,11 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
 make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
 (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code with integers**
-([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect` counts the
-instructions of such objects by the names of their encodings, and the features that they need, so that one can see what
-a library asks for.
+and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
+registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
+it has to be asked for.
+`rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
+so that one can see what a library asks for.
 
 Assembly that is written into C goes the same way, and nobody has to ask for it
 ([Assembly in C](#assembly-in-c)).
@@ -180,7 +181,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
 
 - A function is translated to IR, once for **each type that C has for it**. The arguments are where AAPCS64 puts what the
   type says, and the result is taken from there; the function that C calls has C's type, and so nothing stands between a
-  caller and it. For a declaration without a prototype (`int f();`) the types are those of the calls.
+  caller and it. For a declaration without a prototype (`int f();`) or with any number of arguments (`int f(int, ...);`),
+  which are where others are, the types are those of the calls.
 - **A function is all that branches reach** from its entry. Code that several functions share (a tail that they jump to)
   is translated with each of them.
 - **Registers and flags are values** and nothing in memory: the arguments are what the registers have at the start, and
@@ -188,6 +190,16 @@ declarations of the C that calls it say. And not later, because the compiler rea
   is known only when all of the loop is translated, though most have what they had before, and until then nothing can be
   said of it, not that it is a constant or half of an address. The second pass knows from the first which they are, and
   looks at the end whether it is so in what it wrote; if not, it is done once more with a phi there.
+- **A vector register is a value of 128 bits** (`FunctionLifter.Vectors.cs`), and what its elements are is a matter of
+  each instruction. So it has one type for all of them, `<2 x i64>`, into which what is computed is turned. An
+  instruction that reads it looks through that: if it asks for the elements that were computed, it gets that vector
+  itself, and the compiler sees one step follow the other. Instructions for bits only (`eor`) take the elements as they
+  were computed. What writes 64 bits or a single number makes the rest of the register zero, as a step of its own (a
+  shuffle with zero, as clang has it for `vcombine_u8`), and what reads only those bits again takes them from before
+  that step.
+- **What becomes of an instruction for vectors** is what clang makes of the function in `arm_neon.h` for it:
+  instructions of the IR where they say it (`add`, `icmp` and `sext`, `shufflevector`), and one of LLVM's intrinsics
+  where not (`llvm.aarch64.neon.ld3`). The compiler [knows those](#vectors) already.
 - **A comparison and the condition that asks for it are one comparison** (`Flags`): what set the flags is kept beside
   them, and `cmp` with `b.lo` is an `icmp ult`. The flags as numbers are made only for what needs them (`mrs` of `nzcv`,
   a carry that is added), and what nothing uses is not written.
@@ -221,16 +233,17 @@ among them if its values show that.
   what was saved. One by another register, in which assembly may keep the way back (`mov x15, x30`, `ret x15`), is an
   error where the register may have anything else.
 - **A function of C** gets its arguments from the registers and the stack as its type says, and what it need not keep
-  (`x0` to `x18`, the flags) is lost after it. The type is that of its definition, or of a declaration in C if it is the
-  host's. A name that nothing defines and no C declares is an error.
+  (`x0` to `x18`, `v0` to `v7`, `v16` to `v31`, the flags) is lost after it. The type is that of its definition, or of a
+  declaration in C if it is the host's. A name that nothing defines and no C declares is an error.
 - **A branch to another function** is a call and a return. A tail call it is not, but the machine's stack does not grow
   by it.
-- **A call through a register** (`blr`) of an address that is known is a call of that function. Of any other it is known
-  neither whether machine code or C is behind the address nor how that is called. The type's number in the table of
-  functions does not say it: a pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each
-  function of C whose address the program takes gets the number of its shape, which is its type and what is said of the
-  parameters, in its entry of the table (`Function.CallShape`), and one function of the program calls by it: with a call
-  of that type for each shape, or with the registers for a function of machine code.
+- **A call through a register** (`blr`) of an address that is known is a call of that function, and one by a table of
+  the object's own functions is a `switch` with a call of each (below). Of any other it is known neither whether machine
+  code or C is behind the address nor how that is called. The type's number in the table of functions does not say it: a
+  pointer in `x0` and one in `x8` (where a structure is to go) are the same there. So each function of C whose address
+  the program takes gets the number of its shape, which is its type and what is said of the parameters, in its entry of
+  the table (`Function.CallShape`), and one function of the program calls by it: with a call of that type for each
+  shape, or with the registers for a function of machine code.
   A function of assembly that C declares has the shape of its type there, so what it gives in other registers is lost.
 - **C's call through a pointer** of machine code that C does not declare: OpenSSL's assembly chooses a function for the
   processor and stores its address in a structure of C. The caller's type is all that a processor would go by, so each type
@@ -238,13 +251,17 @@ among them if its values show that.
   called where the type of the table's entry is not the call's and the entry is machine code. This is a second way out of the
   check, which costs the other calls something (`qsort` 1 to 3% with host addresses, 5 to 7% in the isolated model), so
   only a program that has the address of such a function is compiled with it.
+  A function that C declares as `void f(void)` and does not call by its name counts as one that it does not declare. FFmpeg
+  has such declarations for functions that take arguments, and converts the pointer.
 
 **The stack** (`FunctionLifter.Stack.cs`). A function that uses the stack finds what others left there, takes as much as
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
 of the function that C called. With host addresses it is 8 MiB for each thread, which is made when a function needs it
 (`Rilica.Runtime.MachineStack`) and takes memory only for what is used, with pages before and behind it that nobody may
-touch. A page above the first position may be read, as the frame of a caller is there on a processor.
+touch. A page above the first position may be read, as the frame of a caller is there on a processor. Windows takes the
+whole 8 MiB as promised to the program: 100 threads that use it at once count as 800 MiB of the memory that all programs
+together may have there, whatever they touch.
 
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
@@ -253,6 +270,8 @@ touch. A page above the first position may be read, as the frame of a caller is 
   or a `longjmp` that leaves the function does not leave it lower. The code of such a function is not split in parts.
 - **Arguments of C that are on the stack** are values where the function only reads them, as most do. Else they are
   written to where the function looks for them.
+- A function of machine code that calls itself also takes of .NET's stack, about 280 bytes each time: a thread with 8 MiB
+  of it ends after about 29,000 calls within each other, whatever the machine's stack has left.
 - The stack pointer may only have what is computed from what it was, or was kept on the stack itself. One from elsewhere
   is another stack, of a coroutine that is resumed, and an error.
 
@@ -261,21 +280,38 @@ addresses. The register's value shows how the address is computed from an elemen
 element of the table: what comes out are places in the code, and the jump is a `switch` by the number of the element. An
 element that the table does not have ends the program. The places are more code of the function, so it is translated
 again until there is nothing new. The table ends where its symbol does, or before the next one, or before the first
-element that is no place in the code; what is after its end in truth and looks like such a place only makes the function
-larger.
+element that is neither a place in the code nor 0, which may stand for what there is not; what is after its end in truth
+and looks like such a place only makes the function larger.
 
 - A register may have the address by one of several ways: by one of two tables, or by a choice between two places. Each
-  place has a number then, and these are joined as the addresses are.
-- The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
-  distance to code, of which a warning tells.
+  place has a number then, and these are joined as the addresses are. The same is done where not the address but that of
+  the element is one of several.
+- **A call by a table** (`blr`; dav1d has functions of a few instructions in one) is found the same way and is a branch to
+  a block with a call for each function. So it is known what these change, and that they can be in the table by a distance,
+  by which nothing could be called at run time. A call that nothing is known of may change every register, also the one
+  with the table's address, which the next call in a loop goes by. So the calls are looked for as if such calls changed
+  none, and then the function is translated with what was found, which shows whether it holds. Where it does not, and where
+  one of the table's elements is no function of the object, it is a call through a pointer. So it is where a table of
+  addresses has something else in it, or more than 16,384 elements.
+- The table itself has zeros in the place of what jumps go by, as code has no place in memory, and in that of distances by
+  which calls go. (The addresses of functions in a table of calls stay: the program may read them for something else.) So has
+  other data with a distance to code, of which a warning tells.
+- What comes after a table whose end does not show may be other data, such as the addresses of functions that C calls. So the
+  zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
+  in the object has the address of. What comes after that stays as it is, though the jump could go there.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
-  musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
+  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack. What is loaded
+  from memory may be where the caller goes on as well, saved on the stack and loaded into any register. That shows only
+  when the program runs, so such a jump looks for it first and is a return then.
+- A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
+  twelve libraries (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
+  [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
 
 **An instruction that the processor does not have** tells the program, if it can be told: a function `void
 __rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find
 out what a processor has by trying it, and leave the handler of the signal by a `longjmp`. Without such a function, or
-when it returns, the program ends.
+when it returns, the program ends, and the exception says why.
 
 ### Assembly in C
 
@@ -317,27 +353,90 @@ models.
 
 ### What is translated of it
 
-Loads and stores of general registers (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
-products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
-the relocations of addresses, literals and branches. Not yet: vectors and floating point, atomic instructions, system
-calls, and the lines of the source (`.debug_line`).
+- **General registers**: loads and stores (exclusive and atomic ones are not among them), arithmetic, logic, fields of bits,
+  products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
+  the relocations of addresses, literals and branches.
+- **Vector registers**: loads and stores of all kinds (`ldr`, `ldp`, `ld1` to `ld4` and `st1` to `st4` of whole registers and
+  of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic,
+  comparisons, the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their like), and the arithmetic of
+  integers: sums and products, also with one element for all, those that stay in their range or round, shifts, wider and
+  narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`), sums of products of bytes (`sdot`, `usdot`,
+  `smmla` and their like). Arguments and results of C in them are those of floating point, vectors, and structures of up to
+  four of a kind.
+- **Instructions for ciphers**: the rounds of AES, SHA-1 and SHA-256, and the products of GCM
+  ([below](#the-processor-that-a-program-finds)).
+- **Registers of the system**: the flags, and the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which
+  are those of `Stopwatch`.
+- Not yet: floating point, atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
+  the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
-- C can call a function of machine code that it does not declare only if the call's type has nothing in vector registers for
-  the result, and not as a function that takes any number of arguments. Such a call ends the program.
-- Machine code cannot call functions of C that take any number of arguments, take or return numbers of floating point or
-  vectors in registers, or return twice (`setjmp`, `vfork`).
+- C cannot call a function of machine code that it does not declare as one that takes any number of arguments. Such a call
+  ends the program.
+- Machine code cannot call functions of C that take any number of arguments, or return twice (`setjmp`, `vfork`).
+- Of `v8` to `v15` a function of C keeps the lower halves for its caller, and nobody may count on the upper ones. Here they
+  stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
+- The bit that says that some result was kept in its range (`QC` of `fpsr`) is not kept, and code that reads it is not
+  translated.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
-translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where
-no such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a
-run.
+`Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
+`VectorArithmeticInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and
+jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be,
+and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one) it
+compares with the record of such a run.
+
+### The processor that a program finds
+
+Libraries have more than one function for the same: for any processor, and for one with instructions that not all have.
+They find out in one of two ways what there is, and both have to come to one answer: by asking the system
+(`getauxval(AT_HWCAP)`), and, where nobody can be asked, by running such an instruction and seeing whether the signal of an
+illegal one comes (OpenSSL does that with any C library but glibc and a few others). `Rilica.Runtime.MachineCpu` decides
+it for a process, and the auxiliary vector and the machine code both ask there.
+
+- **What is there always** is what costs little without an instruction for it: vectors, the CRC, rounded products
+  (`sqrdmlah`), sums of products of bytes (DotProd, I8MM).
+- **The instructions for ciphers** are there if the host's processor has some for the same: AES and the products of GCM on
+  Arm64 and on nearly all of x64 (AES-NI, `pclmulqdq`), SHA-1 and SHA-256 on Arm64 only, as .NET has no method for x64's.
+  Without them the library's other code is the faster one: SHA-256 step by step takes longer than OpenSSL's in vectors.
+- **What is not translated yet** is not told of (floating point of half precision and atomic instructions are the
+  processor's, but no bit of `AT_HWCAP` says so): code that asks for these has another way.
+- **The setting** `Rilica.MachineCpu` of the process adds and takes away: `+crypto`, `+aes`, `+sha2` and the same with `-`,
+  several with commas, of which the last one counts. `rilica compile --executable --machine-cpu=+sha2` writes it into the
+  program's `runtimeconfig.json`, and as `MachineCpu` it is a property of `eng/executable`. For a library it is a
+  `RuntimeHostConfigurationOption` of the program that uses it, or `AppContext.SetData` before the first call. Code
+  that was built for a processor with SHA-2 and never asks needs `+sha2` on x64, and with it runs there step by step.
+
+**The instructions** are methods of `Ops` (`Ops.Ciphers.cs`), to which the intrinsics of `arm_neon.h` go as well
+(`FunctionLowering.Ciphers.cs`): the translation of machine code makes the same calls of LLVM's intrinsics. On Arm64 each
+is itself. x64's rounds of AES add the key at the end and AArch64's at the start, so `aese` is x64's last round with the key
+added before and zero for its own, and `aese` with an `aesmc` after it, which is what every other round consists of, is
+one instruction too (`FusedOperations.WholeRound`). Of the products of 64 bits x64 has one instruction for any halves, so
+that the halves which C takes out of vectors first stay where they are. Where the processor has nothing, `SoftCiphers`
+computes the same without a table and without a branch on what it computes on, since the time that these take would tell of
+the key. (That holds where the processor has vectors for .NET at all, as all of x64 and Arm64 have. Without them .NET
+compares element by element, and may branch.) It is slow (12 MB of AES in a second, 90 MB of SHA-256), and no library comes
+to it that asks before.
+
+**Before the first of them** in a function (`FunctionLifter.Ciphers.cs`) it is checked that they are there, and not again on
+the ways on which it was. The check is a call of a small function, so that the code around it stays one block, and what
+it asks is a field that is written once, which the JIT takes for a constant. Where they are not there, the program gets the
+signal (`SIGILL`, with the position of the machine's stack as it is there), if it has asked for signals at all; otherwise it
+ends with an exception that names the setting. The intrinsics of C have no check: who compiles for a processor with
+AES says that it has it.
+
+An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way.
+
+The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, those of wolfSSL's `testwolfcrypt`, those
+of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with
+these instructions, and gave what a native build gives; those of the ciphers in both address models, and with the
+setting both ways where the library asks. On an x64 processor AES-128-GCM of OpenSSL is 12 times as fast with them as
+without (1.9 GB/s for blocks of 16 KB; native code for x64 with AVX-512 comes to 15.6 GB/s).
 
 ## The linker (`Rilica.Linker`)
 
@@ -1351,6 +1450,14 @@ shared library: an export that adds to a variable costs 1.6 ns, 3.7 as a native 
 - Programs with a memory of their own, and those whose state is an object, have one of each variable for all threads, in
   the data like any other: one thread runs an instance at a time.
 
+**In a context that can be unloaded** (a collectible `AssemblyLoadContext`) a thread may lose both of these fields under
+.NET 11.0.0 and 10.0.0 to 10.0.15. It is then as new to the library: `errno` is 0, and its thread-local variables have
+their initial values. The fault is the runtime's, of any `[ThreadStatic]`: use 11.0.1 or 10.0.16, or later, which do not
+have it. It takes a thread that used an assembly of such a context, which was then unloaded: when that thread ends, the
+next garbage collection may take the value that another thread has in an assembly loaded since. A program with `main`
+ends by the exception for a call on another thread, which is how Rilica's own tests met it. An assembly that is loaded
+as usual does not.
+
 **A program with `main`** begins with one thread, the one that runs it (`Run`): musl takes no locks in it, as natively,
 until it starts a second one. Another thread of the caller's that calls a function of it that needs musl gets an
 exception that says so.
@@ -1418,11 +1525,13 @@ in musl's files here are the compiler's:
 **The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
 if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
 frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
-Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
-once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
-and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
-those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
-itself (`pthread_attr_setstack`) is not used, but for its size.
+Only what is used takes memory, but all of it takes addresses. Where the process may have only so many of them
+(`ulimit -v`), a thread has what the program asks for, and at least 8 MiB: with larger stacks there would be fewer
+threads, and in the end no addresses for .NET itself, which ends the process. A thread that recurses deeply can overflow
+there where a native one does not. Where a larger stack is refused for another reason, the thread is tried once more
+with that size: Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively
+then, since those before have the large stacks. A stack that the program allocated itself (`pthread_attr_setstack`) is
+not used, but for its size.
 
 **With the .NET of a Linux distribution** the process could end with "Internal CLR error. (0x80131506)" soon after its
 first threads start. It is no fault of the program: a distribution may build the runtime with the system's libunwind,
@@ -1918,13 +2027,21 @@ nearest always, and the bit that says that something was out of range (`FPSR.QC`
 
 These are all functions of the header that plain ARMv8-A has, those that move and convert vectors of half precision
 among them (`float16x4_t`: `vcvt_f16_f32`). Of what ARMv8-A may have and clang has to be asked for (`-march=armv8-a+…`)
-two are compiled, arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number) and
-the instructions for a CRC. The others are reported as not compiled: AES, SHA, dot products, the products of matrices,
-`vqrdmlah`, complex numbers, SVE. A library that asks at run time what the machine has
-(`getauxval(AT_HWCAP)`) is told of nothing, not of vectors either. (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
+these are compiled: arithmetic of half precision (`+fp16`: `vfmaq_f16` and the rest, and `arm_fp16.h` for one number),
+sums of products of bytes (`+dotprod`: `vdotq_s32`; `+i8mm`: `vusdotq_s32`, `vmmlaq_s32`), `vqrdmlahq_s16` and its like
+(`armv8.1-a`), the instructions for a CRC, and those for ciphers (`+crypto`: `vaeseq_u8`, `vmull_p64`, `vsha256hq_u32`). The
+others are reported as not compiled: SHA-512, SHA-3, SM3 and SM4, complex numbers, products of `bfloat16_t`, SVE. A library
+that asks at run time what the machine has (`getauxval(AT_HWCAP)`) is told what [machine code finds as
+well](#the-processor-that-a-program-finds). (`vcvth_n_f16_s32`, `vcvth_n_s64_f16` and the others
 of one half and an integer with digits after the point take the lower 16 bits of the integer, or give one with the limits
 of 16, also where its type has 32 or 64: Arm's description of the header names the instructions for 16 bits for all of
 them, and clang uses those. Above the 16 bits they leave zeros, so that -5 is 65531 in an `int32_t`, as on a machine.)
+
+**Sums of four products of bytes** are the instruction on Arm64. x64 has one of them with AVX-VNNI (`vpdpbusd`: bytes
+without a sign by bytes with), of which the others are made by moving a factor by 128 and taking back what that adds.
+Without it they are two sums of two products of 16 bits (`pmaddwd`): of the even bytes, and of the odd ones. .NET has no
+method for the mixed one on Arm64, which is two of the others there, and the products of matrices are two sums of four on
+every processor.
 
 **The instructions for a CRC** (`crc32b`, `h`, `w` and `x` for 8 to 64 bits of data, and `crc32cb` to `crc32cx` for the
 polynomial of Castagnoli) are compiled as the functions of `arm_acle.h` and as assembly of one of them
@@ -2395,6 +2512,8 @@ exception, and in `Environment.StackTrace`, by which Rulidot's host answers the 
   is to run it.
 - `LongJumpException`: a `longjmp` on its way to the function that called `setjmp`
   ([above](#going-back-to-a-place-setjmp-and-longjmp)). A caller sees it only where no such function is there any more.
+- `MachineCpu`: which instructions a program for AArch64 finds that not every processor has
+  ([above](#the-processor-that-a-program-finds)).
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
@@ -2620,7 +2739,7 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   table). An error is the negative of its number, also one of the host's own work. A system call that is not there
   answers `ENOSYS`, and is told once to `LinuxSyscallHost.Log` with its number.
 - **The start.** `Run` writes the arguments, the environment and the auxiliary vector (the page's size, 16 random
-  bytes, the user) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
+  bytes, the user, [what the processor has](#the-processor-that-a-program-finds)) into pages of the program's memory and calls the start with their address. There is no `AT_PHDR`
   and no vDSO: the program has no headers in memory.
 - **A library** has no end. `LinuxSyscallHost.Initialize` calls its `_initialize` with the same block, once, and its
   caller then calls what it exports inside `LinuxSyscallHost.Enter` (or on any thread, one at a time, where the host
@@ -2966,8 +3085,8 @@ taken.
 
 **A failing instruction** is a signal natively. `__rilica_fault(signal, code)` of the library is that for one that is known
 to fail when the program is compiled: the handler runs there and then, and a program that asks what the processor has
-jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, it is a trap. An access to
-an address that is not there stays an exception of .NET's.
+jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, the program ends with an
+exception that says so. An access to an address that is not there stays an exception of .NET's.
 
 **What is not so.**
 
