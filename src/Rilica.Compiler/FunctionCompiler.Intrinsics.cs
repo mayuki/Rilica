@@ -913,7 +913,7 @@ internal sealed partial class FunctionCompiler
             // The operation is done exactly in 64 bits, where a result of up to 32 bits cannot wrap, nor a sum or a
             // difference of up to 63, and the result overflowed when it is not itself after being cut to the width
             // and extended again
-            int wide = NewLocal(CilType.I8);
+            int wide = NewScratch(CilType.I8);
             EmitValue(left, extension);
             EmitConvert(type, CilType.I8, signed: !unsigned);
             EmitValue(right, extension);

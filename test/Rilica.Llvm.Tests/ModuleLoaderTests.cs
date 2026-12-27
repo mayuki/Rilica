@@ -69,6 +69,30 @@ public class ModuleLoaderTests
     }
 
     [Fact]
+    public void ReadsTheWeightsOfBranches()
+    {
+        var module = Clang.CompileToModule(
+            """
+            extern void work(void);
+            void expected(int c) { if (__builtin_expect(c == 7, 1)) work(); }
+            void unexpected(int c) { if (__builtin_expect(c == 7, 0)) work(); }
+            void unknown(int c) { if (c == 7) work(); }
+            """,
+            "-O1");
+        (uint To, uint Past) WeightsOf(string name)
+        {
+            var branch = Assert.IsType<BranchInst>(Assert.Single(module.Functions, f => f.Name == name).Blocks[0].Terminator);
+            return branch.TrueTarget.Instructions.Exists(static i => i is CallInst) ? (branch.TrueWeight, branch.FalseWeight) : (branch.FalseWeight, branch.TrueWeight);
+        }
+
+        var expected = WeightsOf("expected");
+        Assert.True(expected.To > 100 * expected.Past && expected.Past > 0, $"{expected}");
+        var unexpected = WeightsOf("unexpected");
+        Assert.True(unexpected.Past > 100 * unexpected.To && unexpected.To > 0, $"{unexpected}");
+        Assert.Equal((0u, 0u), WeightsOf("unknown"));
+    }
+
+    [Fact]
     public void ReadsImportAttributesAndInlineAssembly()
     {
         var module = Clang.CompileToModule(

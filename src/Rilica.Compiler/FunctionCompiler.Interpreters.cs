@@ -62,9 +62,10 @@ internal sealed partial class FunctionCompiler
 
     /// <summary>
     /// Finds the values of interpreters' loops, by what stands for all that is held in one local with them: those that
-    /// change from one instruction to the next, and those that the loop only carries along.
+    /// change from one instruction to the next, with those that are computed for each before the switch (what it is, for one),
+    /// and those that the loop only carries along.
     /// </summary>
-    private (HashSet<int> Changing, HashSet<int> AtRest) FindValuesOfInterpreters(List<Instruction> tracked, int[] united, BitArray[] liveOut)
+    private (HashSet<int> Changing, HashSet<int> AtRest) FindValuesOfInterpreters(List<Instruction> tracked, int[] united, Liveness live)
     {
         var changing = new HashSet<int>();
         var atRest = new HashSet<int>();
@@ -85,7 +86,7 @@ internal sealed partial class FunctionCompiler
             HashSet<int> own = [], made = [];
             for (int v = 0; v < tracked.Count; v++)
             {
-                if (liveOut[block.Index][v] && TypeOf(tracked[v]) is CilType.I4 or CilType.I8 or CilType.Ptr && tracked[v].Type is not StructType)
+                if (live.IsOutOf(block.Index, v) && TypeOf(tracked[v]) is CilType.I4 or CilType.I8 or CilType.Ptr && tracked[v].Type is not StructType)
                 {
                     carried.Add(united[v]);
                     if (tracked[v].Parent == block)
@@ -98,6 +99,7 @@ internal sealed partial class FunctionCompiler
             if (carried.Count > RegistersThatCallsKeep && own.Count is > 0 and <= MostValuesThatChange && IsInLoop(block))
             {
                 changing.UnionWith(own);
+                changing.UnionWith(made);
                 atRest.UnionWith(carried.Except(made));
             }
         }
@@ -141,15 +143,14 @@ internal sealed partial class FunctionCompiler
     /// <param name="lastRead">By the value and the block: when the block reads it last.</param>
     /// <param name="changing">The values, by what stands for them.</param>
     private void PlanAroundCalls(
-        List<Instruction> tracked, int[] number, int[] united, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut,
+        List<Instruction> tracked, int[] number, int[] united, int[] written, Dictionary<long, int> lastRead, Liveness live,
         int[] changing)
     {
         // A bit for each of them: there are never many, and what is beyond 64 stays as it is
         int blocks = _function.Blocks.Count;
         var held = Enumerable.Range(0, tracked.Count).Where(v => MaskOf(tracked[v]) != 0).ToArray();
         var made = held.ToLookup(v => tracked[v].Parent.Index);
-        var isHeld = new BitArray(tracked.Count);
-        Array.ForEach(held, v => isHeld[v] = true);
+        var heldInto = live.IntoEach(held);
         ulong MaskOf(Value value) =>
             value is Instruction instruction && number[instruction.Id] is >= 0 and var v && Array.IndexOf(changing, united[v]) is >= 0 and < 64 and var bit ? 1UL << bit : 0;
 
@@ -180,7 +181,7 @@ internal sealed partial class FunctionCompiler
                 {
                     read |= MaskOf(call.Callee);
                     isPlace = (EffectsOf(call) & Effects.Writes) != 0;
-                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(here ??= [.. HeldInto(b), .. made[b]], call, b, at) is not 0 and var across)
+                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(here ??= [.. heldInto[b] ?? [], .. made[b]], call, b, at) is not 0 and var across)
                     {
                         if (isPlace)
                         {
@@ -222,28 +223,14 @@ internal sealed partial class FunctionCompiler
             ulong across = 0;
             foreach (int v in here)
             {
-                bool isThere = liveIn[b][v] || (tracked[v].Parent.Index == b && written[v] < at && _evaluatedAt[tracked[v].Id] != _evaluatedAt[call.Id]);
-                if (isThere && (liveOut[b][v] || (lastRead.TryGetValue(((long)v * blocks) + b, out int last) && last > at)))
+                bool isThere = live.IsInto(b, v) || (tracked[v].Parent.Index == b && written[v] < at && _evaluatedAt[tracked[v].Id] != _evaluatedAt[call.Id]);
+                if (isThere && (live.IsOutOf(b, v) || (lastRead.TryGetValue(((long)v * blocks) + b, out int last) && last > at)))
                 {
                     across |= MaskOf(tracked[v]);
                 }
             }
 
             return across;
-        }
-
-        // (of thousands of values few are there in any one block: they are looked for by 32 at a time)
-        IEnumerable<int> HeldInto(int b)
-        {
-            var words = new int[(tracked.Count + 31) / 32];
-            new BitArray(liveIn[b]).And(isHeld).CopyTo(words, 0);
-            for (int i = 0; i < words.Length; i++)
-            {
-                for (uint word = (uint)words[i]; word != 0; word &= word - 1)
-                {
-                    yield return (32 * i) + BitOperations.TrailingZeroCount(word);
-                }
-            }
         }
 
         // The edges: which of them they write, and which they read
@@ -275,7 +262,7 @@ internal sealed partial class FunctionCompiler
                     writes = ulong.MaxValue;
                     foreach (int v in held)
                     {
-                        if (liveIn[successor][v] || (tracked[v] is PhiInst && tracked[v].Parent.Index == successor))
+                        if (live.IsInto(successor, v) || (tracked[v] is PhiInst && tracked[v].Parent.Index == successor))
                         {
                             reads |= MaskOf(tracked[v]);
                         }
@@ -394,8 +381,14 @@ internal sealed partial class FunctionCompiler
     /// By the exit of a part: the locals that are needed there and that the part's call does not hand back, so that they are
     /// set aside around it.
     /// </summary>
-    private List<int>[] AsideAroundPart(Part part, List<int>[] handed) =>
-        [.. part.Exits.Select((exit, number) => HeldAt(exit.To, _placeAside.Keys.Except(handed[number])))];
+    private List<int>[] AsideAroundPart(Part part) =>
+        [.. part.Ways.Select(way =>
+        {
+            var read = way.Left.Where(static copy => copy.Source is Instruction).Select(copy => _slots[(Instruction)copy.Source][copy.SourceLeaf]).ToHashSet();
+            var assigned = way.Left.Select(static copy => copy.Target).ToHashSet();
+            var held = HeldAt(way.To, _placeAside.Keys.Except(way.Handed).Except(assigned));
+            return new List<int>(held.Union(_placeAside.Keys.Except(way.Handed).Where(read.Contains)));
+        })];
 
     private void EmitSetAside(IEnumerable<int> locals)
     {

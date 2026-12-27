@@ -240,7 +240,7 @@ internal sealed partial class FunctionCompiler
         // The pointer is a number in the function table: the entry it names must hold a function of the type called
         if (_indexLocal < 0)
         {
-            _indexLocal = NewLocal(CilType.I8);
+            _indexLocal = NewScratch(CilType.I8);
         }
 
         var fail = _il.DefineLabel();
