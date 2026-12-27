@@ -158,6 +158,7 @@ internal static class DescriptorPrograms
                 FAILS(lseek(s, 0, SEEK_CUR), ESPIPE);
                 FAILS(pread(s, buffer, 1, 0), ESPIPE);
                 FAILS(ftruncate(s, 0), EINVAL);
+                CHECK(posix_fadvise(s, 0, 0, POSIX_FADV_WILLNEED) == 0 && posix_fadvise(s, 0, 0, 9) == EINVAL);
                 FAILS(fsync(s), EINVAL);
                 FAILS(getpeername(s, (struct sockaddr *)&other, &length), ENOTCONN);
                 FAILS(socket(AF_INET, 77, 0), EINVAL);
@@ -481,6 +482,7 @@ internal static class DescriptorPrograms
                 FAILS(write(p[0], "x", 1), EBADF);
                 FAILS(read(p[1], block, 1), EBADF);
                 FAILS(lseek(p[0], 0, SEEK_CUR), ESPIPE);
+                CHECK(posix_fadvise(p[0], 0, 0, POSIX_FADV_SEQUENTIAL) == ESPIPE);
 
                 /* The end of what is written comes with the last descriptor of that end */
                 int d = dup(p[1]);
@@ -698,6 +700,51 @@ internal static class DescriptorPrograms
                 event.data.fd = 4;
                 SOON(epoll_wait(f, got, 4, 0) == 0);
                 CHECK(n < f && epoll_ctl(f, EPOLL_CTL_ADD, n, &event) == 0 && epoll_wait(f, got, 4, 0) == 1 && got[0].data.fd == 4);
+                return 0;
+            }
+            """,
+        ["several-of-one"] =
+            """
+            /* What is found of the first and of the second of two in a wait that has something */
+            static int both(int e, unsigned one, unsigned other)
+            {
+                struct epoll_event got[4] = { 0 };
+                unsigned found[3] = { 0 };
+                int count = epoll_wait(e, got, 4, 5000);
+                for (int i = 0; i < count; i++)
+                    found[got[i].data.fd] = got[i].events;
+                return count == !!one + !!other && found[1] == one && found[2] == other;
+            }
+
+            int main(void)
+            {
+                int ends[2], p[2], d, second, e = epoll_create1(0);
+                char c[8];
+                struct epoll_event event = { .events = EPOLLIN, .data.fd = 1 };
+                CHECK(connection(ends) == 0 && (d = dup(ends[0])) > 0 && epoll_ctl(e, EPOLL_CTL_ADD, ends[0], &event) == 0);
+
+                /* One that is asked to read and one to write, each told of its own alone */
+                event = (struct epoll_event){ .events = EPOLLOUT, .data.fd = 2 };
+                CHECK(epoll_ctl(e, EPOLL_CTL_ADD, d, &event) == 0 && both(e, 0, EPOLLOUT));
+                CHECK(write(ends[1], "1", 1) == 1 && polled(d, POLLIN, 5000) == POLLIN && both(e, EPOLLIN, EPOLLOUT) && both(e, EPOLLIN, EPOLLOUT));
+
+                /* One that is told as long as it is there, and one once */
+                event.events = EPOLLIN | EPOLLOUT | EPOLLET;
+                CHECK(epoll_ctl(e, EPOLL_CTL_MOD, d, &event) == 0 && both(e, EPOLLIN, EPOLLIN | EPOLLOUT) && both(e, EPOLLIN, 0));
+                CHECK(read(d, c, 8) == 1 && epoll_wait(e, &event, 1, 0) == 0);
+
+                /* The end of what comes is told to who asks for it */
+                event = (struct epoll_event){ .events = EPOLLRDHUP, .data.fd = 1 };
+                CHECK(epoll_ctl(e, EPOLL_CTL_MOD, ends[0], &event) == 0);
+                event = (struct epoll_event){ .events = EPOLLPRI, .data.fd = 2 };
+                CHECK(epoll_ctl(e, EPOLL_CTL_MOD, d, &event) == 0 && epoll_wait(e, &event, 1, 0) == 0);
+                CHECK(shutdown(ends[1], SHUT_WR) == 0 && both(e, EPOLLRDHUP, 0));
+
+                /* The same descriptor again and again in one call */
+                CHECK(pipe(p) == 0 && (second = dup(p[0])) > 0 && write(p[1], "x", 1) == 1);
+                struct pollfd all[] = { { p[0], POLLIN }, { p[1], POLLOUT }, { p[0], POLLIN | POLLRDNORM }, { p[1], 0 }, { second, POLLIN }, { p[0], 0 }, { p[1], POLLOUT } };
+                CHECK(poll(all, 7, 5000) == 5 && all[0].revents == POLLIN && all[1].revents == POLLOUT && all[2].revents == (POLLIN | POLLRDNORM));
+                CHECK(all[3].revents == 0 && all[4].revents == POLLIN && all[5].revents == 0 && all[6].revents == POLLOUT);
                 return 0;
             }
             """,

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
@@ -66,6 +67,7 @@ internal sealed class KernelDescriptors : HostDescriptors
     private sealed unsafe class KernelDescriptor(SafeFileHandle handle, SystemKind kind) : HostDescriptor(kind)
     {
         public SafeFileHandle Handle { get; } = handle;
+        public override SafeHandle SystemHandle => Handle;
 
         public override void Close() => Handle.Dispose();
 

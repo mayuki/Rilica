@@ -13,14 +13,21 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// What the program's new files are not given of the mode they are made with, once the program has said it
-    /// (<c>umask</c>). The process's own mask is that of other code too, and is never set.
+    /// (<c>umask</c>). The process's own mask is that of other code too, and is set only where the program is all of it.
     /// </summary>
     private int? _creationMask;
 
     private long SetCreationMask(long mask)
     {
+        const int Permissions = 0x1ff;
+        if (IsTheProcess && HostKernel.HasProcesses)
+        {
+            // The programs that it starts have the same one
+            return HostKernel.SetCreationMask((int)mask & Permissions);
+        }
+
         int before = _creationMask ?? HostKernel.CreationMask;
-        _creationMask = (int)mask & 0x1ff;
+        _creationMask = (int)mask & Permissions;
         return before;
     }
 

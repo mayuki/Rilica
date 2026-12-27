@@ -99,6 +99,9 @@ internal readonly record struct SignalAction(long Handler, long Flags, long Rest
 
     public bool HasHandler => Handler is not (Default or Ignore);
 
+    /// <summary>Whether the program says that nothing is done with it (<c>SIG_IGN</c>), which is so for those that it starts too.</summary>
+    public bool IsIgnored => Handler == Ignore;
+
     /// <summary>Whether a call that it ends is made once more (<c>SA_RESTART</c>).</summary>
     public bool Restarts => (Flags & RestartsCalls) != 0;
 

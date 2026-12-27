@@ -118,7 +118,7 @@ public sealed class StartedThreadTests : IDisposable
         static once_flag once = ONCE_FLAG_INIT;
         static int turn, made, freed;
         static void make(void) { made++; }
-        static void destroy(void *value) { freed += *(int *)value; }
+        static void destroy(void *value) { __atomic_fetch_add(&freed, *(int *)value, __ATOMIC_SEQ_CST); }
         static int body(void *argument)
         {
             int mine = *(int *)argument;

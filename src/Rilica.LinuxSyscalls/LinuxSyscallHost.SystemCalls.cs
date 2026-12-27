@@ -6,9 +6,11 @@ public sealed partial class LinuxSyscallHost
     /// <summary>
     /// No system calls: what musl (<c>eng/musl</c>) asks here when its start was not called (<c>RILICA_NOT_STARTED</c>),
     /// when a thread is new to it (<c>RILICA_THREAD_AREA</c>), where the thread's stack is (<c>RILICA_STACK_BOUNDS</c>),
-    /// and to start a thread (<c>RILICA_START_THREAD</c>). What it asks about signals is with those (<see cref="TakeSignal"/>).
+    /// to start a thread (<c>RILICA_START_THREAD</c>), and to start another program (<c>RILICA_START_PROGRAM</c>). What it
+    /// asks about signals is with those (<see cref="TakeSignal"/>).
     /// </summary>
-    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3;
+    private const long NotStarted = long.MinValue, ThreadArea = long.MinValue + 1, StackBounds = long.MinValue + 2, NewThread = long.MinValue + 3,
+        NewProgram = long.MinValue + 24;
 
     internal long SystemCall(long number, long a, long b, long c, long d, long e, long f)
     {
@@ -47,8 +49,8 @@ public sealed partial class LinuxSyscallHost
                 return GetTimer(a, b);
             case 103: // setitimer
                 return SetTimer(a, b, c);
-            case 129: // kill (0 and -1: every process of the program's, which is it)
-                return a is 0 or -1 || a == _processId ? Send(SentByProgram(b, SignalInfo.ByUser), null) : Error(LinuxErrno.NoProcess);
+            case 129: // kill
+                return SendSignal(a, b) ?? Send(SentByProgram(b, SignalInfo.ByUser), null);
             case 132: // sigaltstack
                 return SetAlternateStack(a, b);
             case 133: // rt_sigsuspend
@@ -76,6 +78,20 @@ public sealed partial class LinuxSyscallHost
                 return GetStackBounds(a);
             case NewThread:
                 return StartThread(a, b, c);
+            case NewProgram:
+                return StartProgram(a);
+            case 221: // execve
+                return a == 0 ? Error(LinuxErrno.Fault) : ReplaceProgram(a, b, c);
+            case 281 when e == AtEmptyPath && _memory.GetSpan(b, 1)[0] == 0: // execveat, by which fexecve asks
+                return ReplaceProgram(0, c, d, a);
+            case 95: // waitid
+                return WaitForNews(a, b, c, d, e);
+            case 260: // wait4
+                return WaitForProcess(a, b, c, d);
+            case AddressesOfName:
+                return FindAddresses(a, b, c, d, e);
+            case NameOfAddress:
+                return FindName(a, b, c, d, e);
         }
 
         if (AnswerOfTheSystem(number, a, b, c, d, e, f) is { } answer)
@@ -285,6 +301,8 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.NoMemory);
             case 222: // mmap
                 return Map(b, c, d, e, f);
+            case 223: // fadvise64
+                return AdviseOnFile(a, c, d);
             case 226: // mprotect
                 return Protect(a, b, c);
             case 227: // msync
@@ -302,7 +320,9 @@ public sealed partial class LinuxSyscallHost
             case 96: // set_tid_address
                 return ThreadId;
             case 173: // getppid
-                return 0;
+                return IsTheProcess && HostKernel.HasProcesses ? HostKernel.ParentProcess : 0;
+            case 153: // times
+                return GetTimes(a);
             case 158: // getgroups
                 return GetGroups(a, b);
             case 174: // getuid
@@ -313,12 +333,18 @@ public sealed partial class LinuxSyscallHost
                 return _user.Group;
             case 177: // getegid
                 return _user.EffectiveGroup;
+            case 155 when HostKernel.HasProcesses: // getpgid
+                return Of(a, HostKernel.GetGroup);
+            case 156 when HostKernel.HasProcesses: // getsid
+                return Of(a, HostKernel.GetSession);
             case 123: // sched_getaffinity
                 return GetProcessors(a, b, c);
             case 167 when a is SetName or GetName: // prctl
                 return a == SetName ? SetThreadName(b) : GetThreadName(b);
             case 160: // uname
                 return GetSystemName(a);
+            case 165: // getrusage
+                return GetUsage(a, b);
             case 261: // prlimit64
                 return Limits(a, b, c, d);
 
