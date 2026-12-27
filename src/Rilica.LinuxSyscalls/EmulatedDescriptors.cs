@@ -51,6 +51,13 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         public virtual int SystemNumber => -1;
 
         /// <summary>
+        /// Where the system is asked for it in the look of a number, among what is quiet and among what is noisy: for all
+        /// that watch it at once, since macOS answers but one of several entries with the same descriptor.
+        /// </summary>
+        public (long Look, int Entry) Quiet { get; set; }
+        public (long Look, int Entry) Noisy { get; set; }
+
+        /// <summary>
         /// What it has now, by <see cref="HostKernel.PollInput"/>, <see cref="HostKernel.PollPriority"/>,
         /// <see cref="HostKernel.PollOutput"/>, <see cref="HostKernel.PollError"/>, <see cref="HostKernel.PollHangUp"/>
         /// and <see cref="SystemSockets.PollEnd"/>.

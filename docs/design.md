@@ -2713,8 +2713,10 @@ and they do what Linux does:
   systems have in common, and puts addresses, options, flags and errors in Linux's numbers.
 - **An epoll asks the system with `poll`** (`WSAPoll` on Windows) for all that it watches of the system's, looks at the
   objects of .NET itself, and keeps what Linux keeps: what a program was told of and has not used yet (`EPOLLET`), what
-  is told once (`EPOLLONESHOT`), epolls in epolls, and that what is watched is the open file and not the number. A
-  thread that waits is woken by a byte to a socket of its own when another thread changes something that it waits for.
+  is told once (`EPOLLONESHOT`), epolls in epolls, and that what is watched is the open file and not the number. The
+  system is asked once for an open file that several descriptors are of: macOS answers only the last entry of several
+  with the same descriptor. A thread that waits is woken by a byte to a socket of its own when another thread changes
+  something that it waits for.
 - **How a connection has ended is found out.** `poll` says less than Linux where the other side sends no more: Windows
   says `POLLHUP` for that and for a connection that is over, macOS says it for each half of the connection that is asked
   for. The host then asks again, for each half or by a look at the next byte, until it knows which of `POLLIN`,

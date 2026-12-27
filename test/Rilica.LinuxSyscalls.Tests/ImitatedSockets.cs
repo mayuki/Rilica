@@ -121,9 +121,21 @@ internal sealed class MacOSLikeSockets : LinuxSockets
 
     public override long Poll(Span<HostKernel.PollEntry> entries, TimeSpan? time)
     {
-        foreach (ref var entry in entries)
+        // Of several entries with one descriptor the last that asks to read is answered, and the last that asks to write
+        var (read, written) = (new HashSet<int>(), new HashSet<int>());
+        for (int i = entries.Length - 1; i >= 0; i--)
         {
+            ref var entry = ref entries[i];
             entry.Asked = (short)((entry.Asked & ~PollEnd) | ((entry.Asked & PollEnd) != 0 ? HostKernel.PollHangUp : 0));
+            if ((entry.Asked & Reading) != 0 && !read.Add(entry.Descriptor))
+            {
+                entry.Asked &= ~Reading;
+            }
+
+            if ((entry.Asked & HostKernel.PollOutput) != 0 && !written.Add(entry.Descriptor))
+            {
+                entry.Asked &= ~HostKernel.PollOutput;
+            }
         }
 
         // Who asks for the end is woken by anything to read, and is told nothing then
