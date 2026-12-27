@@ -42,8 +42,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
     }
 
     /// <summary>
-    /// The value of a constant as an integer of its type's width (a pointer: of the pointer's width). One of 32 bits
-    /// may be an address as well, of which it is the lower half.
+    /// The value of a constant as an integer of its type's width (a pointer: of the pointer's width). One of fewer bits
+    /// than an address has may be an address as well, of which it is the lowest bits.
     /// </summary>
     public LinkedValue Evaluate(Constant constant)
     {
@@ -54,7 +54,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         }
 
         int bits = Bits(constant.Type);
-        if ((sum.Bases == UInt128.Zero || sum.ThreadBases == UInt128.Zero) && bits is 32 or 64)
+        if ((sum.Bases == UInt128.Zero || sum.ThreadBases == UInt128.Zero) && bits <= 64)
         {
             var bases = sum.Bases + sum.ThreadBases;
             bool isThreadLocal = sum.ThreadBases != UInt128.Zero;
@@ -365,7 +365,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                     var words = !value.IsThreadLocal
                         ? addresses
                         : ofThread ?? throw new RelocationException("the address of a thread-local variable, of which each thread has its own");
-                    words.Add(size == 8 ? offset : throw NoRelocation(constant));
+                    words.Add(Bits(constant.Type) == 64 ? offset : throw NoRelocation(constant));
                 }
 
                 for (int i = 0; i < size; i++)

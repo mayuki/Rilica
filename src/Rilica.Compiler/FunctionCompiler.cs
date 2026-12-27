@@ -953,37 +953,45 @@ internal sealed partial class FunctionCompiler
         }
 
         var linked = _program.Evaluate(constant);
-        if (linked.IsAddress)
+        int bits = constant.Type.IntegerBits;
+        if (linked.IsAddress || linked.IsLessAddress)
         {
-            long offset = EmitBase(linked);
-            _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
-            if (offset != 0)
+            EmitWithAddress(linked, type);
+            if (bits > 0)
             {
-                EmitInteger((ulong)offset, type);
-                _il.Emit(ILOpCode.Add);
+                // (what the address was cut to is known only when the program runs, and so are the bits above it)
+                EmitExtend(bits, type, signExtend ? Extension.Sign : Extension.Zero);
             }
 
             return;
         }
 
-        if (linked.IsLessAddress)
-        {
-            long start = EmitBase(linked with { Number = UInt128.Zero });
-            _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
-            _il.Emit(ILOpCode.Neg);
-            EmitInteger(linked.Number - (UInt128)(Int128)start, type);
-            _il.Emit(ILOpCode.Add);
-            return;
-        }
-
         var value = linked.Number;
-        int bits = constant.Type.IntegerBits;
         if (signExtend && bits is > 0 and < 128 && (value >> (bits - 1) & 1) != 0)
         {
             value |= UInt128.MaxValue << bits;
         }
 
         EmitInteger(value, type);
+    }
+
+    /// <summary>Pushes an address and a number, or a number less an address.</summary>
+    private void EmitWithAddress(LinkedValue value, CilType type)
+    {
+        bool isLess = value.IsLessAddress;
+        long offset = EmitBase(isLess ? value with { Number = UInt128.Zero } : value);
+        _il.Emit(type == CilType.I4 ? ILOpCode.Conv_u4 : ILOpCode.Conv_u8);
+        if (isLess)
+        {
+            _il.Emit(ILOpCode.Neg);
+            offset = (long)(ulong)value.Number - offset;
+        }
+
+        if (isLess || offset != 0)
+        {
+            EmitInteger((ulong)offset, type);
+            _il.Emit(ILOpCode.Add);
+        }
     }
 
     private void EmitInteger(UInt128 value, CilType type)

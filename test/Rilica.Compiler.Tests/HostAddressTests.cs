@@ -354,6 +354,35 @@ public unsafe class HostAddressTests
             define i32 @turned_narrow() {
               ret i32 xor (i32 ptrtoint (ptr @a to i32), i32 -1)
             }
+            define i32 @byte() {
+              %v = zext i8 trunc (i64 sub (i64 3, i64 ptrtoint (ptr @a to i64)) to i8) to i32
+              ret i32 %v
+            }
+            define i32 @signed_byte() {
+              %v = sext i8 trunc (i64 sub (i64 3, i64 ptrtoint (ptr @a to i64)) to i8) to i32
+              ret i32 %v
+            }
+            define i32 @index(ptr %p) {
+              %n = ptrtoint ptr %p to i8
+              %d = add i8 %n, trunc (i64 sub (i64 1, i64 ptrtoint (ptr @a to i64)) to i8)
+              %v = zext i8 %d to i32
+              ret i32 %v
+            }
+            define i32 @lowest() {
+              %v = zext i16 trunc (i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 5) to i64) to i16) to i32
+              ret i32 %v
+            }
+            define i32 @signed_lowest() {
+              %v = sext i16 trunc (i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 5) to i64) to i16) to i32
+              ret i32 %v
+            }
+            define i64 @most() {
+              %v = sext i40 trunc (i64 sub (i64 3, i64 ptrtoint (ptr @a to i64)) to i40) to i64
+              ret i64 %v
+            }
+            define i1 @is_odd() {
+              ret i1 trunc (i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 5) to i64) to i1)
+            }
             define i64 @between() {
               ret i64 add (i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1), i64 ptrtoint (ptr getelementptr (i8, ptr @a, i64 16) to i64))
             }
@@ -374,6 +403,10 @@ public unsafe class HostAddressTests
             define i64 @less_own() {
               ret i64 sub (i64 3, i64 ptrtoint (ptr @own to i64))
             }
+            define i32 @byte_less_own() {
+              %v = zext i8 trunc (i64 sub (i64 3, i64 ptrtoint (ptr @own to i64)) to i8) to i32
+              ret i32 %v
+            }
             define ptr @own_place() {
               ret ptr @own
             }
@@ -385,10 +418,18 @@ public unsafe class HostAddressTests
         Assert.Equal(a, program.Call<long>("turned_twice"));
         Assert.Equal((int)~a, program.Call<int>("narrow"));
         Assert.Equal((int)~a, program.Call<int>("turned_narrow"));
+        Assert.Equal((byte)(3 - a), program.Call<int>("byte"));
+        Assert.Equal((sbyte)(3 - a), program.Call<int>("signed_byte"));
+        Assert.Equal(12, program.Call<int>("index", (nint)(a + 11)));
+        Assert.Equal((ushort)(a + 5), program.Call<int>("lowest"));
+        Assert.Equal((short)(a + 5), program.Call<int>("signed_lowest"));
+        Assert.Equal((3 - a) << 24 >> 24, program.Call<long>("most"));
+        Assert.Equal(1, program.Call<int>("is_odd"));
         Assert.Equal(15L, program.Call<long>("between"));
         program.Call("write", 77);
         Assert.Equal(77, program.Call<int>("read", 2 * a));
         Assert.Equal(3 - program.Call<nint>("own_place"), program.Call<long>("less_own"));
+        Assert.Equal((byte)(3 - program.Call<nint>("own_place")), program.Call<int>("byte_less_own"));
     }
 
     [Theory]
@@ -422,6 +463,31 @@ public unsafe class HostAddressTests
         Assert.Equal(21L, program.Call<long>("others"));
     }
 
+    [Theory]
+    [InlineData("-O1")]
+    [InlineData("-O2")]
+    public void AnIndexThatIsCutToAByteIsCompiled(string level)
+    {
+        // (clang cuts the address of the table, and not the distance to it)
+        using var program = CompiledProgram.Build(
+            """
+            static const char kinds[] = "}-+?=";
+            static const char *find(const char *p, int c) { for (; *p; p++) if (*p == c) return p; return 0; }
+            __attribute__((noinline)) unsigned char kind(int c) { const char *p = find(kinds, c); return p ? p - kinds + 1 : 0; }
+            int all(void) { return kind('}') * 100 + kind('=') * 10 + kind('x'); }
+            __attribute__((noinline)) signed char before(const char *p) { return kinds - p; }
+            int less(void) { return before(kinds + 3); }
+            """,
+            new CompiledProgram.Options
+            {
+                Triple = Clang.TripleAArch64,
+                ClangOptions = [level],
+                Link = static options => options.AddressModel = AddressModel.Host,
+            });
+        Assert.Equal(150, program.Call<int>("all"));
+        Assert.Equal(-3, program.Call<int>("less"));
+    }
+
     [Fact]
     public void ReportsWhatIsMadeOfAnAddressOtherThanByAdding()
     {
@@ -430,9 +496,6 @@ public unsafe class HostAddressTests
             """
             @a = global i32 1
             @b = global i32 2
-            define i16 @cut() {
-              ret i16 trunc (i64 ptrtoint (ptr @a to i64) to i16)
-            }
             define i64 @flipped() {
               ret i64 xor (i64 ptrtoint (ptr @a to i64), i64 1)
             }
@@ -450,11 +513,15 @@ public unsafe class HostAddressTests
               store <2 x i32> <i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 0>, ptr %to
               ret void
             }
+            define void @bytes_in_a_vector(ptr %to) {
+              store <2 x i8> <i8 trunc (i64 ptrtoint (ptr @a to i64) to i8), i8 0>, ptr %to
+              ret void
+            }
             define ptr @right() {
               ret ptr @a
             }
             """));
-        Assert.Equal(["cut", "cut_in_a_vector", "flipped", "negated_in_a_vector", "negated_twice", "summed"], error.Problems.Select(static p => p.Function).Order());
+        Assert.Equal(["bytes_in_a_vector", "cut_in_a_vector", "flipped", "negated_in_a_vector", "negated_twice", "summed"], error.Problems.Select(static p => p.Function).Order());
         Assert.All(error.Problems, static problem => Assert.Contains("address", problem.Message));
     }
 
