@@ -190,8 +190,8 @@ declarations of the C that calls it say. And not later, because the compiler rea
   a carry that is added), and what nothing uses is not written.
 - **Addresses.** `adrp` gives the start of a page, of which nothing here has any. The two instructions that make an
   address are followed instead, through what is between them, and are one constant that names the variable. The address of
-  a function is that function, as in C. Tables that hold distances to code (jump tables) have zeros in the place of them,
-  as code has no place in memory.
+  a function is that function, as in C. Data that holds distances to code (jump tables) has zeros in the place of them,
+  as code has no place in memory, and a warning says so.
 - **What an instruction does** is written by hand from what Arm documents of it. No code of an emulator was used for it.
 
 A function that uses what is not translated yet is one that is not compiled, if it is in the program: the error names each
@@ -212,7 +212,8 @@ Some of it is as it is because of what a program here is:
 - A function that only another object of machine code names has no type, and is an error when something takes its address.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
-- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object.
+- The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
+  and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what

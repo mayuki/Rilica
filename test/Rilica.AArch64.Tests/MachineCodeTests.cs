@@ -353,7 +353,7 @@ public sealed class MachineCodeTests
     [MemberData(nameof(Models))]
     public void CodeFindsTheVariablesOfTheProgram(AddressModel model) => Check(
         """
-            .globl by_page, with_distance, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
+            .globl by_page, with_distance, a_page_on, loaded_a_page_on, by_literal, by_table, by_quarters, own, own_count, written, missing_address, near, constant, absolute
         by_page:
             adrp x9, of_c
             add x9, x9, :lo12:of_c
@@ -366,6 +366,15 @@ public sealed class MachineCodeTests
             add x10, x9, :lo12:of_c+4
             ldr w1, [x10]
             add w0, w0, w1
+            ret
+        a_page_on:
+            // (the bits below the page are those of the variable itself)
+            adrp x0, of_c
+            add x0, x0, :lo12:of_c+4096
+            ret
+        loaded_a_page_on:
+            adrp x9, of_c
+            ldr w0, [x9, :lo12:of_c+4100]
             ret
         by_literal:
             ldr x9, =of_c
@@ -428,13 +437,14 @@ public sealed class MachineCodeTests
         """
         int of_c[] = { 11, 22, 33, 44 };
         extern int own_count;
-        int by_page(int), with_distance(void), by_literal(void), by_table(void), by_quarters(void), own(int), written(int), near(long);
+        int by_page(int), with_distance(void), *a_page_on(void), loaded_a_page_on(void), by_literal(void), by_table(void), by_quarters(void), own(int), written(int), near(long);
         void *missing_address(void);
         u64 constant(void), absolute(void);
         int check(void)
         {
             CHECK(by_page(3) == 44);
             CHECK(with_distance() == 33 + 22);
+            CHECK(a_page_on() == of_c && loaded_a_page_on() == 22);
             CHECK(by_literal() == 22);
             CHECK(by_table() == 11);
             CHECK(by_quarters() == 33);
@@ -522,7 +532,7 @@ public sealed class MachineCodeTests
     {
         var error = Problems(
             """
-                .globl real, saves, calls, leaves, jumps, on_stack, unused
+                .globl real, saves, calls, leaves, may_leave, jumps, chooses, on_stack, unused
             real:
                 nop
                 fadd d0, d0, d1
@@ -537,8 +547,18 @@ public sealed class MachineCodeTests
                 ret
             leaves:
                 b elsewhere
+            may_leave:
+                cbz w0, elsewhere
+                b 1f
+            1:  ret
             jumps:
                 br x0
+            chooses:
+                adr x9, 1f
+                cmp x0, #0
+                csel x30, x9, x30, eq
+                ret
+            1:  ret
             on_stack:
                 ret
             unused:
@@ -547,21 +567,22 @@ public sealed class MachineCodeTests
             """,
             """
             double real(double, double);
-            void saves(void), calls(void), leaves(void), jumps(void *);
+            void saves(void), calls(void), leaves(void), may_leave(int), jumps(void *), chooses(void *);
             long on_stack(long, long, long, long, long, long, long, long, long);
-            void run(void) { real(1, 2); saves(); calls(); leaves(); jumps(0); on_stack(1, 2, 3, 4, 5, 6, 7, 8, 9); }
+            void run(void) { real(1, 2); saves(); calls(); leaves(); may_leave(1); jumps(0); chooses(0); on_stack(1, 2, 3, 4, 5, 6, 7, 8, 9); }
             """);
         Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
         Assert.Contains("a result of type double from machine code\n      in real (test.o, real)", error.Message);
         Assert.Contains("machine code that uses the stack, which is not translated yet\n      in saves (test.o, saves)", error.Message);
         Assert.Contains("a call from machine code, which is not translated yet\n      in calls (test.o, calls: to elsewhere)", error.Message);
-        Assert.Contains("a branch from machine code to another function, which is not translated yet\n      in leaves (test.o, leaves: to elsewhere)", error.Message);
+        Assert.Contains("a branch from machine code to another function, which is not translated yet\n      in leaves (test.o, leaves: to elsewhere), may_leave (test.o, may_leave: to elsewhere)", error.Message);
+        Assert.Contains("a branch to an address that machine code computed, which is not translated yet\n      in chooses (test.o, chooses+0xc)", error.Message);
         Assert.Contains("machine code that is not translated yet: br (BR_64_branch_reg)\n      in jumps (test.o, jumps)", error.Message);
         Assert.Contains("arguments of machine code on the stack\n      in on_stack (test.o, on_stack)", error.Message);
         Assert.DoesNotContain("fsub", error.Message);
 
         // (a function has a thing once, though it is there twice)
-        Assert.Equal(7, error.Problems.Count);
+        Assert.Equal(9, error.Problems.Count);
         Assert.Contains(new CompileProblem("test.o", "calls", "a call from machine code, which is not translated yet", 0, "calls", "to elsewhere"), error.Problems);
     }
 
@@ -634,6 +655,18 @@ public sealed class MachineCodeTests
         const string source = "void f(void); void from_c(void) { } void run(void) { f(); }";
         var error = Assert.Throws<LinkException>(() => Build(assembly, [source]));
         Assert.Contains("test.o: " + expected, error.Message);
+    }
+
+    [Fact]
+    public void ADistanceToCodeInDataIsToldToBeNone()
+    {
+        var log = new WarningLog();
+        using var program = Build(
+            "f: ret\n.data\n.globl d, e\nd: .word f - ., 5\ne: .xword f - .",
+            ["extern int d[2]; extern long e; int check(void) { CHECK(d[0] == 0 && d[1] == 5 && e == 0); return 0; }"],
+            log: log);
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal("test.o: 2 distance(s) in its data are to code, which has no place in memory: the program finds zero there (.data+0x0, .data+0x8)", Assert.Single(log.Messages));
     }
 
     [Fact]
