@@ -717,7 +717,6 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
-                    WideProducts.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
                     if (UsesHostAddresses)

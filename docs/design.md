@@ -1066,13 +1066,6 @@ header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its
 another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
 its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
 
-**The halves of a product.** `(unsigned __int128)a * b >> 64` is a product of 128 bits in the IR, of which only the upper
-half is used, and AArch64's `umulh` is translated to the same. Where all that is taken of a product of two numbers of 64
-bits are parts of 64 bits or fewer, these are computed by themselves (`WideProducts`): the lower half as a product of 64
-bits, and the upper one by the instruction that there is for it (`Ops.MultiplyUpper`). As a `UInt128` each took four
-calls in a function with so many of them that the JIT inlines no more. A sum of 128 bits of such products is still one of
-`UInt128`.
-
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
