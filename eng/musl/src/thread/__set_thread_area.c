@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "pthread_impl.h"
 #include "syscall.h"
 
@@ -42,8 +43,16 @@ hidden uintptr_t __rilica_join_thread(void)
 	return __rilica_thread_pointer = (uintptr_t)TP_ADJ(self);
 }
 
+/* sigaction.c overrides this: a program that never sets a handler has none to call */
+static long no_handlers(long n, long a, long b, long c, long d, long e, long f, const char *place)
+{
+	return -ENOSYS;
+}
+weak_alias(no_handlers, __rilica_call_handlers);
+
 hidden long __rilica_call_host(long n, long a, long b, long c, long d, long e, long f)
 {
 	if (!__rilica_thread_pointer) __rilica_join_thread();
-	return __rilica_syscall(n, a, b, c, d, e, f);
+	long r = __rilica_syscall(n, a, b, c, d, e, f);
+	return __builtin_expect(r != RILICA_SIGNAL, 1) ? r : __rilica_call_handlers(n, a, b, c, d, e, f, 0);
 }
