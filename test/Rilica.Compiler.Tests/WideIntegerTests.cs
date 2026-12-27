@@ -335,6 +335,20 @@ public abstract unsafe class WideIntegerTests(int widest)
     [InlineData(192, "<2 x i96>")]
     [InlineData(144, "<2 x i72>")]
     [InlineData(480, "<4 x i120>")]
+    [InlineData(192, "<4 x i48>")]
+    [InlineData(96, "<4 x i24>")]
+    [InlineData(96, "<2 x i48>")]
+    [InlineData(48, "<2 x i24>")]
+    [InlineData(280, "<7 x i40>")]
+    [InlineData(48, "<3 x i16>")]
+    [InlineData(24, "<3 x i8>")]
+    [InlineData(40, "<5 x i8>")]
+    [InlineData(56, "<7 x i8>")]
+    [InlineData(80, "<5 x i16>")]
+    [InlineData(96, "<3 x i32>")]
+    [InlineData(96, "<3 x float>")]
+    [InlineData(112, "<7 x i16>")]
+    [InlineData(120, "<15 x i8>")]
     public void IsTheBitsOfAVector(int bits, string vector)
     {
         // (a vector of truth values is not loaded: it is made of the bytes)
@@ -384,6 +398,241 @@ public abstract unsafe class WideIntegerTests(int widest)
         byte[] opposite = [.. bytes.Select(static each => (byte)~each)];
         Assert.Equal(opposite, Made(program, "there", bytes.Length, bytes));
         Assert.Equal(opposite, Made(program, "back", bytes.Length, bytes));
+    }
+
+    [Theory]
+    [InlineData(24, "<12 x i16>", "<4 x i48>")]
+    [InlineData(24, "<3 x i64>", "<4 x i48>")]
+    [InlineData(24, "<2 x i96>", "<4 x i48>")]
+    [InlineData(24, "<8 x i24>", "<4 x i48>")]
+    [InlineData(48, "<3 x i128>", "<8 x i48>")]
+    [InlineData(48, "<6 x double>", "<16 x i24>")]
+    [InlineData(12, "<3 x i32>", "<4 x i24>")]
+    [InlineData(12, "<12 x i8>", "<2 x i48>")]
+    [InlineData(6, "<3 x i16>", "<2 x i24>")]
+    [InlineData(24, "<2 x i96>", "<12 x half>")]
+    public void IsTheBitsOfAnotherVector(int size, string one, string other)
+    {
+        using var program = Build(string.Concat(((string Name, string From, string To)[])[("there", one, other), ("back", other, one)] is var ways
+            ? ways.Select(static way =>
+                $$"""
+                define void @{{way.Name}}(ptr %to, ptr %p) {
+                  %v = load {{way.From}}, ptr %p, align 1
+                  %w = bitcast {{way.From}} %v to {{way.To}}
+                  store {{way.To}} %w, ptr %to, align 1
+                  ret void
+                }
+
+                """)
+            : []));
+        byte[] bytes = [.. Enumerable.Range(0, size).Select(static i => (byte)((i * 37) + 11))];
+        Assert.Equal(bytes, Made(program, "there", size, bytes));
+        Assert.Equal(bytes, Made(program, "back", size, bytes));
+    }
+
+    /// <summary>
+    /// Elements of a width that no vector has: what clang makes of a loop over <c>_BitInt(12)</c>, or over structures of three
+    /// <c>uint16_t</c>, which it reads as one <c>i48</c> each.
+    /// </summary>
+    [Theory]
+    [InlineData(2, 4)]
+    [InlineData(7, 16)]
+    [InlineData(12, 8)]
+    [InlineData(24, 4)]
+    [InlineData(24, 9)]
+    [InlineData(33, 2)]
+    [InlineData(48, 4)]
+    [InlineData(56, 3)]
+    [InlineData(63, 8)]
+    [InlineData(65, 2)]
+    [InlineData(100, 3)]
+    public void ComputesWithVectorsOfNumbersOfAnyWidth(int bits, int count)
+    {
+        string number = $"i{bits}", vector = $"<{count} x {number}>", wide = $"<{count} x i128>", truths = $"<{count} x i1>";
+        BigInteger all = BigInteger.One << bits;
+        BigInteger Signed(BigInteger value) => WideIntegerTests.Signed(value, bits);
+        BigInteger Least(BigInteger a, BigInteger b) => Signed(a) < Signed(b) ? a : b;
+        (string Name, string Ir, Func<BigInteger, BigInteger, BigInteger> Of)[] operations =
+        [
+            ("add", $"%c = add {vector} %a, %b", static (a, b) => a + b),
+            ("sub", $"%c = sub {vector} %a, %b", static (a, b) => a - b),
+            ("mul", $"%c = mul {vector} %a, %b", static (a, b) => a * b),
+            ("and", $"%c = and {vector} %a, %b", static (a, b) => a & b),
+            ("xor", $"%c = xor {vector} %a, %b", static (a, b) => a ^ b),
+            ("udiv", $"%d = or {vector} %b, splat ({number} 1)\n  %c = udiv {vector} %a, %d", static (a, b) => a / (b | 1)),
+            ("srem", $"%d = lshr {vector} %b, splat ({number} 1)\n  %e = or {vector} %d, splat ({number} 1)\n  %c = srem {vector} %a, %e", (a, b) => Signed(a) % (b >> 1 | 1)),
+            ("shl", $"%c = shl {vector} %a, splat ({number} 1)", static (a, _) => a << 1),
+            ("lshr", $"%d = urem {vector} %b, splat ({number} {bits - 1})\n  %c = lshr {vector} %a, %d", (a, b) => a >> (int)(b % (bits - 1))),
+            ("ashr", $"%c = ashr {vector} %a, splat ({number} {bits - 1})", (a, _) => Signed(a) >> (bits - 1)),
+            ("select", $"%t = icmp slt {vector} %a, %b\n  %c = select {truths} %t, {vector} %a, {vector} %b", Least),
+            ("chosen", $"%t = icmp ult {vector} %a, %b\n  %u = icmp ne {vector} %b, zeroinitializer\n  %w = and {truths} %t, %u\n  %c = select {truths} %w, {vector} %b, {vector} zeroinitializer", static (a, b) => a < b ? b : 0),
+            ("smin", $"%c = call {vector} @llvm.smin.v{count}{number}({vector} %a, {vector} %b)", Least),
+            ("umax", $"%c = call {vector} @llvm.umax.v{count}{number}({vector} %a, {vector} %b)", BigInteger.Max),
+            ("frozen", $"%d = freeze {vector} %a\n  %c = add {vector} %d, splat ({number} 1)", static (a, _) => a + 1),
+        ];
+        var ir = new StringBuilder(
+            $$"""
+            declare {{vector}} @llvm.smin.v{{count}}{{number}}({{vector}}, {{vector}})
+            declare {{vector}} @llvm.umax.v{{count}}{{number}}({{vector}}, {{vector}})
+            declare {{number}} @llvm.vector.reduce.add.v{{count}}{{number}}({{vector}})
+            declare {{number}} @llvm.vector.reduce.umax.v{{count}}{{number}}({{vector}})
+
+            define void @elements(ptr %to, ptr %p, ptr %q, i32 %i) {
+              %x = load {{wide}}, ptr %p, align 1
+              %a = trunc {{wide}} %x to {{vector}}
+              %y = load {{wide}}, ptr %q, align 1
+              %b = trunc {{wide}} %y to {{vector}}
+              %one = extractelement {{vector}} %a, i32 %i
+              %c = insertelement {{vector}} %b, {{number}} %one, i64 0
+              %d = insertelement {{vector}} %c, {{number}} 1, i32 %i
+              %e = shufflevector {{vector}} %d, {{vector}} %a, <{{count}} x i32> <{{string.Join(", ", Enumerable.Range(0, count).Select(i => $"i32 {(i % 2 == 0 ? count - 1 - i : count + i)}"))}}>
+              %z = zext {{vector}} %e to {{wide}}
+              store {{wide}} %z, ptr %to, align 1
+              ret void
+            }
+
+            define void @all(ptr %to, ptr %p) {
+              %x = load {{wide}}, ptr %p, align 1
+              %a = trunc {{wide}} %x to {{vector}}
+              %sum = call {{number}} @llvm.vector.reduce.add.v{{count}}{{number}}({{vector}} %a)
+              %most = call {{number}} @llvm.vector.reduce.umax.v{{count}}{{number}}({{vector}} %a)
+              %s = zext {{number}} %sum to i128
+              %m = zext {{number}} %most to i128
+              store i128 %s, ptr %to, align 1
+              %next = getelementptr i8, ptr %to, i64 16
+              store i128 %m, ptr %next, align 1
+              ret void
+            }
+
+            define void @carried(ptr %to, ptr %p, i32 %count) {
+            entry:
+              %x = load {{wide}}, ptr %p, align 1
+              %a = trunc {{wide}} %x to {{vector}}
+              br label %body
+            body:
+              %i = phi i32 [ 0, %entry ], [ %j, %body ]
+              %n = phi {{vector}} [ zeroinitializer, %entry ], [ %m, %body ]
+              %m = add {{vector}} %n, %a
+              %j = add i32 %i, 1
+              %more = icmp ult i32 %j, %count
+              br i1 %more, label %body, label %done
+            done:
+              %z = sext {{vector}} %m to {{wide}}
+              store {{wide}} %z, ptr %to, align 1
+              ret void
+            }
+
+            """);
+        foreach (var (name, computed, _) in operations)
+        {
+            foreach (string extension in (string[])["zext", "sext"])
+            {
+                ir.Append(
+                    $$"""
+                    define void @{{name}}.{{extension}}(ptr %to, ptr %p, ptr %q) {
+                      %x = load {{wide}}, ptr %p, align 1
+                      %a = trunc {{wide}} %x to {{vector}}
+                      %y = load {{wide}}, ptr %q, align 1
+                      %b = trunc {{wide}} %y to {{vector}}
+                      {{computed}}
+                      %z = {{extension}} {{vector}} %c to {{wide}}
+                      store {{wide}} %z, ptr %to, align 1
+                      ret void
+                    }
+
+                    """);
+            }
+        }
+
+        using var program = Build(ir.ToString());
+        var random = new Random(bits + count);
+        for (int round = 0; round < 20; round++)
+        {
+            // (what is above the width is any bits)
+            byte[] p = new byte[16 * count], q = new byte[16 * count];
+            random.NextBytes(p);
+            random.NextBytes(q);
+            BigInteger[] a = Cut(p), b = Cut(q);
+            foreach (var (name, _, of) in operations)
+            {
+                BigInteger[] expected = [.. a.Zip(b, (x, y) => of(x, y) & (all - 1))];
+                Assert.Equal(expected, Numbers(Made(program, $"{name}.zext", p.Length, p, q)));
+                Assert.Equal(expected.Select(each => Signed(each) & UInt128.MaxValue), Numbers(Made(program, $"{name}.sext", p.Length, p, q)));
+            }
+
+            int at = random.Next(count);
+            BigInteger[] with = [a[at], .. b[1..]];
+            with[at] = 1;
+            Assert.Equal(Enumerable.Range(0, count).Select(i => i % 2 == 0 ? with[count - 1 - i] : a[i]), Numbers(Made(program, "elements", p.Length, p, q, at)));
+            Assert.Equal([a.Aggregate(BigInteger.Add) & (all - 1), a.Max()], Numbers(Made(program, "all", 32, p)));
+            Assert.Equal(a.Select(each => Signed(each * 5 & (all - 1)) & UInt128.MaxValue), Numbers(Made(program, "carried", p.Length, p, 5)));
+        }
+
+        BigInteger[] Cut(byte[] bytes) => [.. Numbers(bytes).Select(each => each & (all - 1))];
+        static BigInteger[] Numbers(byte[] bytes) => [.. bytes.Chunk(16).Select(static each => new BigInteger(each, isUnsigned: true))];
+    }
+
+    /// <summary>Those of an array of the same are at multiples of their alignment, and leave bytes between them.</summary>
+    [Theory]
+    [InlineData(16, 8)]
+    [InlineData(24, 4)]
+    [InlineData(40, 7)]
+    [InlineData(48, 4)]
+    [InlineData(56, 3)]
+    [InlineData(96, 2)]
+    public void AreNextToEachOtherInAVector(int bits, int count)
+    {
+        string number = $"i{bits}", vector = $"<{count} x {number}>";
+        int size = bits / 8, last = count - 1, whole = (int)BitOperations.RoundUpToPowerOf2((uint)(size * count));
+        string Load(string name, string place) =>
+            $$"""
+              %{{name}}.v = load {{number}}, ptr {{place}}, align 1
+              %{{name}}.w = zext {{number}} %{{name}}.v to i128
+              store i128 %{{name}}.w, ptr %to, align 1
+
+            """;
+        using var program = Build(
+            $$"""
+            @known = global {{vector}} <{{string.Join(", ", Enumerable.Range(0, count).Select(i => $"{number} {i + 5}"))}}>
+            @place = global ptr getelementptr inbounds ({{vector}}, ptr @known, i64 0, i64 {{last}})
+
+            define void @constant(ptr %to, ptr %p) {
+              %a = getelementptr {{vector}}, ptr %p, i64 0, i64 {{last}}
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @second(ptr %to, ptr %p) {
+              %a = getelementptr {{vector}}, ptr %p, i64 1, i64 1
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @variable(ptr %to, ptr %p, i64 %i) {
+              %a = getelementptr {{vector}}, ptr %p, i64 0, i64 %i
+            {{Load("x", "%a")}}  ret void
+            }
+
+            define void @several(ptr %to, ptr %p, i64 %i) {
+              %some = insertelement <2 x i64> <i64 1, i64 1>, i64 %i, i32 1
+              %a = getelementptr {{vector}}, ptr %p, i64 0, <2 x i64> %some
+              %b = extractelement <2 x ptr> %a, i32 1
+            {{Load("x", "%b")}}  ret void
+            }
+
+            define void @global(ptr %to, ptr %p) {
+              %a = load ptr, ptr @place
+            {{Load("x", "%a")}}  ret void
+            }
+
+            """);
+        byte[] bytes = [.. Enumerable.Range(0, whole * 2).Select(static i => (byte)((i * 37) + 11))];
+        UInt128 At(int place) => (UInt128)new BigInteger(bytes.AsSpan(place, size), isUnsigned: true);
+        UInt128 Read(string name, params object[] more) => MemoryMarshal.Read<UInt128>(Made(program, name, 16, [bytes, .. more]));
+        Assert.Equal((At(last * size), At(whole + size)), (Read("constant"), Read("second")));
+        Assert.Equal((UInt128)(uint)(last + 5), Read("global"));
+        for (long i = 0; i < count; i++)
+        {
+            Assert.Equal((At((int)i * size), At((int)i * size)), (Read("variable", i), Read("several", i)));
+        }
     }
 
     /// <summary>A value of a function like any other: passed, returned, chosen, carried around a loop, a constant, in a structure.</summary>
@@ -468,6 +717,7 @@ public abstract unsafe class WideIntegerTests(int widest)
             ("counted", "llvm.ctpop", "%c = call i256 @llvm.ctpop.i256(i256 %a)\n  store i256 %c, ptr %p"),
             ("converted", "i256", "%c = uitofp i256 %a to double\n  store double %c, ptr %p"),
             ("in_vectors_of_no_whole_bytes", "<2 x i129>", "%v = load <2 x i129>, ptr %p\n  %w = xor <2 x i129> %v, %v\n  store <2 x i129> %w, ptr %p"),
+            ("stored_of_no_whole_bytes", "<8 x i12>", "%v = load <8 x i16>, ptr %p\n  %w = trunc <8 x i16> %v to <8 x i12>\n  store <8 x i12> %w, ptr %p"),
             ("switched", "i256", "switch i256 %a, label %other [ i256 5, label %other ]\nother:"),
         ];
         var error = Assert.Throws<CompileException>(() => Build("declare i256 @llvm.ctpop.i256(i256)\n" + string.Concat(cases.Select(static each =>

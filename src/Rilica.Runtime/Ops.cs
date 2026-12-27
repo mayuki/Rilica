@@ -77,19 +77,29 @@ public static unsafe partial class Ops
 
     // ---- Integers of widths that are no CIL type ----
 
-    /// <summary>Loads an integer of 3, 5, 6 or 7 bytes, zero-extended.</summary>
+    /// <summary>
+    /// Loads an integer of 3, 5, 6 or 7 bytes, zero-extended: its first bytes and its last, which may have some in common.
+    /// (Copied to a local and read there as one, it would wait until both parts are written.)
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long LoadBytes(nint address, int count)
-    {
-        ulong value = 0;
-        Unsafe.CopyBlockUnaligned(&value, (void*)address, (uint)count);
-        return (long)value;
-    }
+    public static long LoadBytes(nint address, int count) => count == 3
+        ? (uint)(Unsafe.ReadUnaligned<ushort>((void*)address) | *((byte*)address + 2) << 16)
+        : Unsafe.ReadUnaligned<uint>((void*)address) | (long)Unsafe.ReadUnaligned<uint>((byte*)address + count - 4) << (8 * (count - 4));
 
-    /// <summary>Stores the low bytes of an integer: 3, 5, 6 or 7 of them.</summary>
+    /// <summary>Stores the low bytes of an integer, 3, 5, 6 or 7 of them, in the same way.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void StoreBytes(nint address, long value, int count) =>
-        Unsafe.CopyBlockUnaligned((void*)address, &value, (uint)count);
+    public static void StoreBytes(nint address, long value, int count)
+    {
+        if (count == 3)
+        {
+            Unsafe.WriteUnaligned((void*)address, (ushort)value);
+            *((byte*)address + 2) = (byte)(value >> 16);
+            return;
+        }
+
+        Unsafe.WriteUnaligned((void*)address, (uint)value);
+        Unsafe.WriteUnaligned((byte*)address + count - 4, (uint)(value >> (8 * (count - 4))));
+    }
 
     /// <summary>
     /// Loads an integer of 9 to 15 bytes, zero-extended: its first eight bytes and its last eight, which have some in common.

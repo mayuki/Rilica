@@ -360,11 +360,15 @@ internal sealed partial class FunctionLowering
 
     // ---- The same bits as another type ----
 
+    /// <summary>True for an integer in words, and for a vector of integers of which no vector of the runtime has as many bits as one.</summary>
+    private bool IsCastInPieces(IRType type) =>
+        IsWide(type) || type is VectorType { Element: IntType { Bits: not 128 } element } && CilTypes.LaneOf(element) is null;
+
     /// <summary>
-    /// A bitcast from or to an integer in words, or a vector of such: the bits of the one as integers of 64 or fewer, those
-    /// as integers of the widths that the other is made of, and it of them.
+    /// A bitcast from or to a type that is cast in pieces (<see cref="IsCastInPieces"/>): the bits of the one as integers of
+    /// 64 or fewer, those as integers of the widths that the other is made of, and it of them.
     /// </summary>
-    private Value[] ComputeWideBitCast(Instruction cast, List<Instruction> code)
+    private Value[] ComputeBitCastInPieces(Instruction cast, List<Instruction> code)
     {
         _hasWideIntegers = true;
         var source = cast.Operands[0];
@@ -381,12 +385,17 @@ internal sealed partial class FunctionLowering
             return pieces;
         }
 
-        var vector = (VectorType)cast.Type;
-        int bits = FunctionCompiler.ElementBits(vector.Element);
+        var element = cast.Type is VectorType { Element: var each } ? each : cast.Type;
+        int bits = FunctionCompiler.ElementBits(element);
         if (bits > 64)
         {
             var integer = IntegerOf(bits);
-            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], integer), vector.Element))];
+            return [.. pieces.Chunk(2).Select(two => Cast(code, cast, OfTwo(code, cast, two[0], two[1], integer), element))];
+        }
+
+        if (cast.Type is not VectorType vector)
+        {
+            return [Cast(code, cast, pieces[0], element)];
         }
 
         if (to[0] != bits)
@@ -406,7 +415,8 @@ internal sealed partial class FunctionLowering
 
     /// <summary>
     /// The widths of the integers that the bits of a type are taken as in a bitcast: a word and the rest for each element
-    /// of more than a word, words where it is of whole ones, and otherwise its elements. None for a type that is not taken so.
+    /// of more than a word, words where it is of whole ones, and otherwise its elements. A number is as a vector of one.
+    /// None for a type that is not taken so.
     /// </summary>
     private int[] WidthsOf(IRType type)
     {
@@ -415,20 +425,21 @@ internal sealed partial class FunctionLowering
             return [.. _aggregates.LeavesOf(type).Select(static leaf => leaf.Type.IntegerBits)];
         }
 
-        if (type is not VectorType vector || (CilTypes.LaneOf(vector.Element) is null && _aggregates.MostElements(vector.Element) != 1))
+        var (element, count) = type is VectorType vector ? (vector.Element, vector.Count) : (type, 1);
+        if (CilTypes.LaneOf(element) is null && _aggregates.MostElements(element) != 1)
         {
             return [];
         }
 
-        int bits = FunctionCompiler.ElementBits(vector.Element);
-        if (bits > 64)
-        {
-            return [.. Enumerable.Range(0, vector.Count).SelectMany(_ => (int[])[64, bits - 64])];
-        }
-
-        long all = (long)bits * vector.Count;
-        return all % 64 == 0 ? [.. Enumerable.Repeat(64, (int)(all / 64))] : [.. Enumerable.Repeat(bits, vector.Count)];
+        int bits = FunctionCompiler.ElementBits(element);
+        return bits > 64 ? [.. Enumerable.Range(0, count).SelectMany(_ => (int[])[64, bits - 64])]
+            : IsInWords(element, count) ? [.. Enumerable.Repeat(64, bits * count / 64)]
+            : [.. Enumerable.Repeat(bits, count)];
     }
+
+    /// <summary>Whether vectors of the runtime have such elements, and so many of them are whole words.</summary>
+    private static bool IsInWords(IRType element, int count) =>
+        CilTypes.LaneOf(element) is not null && (long)FunctionCompiler.ElementBits(element) * count % 64 == 0;
 
     /// <summary>The bits of what is cast as integers of 64 bits at most, the lowest first.</summary>
     private Value[] PiecesOf(Instruction cast, Value source, List<Instruction> code)
@@ -438,14 +449,13 @@ internal sealed partial class FunctionLowering
             return LeavesOf(source);
         }
 
-        var vector = (VectorType)source.Type;
-        int bits = FunctionCompiler.ElementBits(vector.Element);
-        long all = (long)bits * vector.Count;
-        if (bits == 1)
+        var (element, count) = source.Type is VectorType vector ? (vector.Element, vector.Count) : (source.Type, 1);
+        int bits = FunctionCompiler.ElementBits(element);
+        if (FunctionCompiler.IsMask(source.Type))
         {
             // (in the stretches that the truth values are there in, but for a single one that is its bit)
-            return [.. StretchesOf(code, cast, source, LengthOf(source)).Select(stretch => stretch.Type is VectorType { Count: var count }
-                ? Append(code, cast, new Instruction { Type = IntegerOf(count), Op = Opcode.BitCast, Operands = [stretch] })
+            return [.. StretchesOf(code, cast, source, LengthOf(source)).Select(stretch => stretch.Type is VectorType { Count: var truths }
+                ? Append(code, cast, new Instruction { Type = IntegerOf(truths), Op = Opcode.BitCast, Operands = [stretch] })
                 : stretch)];
         }
 
@@ -459,12 +469,13 @@ internal sealed partial class FunctionLowering
             })];
         }
 
-        if (all % 64 != 0)
+        if (source.Type is not VectorType || !IsInWords(element, count))
         {
-            return [.. StretchesOf(code, cast, source, 1).Select(each => Cast(code, cast, each, IntegerOf(bits)))];
+            Value[] each = source.Type is VectorType ? StretchesOf(code, cast, source, 1) : [Map(source)];
+            return [.. each.Select(one => Cast(code, cast, one, IntegerOf(bits)))];
         }
 
-        var words = Aggregates.VectorOf(s_word, (int)(all / 64));
+        var words = Aggregates.VectorOf(s_word, bits * count / 64);
         var stretches = StretchesOf(code, cast, source, _aggregates.WidestVector / bits);
         return Regroup(
             code, cast, [.. stretches.Select(stretch => Append(code, cast, new Instruction
