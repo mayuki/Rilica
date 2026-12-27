@@ -186,6 +186,7 @@ public sealed class DescriptorPathTests : IDisposable
                 sprintf(text, "/dev/fd/%d/", files[11]), symlink(text, "to no folder");
                 symlink("/dev", "devices"), symlink(of("to all/", files[12]), "to one of all");
                 sprintf(text, "/dev/fd/%d", files[13]), symlink(text, "folder/linked"), sprintf(text, "/dev/fd/%d/linked", folder), symlink(text, "to linked");
+                sprintf(text, "/dev/fd/%d/inner", folder), symlink(text, "to inner"), sprintf(text, "to all/%d/inner", folder), symlink(text, "to all and inner");
                 mkdir("deep", 0700), mkdir("deep/er", 0700), symlink("deep/er", "short"), symlink("../../link14", "deep/er/up");
                 symlink("to itself", "to itself"), symlink("/dev/fd", "folder/all"), mkdir("deep/5", 0700), close(open("deep/5/6", O_RDWR | O_CREAT, 0600));
 
@@ -228,6 +229,7 @@ public sealed class DescriptorPathTests : IDisposable
                 sprintf(text, "to all/%d/inner", folder), printf("%d", stat(text, &status)), sprintf(text, "to all/%d/linked", folder), printf(" %d", is(0, text, files[13]));
                 sprintf(text, "to all/%d/all/%d", folder, files[15]), printf(" %d", is(0, text, files[15]));
                 sprintf(text, "to all/%d/none", files[15]), printf(" %d", stat(text, &status)), printf(" %d", errno == ENOTDIR);
+                printf(" %d", stat("to inner", &status)), printf(" %d", truncate("to all and inner", 7)), stat("folder/inner", &status), printf(" %d", (int)status.st_size);
                 printf(" %d", stat("deep/5/6", &status)), printf(" %d", stat("deep/5/7", &status)), printf(" %d\n", errno == ENOENT);
                 printf("%d", stat("to all/", &status)), printf(" %d", S_ISDIR(status.st_mode));
                 printf(" %d", chdir("to folder")), printf(" %d", access("inner", F_OK)), printf(" %s\n", strrchr(getcwd(text, sizeof text), '/'));
@@ -258,7 +260,7 @@ public sealed class DescriptorPathTests : IDisposable
             0 1 0 0 -1 1 -1 1 -1 1 -1 1
             1 -1 1
             1 1 1 1 1 0 3 -1 1 -1 1
-            0 1 1 -1 1 0 -1 1
+            0 1 1 -1 1 0 0 7 0 -1 1
             0 1 0 0 /folder
 
             """;

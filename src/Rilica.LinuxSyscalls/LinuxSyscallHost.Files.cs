@@ -310,20 +310,23 @@ public sealed partial class LinuxSyscallHost
     /// <c>/proc/self/fd</c>) for those that it is found by. A name that is itself a link to a descriptor, with more names
     /// behind it, stays unknown: every name of every path would have to be asked for.
     /// </summary>
-    private void TakeDescriptorBehindLink(ref string[] parts)
+    /// <returns>Whether there is one, also where a directory's own names are now in place of its number.</returns>
+    private bool TakeDescriptorBehindLink(ref string[] parts)
     {
         if (HasDrives || _root != FileSystemRoot)
         {
-            return;
+            return false;
         }
 
+        bool isThere = false;
         for (int i = 1; i < parts.Length; i++)
         {
             if (FindDescriptor(parts, out int number, out string[] rest))
             {
+                isThere = true;
                 if (rest.Length == 0 || DirectoryOf(number) is not { } open)
                 {
-                    return;
+                    return true;
                 }
 
                 (parts, i) = ([.. open, .. rest], open.Length);
@@ -336,10 +339,12 @@ public sealed partial class LinuxSyscallHost
                 string[] names = [.. real, .. parts[i..]];
                 if (FindDescriptor(names, out _, out _))
                 {
-                    (parts, i) = (names, real.Length);
+                    (parts, i, isThere) = (names, real.Length, true);
                 }
             }
         }
+
+        return isThere;
     }
 
     /// <summary>The names from the root down to a directory that no link is among, or null for one that is not there.</summary>
@@ -384,8 +389,7 @@ public sealed partial class LinuxSyscallHost
                 return errno;
             }
 
-            TakeDescriptorBehindLink(ref names);
-            leadsThere |= FindDescriptor(names, out _, out _);
+            leadsThere |= TakeDescriptorBehindLink(ref names);
             path = HostPathOf(ref names, follows: true);
             ending = EndOf(target) is not PathEnd.Name and var asDirectory ? asDirectory : ending;
             if (leadsThere)
