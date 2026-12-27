@@ -949,10 +949,22 @@ compressors, so that a processor predicts many of them wrongly. Some are compute
 
 `sqlite.scan` and `sqlite.lookup` (1.012) take longer as Native AOT and not with the JIT. Why has not been looked for.
 
-What is left there, by how much more it runs:
+**Points of three and four elements.** Pixels that are read or written as a whole are one instruction of Arm64's now, `ld3`,
+`ld4`, `st3` or `st4`, and so is a vector that is widened and shifted ([design.md](design.md#vectors)). On the M4,
+measured as above:
 
-- **Addresses.** The address of an array on the stack is computed at each access.
-- **`ld3`, `st3`, `ld4` and `st4`**, which are steps of two or three vectors at a time.
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `image.ycc` | 0.922 | 0.96 to 0.88 | 0.924 | 0.96 to 0.88 |
+| `webp.lossy.decode` | 0.937 | 1.19 to 1.12 | 0.942 | 1.18 to 1.11 |
+| `image.blur` | 1.001 | 1.13 to 1.13 | 0.977 | 1.15 to 1.13 |
+| `webp.lossless.encode` | 0.999 | 1.14 to 1.14 | 1.017 | 1.12 to 1.14 |
+| `zstd.decompress` | 1.022 | 1.13 to 1.16 | 1.000 | 1.13 to 1.13 |
+| all 36 paths | 0.997 | 1.148 to 1.144 | 0.995 | 1.127 to 1.122 |
+
+The last two paths before the mean are slower only in one of the two ways to compile them. Why has not been looked for.
+
+What is left there: the address of an array on the stack is computed at each access.
 
 ### The compressors and SQLite
 
