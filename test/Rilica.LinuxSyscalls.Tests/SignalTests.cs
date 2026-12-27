@@ -1683,10 +1683,17 @@ public sealed class SignalTests : IDisposable
             sigaction(signal, &action, 0);
         }
 
+        // Again and again until it is told to stop: one signal alone may come before the call has begun to wait
+        static void rings(int microseconds)
+        {
+            struct itimerval timer = { { 0, microseconds }, { 0, microseconds } };
+            setitimer(ITIMER_REAL, &timer, 0);
+        }
+
         static void *reads_later(void *unused)
         {
             uint64_t value;
-            moment();
+            while (!handled) moment();
             moment();
             read(counter, &value, 8);
             return 0;
@@ -1703,7 +1710,6 @@ public sealed class SignalTests : IDisposable
         {
             // A counter with room for one
             uint64_t value = UINT64_MAX - 2, two = 2, one = 1;
-            struct itimerval soon = { { 0, 0 }, { 0, 20000 } };
             pthread_t threads[2];
             counter = eventfd(0, 0);
             write(counter, &value, 8);
@@ -1712,16 +1718,20 @@ public sealed class SignalTests : IDisposable
 
             // and two to be written: a signal ends the wait,
             on(SIGALRM, 0);
-            setitimer(ITIMER_REAL, &soon, 0);
+            rings(20000);
             long result = write(counter, &two, 8);
-            printf(" %ld %d %d\n", result, errno == EINTR, handled);
+            int error = errno;
+            rings(0);
+            printf(" %ld %d %d\n", result, error == EINTR, handled > 0);
 
             // or its handler is called, and it goes on until there is room
             on(SIGALRM, SA_RESTART);
-            setitimer(ITIMER_REAL, &soon, 0);
+            handled = 0;
+            rings(20000);
             pthread_create(threads, 0, reads_later, 0);
             result = write(counter, &two, 8);
-            printf("%ld %d", result, handled);
+            rings(0);
+            printf("%ld %d", result, handled > 0);
             pthread_join(threads[0], 0);
             read(counter, &value, 8);
             printf(" %d\n", (int)value);
@@ -1732,9 +1742,10 @@ public sealed class SignalTests : IDisposable
             result = from == -1 ? -1 : bind(to, (struct sockaddr *)&address, sizeof address);
             on(SIGALRM, 0);
             handled = 0;
-            setitimer(ITIMER_REAL, &soon, 0);
+            rings(20000);
             if (from == -1) while (!handled) { } else while ((result = sendto(from, ends, 8, 0, (struct sockaddr *)&address, sizeof address)) == 8) { }
-            printf("%ld %d\n", result, handled);
+            rings(0);
+            printf("%ld %d\n", result, handled > 0);
 
             // A signal comes to one of two readers with a byte, which the other may get: its handler is called all the same
             on(SIGUSR1, SA_RESTART);
@@ -1758,7 +1769,7 @@ public sealed class SignalTests : IDisposable
     private const string ContendedOutput =
         """
         1 -1 1 1
-        8 2 2
+        8 1 2
         -1 1
         0
 
