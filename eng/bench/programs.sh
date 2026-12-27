@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua), each with a
-# driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an image
+# Measures programs other than a kernel: libraries of C (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS), each
+# with a driver that times paths of it, and loops that are a driver's own, over arrays (vector) and over the points of an image
 # (image), compiled in several ways and run in turns (eng/bench/programs/*.c; bench.h says how).
 #
 #   eng/bench/programs.sh [--runs N] [--programs NAME,NAME...] [--warm-up MILLISECONDS] [--time MILLISECONDS]
@@ -78,7 +78,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 processors="$(getconf _NPROCESSORS_ONLN)"
 runs=5 warm=1000 time=500 passes=5 values='' clean='' clang="${CLANG:-clang}" work="$root/artifacts/bench/programs"
-programs=(zlib zstd lz4 bzip2 sqlite webp lua vector image)
+programs=(zlib zstd lz4 bzip2 sqlite webp lua quickjs vector image)
 subjects=()
 # (not realpath -m, which macOS's has not: the file or the directory need not be there yet)
 absolute() { if [[ "$1" == /* ]]; then echo "$1"; else echo "$PWD/$1"; fi; }
@@ -215,9 +215,16 @@ program() {
       sources=("$at"/l{api,auxlib,baselib,code,ctype,debug,do,dump,func,gc,lex,mathlib,mem,object,opcodes,parser,state,string,strlib,table,tablib,tm,undump,vm,zio}.c)
       # (The seed of its hashes and where a sort begins are the time otherwise)
       options=(-I"$here/programs/lua" -I"$at" -D_WASI_EMULATED_SIGNAL '-Dluai_makeseed(state)=42' '-Dl_randomizePivot()=42') ;;
+    quickjs)
+      fetch quickjs https://bellard.org/quickjs/quickjs-2024-01-13.tar.xz \
+        3c4bf8f895bfa54beb486c8d1218112771ecfc5ac3be1036851ef41568212e03
+      at="$work/src/quickjs/quickjs-2024-01-13"
+      sources=("$at"/{quickjs,cutils,libbf,libregexp,libunicode}.c)
+      # (Its header, which the driver includes, has parameters that it does not use)
+      options=(-I"$here/programs/quickjs" -isystem "$at" -fwrapv -D_GNU_SOURCE -DCONFIG_BIGNUM '-DCONFIG_VERSION="2024-01-13"') ;;
     # (no library: the loops are the driver's)
     vector|image) sources=() options=() ;;
-    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, lua, vector, image)" >&2; exit 2 ;;
+    *) echo "unknown program: $1 (zlib, zstd, lz4, bzip2, sqlite, webp, lua, quickjs, vector, image)" >&2; exit 2 ;;
   esac
 }
 
