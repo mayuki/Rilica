@@ -430,7 +430,9 @@ public static class ProcessPrograms
 
             struct rusage usage = { .ru_maxrss = -1 };
             say("wait4", wait4(-1, &status, 0, &usage) == child, status);
-            printf("%d %d %d\n", usage.ru_maxrss > 100 && usage.ru_maxrss < 1000000, usage.ru_utime.tv_sec, usage.ru_utime.tv_usec >= 0 && usage.ru_utime.tv_usec < 1000000);
+            /* (in KB. macOS counts bytes. Linux counts what the parent has in memory, too, as its child begins in that) */
+            int counts_parent = access("/proc/version", F_OK) == 0;
+            printf("%d %d %d\n", usage.ru_maxrss > 100 && (counts_parent || usage.ru_maxrss < 1000000), usage.ru_utime.tv_sec, usage.ru_utime.tv_usec >= 0 && usage.ru_utime.tv_usec < 1000000);
             say("over", waitpid(child, &status, 0), errno);
             say("over", kill(child, 0), errno);
             say("bad", waitpid(-1, &status, 0x40), errno);
