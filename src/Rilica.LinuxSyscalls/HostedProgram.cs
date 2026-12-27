@@ -104,7 +104,8 @@ public sealed class RunningProgram : IAsyncDisposable
     /// <summary>
     /// Ends when the program has, with its exit code: what its <c>main</c> returned or it gave <c>exit</c>, or 128 and
     /// the number of the signal that ended it. By then its memory is given back, its files are closed, and the streams that it was
-    /// given are not used any more.
+    /// given are not used any more: but for one that does not leave off reading or writing within a second when its
+    /// <see cref="CancellationToken"/> says so, which still does what it was asked for last.
     /// </summary>
     /// <exception cref="ProgramFailedException">The program did what ends a process.</exception>
     public Task<int> Completion => _completion.Task;
