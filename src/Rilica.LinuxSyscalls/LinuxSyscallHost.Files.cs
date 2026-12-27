@@ -306,30 +306,95 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// Follows a link that leads to a descriptor of the program's (<c>access.log</c> to <c>/dev/stdout</c>, as images of
-    /// containers have it), and leaves any other to the system. That would take the number for one of the process's here
-    /// too, and a <c>truncate</c> would cut off a file of .NET's.
+    /// Takes names that have a descriptor of the program's behind a link (<c>here/5</c>, where <c>here</c> leads to
+    /// <c>/proc/self/fd</c>) for those that it is found by. A name that is itself a link to a descriptor, with more names
+    /// behind it, stays unknown: every name of every path would have to be asked for.
     /// </summary>
-    private void FollowToDescriptor(ref string[] parts, ref string hostPath)
+    private void TakeDescriptorBehindLink(ref string[] parts)
     {
-        const int MostLinks = 40;
-        if (HasDrives || _root != FileSystemRoot || FindDescriptor(parts, out _, out _))
+        if (HasDrives || _root != FileSystemRoot)
         {
             return;
         }
 
-        var (names, link) = (parts, hostPath);
-        for (int links = 0; links < MostLinks && HostKernel.LinkTargetOf(link) is { } target && Follow(names[..^1], target, out names) == LinuxErrno.None; links++)
+        for (int i = 1; i < parts.Length; i++)
         {
-            if (FindDescriptor(names, out _, out _))
+            if (FindDescriptor(parts, out int number, out string[] rest))
             {
-                parts = names;
-                hostPath = HostPathOf(ref parts, follows: true);
-                return;
+                if (rest.Length == 0 || DirectoryOf(number) is not { } open)
+                {
+                    return;
+                }
+
+                (parts, i) = ([.. open, .. rest], open.Length);
             }
 
-            link = HostPathOf(names);
+            // Every path comes by here. Few have a number in them, and of these one question tells nearly all others
+            if (!parts[i].AsSpan().ContainsAnyExceptInRange('0', '9') && HostPathOf(parts[..i]) is var directory
+                && HostKernel.IsWhereDescriptorsAre(directory) && RealNamesOf(directory) is { } real)
+            {
+                string[] names = [.. real, .. parts[i..]];
+                if (FindDescriptor(names, out _, out _))
+                {
+                    (parts, i) = (names, real.Length);
+                }
+            }
         }
+    }
+
+    /// <summary>The names from the root down to a directory that no link is among, or null for one that is not there.</summary>
+    private static string[]? RealNamesOf(string directory) => HostKernel.RealPathOf(directory)?.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    /// Follows a link that leads to a descriptor of the program's (<c>access.log</c> to <c>/dev/stdout</c>, as images of
+    /// containers have it), and leaves any other to the system. That would take the number for one of the process's here
+    /// too, and a <c>truncate</c> would cut off a file of .NET's.
+    /// </summary>
+    /// <param name="end">How the path ends, which is then as the link's own text does.</param>
+    private LinuxErrno FollowToDescriptor(ref string[] parts, ref string hostPath, ref PathEnd end)
+    {
+        const int MostLinks = 40;
+        if (HasDrives || _root != FileSystemRoot)
+        {
+            return LinuxErrno.None;
+        }
+
+        var (names, path, ending, leadsThere) = (parts, hostPath, end, false);
+        for (int links = 0; !FindDescriptor(names, out _, out _) && HostKernel.LinkTargetOf(path) is { } target; links++)
+        {
+            if (links == MostLinks)
+            {
+                return LinuxErrno.TooManyLinks;
+            }
+
+            // (a ".." in it leaves the directory that the link really is in, by whatever links the path came there)
+            string[] directory = names[..^1];
+            if (!target.StartsWith('/') && target.Contains(".."))
+            {
+                if (RealNamesOf(HostPathOf(directory)) is not { } real)
+                {
+                    return LinuxErrno.NoEntry;
+                }
+
+                directory = real;
+            }
+
+            if (Follow(directory, target, out names) is not LinuxErrno.None and var errno)
+            {
+                return errno;
+            }
+
+            TakeDescriptorBehindLink(ref names);
+            leadsThere |= FindDescriptor(names, out _, out _);
+            path = HostPathOf(ref names, follows: true);
+            ending = EndOf(target) is not PathEnd.Name and var asDirectory ? asDirectory : ending;
+            if (leadsThere)
+            {
+                (parts, hostPath, end) = (names, path, ending);
+            }
+        }
+
+        return LinuxErrno.None;
     }
 
     /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
@@ -457,12 +522,16 @@ public sealed partial class LinuxSyscallHost
                     break;
 
                 case "..":
-                    if (names.Count == 0)
+                    if (names.Count > 0)
+                    {
+                        names.RemoveAt(names.Count - 1);
+                    }
+                    else if (_root != FileSystemRoot)
                     {
                         return LinuxErrno.Access;
                     }
 
-                    names.RemoveAt(names.Count - 1);
+                    // (the system's own root is its own parent, and nothing is above it that a program could get to)
                     break;
 
                 default:
@@ -624,11 +693,13 @@ public sealed partial class LinuxSyscallHost
         var errno = Follow(directory, text, out parts);
         if (errno == LinuxErrno.None)
         {
+            TakeDescriptorBehindLink(ref parts);
+
             // (macOS has no links in /dev/fd: a number there is what is open)
             hostPath = HostPathOf(ref parts, follows || (isThere && !OperatingSystem.IsLinux()));
-            if (follows || end == PathEnd.Dot)
+            if ((follows || end == PathEnd.Dot) && FollowToDescriptor(ref parts, ref hostPath, ref end) is not LinuxErrno.None and var error)
             {
-                FollowToDescriptor(ref parts, ref hostPath);
+                return error;
             }
 
             if (OperatingSystem.IsWindows() && !IsOfTheProgramAlone(hostPath) && !IsDevice(hostPath)
@@ -2107,9 +2178,9 @@ public sealed partial class LinuxSyscallHost
         }
 
         string text = _memory.ReadCString(path, 4097);
-        string? target = !HasDrives && Follow(directory, text, out string[] names) == LinuxErrno.None && FindDescriptor(names, out int number, out string[] rest) && rest.Length == 0
-            ? PathOf(number)
-            : LinkTargetOf(text, parts, hostPath);
+        _ = Follow(directory, text, out string[] names);
+        TakeDescriptorBehindLink(ref names);
+        string? target = FindDescriptor(names, out int number, out string[] rest) && rest.Length == 0 ? PathOf(number) : LinkTargetOf(text, parts, hostPath);
         if (EndsAsDirectory(path) || target is null)
         {
             return Error(IsDirectory(hostPath) || IsDevice(hostPath) || File.Exists(hostPath) ? LinuxErrno.Invalid : MissingEntry(hostPath));

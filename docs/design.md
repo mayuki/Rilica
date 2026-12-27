@@ -3178,7 +3178,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   after the end, and 50,000 threads one after the other leave the process as large as 20,000 did.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
-  stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
+  stay at the root (`/..`). Only where the system's own root is the program's (`FileSystemRoot`) does it stay there as
+  on Linux. As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
@@ -3237,10 +3238,15 @@ a `LinuxSyscallHost.Run` that returns the exit code.
     - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
       have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
       number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
-      question to the system for each path of such a call (0.3 µs: a `stat` takes 0.9 in place of 0.6).
-    - By any other way there the system still finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
-      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
-      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+      question to the system for each path of such a call (0.3 µs: a `stat` takes 0.9 in place of 0.6). A link that
+      cannot be followed to its end is an error (`ELOOP` after 40), and never left to the system.
+    - So does a link to their directory (`ln -s /proc/self/fd here`, `here/5`; `/proc/self/root/proc/self/fd/5`,
+      `TakeDescriptorBehindLink`). Only a name of digits can be one of them, so other paths need not be asked about:
+      with one it takes another question, which is whether the directory before it is in `/proc` at all.
+    - By a link to a directory's number with a name behind it (`ln -s /proc/self/fd/5 here`, `here/name`) the system
+      still finds the process's own, which is hardly ever a directory (`ENOTDIR`). Every name in the middle of every
+      path would have to be asked about. `openat` and `chdir` of `here` work. So is all else in `/proc/self` the
+      process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text

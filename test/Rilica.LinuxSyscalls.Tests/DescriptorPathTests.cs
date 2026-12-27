@@ -181,6 +181,13 @@ public sealed class DescriptorPathTests : IDisposable
                 int folder = open("folder", O_RDONLY);
                 sprintf(text, "/dev/fd/%d", folder), symlink(text, "to folder"), symlink("link7", "to link"), symlink("/dev/fd/99", "to nothing");
                 symlink("/dev/fd", "to all");
+                for (text[0] = 0; strlen(text) < 300;) strcat(text, "../");
+                strcat(text, of("dev/fd/", files[10])), symlink(text, "past the root");
+                sprintf(text, "/dev/fd/%d/", files[11]), symlink(text, "to no folder");
+                symlink("/dev", "devices"), symlink(of("to all/", files[12]), "to one of all");
+                sprintf(text, "/dev/fd/%d", files[13]), symlink(text, "folder/linked"), sprintf(text, "/dev/fd/%d/linked", folder), symlink(text, "to linked");
+                mkdir("deep", 0700), mkdir("deep/er", 0700), symlink("deep/er", "short"), symlink("../../link14", "deep/er/up");
+                symlink("to itself", "to itself"), symlink("/dev/fd", "folder/all"), mkdir("deep/5", 0700), close(open("deep/5/6", O_RDWR | O_CREAT, 0600));
 
                 // Each is what the program has by the number, for every call that follows a link
                 int same = 0;
@@ -211,6 +218,17 @@ public sealed class DescriptorPathTests : IDisposable
                 printf("%d", stat("to folder", &status)), printf(" %d", S_ISDIR(status.st_mode)), printf(" %d", stat("to folder/", &status)), printf(" %d", stat("to folder/.", &status));
                 printf(" %d", stat("link9/", &status)), printf(" %d", errno == ENOTDIR), printf(" %d", stat("link9/.", &status)), printf(" %d", errno == ENOTDIR);
                 printf(" %d", stat("to nothing", &status)), printf(" %d", errno == ENOENT), printf(" %d", truncate("to nothing", 0)), printf(" %d\n", errno == ENOENT);
+                printf("%d", is(0, "past the root", files[10])), printf(" %d", stat("to no folder", &status)), printf(" %d\n", errno == ENOTDIR);
+
+                // By a link before the last name, or by several, one of which is where another link is
+                printf("%d", is(0, of("to all/", files[12]), files[12])), printf(" %d", is(0, of("devices/fd/", files[12]), files[12]));
+                printf(" %d", is(0, "to one of all", files[12])), printf(" %d", is(0, "to linked", files[13])), printf(" %d", is(0, "short/up", files[14]));
+                printf(" %d", truncate(of("to all/", files[12]), 3)), fstat(files[12], &status), printf(" %d", (int)status.st_size);
+                printf(" %d", stat("to all/99", &status)), printf(" %d", errno == ENOENT), printf(" %d", stat("to itself", &status)), printf(" %d\n", errno == ELOOP);
+                sprintf(text, "to all/%d/inner", folder), printf("%d", stat(text, &status)), sprintf(text, "to all/%d/linked", folder), printf(" %d", is(0, text, files[13]));
+                sprintf(text, "to all/%d/all/%d", folder, files[15]), printf(" %d", is(0, text, files[15]));
+                sprintf(text, "to all/%d/none", files[15]), printf(" %d", stat(text, &status)), printf(" %d", errno == ENOTDIR);
+                printf(" %d", stat("deep/5/6", &status)), printf(" %d", stat("deep/5/7", &status)), printf(" %d\n", errno == ENOENT);
                 printf("%d", stat("to all/", &status)), printf(" %d", S_ISDIR(status.st_mode));
                 printf(" %d", chdir("to folder")), printf(" %d", access("inner", F_OK)), printf(" %s\n", strrchr(getcwd(text, sizeof text), '/'));
                 return 0;
@@ -238,6 +256,9 @@ public sealed class DescriptorPathTests : IDisposable
             0 1 1 0 1 2000
             -1 1 -1 1 -1 1 0 0 0
             0 1 0 0 -1 1 -1 1 -1 1 -1 1
+            1 -1 1
+            1 1 1 1 1 0 3 -1 1 -1 1
+            0 1 1 -1 1 0 -1 1
             0 1 0 0 /folder
 
             """;
