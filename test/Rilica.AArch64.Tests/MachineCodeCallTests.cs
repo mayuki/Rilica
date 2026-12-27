@@ -543,7 +543,13 @@ public sealed class MachineCodeCallTests
 
         typedef long sums(long, long);
         static sums *volatile passed;
-        __attribute__((noinline)) static long passes_on(long a, long b) { __attribute__((musttail)) return passed(a, b); }
+        __attribute__((noinline)) static long passes_on(long a, long b)
+        {
+            volatile char room[1000];
+            room[a & 7] = 1;
+            __attribute__((musttail)) return passed(a, b);
+        }
+        __attribute__((noinline)) static u64 place(void) { volatile char here = 0; return (u64)&here; }
         static long passes(sums *function, long a, long b) { return function(a, b) + 1; }
 
         int check(void)
@@ -587,12 +593,20 @@ public sealed class MachineCodeCallTests
             passed = of_c;
             return sum + passes_on(30, 10);
         }
+        long left_on_stack(void)
+        {
+            choose(0, (void *)&passed);
+            u64 before = place();
+            for (int i = 0; i < 10; i++) passes_on(i, 1);
+            return before - place();
+        }
         """,
         model,
         mode,
         static program =>
         {
             Assert.Equal(23, program.Call<long>("tail"));
+            Assert.Equal(0, program.Call<long>("left_on_stack"));
             // (these are of no machine code)
             Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 0));
             Assert.ThrowsAny<TrapException>(() => program.Call<long>("wrong", 1));
