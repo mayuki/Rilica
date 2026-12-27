@@ -8,7 +8,8 @@ namespace Rilica.LinuxSyscalls;
 /// <param name="Process">The process that sent it.</param>
 /// <param name="User">The user of that process.</param>
 /// <param name="Value">What the sender gave with it, or the address that a fault is about.</param>
-internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0)
+/// <param name="Error">The number of an error, which only a program gives (<c>si_errno</c>).</param>
+internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0, int Error = 0)
 {
     /// <summary>That it was sent by <c>kill</c>, by the system itself, or to one thread.</summary>
     public const int ByUser = 0, ByKernel = 0x80, ToThread = -6;
@@ -17,7 +18,7 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
     public const int Size = 128;
 
     // (the members of siginfo_t that AArch64 and x64 have at one place: a union begins at 16)
-    private const int CodeAt = 8, ProcessAt = 16, UserAt = 20, ValueAt = 24, AddressAt = 16;
+    private const int ErrorAt = 4, CodeAt = 8, ProcessAt = 16, UserAt = 20, ValueAt = 24, AddressAt = 16;
 
     /// <summary>What a program sends itself with the bytes of its own (<c>rt_sigqueueinfo</c>).</summary>
     public static SignalInfo Read(int number, ReadOnlySpan<byte> from) => new(
@@ -25,12 +26,14 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
         BinaryPrimitives.ReadInt32LittleEndian(from[CodeAt..]),
         BinaryPrimitives.ReadInt32LittleEndian(from[ProcessAt..]),
         BinaryPrimitives.ReadUInt32LittleEndian(from[UserAt..]),
-        BinaryPrimitives.ReadInt64LittleEndian(from[ValueAt..]));
+        BinaryPrimitives.ReadInt64LittleEndian(from[ValueAt..]),
+        BinaryPrimitives.ReadInt32LittleEndian(from[ErrorAt..]));
 
     public void Write(Span<byte> to)
     {
         to.Clear();
         BinaryPrimitives.WriteInt32LittleEndian(to, Number);
+        BinaryPrimitives.WriteInt32LittleEndian(to[ErrorAt..], Error);
         BinaryPrimitives.WriteInt32LittleEndian(to[CodeAt..], Code);
         if (IsFault)
         {
@@ -48,6 +51,7 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
     {
         to.Clear();
         BinaryPrimitives.WriteInt32LittleEndian(to, Number);
+        BinaryPrimitives.WriteInt32LittleEndian(to[4..], Error);
         BinaryPrimitives.WriteInt32LittleEndian(to[8..], Code);
         if (IsFault)
         {

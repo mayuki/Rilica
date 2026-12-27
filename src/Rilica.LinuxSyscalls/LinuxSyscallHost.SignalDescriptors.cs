@@ -210,10 +210,11 @@ public sealed partial class LinuxSyscallHost
                 return Error(LinuxErrno.NotImplemented);
             }
 
-            if (isTold)
+            // What has come may be for another thread alone, which has not taken it yet: the counter has something then, and
+            // the wait for that looks for no handler
+            if (isTold && !thread.Waits.Sleep(TimeSpan.FromMilliseconds(1)) && thread.EndsWait())
             {
-                // What has come is for another thread alone, which has not taken it yet, or was this one's until just now
-                thread.Waits.Sleep(TimeSpan.FromMilliseconds(1));
+                return Error(LinuxErrno.Interrupted);
             }
 
             long result = WaitInSystem(thread, null, (Descriptors: SystemDescriptors, open.Underlying), static (state, time) =>
