@@ -127,9 +127,10 @@ internal sealed class IntegersOfTwoWords
 
         foreach (var (value, code) in _takenApart)
         {
+            // (An argument's words come before an array whose size may be computed of them)
             var (block, at) = value is Instruction { Parent: var parent } instruction
                 ? (parent, parent.Instructions.IndexOf(instruction) + 1)
-                : (_function.Blocks[0], _function.Blocks[0].Instructions.FindIndex(static i => i is not AllocaInst));
+                : (_function.Blocks[0], _function.Blocks[0].Instructions.FindIndex(static i => i is not AllocaInst { Operands: [ConstantInt] }));
             code.ForEach(made => (made.Parent, _) = (block, _made.Add(made)));
             block.Instructions.InsertRange(at, code);
         }

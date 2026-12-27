@@ -254,6 +254,99 @@ public unsafe class IntegersOfTwoWordsTests
     [Theory]
     [InlineData(AddressModel.Host)]
     [InlineData(AddressModel.Isolated)]
+    public void AnArgumentIsTheSizeOfAnArray(AddressModel model)
+    {
+        // Its lower word is there before the array is made, which stands before everything but the variables of a known size
+        using var program = Build(
+            """
+            define internal i64 @sized(i128 %n, i64 %at) noinline {
+              %known = alloca [4 x i64], align 16
+              %size = trunc i128 %n to i64
+              %array = alloca i64, i64 %size, align 16
+              %other = alloca [4 x i64], align 16
+              call void @fill(ptr %known, i64 4, i64 1000)
+              call void @fill(ptr %array, i64 %size, i64 2000)
+              call void @fill(ptr %other, i64 4, i64 3000)
+              %a = getelementptr i64, ptr %array, i64 %at
+              %x = load i64, ptr %a
+              %b = getelementptr i64, ptr %known, i64 3
+              %y = load i64, ptr %b
+              %c = load i64, ptr %other
+              %s = add i64 %x, %y
+              %t = add i64 %s, %c
+              ret i64 %t
+            }
+            define internal i64 @directly(i128 %n) noinline {
+              %size = trunc i128 %n to i64
+              %array = alloca i8, i64 %size, align 16
+              call void @fill(ptr %array, i64 2, i64 5)
+              %x = load i64, ptr %array
+              ret i64 %x
+            }
+            define internal void @fill(ptr %to, i64 %n, i64 %first) noinline {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+              %p = getelementptr i64, ptr %to, i64 %i
+              %v = add i64 %first, %i
+              store i64 %v, ptr %p
+              %j = add i64 %i, 1
+              %again = icmp ult i64 %j, %n
+              br i1 %again, label %loop, label %done
+            done:
+              ret void
+            }
+            define i64 @run(i64 %n, i64 %at) {
+              %w = zext i64 %n to i128
+              %x = call i64 @sized(i128 %w, i64 %at)
+              %z = shl i128 %w, 3
+              %y = call i64 @directly(i128 %z)
+              %r = add i64 %x, %y
+              ret i64 %r
+            }
+            """, model);
+        foreach (long size in (long[])[2, 5, 100])
+        {
+            Assert.Equal(1003 + 2000 + (size - 1) + 3000 + 5, program.Call<long>("run", size, size - 1));
+        }
+    }
+
+    [Fact]
+    public void ValuesChangePlacesInALoop()
+    {
+        using var program = Build(
+            """
+            define void @run(ptr %pa, ptr %pb, ptr %pr, i64 %n) {
+            entry:
+              %a = load i128, ptr %pa, align 16
+              %b = load i128, ptr %pb, align 16
+              br label %loop
+            loop:
+              %x = phi i128 [ %a, %entry ], [ %y, %loop ]
+              %y = phi i128 [ %b, %entry ], [ %x, %loop ]
+              %i = phi i64 [ 0, %entry ], [ %j, %loop ]
+              %j = add i64 %i, 1
+              %again = icmp ule i64 %j, %n
+              br i1 %again, label %loop, label %done
+            done:
+              %twice = shl i128 %y, 1
+              %r = sub i128 %x, %twice
+              store i128 %r, ptr %pr, align 16
+              ret void
+            }
+            """);
+        UInt128 a = new(5, 0x123456789ABCDEF0), b = new(ulong.MaxValue, 7), result = 0;
+        for (long n = 0; n < 4; n++)
+        {
+            program.Call("run", (nint)(&a), (nint)(&b), (nint)(&result), n);
+            Assert.Equal(n % 2 == 0 ? a - (b << 1) : b - (a << 1), result);
+        }
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
     public void ALoopCarriesBothWords(AddressModel model)
     {
         // A sum of products, as those of large numbers are, of which the carry goes on; and one that ends by all 128 bits
