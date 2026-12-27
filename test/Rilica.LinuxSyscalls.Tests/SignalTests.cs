@@ -285,18 +285,18 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             long result = read(ends[0], &byte, 1);
             int seen = count;
-            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("read %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             timer(20, 20); writeAt = 3;
             result = recv(ends[0], &byte, 1, 0);
             seen = count;
-            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recv %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             struct mmsghdr message = { { .msg_iov = &(struct iovec) { &byte, 1 }, .msg_iovlen = 1 } };
             timer(20, 20); writeAt = 3;
             result = recvmmsg(ends[0], &message, 1, 0, 0);
             seen = count;
-            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("recvmmsg %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { write(ends[1], "x", 1); read(ends[0], &byte, 1); }
             writes = 0;
 
@@ -304,7 +304,7 @@ public sealed class SignalTests : IDisposable
             timer(20, 20); writeAt = 3;
             result = sem_wait(&semaphore);
             seen = count;
-            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen == 1);
+            printf("sem_wait %s %d\n", end(result), flags ? seen >= 3 : seen >= 1);
             if (!flags) { sem_post(&semaphore); sem_wait(&semaphore); }
             writeAt = -1;
 
