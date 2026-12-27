@@ -2355,17 +2355,27 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
   in the function's frame (so the value the function returns), and the function's method reads them after the
   call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
-  way between two methods: inside a method a local is a register wherever the JIT has one.
+  way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other without
+  gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is split:
+  a part's own memory is gone when the part returns.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
-  its phis). Of any other local (the frame's address, an offset that is kept, a temporary) it is not, and such a
-  one is handed over wherever it is touched.
+  its phis), and of the offsets that are kept (those that the code of a block reads again, whatever takes the address: a load,
+  an atomic instruction, `memset`). Of any other local (the frame's address, a
+  temporary) it is not, and such a one is handed over wherever it is touched.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
   again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
   as the function with `$` and a number, and are not inlined.
 
-A function with a frame whose size is known only when it runs (a variable-length array) is not split, nor is one that
-[calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp), and neither is any function of an assembly for Rulidot's
-host, which says of itself that its functions are whole.
+A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
+stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
+memory is the method's own (`localloc`) and gone when that returns, while the function may go on to use it. So a block that
+allocates, and each block that dominates one, stays in the function's method. The loop of QuickJS's interpreter needs this
+(`JS_CallInternal`, whose stack is an `alloca` at its start): it is one method of 15,954 instructions and 37 parts, and a script of
+calls runs 2.2 times the instructions of native code on Arm64, not 26 times as many, together with
+[what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
+
+A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
+assembly for Rulidot's host, which says of itself that its functions are whole.
 
 The limits are the JIT's where it compiles while the program runs; a compiler ahead (Native AOT, crossgen2) does
 not apply them. An assembly that is only ever compiled ahead is better given `--whole-functions`: SQLite's paths
@@ -2410,7 +2420,33 @@ block's address is a number: 1 for the first block of the function whose address
 (`BasicBlock.Number`), and the jump is a `switch` over them. The numbers are given as the addresses are met when the module is
 read, since the program's data holds them; blocks whose address nothing takes get none, so the table has no gaps. No address
 is null, and the difference of two, which some programs keep in their tables instead, is that of the numbers. Another value
-than the address of one of the blocks that the jump names is undefined in C, and a trap here.
+than the address of one of the blocks that the jump names is undefined in C. Here it is a trap, unless its lower 32 bits are such
+an address: those are what the `switch` looks at.
+
+### From one instruction of an interpreter to the next
+
+The code of each instruction ends with `goto *labels[*pc++ & mask]`. As it is written that is a load of a number from the program's
+table, and a jump by the JIT's table of these numbers; and what an interpreter carries from one instruction to the next is
+assigned in between. LLVM's back ends take much of that out of the code, and the JIT nothing. So the compiler does, before
+a function is compiled:
+
+- **The jump is by the index** where the program's table is constant (`BlockTables`): the `switch` has the blocks in the order of
+  the table, and nothing is loaded. `gcc`'s and clang's `static const void *labels[]` is such a table, and one that the program
+  could change is read as before. An index outside the table is undefined in C, and a trap here as above: by its lower 32 bits.
+- **Each instruction jumps by itself** (`WaysToSwitches`). LLVM has one block with the jump and one that leads back to it from all
+  instructions, and copies the first into the place of the second when it makes machine code. Here a block that does nothing
+  but lead to one with a `switch` is left out, which is one jump and one assignment of all variables fewer.
+- **A pointer that is always as far from another is computed from that** (`PhisApart`): `pc`, where the next instruction is known to be at
+  `next = pc + 4`. It is the constant part of a load's address then, and no variable. Only pointers that something is loaded or
+  stored by are left out so.
+- **What is known to be 0 is not assigned 0** (`ValuesKnownOnWays`): after `if (trap) trap = f();` LLVM has 0 for `trap` on the way where
+  it was 0.
+- **The size of an element is part of the mask** where an index is some bits of a value: `&base[(code >> 16) & 0xff]` with 16
+  bytes for each is `base + ((code >> 12) & 0xff0)` (`FunctionCompiler.EmitScaledBits`). The JIT shifts twice, and its instructions for Arm64
+  cannot have the size in the addition as LLVM's have. Sizes of up to 8 bytes are left, being part of an access.
+
+What stays more than native is the JIT's own: a `switch` compares its index with the length of the table, though the mask says
+that it is less, and its table has offsets that are added to an address: 10 instructions on Arm64 where native code has 5.
 
 ### A branch on two conditions
 

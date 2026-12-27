@@ -428,6 +428,16 @@ public sealed class Function : GlobalValue
 
         return block;
     }
+
+    /// <summary>Takes a block out of the function that nothing leads to any more: those after it are one place less far.</summary>
+    public void RemoveBlock(BasicBlock block)
+    {
+        Blocks.RemoveAt(block.Index);
+        for (int i = block.Index; i < Blocks.Count; i++)
+        {
+            Blocks[i].Index = i;
+        }
+    }
 }
 
 /// <summary>
