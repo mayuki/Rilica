@@ -215,6 +215,10 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"@C:\x", "@/C:/x")]
     [InlineData(@"--root=C:\", "--root=/C:/")]
     [InlineData(@"--drive=C:", null)]
+    [InlineData("-", null)]
+    [InlineData("--", null)]
+    [InlineData(@"-\", null)]
+    [InlineData("@", null)]
     [InlineData(@"..\old.db", "../old.db")]
     [InlineData(@"--file=..\tls\key.pem", "--file=../tls/key.pem")]
     [InlineData(@"-o..\tls\key.pem", "-o../tls/key.pem")]
@@ -229,6 +233,7 @@ public sealed class WindowsPathTests : IDisposable
     [InlineData(@"..\new.db", "../new.db")]
     [InlineData(@"--file=..\tls\new.pem", "--file=../tls/new.pem")]
     [InlineData(@".\new.db", "./new.db")]
+    [InlineData(@"..\new", null)]
     [InlineData(@"sub\..\..\new.db", "sub/../../new.db")]
     [InlineData(@"..\none\new.db", null)]
     [InlineData(@"sub\new.db", "sub/new.db")]
@@ -242,6 +247,10 @@ public sealed class WindowsPathTests : IDisposable
     // (an expression, and what is printed)
     [InlineData(@".\d", null)]
     [InlineData(@"..\d+", null)]
+    [InlineData(@"..\1x", null)]
+    [InlineData(@".\bword", null)]
+    [InlineData(@"--format=.\t%s.%s", null)]
+    [InlineData(@"x:\n", null)]
     [InlineData(@"..\d{2}", null)]
     [InlineData(@"sub\.c", null)]
     [InlineData(@"sub\nx", null)]
@@ -269,28 +278,51 @@ public sealed class WindowsPathTests : IDisposable
     public void AnArgumentMayBeInTheDirectoryOfAnother(string directory, string argument, string givenDirectory, string given) =>
         Assert.Equal([givenDirectory, given], UserInWww().TakeArguments([directory, argument]));
 
+    /// <summary>To look for a file takes a while on Windows, and a program may be started with all files of a directory.</summary>
+    [Fact]
+    public void ManyArgumentsAreLookedForOnlyAFewTimes()
+    {
+        const int Count = 1000;
+        int looks = 0;
+        var user = new WindowsUser(s_www, parts =>
+        {
+            looks++;
+            return parts[^1].StartsWith("directory", StringComparison.Ordinal) ? true : null;
+        });
+        string[] arguments = [.. Enumerable.Range(0, Count).SelectMany(static i => (string[])[$@"none\x{i}", $"directory{i}", $@"--file=directory{i}\x"])];
+        Assert.Equal(arguments, user.TakeArguments(arguments));
+        Assert.InRange(looks, Count, 5 * arguments.Length);
+    }
+
     /// <summary>
     /// What is no path of Linux in the argument that the program has, and what it leads to where the program opens that, or
     /// puts its directory before it, or something behind it.
     /// </summary>
     [Theory]
-    [InlineData(@"..\none\x.db", @"..\none\x.db", "C:|none|x.db")]
-    [InlineData(@"..\none\x.db", @"..\none\x.db-journal", "C:|none|x.db-journal")]
-    [InlineData(@"..\none\x.db", @"..\none", "C:|none")]
-    [InlineData(@"..\none\x.db", @"..", "C:")]
-    [InlineData(@"..\none/x.db", @"..\none", "C:|none")]
-    [InlineData(@"..\none\x.db", @"..\none\", null)]
-    [InlineData(@"..\none\x.db", @"..\none\y.db", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.dbz", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.db/y", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.db-private/y", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.db\y", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.db/../y", null)]
-    [InlineData(@"..\none\x.db", @"..\none\x.db-/..\y", null)]
-    [InlineData(@"..\none\x.db", @"html/..\none\x.db", null)]
     [InlineData(@"none\x.db", @"none\x.db", "C:|www|none|x.db")]
+    [InlineData(@"none\x.db", @"none\x.db-journal", "C:|www|none|x.db-journal")]
+    [InlineData(@"none\x.db", @"none\", null)]
+    [InlineData(@"none\x.db", "none", "C:|www|none")]
+    [InlineData(@"none\a\x.db", @"none\a", "C:|www|none|a")]
+    [InlineData(@"none\a/x.db", @"none\a", "C:|www|none|a")]
     [InlineData(@"none/a\x.db", @"none/a\x.db", "C:|www|none|a|x.db")]
-    [InlineData(@"--file=..\none\x.db", @"..\none\x.db-journal", "C:|none|x.db-journal")]
+    [InlineData(@"none\x.db", @"none\y.db", null)]
+    [InlineData(@"none\x.db", @"none\x.dbz", null)]
+    [InlineData(@"none\x.db", @"none\x.db/y", null)]
+    [InlineData(@"none\x.db", @"none\x.db-private/y", null)]
+    [InlineData(@"none\x.db", @"none\x.db\y", null)]
+    [InlineData(@"none\x.db", @"none\x.db/../y", null)]
+    [InlineData(@"none\x.db", @"none\x.db-/..\y", null)]
+    [InlineData(@"none\x.db", @"html/none\x.db", null)]
+    [InlineData(@"--file=none\x.db", @"none\x.db-journal", "C:|www|none|x.db-journal")]
+
+    // (just that, where it leaves the directory)
+    [InlineData(@"..\new", @"..\new", "C:|new")]
+    [InlineData(@"..\new", @"..\new-journal", null)]
+    [InlineData(@"..\new", @"..\new/x", null)]
+    [InlineData(@"..\none\x.db", @"..\none\x.db", "C:|none|x.db")]
+    [InlineData(@"..\none\x.db", @"..\none", null)]
+    [InlineData(@"none\..\..\new", @"none\..\..\new.x", null)]
 
     // (in an argument, and just that)
     [InlineData(@"if=C:\data\x.db", @"C:\data\x.db", "C:|data|x.db")]
@@ -317,18 +349,18 @@ public sealed class WindowsPathTests : IDisposable
         LeadsTo(parts, path, ["-x", argument]);
 
         // (once the program has gone to a directory, if only to the one that it was in, all may be what it is asked for)
-        LeadsTo(path == ".." ? parts : null, path, ["-x", argument], isElsewhere: true);
+        LeadsTo(path.Contains('\\') || path.Contains("C:", StringComparison.Ordinal) ? null : parts, path, ["-x", argument], isElsewhere: true);
     }
 
     /// <summary>What is in a directory that a program makes by such a name, and for a file what is beside it, is known as well.</summary>
     [Fact]
     public void AProgramMayMakeWhatItsUserNames()
     {
-        const string Directory = @"..\none\x", Before = "..\\none\\";
+        const string Directory = @"none\x";
         bool? isDirectory = null;
-        var user = new WindowsUser(s_www, parts => parts is ["C:", "none", "x"] ? isDirectory : null);
+        var user = new WindowsUser(s_www, parts => parts is ["C:", "www", "none", "x"] ? isDirectory : null);
         Assert.Equal([Directory], user.TakeArguments([Directory]));
-        Assert.Equal((0, 9), user.FindIn(Directory, s_www));
+        Assert.Equal((0, Directory.Length), user.FindIn(Directory, s_www));
         (bool? IsDirectory, string Path, bool IsKnown)[] asked =
         [
             (null, "x-journal", true), (null, "x/a", false), (false, "x-journal", true), (false, "x/a", false), (false, "x.b/a", false),
@@ -337,7 +369,7 @@ public sealed class WindowsPathTests : IDisposable
         Assert.All(asked, each =>
         {
             isDirectory = each.IsDirectory;
-            Assert.Equal((each, each.IsKnown ? (0, 9) : (0, 0)), (each, user.FindIn(Before + each.Path, s_www)));
+            Assert.Equal((each, each.IsKnown ? (0, Directory.Length) : (0, 0)), (each, user.FindIn(@"none\" + each.Path, s_www)));
         });
     }
 
@@ -639,7 +671,7 @@ public sealed class WindowsPathTests : IDisposable
         program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
         program.Host.CurrentDirectory = Path.Combine(_directory, "inner");
         program.Host.EnvironmentVariables["NAMED"] = whole;
-        program.Host.Arguments.AddRange([whole, slashes, @"..\file.txt", "../file.txt", @".\inner.txt", $"--file={whole}", $"--file={slashes}", @"--file=..\file.txt", $"if={whole}", $"if={slashes}", @"if=..\file.txt", @"..\none", @"..\none\none"]);
+        program.Host.Arguments.AddRange([whole, slashes, @"..\file.txt", "../file.txt", @".\inner.txt", $"--file={whole}", $"--file={slashes}", @"--file=..\file.txt", $"if={whole}", $"if={slashes}", @"if=..\file.txt", @"..\none.txt", @"..\none"]);
         Assert.Equal(0, program.Run());
         Assert.Equal(
         [
@@ -649,7 +681,7 @@ public sealed class WindowsPathTests : IDisposable
 
             // (just the text is known here, and not the directories on the way, which a C library looks at)
             $"if={whole} content content content", $"if={slashes} content content 2", @"if=..\file.txt content content content",
-            "../none 2 2 2", @"..\none\none 2 2 2", "",
+            "../none.txt 2 2 2", @"..\none 2 2 2", "",
         ], program.Output.Split('\n'));
     }
 

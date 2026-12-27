@@ -22,8 +22,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     private static readonly SearchValues<char> s_inExtensions = SearchValues.Create("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
 
     /// <summary>
-    /// The paths that the program was given as they are, and whether each is all of an argument, or of the value of an
-    /// option, so that the program may make other names of it.
+    /// The paths that the program was given as they are, and whether it may make other names of each: of all of an argument,
+    /// or of the value of an option.
     /// </summary>
     private readonly Dictionary<string, bool> _texts = [];
 
@@ -32,8 +32,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     /// <summary>Takes the arguments, and tells them as the program is to have them.</summary>
     /// <remarks>
     /// A whole path is one as Linux has it, by which the program knows it for one (<c>C:\data</c> is <c>/C:/data</c>). So
-    /// is one from a directory if something is there (<c>..\data</c> is <c>../data</c>), or may well be made: else it may
-    /// be an expression (<c>.\d</c>). All other text stays as it is, since nobody can tell what it is for: the program may
+    /// is one from a directory if something is there (<c>..\data</c> is <c>../data</c>), or a file may well be made: else it
+    /// may be an expression (<c>.\d</c>). All other text stays as it is, since nobody can tell what it is for: the program may
     /// take a path out of it (<c>if=C:\data</c>), or send it to somebody.
     /// </remarks>
     public string[] TakeArguments(IEnumerable<string> arguments)
@@ -44,12 +44,15 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
             return taken;
         }
 
-        // (a program may look for one file in the directory that another argument names: "-p C:\www -c conf\x")
+        // A program may look for one file in the directory that another argument names (@"-p C:\www -c conf\x"). A few of
+        // these do: all that there are, for each of a thousand arguments, would take longer than the program
+        const int MostDirectories = 5;
         string[][] directories = !taken.Any(static argument => argument.Contains('\\')) ? [] :
-            [start, .. taken.SelectMany(static argument => StartsOf(argument).Select(at => argument[at..])).Select(DirectoryAt).OfType<string[]>()];
+            [.. taken.SelectMany(static argument => StartsOf(argument).Select(at => argument[at..])).Select(DirectoryAt).OfType<string[]>().Prepend(start).Take(MostDirectories)];
+        var isThere = new Dictionary<(string[], string), bool>();
         for (int i = 0; i < taken.Length; i++)
         {
-            if (Take(taken[i], value => TakeRelative(value, directories)) is { } argument)
+            if (Take(taken[i], value => TakeRelative(value, directories, isThere)) is { } argument)
             {
                 taken[i] = argument;
             }
@@ -76,17 +79,23 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     /// </summary>
     private static IEnumerable<int> StartsOf(string argument)
     {
-        yield return 0;
-        if (argument is ['@', _, ..])
+        if (argument is not ['-', ..])
         {
-            yield return 1;
+            yield return 0;
+            if (argument is ['@', _, ..])
+            {
+                yield return 1;
+            }
+
+            yield break;
         }
-        else if (argument is ['-', not '-', _, ..])
+
+        if (argument is [_, not '-', _, ..])
         {
             yield return 2;
         }
 
-        if (argument is ['-', ..] && argument.IndexOf('=') is > 0 and var equals)
+        if (argument.IndexOf('=') is > 0 and var equals)
         {
             yield return equals + 1;
         }
@@ -109,7 +118,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
 
         if (WindowsPaths.BeginsWithDrive(path))
         {
-            return "/" + path.Replace('\\', '/');
+            // (where there is no such drive it is something else: "x:\n")
+            return look([$"{char.ToUpperInvariant(path[0])}:"]) == true ? "/" + path.Replace('\\', '/') : null;
         }
 
         string share = path[2..].Replace('\\', '/');
@@ -122,7 +132,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     }
 
     /// <summary>A path from one of some directories as Linux has it, or null for any other text, and where nothing is there.</summary>
-    private string? TakeRelative(string text, string[][] directories)
+    /// <param name="isThere">Which directories on the way are known to be there, or not to be.</param>
+    private string? TakeRelative(string text, string[][] directories, Dictionary<(string[], string), bool> isThere)
     {
         if (!text.Contains('\\') || !IsPath(text) || IsWhole(text))
         {
@@ -130,20 +141,19 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
         }
 
         int end = text.LastIndexOfAny(['\\', '/']) + 1;
-        bool isToBeMade = MayBeMade(text[..end], text[end..]);
-        return directories.Any(directory => LookAt(text, directory, out _) is not null || (isToBeMade && LookAt(text[..end], directory, out _) == true))
+        string way = text[..end], name = text[end..];
+        return directories.Any(directory => IsWayThere(directory) && (name.Length == 0 || IsLikeOneToBeMade(name) || LookAt(text, directory, out _) is not null))
             ? text.Replace('\\', '/') : null;
 
-        // A new name in a directory that is there may be no path as well (@"src\.c", "tmp\nx"). What is not taken for one is
-        // known where the program opens just that. But it would not find other names of its own by that: many files
-        // (@"frames\%03d.png"), or what is to be beside one (@"hls\a.m3u8"); and what leaves the directory is better not known
-        static bool MayBeMade(string directory, string name)
-        {
-            bool hasExtension = Path.GetExtension(name) is ['.', _, ..] extension && extension.AsSpan(1).IndexOfAnyExcept(s_inExtensions) < 0;
-            return name.ContainsAny('%', '#') ? hasExtension
-                : name.Length > 0 && char.IsLetterOrDigit(name[0]) && !name.AsSpan().ContainsAny("+()[]{}^$")
-                    && (hasExtension || (name.Length > 1 && (directory[0] == '.' || NamesOf(directory).Contains(".."))));
-        }
+        bool IsWayThere(string[] directory) =>
+            isThere.TryGetValue((directory, way), out bool known) ? known : isThere[(directory, way)] = LookAt(way, directory, out _) == true;
+
+        // A new name may be no path as well (@".\d", @"src\.c", "tmp\nx"), but for one with an extension. What is not taken
+        // for a path is known where the program opens just that; but it would not find other names of its own by that:
+        // many files (@"frames\%03d.png"), or what is to be beside one (@"hls\a.m3u8")
+        static bool IsLikeOneToBeMade(string name) =>
+            Path.GetExtension(name) is ['.', _, ..] extension && extension.AsSpan(1).IndexOfAnyExcept(s_inExtensions) < 0
+            && (name.ContainsAny('%', '#') || (char.IsLetterOrDigit(name[0]) && !name.AsSpan().ContainsAny("+()[]{}^$")));
     }
 
     /// <summary>Keeps what is a path in an argument, for where the program opens a file by it.</summary>
@@ -153,11 +163,14 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
         int[] starts = [.. StartsOf(argument)];
         for (int at = 0; at < argument.Length; at++)
         {
-            if (starts.Contains(at) || s_before.Contains(argument[at - 1]))
+            if (starts.Contains(at) || (at > 0 && s_before.Contains(argument[at - 1])))
             {
                 string text = argument.Substring(at, Math.Min(argument.Length - at, LongestPath));
                 Keep(text, starts.Contains(at));
-                Keep(text[..(text.IndexOfAny(s_behind) is >= 0 and var end ? end : text.Length)], false);
+                if (text.IndexOfAny(s_behind) is > 0 and var end)
+                {
+                    Keep(text[..end], false);
+                }
             }
         }
 
@@ -166,7 +179,8 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
             // (a directory is of no use to the program, which would want what is in it, but it may be to somebody else)
             if ((text.Contains('\\') || IsWhole(text)) && IsPath(text) && HasName(text) && LookAt(text, start, out _) != true)
             {
-                _texts[text] = isAll || _texts.GetValueOrDefault(text);
+                // (just what leaves the directory, and nothing beside it, since a server never means to give that)
+                _texts[text] = (isAll && !NamesOf(text).Contains("..")) || _texts.GetValueOrDefault(text);
                 TakeWhole(text);
             }
         }
@@ -248,13 +262,13 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, bo
     private int LengthAt(ReadOnlySpan<char> path)
     {
         int longest = 0;
-        foreach (var (text, isAll) in _texts)
+        foreach (var (text, hasOthers) in _texts)
         {
             int common = path.CommonPrefixLength(text);
-            bool isText = common == text.Length ? common == path.Length || (isAll && MayBeBehind(text, path[common..]))
+            bool isText = common == text.Length ? common == path.Length || (hasOthers && MayBeBehind(text, path[common..]))
 
                 // (a directory on the way, which the program may make)
-                : isAll && common == path.Length && text[common] is '\\' or '/' && HasName(text[..common]);
+                : hasOthers && common == path.Length && text[common] is '\\' or '/' && HasName(text[..common]);
             longest = isText ? Math.Max(longest, common) : longest;
         }
 

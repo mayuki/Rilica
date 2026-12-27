@@ -378,9 +378,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
     private WindowsUser? _windowsUser;
 
     private WindowsUser? TakeUser() => _windowsUser = !HasDrives || _isLibrary ? null : new WindowsUser(_currentDirectory, parts =>
-        HostPathOf(parts) is var path && IsOfTheProgramAlone(path) ? null
-        : Directory.Exists(path) ? true
-        : File.Exists(path) ? false
+        parts is [[var letter, ':']] ? Environment.GetLogicalDrives().Any(drive => drive[0] == letter) ? true : null
+        : HostPathOf(parts) is var path && !IsOfTheProgramAlone(path) && Path.Exists(path) ? Directory.Exists(path)
         : null, EnvironmentVariables.ContainsKey("GATEWAY_INTERFACE"));
 
     /// <summary>

@@ -2988,20 +2988,20 @@ a `LinuxSyscallHost.Run` that returns the exit code.
       `\\server\share`; the program knows it by that for a whole one. `echo C:\x` writes `/C:/x`. An environment
       variable is given so too.
     - A path from a directory (`..\x`) looks like an expression (`.\d`), so there has to be something: a file or a
-      directory of that name (`../x`), also in a directory that another argument names (`-p C:\www -c conf\my.conf`);
-      or the directory for a new one, and the name looks like that of a file (`hls\a.m3u8`, `frames\%03d.png`), by
-      its extension, or where the path begins with a `.`.
+      directory of that name (`../x`), or the directory for a new one that has an extension (`hls\a.m3u8`,
+      `frames\%03d.png`), be it from a directory that another argument names (`-p C:\www -c conf\my.conf`; the first
+      few such arguments are tried).
     - Any other argument stays as it is, for nobody can tell what the program does with it: it may take a path out of it
       (`if=C:\x`), or send it to somebody. Where the program opens something by just that text, it is read as on
-      Windows. If it is all of the argument, or of the value of an option, a program may also make other names of it:
-      `sub\x-journal`, or `sub\new/x` once there is such a directory.
+      Windows. If it is all of the argument, or of the value of an option, and does not leave the directory by a `..`,
+      a program may also make other names of it: `sub\x-journal`, or `sub\new/x` once there is such a directory.
     - That is so only as long as the program is in the directory that it was started in, and has not gone to any
       (`chdir`), be it the same: a server does that before it opens what it is asked for. It may put the name of that
       directory before the text (`/C:/Users/x/..\data`), as SQLite does with all that does not begin with a `/`.
     - No path is what names nothing (`\`, `C:`, `..\`), nor what begins with one `\`, which is mostly what is quoted.
     - What is left: **a server that never goes to a directory, and serves the one that it is started in**, gives what
-      its user named with a `\` in the middle of an argument (`key=..\x`), or before there was a directory for it, if
-      it is asked for just that. A server's arguments are best written with `/`: the host then has nothing to know of
+      its user named with a `\` in the middle of an argument (`key=..\x`), or before it was there, if it is asked for
+      just that. A server's arguments are best written with `/`: the host then has nothing to know of
       them.
     - What the program reads somewhere else, in a file with settings or as something typed, is not known for its
       user's. `/C:/data` is understood everywhere.
