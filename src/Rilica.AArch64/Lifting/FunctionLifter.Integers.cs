@@ -129,10 +129,16 @@ internal sealed partial class FunctionLifter
 
     private void CompareWhere(A64Instruction instruction, Value right)
     {
-        var condition = Condition(instruction.cond);
         bool isDifference = instruction.op != 0;
         var left = Read(instruction.Rn, instruction.sf != 0);
-        var (source, flags) = FlagsOf(left, right, isDifference ? _build.Subtract(left, right) : _build.Add(left, right), isDifference);
+        SetFlagsWhere(instruction, FlagsOf(left, right, isDifference ? _build.Subtract(left, right) : _build.Add(left, right), isDifference));
+    }
+
+    /// <summary>Sets flags where the condition of an instruction holds, and those that it has where it does not.</summary>
+    private void SetFlagsWhere(A64Instruction instruction, (FlagSource Source, Value[] Flags) comparison)
+    {
+        var condition = Condition(instruction.cond);
+        var (source, flags) = comparison;
         uint otherwise = instruction.nzcv;
         Value Chosen(int flag) => _build.Select(condition, flags[flag], InstructionBuilder.Truth((otherwise >> (3 - flag) & 1) != 0));
         SetFlags(new ChosenFlags(condition, source, otherwise), Chosen(0), Chosen(1), Chosen(2), Chosen(3));

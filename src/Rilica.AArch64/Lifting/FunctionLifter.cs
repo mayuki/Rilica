@@ -537,6 +537,23 @@ internal sealed partial class FunctionLifter
             case A64Group.asisdlso or A64Group.asisdlsop:
                 TransferElements(instruction);
                 break;
+            case A64Group.asimdsame or A64Group.asisdsame when IsOfPoints(instruction):
+            case A64Group.asimdsamefp16 or A64Group.asisdsamefp16:
+                ComputePoints(instruction);
+                break;
+            case A64Group.asimdmisc or A64Group.asisdmisc when IsOfPoints(instruction):
+            case A64Group.asimdmiscfp16 or A64Group.asisdmiscfp16:
+                ComputePointsOfOne(instruction);
+                break;
+            case A64Group.asimdelem or A64Group.asisdelem when IsOfPoints(instruction):
+                ComputePointsWithElement(instruction);
+                break;
+            case A64Group.asimdshf or A64Group.asisdshf when IsOfPoints(instruction):
+                ConvertWithDigits(instruction);
+                break;
+            case A64Group.asimdall or A64Group.asisdpair when IsOfPoints(instruction):
+                ReducePoints(instruction);
+                break;
             case A64Group.asimdsame or A64Group.asisdsame:
                 ComputeVector(instruction);
                 break;
@@ -579,8 +596,29 @@ internal sealed partial class FunctionLifter
             case A64Group.floatdp1:
                 ComputeNumberOfOne(instruction);
                 break;
+            case A64Group.floatdp2:
+                ComputeNumberOfTwo(instruction);
+                break;
+            case A64Group.floatdp3:
+                MultiplyAndAddNumbers(instruction);
+                break;
+            case A64Group.floatimm:
+                WriteVector(instruction.Rd, InstructionBuilder.PointOf(TypeOfPoint(instruction), PointOf(instruction.imm8, TypeOfPoint(instruction).Bits))!);
+                break;
+            case A64Group.floatcmp:
+                CompareNumbers(instruction);
+                break;
+            case A64Group.floatccmp:
+                CompareNumbersWhere(instruction);
+                break;
+            case A64Group.floatsel:
+                SelectNumber(instruction);
+                break;
             case A64Group.float2int:
                 MoveBetweenKinds(instruction);
+                break;
+            case A64Group.float2fix:
+                ConvertBetweenKinds(instruction, digits: 64 - (int)instruction.scale);
                 break;
             case A64Group.branch_imm or A64Group.branch_reg or A64Group.condbranch or A64Group.compbranch or A64Group.testbranch:
                 Branch(instruction, block);

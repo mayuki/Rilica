@@ -14,6 +14,7 @@ public sealed class InstructionTests
         ["vectors"] = new InstructionGroup(VectorInstructions.All, HasVectors: true),
         ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true, HasMatrices: true),
         ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true),
+        ["floating-point"] = new InstructionGroup(FloatingPointInstructions.All, HasVectors: true, Points: FloatingPointInstructions.Points),
     };
 
     public static TheoryData<string> Groups() => [.. s_groups.Keys];

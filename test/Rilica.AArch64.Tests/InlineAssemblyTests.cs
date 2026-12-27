@@ -509,11 +509,11 @@ public sealed class InlineAssemblyTests
     {
         var error = Assert.Throws<CompileException>(() => Build([ReadC(
             """
-            double root(double v) { __asm__("fsqrt %d0, %d0" : "+w"(v)); return v; }
+            u64 taken(u64 *p) { u64 v; __asm__("ldxr %0, [%1]" : "=r"(v) : "r"(p)); return v; }
             u64 switched(u64 v) { __asm__("mov x9, sp\n\tmov sp, %0\n\tmov sp, x9" : "+r"(v) : : "x9"); return v; }
             u64 which(void) { u64 v; __asm__ volatile("isb\n\tmrs %0, midr_el1" : "=r"(v)); return v; }
             """)]));
-        Assert.Contains(error.Problems, static p => p.Function.StartsWith("root.asm0.") && p.Message.Contains("fsqrt"));
+        Assert.Contains(error.Problems, static p => p.Function.StartsWith("taken.asm0.") && p.Message.Contains("ldxr"));
         Assert.Contains(error.Problems, static p => p.Function.StartsWith("switched.asm1.") && p.Message == "a switch of machine code to another stack");
         Assert.Contains(
             "machine code that is not translated yet: mrs of the register midr_el1\n      in which.asm2.", error.Message);

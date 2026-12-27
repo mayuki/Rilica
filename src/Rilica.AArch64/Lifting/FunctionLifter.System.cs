@@ -48,7 +48,8 @@ internal sealed partial class FunctionLifter
     }
 
     // (the first gives a random number, and the other one that is of the same quality without others before it)
-    private const string Flags = "S3_3_C4_C2_0", RandomNumber = "S3_3_C2_C4_0", RandomSeed = "S3_3_C2_C4_1", ClockFrequency = "S3_3_C14_C0_0", Clock = "S3_3_C14_C0_2";
+    private const string Flags = "S3_3_C4_C2_0", RandomNumber = "S3_3_C2_C4_0", RandomSeed = "S3_3_C2_C4_1", ClockFrequency = "S3_3_C14_C0_0", Clock = "S3_3_C14_C0_2",
+        PointControl = "S3_3_C4_C4_0", PointStatus = "S3_3_C4_C4_1";
 
     /// <summary>The names, for messages, of registers that programs read.</summary>
     private static readonly Dictionary<string, string> s_registerNames = new()
@@ -56,8 +57,6 @@ internal sealed partial class FunctionLifter
         ["S3_0_C0_C0_0"] = "midr_el1",
         ["S3_3_C0_C0_1"] = "ctr_el0",
         ["S3_3_C0_C0_7"] = "dczid_el0",
-        ["S3_3_C4_C4_0"] = "fpcr",
-        ["S3_3_C4_C4_1"] = "fpsr",
         ["S3_3_C13_C0_2"] = "tpidr_el0",
     };
 
@@ -79,6 +78,20 @@ internal sealed partial class FunctionLifter
             case ClockFrequency when instruction.L != 0:
                 Write(instruction.Rt, _build.Call(MachineCodeFunctions.ClockFrequency, IRTypes.I64));
                 break;
+
+            // The way in which numbers are rounded is always the usual one, for which all bits are zero. Of what happened to a
+            // number (it was rounded, a sum was cut to the range of its integers) nothing is noted
+            case PointControl or PointStatus when instruction.L != 0:
+                Write(instruction.Rt, InstructionBuilder.Constant(IRTypes.I64, 0));
+                break;
+            case PointStatus:
+                break;
+            case PointControl when Read64(instruction.Rt) is ConstantInt { IsZero: true }:
+                break;
+            case PointControl:
+                Missing("machine code that changes how numbers of floating point are rounded (msr fpcr)");
+                break;
+
             default:
                 // (which register it is makes more of a difference than the instruction)
                 Missing($"machine code that is not translated yet: {instruction.Mnemonic} of the register {s_registerNames.GetValueOrDefault(register, register)}");

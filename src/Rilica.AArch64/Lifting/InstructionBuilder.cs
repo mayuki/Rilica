@@ -194,9 +194,14 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     }
 
     /// <summary>All bits turned.</summary>
-    public Value Not(Value value) => value is ICmpInst comparison
-        ? Append(new ICmpInst { Op = Opcode.ICmp, Type = IRTypes.I1, Operands = comparison.Operands, Predicate = Opposite(comparison.Predicate) })
-        : Xor(value, NumberFor(value.Type, UInt128.MaxValue));
+    public Value Not(Value value) => value switch
+    {
+        ICmpInst comparison => Append(new ICmpInst { Op = Opcode.ICmp, Type = IRTypes.I1, Operands = comparison.Operands, Predicate = Opposite(comparison.Predicate) }),
+
+        // (the numbers of the predicates are the cases in which they hold)
+        FCmpInst comparison => Compare(FloatPredicate.True - (int)comparison.Predicate, comparison.Operands[0], comparison.Operands[1]),
+        _ => Xor(value, NumberFor(value.Type, UInt128.MaxValue)),
+    };
 
     /// <summary>A shift by a number that is smaller than the width.</summary>
     public Value Shift(Opcode op, Value value, Value by)

@@ -543,8 +543,8 @@ public sealed class MachineCodeTests
                 .globl real, switches, calls, leaves, jumps, on_stack, unused
             real:
                 nop
-                fadd d0, d0, d1
-                fadd d0, d0, d1
+                mrs x0, midr_el1
+                mrs x1, midr_el1
                 ret
             switches:
                 mov x9, sp
@@ -565,7 +565,7 @@ public sealed class MachineCodeTests
                 br x9
             1:  ret
             unused:
-                fsub d0, d0, d1
+                mrs x0, revidr_el1
                 ret
             """,
             """
@@ -573,11 +573,11 @@ public sealed class MachineCodeTests
             void switches(void *), calls(void), leaves(void), jumps(void *);
             void run(void) { real(1, 2); switches(0); calls(); leaves(); jumps(0); }
             """);
-        Assert.Contains("machine code that is not translated yet: fadd (FADD_D_floatdp2)\n      in real (test.o, real+0x4)", error.Message);
+        Assert.Contains("machine code that is not translated yet: mrs of the register midr_el1\n      in real (test.o, real+0x4)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in switches (test.o, switches+0x4)", error.Message);
         Assert.Contains("a call from machine code of a function that nothing defines, and of which no C of the program says what it takes\n      in calls (test.o, calls+0x4: of elsewhere), leaves (test.o, leaves: of elsewhere)", error.Message);
         Assert.Contains("a jump of machine code through a register that no table explains\n      in jumps (test.o, jumps+0x8: x9 is computed)", error.Message);
-        Assert.DoesNotContain("fsub", error.Message);
+        Assert.DoesNotContain("revidr", error.Message);
 
         // (a function has a thing once, though it is there twice)
         Assert.Equal(5, error.Problems.Count);
@@ -604,9 +604,7 @@ public sealed class MachineCodeTests
                 .globl guarded
             guarded:
                 cbz x0, 1f
-                fmov d0, x0
-                fadd d0, d0, d0
-                fmov x0, d0
+                mrs x0, midr_el1
             1:  ret
             """,
             ["long guarded(long); long run(long x) { return guarded(x); }"],
