@@ -1370,6 +1370,11 @@ internal sealed partial class FunctionCompiler
 
     private void EmitInstruction(Instruction instruction)
     {
+        if (IsChosenByJump(instruction) && IsUsed(instruction) && TryEmitChoice(instruction))
+        {
+            return;
+        }
+
         switch (instruction.Op)
         {
             case Opcode.Phi:

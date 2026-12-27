@@ -144,10 +144,22 @@ internal sealed partial class FunctionCompiler
             PhiInst or AllocaInst or AtomicRMWInst or AtomicCmpXchgInst => false,
 
             // A call through a pointer branches on what it finds in the table: it is kept apart from an expression
-            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call),
-            _ => true,
+            CallInst call => (call.Callee is Function or InlineAsm) && !IsTailCall(call) && !IsChosenByJump(call),
+            _ => !IsChosenByJump(instruction),
         };
     }
+
+    /// <summary>
+    /// Whether an instruction gives one of two values with a jump over the assignment of the second. It is not computed in
+    /// place: what is on the stack at a jump the JIT puts into a local of its own before it, and takes from there after it.
+    /// </summary>
+    private static bool IsChosenByJump(Instruction instruction) => instruction switch
+    {
+        { Op: Opcode.Select, Type: not (VectorType or StructType) } => CilTypes.Of(instruction.Type) != CilType.I128 && instruction.Type is not IntType { Bits: 1 },
+        CallInst { IntrinsicName: { } name, Type: IntType { Bits: > 16 } } =>
+            BaseName(name) is "umin" or "umax" or "smin" or "smax" && CilTypes.Of(instruction.Type) != CilType.I128,
+        _ => false,
+    };
 
     /// <summary>
     /// True when the code of an instruction evaluates an operand exactly once, and nothing of the instruction's own
