@@ -107,6 +107,8 @@ internal static unsafe partial class HostKernel
 
         [FieldOffset(0x8c)]
         public uint DeviceMinor;
+
+        public readonly bool IsDirectory => (Mode & 0xf000) == 0x4000;
     }
 
     [StructLayout(LayoutKind.Sequential, Size = 16)]
@@ -252,6 +254,7 @@ internal static unsafe partial class HostKernel
 
     /// <param name="flags"><c>AT_SYMLINK_NOFOLLOW</c>, or 0.</param>
     public static long GetStatus(string path, int flags, out FileStatus status) =>
+        DescriptorAt(path) is { } open ? GetStatus(open, out status) :
         s_isMacOS ? MacOS.GetStatus(path, flags, out status) :
         s_isWindows ? Windows.GetStatus(path, flags, out status) :
         statx(CurrentDirectory, path, flags, BasicStatus, out status) == -1 ? -Marshal.GetLastPInvokeError() : 0;
