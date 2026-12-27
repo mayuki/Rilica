@@ -137,6 +137,9 @@ below.)
   the member that defines it. The same goes for the functions that the linker makes in place of a library's (`setjmp` and
   the others that go with it). wasi-libc names a `main` with arguments weakly, so an archive that has the program's `main`
   is to be given whole (`--whole-archive`), as with wasm-ld.
+  An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
+  What a member needs of those before it in the archives is taken before anything after it. The order decides where several
+  members define a name weakly: the first that is taken has it, and it is the same one as with lld.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object

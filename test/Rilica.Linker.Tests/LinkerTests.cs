@@ -619,6 +619,67 @@ public class LinkerTests
     }
 
     [Fact]
+    public void TakesTheMemberThatHasWhatIsExported()
+    {
+        // As wasm-ld does, whether the program names it, names it weakly or not at all
+        foreach (string source in (string[])["int use(void) { return 1; }", "extern int hook(void) __attribute__((weak)); int use(void) { return hook ? hook() : 1; }"])
+        {
+            foreach (bool ifDefined in (bool[])[false, true])
+            {
+                var options = new LinkOptions();
+                (ifDefined ? options.ExportsIfDefined : options.Exports).Add("hook");
+                options.ExportsIfDefined.Add("nowhere");
+                var linker = new Linker(options);
+                linker.Add(Clang.CompileToModule(source));
+                linker.AddArchive([Clang.CompileToModule("int hook(void) { return 2; }"), Clang.CompileToModule("int unused(void) { return 3; }")]);
+                var program = linker.Link();
+                Assert.Equal("hook", Assert.Single(program.FunctionExports).Name);
+                Assert.Equal(2, program.Modules.Count);
+                Assert.Empty(program.Imports);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(" __attribute__((weak))")]
+    [InlineData("")]
+    public void TakesWhatAMemberNeedsBeforeTheMembersAfterIt(string attribute)
+    {
+        // Two members define a name weakly, and the first that is taken has it. The one before is not needed until the one in
+        // the middle is taken, and is taken then, as lld does: not after the last
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule("extern int middle(void), last(void); int use(void) { return middle() + last(); }"));
+        linker.AddArchive(
+        [
+            Clang.CompileToModule("__attribute__((weak)) int hook(void) { return 1; } int before(void) { return 2; }"),
+            Clang.CompileToModule($"extern int before(void), hook(void){attribute}; int middle(void) {{ return before() + (hook ? hook() : 0); }}"),
+            Clang.CompileToModule("__attribute__((weak)) int hook(void) { return 3; } int last(void) { return 4; }"),
+        ]);
+        var program = linker.Link();
+        Assert.Equal(["use", "middle", "before", "last"], program.Modules.Select(static module => module.Functions.Last(static f => !f.IsDeclaration).Name));
+        Assert.Same(program.Definitions["before"].Parent, program.Definitions["hook"].Parent);
+    }
+
+    [Theory]
+    [InlineData(" __attribute__((weak))")]
+    [InlineData("")]
+    public void AWeakDefinitionAfterItDoesNotKeepOutAMemberThatIsNeeded(string attribute)
+    {
+        // The strong definition is found when the member in the middle asks for it, whatever the program itself says of the
+        // name, and the last member would answer for it with a weak one
+        var linker = new Linker();
+        linker.Add(Clang.CompileToModule(
+            $"extern int middle(void), last(void), hook(void){attribute}; int use(void) {{ return middle() + last(){(attribute.Length > 0 ? " + (hook != 0)" : "")}; }}"));
+        linker.AddArchive(
+        [
+            Clang.CompileToModule("int hook(void) { return 1; }"),
+            Clang.CompileToModule("extern int hook(void); int middle(void) { return hook(); }"),
+            Clang.CompileToModule("__attribute__((weak)) int hook(void) { return 3; } int last(void) { return 4; }"),
+        ]);
+        Assert.Equal(IR.Linkage.External, linker.Link().Definitions["hook"].Linkage);
+    }
+
+    [Fact]
     public void AWeakNameThatALibraryHasIsTheAddressModelsOwn()
     {
         // musl's weak malloc comes with what the library allocates by, and the host's free with a call of free: a malloc
