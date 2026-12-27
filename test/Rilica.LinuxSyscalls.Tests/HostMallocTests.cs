@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Rilica.Linker;
 using Rilica.TestSupport;
@@ -327,6 +328,44 @@ public sealed class HostMallocTests : IDisposable
         void* own = NativeMemory.Alloc(1000);
         Assert.InRange(library.Call<long>("size_of", (nint)own), 1000, 4096);
         NativeMemory.Free(own);
+    }
+
+    /// <summary>
+    /// Threads that ask for sizes all the time, of blocks large and small, while others take and give back memory and the garbage collector
+    /// stops them all: it is not told that a thread that asks is away.
+    /// </summary>
+    [Fact]
+    public void SaysHowLargeABlockIsWhileTheCollectorRuns()
+    {
+        using var library = Build(
+            """
+            static volatile int stopped;
+            void stop(void) { stopped = 1; }
+            long ask(long size)
+            {
+                long rounds = 0;
+                for (; !stopped; rounds++)
+                {
+                    void *p = malloc(size);
+                    for (int i = 0; i < 100; i++) if (malloc_usable_size(p) < size) return -1;
+                    free(p);
+                }
+                return rounds;
+            }
+            """, "ask", "stop");
+        long[] results = new long[4];
+        long[] sizes = [24, 5000, 300_000, 5_000_000];
+        var threads = Enumerable.Range(0, results.Length).Select(i => new Thread(() => results[i] = library.Call<long>("ask", sizes[i])) { IsBackground = true }).ToArray();
+        Array.ForEach(threads, static thread => thread.Start());
+        for (var timer = Stopwatch.StartNew(); timer.ElapsedMilliseconds < 500;)
+        {
+            GC.Collect();
+            Thread.Sleep(1);
+        }
+
+        library.Call("stop");
+        Assert.All(threads, static thread => Assert.True(thread.Join(TimeSpan.FromSeconds(60))));
+        Assert.All(results, static result => Assert.InRange(result, 1, long.MaxValue));
     }
 
     [Fact]
