@@ -258,14 +258,15 @@ among them if its values show that.
 it computes, and gives addresses of it away. So it is one piece of memory for all functions of machine code, and the
 stack pointer is a value like the other registers. In the isolated model it is the program's own stack, below the frame
 of the function that C called. With host addresses it is one for each thread, which is made when a function needs it
-(`Rilica.Runtime.MachineStack`), with pages before and behind it that nobody may touch. A page above the first position may be
+(`Rilica.Runtime.MachineStack`), with addresses before and behind it that nobody may touch. A page above the first position may be
 read, as the frame of a caller is there on a processor.
 
 - **It has 8 MiB, and 1 MiB on Windows.** Linux and macOS take memory only for what is used of it. Windows counts all of it
   as used, among what all programs together may have: 100 threads with 8 MiB each would be 800 MiB there. Only what was
   machine code is on it, and the most that was met in a library is some tens of KB: all checks of FFmpeg pass with 64 KiB.
   The setting `Rilica.MachineStackSize` of the process says otherwise, in bytes: a `RuntimeHostConfigurationOption` of the
-  program, or `AppContext.SetData` before the first call. A function that needs more than there is ends the process.
+  program, or `AppContext.SetData` before the first call. A function that needs more than there is ends the process: the
+  64 MiB below are addresses that nobody may touch, since it takes all of it in one step and may store at the far end first.
 - Four functions that only the compiler knows stand for it in the IR (`MachineCodeFunctions`): one that begins to use
   it, one that says up to where it is used, one that sets this, and one that calls by a number of the table. The last
   position is written only before something is called that may ask for it.

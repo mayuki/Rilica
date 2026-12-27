@@ -23,8 +23,11 @@ public static unsafe class MachineStack
     // (a multiple of any platform's page)
     private const int Unit = 1 << 16;
 
-    // No access is allowed to what is below and above: more than this at once nobody takes
-    private const int Guard = 1 << 20;
+    // No access is allowed to what is below and above. A function that takes more than is left of the stack goes past its
+    // end in one step, and what it stores there first may be at the other end of what it took: below, there is more than
+    // functions take at once. It is only addresses, and no memory
+    internal const int GuardBelow = 1 << 26;
+    private const int GuardAbove = 1 << 20;
 
     // What is above the first position. On a processor the frame of the caller is there, and some code reads of it without
     // use for it: more arguments than it was given, or as many bytes as a register has
@@ -85,7 +88,7 @@ public static unsafe class MachineStack
         // (not beside the position: the JIT would ask there each time whether this was computed)
         public static readonly int Size = SizeOf(AppContext.GetData(SettingName), otherwise: OperatingSystem.IsWindows() ? 1 << 20 : 1 << 23);
 
-        private static readonly nuint s_committed = (nuint)Size + Above, s_reserved = Guard + s_committed + Guard;
+        private static readonly nuint s_committed = (nuint)Size + Above, s_reserved = GuardBelow + s_committed + GuardAbove;
 
         // (what a thread may be thought to have used, so that those of ended threads are not kept too long)
         private const int Pressure = 1 << 18;
@@ -95,7 +98,7 @@ public static unsafe class MachineStack
         public Area()
         {
             byte* reserved = VirtualMemory.Reserve(s_reserved);
-            if (reserved is not null && !VirtualMemory.Commit(reserved + Guard, s_committed))
+            if (reserved is not null && !VirtualMemory.Commit(reserved + GuardBelow, s_committed))
             {
                 VirtualMemory.Release(reserved, s_reserved);
                 reserved = null;
@@ -103,7 +106,7 @@ public static unsafe class MachineStack
 
             // (a platform may have no memory without access: nothing tells of a stack that is too small there)
             _reserved = reserved;
-            Address = reserved is not null ? reserved + Guard : (byte*)NativeMemory.AlignedAlloc(s_committed, 16);
+            Address = reserved is not null ? reserved + GuardBelow : (byte*)NativeMemory.AlignedAlloc(s_committed, 16);
 
             // The collector sees none of it
             GC.AddMemoryPressure(Pressure);
