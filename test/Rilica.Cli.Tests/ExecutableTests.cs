@@ -705,6 +705,36 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal("before\nprogram\ntwo\nthree\n", File.ReadAllText(At("out")));
     }
 
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void FindsWhatIsInADirectoryThatIsItsInput(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that gives a program a directory for its input.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <fcntl.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                static char path[4096];
+                if (access("/dev/stdin/inner", F_OK) || !realpath("/dev/stdin", path) || strcmp(strrchr(path, '/'), "/folder")) return 1;
+
+                /* The directory is not to be the one that the number is of from here on, which is itself */
+                int folder = open("/dev/stdin", O_RDONLY | O_DIRECTORY);
+                if (folder < 0 || dup2(folder, 0) || faccessat(0, "inner", F_OK, 0) || access("/dev/stdin/inner", F_OK)) return 2;
+                return close(folder) || faccessat(0, "inner", F_OK, 0) || !access("/dev/stdin/outer", F_OK) ? 3 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        Directory.CreateDirectory(At("folder/inner"));
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <folder"));
+    }
+
     [Fact]
     public void IsOfTheUserAndHasTheNumberOfTheProcess()
     {

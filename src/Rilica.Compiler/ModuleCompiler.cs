@@ -97,6 +97,7 @@ internal sealed partial class ModuleCompiler
         ObjectType = Writer.GetTypeReference(_systemRuntime, "System", "Object");
         ExceptionType = Writer.GetTypeReference(_systemRuntime, "System", "Exception");
         UInt128Type = Writer.GetTypeReference(_systemRuntime, "System", "UInt128");
+        MathType = Writer.GetTypeReference(_systemRuntime, "System", "Math");
         OpsType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "Ops");
         MemoryType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "LinearMemory");
         TableType = Writer.GetTypeReference(_runtime, "Rilica.Runtime", "FunctionTable");
@@ -165,6 +166,7 @@ internal sealed partial class ModuleCompiler
     public TypeReferenceHandle ObjectType { get; }
     public TypeReferenceHandle ExceptionType { get; }
     public TypeReferenceHandle UInt128Type { get; }
+    public TypeReferenceHandle MathType { get; }
     public TypeReferenceHandle OpsType { get; }
     public TypeReferenceHandle MemoryType { get; }
     public TypeReferenceHandle TableType { get; }
@@ -723,6 +725,7 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
+                    IntegersOfTwoWords.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
                     if (UsesHostAddresses)

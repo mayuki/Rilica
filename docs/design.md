@@ -1021,7 +1021,8 @@ musl's sysroot has marks (below). A kernel uses the same attributes for its chec
 | An integer of up to 32 bits | `int32`; the bits above its width are not defined until an operation looks at them |
 | An integer of 33 to 64 bits | `int64` |
 | A pointer | `int64`, or `int32` in a program of 32-bit pointers (The width of a pointer, below) |
-| An integer of 65 to 128 bits | `System.UInt128`, through helpers |
+| An integer of 65 to 127 bits | `System.UInt128`, through helpers |
+| An integer of 128 bits | Two `int64`; `System.UInt128` as an argument, a result, and for the operations that are helpers |
 | An integer of more than 128 bits | An `int64` for each 64 bits of it |
 | `float`, `double` | `float32`, `float64` |
 | `half` (`_Float16`, `__fp16`) | `int32` with the number's 16 bits; floats while it is computed with |
@@ -1041,6 +1042,13 @@ another's, or on a page that is not there. One of 5 to 7 bytes is its first four
 common (`Ops.LoadBytes`), one of 9 to 15 its first eight and its last eight (`Ops.LoadBytes128`), and one of 3 is two and
 one: two moves and a shift. A copy to a local that is read there as a whole is as few instructions, but the processor
 has the whole only once both parts are in its cache, which a loop that looks colours up waits for each time.
+
+**The intrinsics of integers** (counts of bits, `bswap`, shifts of two words joined, saturating sums, sums that say
+whether they overflowed) are there for every width up to 128 bits. clang makes them of plain C, by what a program computes
+and not by what a processor has: a number of six bytes that a header has in the network's order is a `llvm.bswap.i48`,
+and a loop that counts the bits of an `__int128` a `llvm.ctpop.i128`. One of a width that is no CIL type is that of the
+type with what is above its width taken away before or after: the bytes of an `i48` are those of 64 bits turned, and
+shifted down by 16. A product of 33 to 63 bits can have more than 64, so whether it fits is asked of 128.
 
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
@@ -1124,6 +1132,20 @@ has to give the first word back for a shift by nothing, it makes two shifts, an 
 kernel has 1,900 rotations (hashes, checksums, ciphers), and its code is 0.18% fewer instructions with them. Of
 the kernel's work that is `fork`'s, which runs 1.6% fewer instructions ([kernel.md](kernel.md), Counted).
 
+**An integer of 128 bits.** `System.UInt128` is a structure whose operators are methods, and the JIT stops inlining in a function that has
+many of them. That is where C has such integers: a product of two numbers of 255 bits, as the curves of signatures have them, is
+25 products of `uint64_t` as `unsigned __int128` and their sums, and most of those operators were calls. So before its function is compiled
+(`IntegersOfTwoWords`), such an integer is taken apart into two words of 64 bits. A sum is two sums, with the comparison of the lower one
+for what it carries; a shift by a constant is of whole words and then of the bits that are left; the word above a number
+that was made wider is a zero or its sign, and what is computed with a zero is nothing. A product is `Math.BigMul` of the lower
+words, which is `mul` and `umulh` on Arm64, and of the others only what is not zero. A load is two loads. What nothing takes of all that is
+dropped, as the lower word of a product is of which only the upper is taken.
+
+The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
+floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
+exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
 that is half of another becomes the vector as an `i1024`, shifted by 928 and cut to an `i64`, or one of the four
@@ -1131,7 +1153,7 @@ that is half of another becomes the vector as an `i1024`, shifted by 928 and cut
 integer is taken apart into words of 64 bits, as an aggregate is into its leaves: a parameter, a load, a phi, a
 `select` and the bitwise operations are one for each word. A bitcast takes the words out of the bits of a vector or
 puts them there; a shift is of whole words and then of the bits that are left, by a count that is no constant in steps
-of 1, 2, 4 and so on words; an addition and a comparison go from word to word. The result is cut to a few words as a
+of 1, 2, 4 and so on words; an addition and a comparison go from word to word (`WordArithmetic`, which an integer of 128 bits has as well). The result is cut to a few words as a
 rule, and what computes the others is dropped. A constant is its bytes (`ConstantBytes`). Products, divisions,
 conversions from and to floating point, a `switch` and the intrinsics of such integers are reported as not compiled:
 nothing was seen to make them.
@@ -3087,9 +3109,23 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   such a name, and writes over it from its beginning. `stat` tells what `fstat` does, and none of these can be made,
   renamed or taken away. Other descriptors have no name: one may be somebody's connection, which nobody is to have by a
   path. Nor is there a `/dev/tty`, a `/dev/urandom` (there is `getrandom`) or a `/proc`.
-- **`/dev` on Linux and macOS** is the system's, and the numbers in it are the process's and not the program's. So
-  `/dev/stdout` is what the process has, also where the program has put a file in its place (`dup2`) or C# code another
-  stream, and `/dev/fd/5` is not the program's 5.
+- **`/dev` on Linux and macOS** is the system's, but the numbers in it are the process's and not the program's: the
+  system's `/dev/fd/5` may be a file of .NET's own. So `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N`, and
+  on Linux `/proc/self/fd/N`, lead to what the program has by that number, also after a `dup2` and where C# code has
+  put a stream in its place (`FindDescriptor`). They are opened as the system opens its own: a file on Linux anew,
+  with a place of its own in it, and on macOS as a `dup`. What only the host has is a `dup` everywhere. A directory of
+  a number (`/proc/self/fd/5/name`) is known by its own names from there on, since another one may have the number
+  later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
+  which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
+  directory than the system's, there is nothing of this but what is in it.
+    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
+      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
+      such a link tells of the process's.
+    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
+      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
+      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
+      not what an action before has put there (`adddup2`).
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
