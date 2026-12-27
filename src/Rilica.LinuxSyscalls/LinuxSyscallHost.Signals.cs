@@ -64,6 +64,9 @@ public sealed partial class LinuxSyscallHost
         /// <summary>Where the program would have its handlers run (<c>sigaltstack</c>): they run where the thread is.</summary>
         public (long Address, long Flags, long Size) AlternateStack { get; set; } = (0, NoStack, 0);
 
+        /// <summary>Whether the thread takes a signal, and is where it can be woken for it.</summary>
+        public bool Takes(ulong signal) => !IsOutOfReach && ((Awaited & signal) != 0 || (!IsHeld && (Mask & signal) == 0));
+
         public ulong Deliverable => IsHeld ? 0 : (Pending.Set | Group.Pending.Set) & ~Mask;
 
         public override bool EndsWait() => Group.HasEnded || host.TakeHandler(this, endsWait: true);
@@ -164,8 +167,14 @@ public sealed partial class LinuxSyscallHost
             for (ulong left = group.Pending.Set; left != 0; left &= left - 1)
             {
                 ulong signal = left & ~(left - 1);
-                var taker = group.FindTaker(signal);
-                group.LeaveTo(taker, signal);
+                // (one that was woken may be on its way: it is no longer seen to wait then, but nobody else is to have the signal)
+                var taker = group.FindChosen(signal);
+                if (taker is null)
+                {
+                    taker = group.FindTaker(signal);
+                    group.LeaveTo(taker, signal);
+                }
+
                 if (taker is not null && !takers.Contains(taker))
                 {
                     takers.Add(taker);

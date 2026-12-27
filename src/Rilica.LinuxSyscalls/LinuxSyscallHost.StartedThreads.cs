@@ -242,6 +242,20 @@ public sealed unsafe partial class LinuxSyscallHost
             }
         }
 
+        /// <summary>Whom a signal is left to that takes it still, or null.</summary>
+        public ThreadSignals? FindChosen(ulong signal)
+        {
+            foreach (var (left, taker) in _chosen)
+            {
+                if (left == signal && taker.Takes(signal))
+                {
+                    return taker;
+                }
+            }
+
+            return null;
+        }
+
         /// <summary>Which of the program's signals a thread is not to take, since they are for others that do.</summary>
         public ulong LeftToOthers(ThreadSignals thread)
         {
@@ -252,7 +266,7 @@ public sealed unsafe partial class LinuxSyscallHost
                 {
                     own |= signal;
                 }
-                else if (((taker.IsHeld ? ulong.MaxValue : taker.Mask) & ~taker.Awaited & signal) == 0)
+                else if (taker.Takes(signal))
                 {
                     others |= signal;
                 }
