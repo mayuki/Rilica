@@ -148,10 +148,10 @@ internal abstract class ProgramMemory : IDisposable
     }
 
     /// <summary>
-    /// Whether a file is not to be read into these bytes, or written from them, by the operating system itself: another
-    /// buffer goes between.
+    /// Whether some of these bytes are pages of a file, as far as that is known. (Such a buffer goes to the system as a copy
+    /// where it needs that: <see cref="LinuxSyscallHost.CopiesPagesOfFiles"/>.)
     /// </summary>
-    public abstract bool MustBeCopied(long address, int length);
+    public abstract unsafe bool AreOfFile(void* bytes, int length);
 
     /// <summary>Reads a string that a zero byte ends, as UTF-8, and no more than so many bytes of it.</summary>
     public string ReadCString(long address, int maximumLength)
