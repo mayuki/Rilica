@@ -124,12 +124,18 @@ public sealed partial class LinuxSyscallHost
                 return;
             }
 
+            bool isAnother = (group.Pending.Set & bit) != 0;
             if (!(to?.Pending ?? group.Pending).Add(signal))
             {
                 return;
             }
 
             _signals++;
+            if (to is null)
+            {
+                group.LeaveTo(taker, bit, sender, isAnother);
+            }
+
             endsProgram = effect == SignalEffect.End && isTaken;
             if (isTaken && taker != CurrentThread?.Signals)
             {
@@ -157,7 +163,10 @@ public sealed partial class LinuxSyscallHost
         {
             for (ulong left = group.Pending.Set; left != 0; left &= left - 1)
             {
-                if (group.FindTaker(left & ~(left - 1)) is { } taker && !takers.Contains(taker))
+                ulong signal = left & ~(left - 1);
+                var taker = group.FindTaker(signal);
+                group.LeaveTo(taker, signal);
+                if (taker is not null && !takers.Contains(taker))
                 {
                     takers.Add(taker);
                 }
@@ -220,6 +229,7 @@ public sealed partial class LinuxSyscallHost
         {
             _signals -= thread.Pending.Clear() + (thread.Call is null ? 0 : 1);
             thread.Call = null;
+            thread.Group.LeaveNothingTo(thread);
         }
 
         TellSignalQueues();
@@ -343,7 +353,8 @@ public sealed partial class LinuxSyscallHost
             bool restarts = false;
             foreach (var pending in (ReadOnlySpan<PendingSignals>)[thread.Pending, thread.Group.Pending])
             {
-                for (ulong left; (left = pending.Set & ~mask) != 0;)
+                ulong leftOut = pending == thread.Pending ? 0 : thread.Group.LeftToOthers(thread);
+                for (ulong left; (left = pending.Set & ~(mask | leftOut)) != 0;)
                 {
                     int next = BitOperations.TrailingZeroCount(left) + 1;
                     var found = thread.Actions[next];

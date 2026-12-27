@@ -2051,6 +2051,86 @@ public sealed class SignalTests : IDisposable
         Assert.InRange(CountedSyscallImports.CallsOf(program.Host, Look), 1, 10);
     }
 
+    /// <summary>
+    /// A signal of the program's is for the first thread where that one waits, as on Linux: neither the thread that sends it
+    /// nor another one that makes system calls just then takes it. A program that waits for the end to be asked for
+    /// (<c>while (!got) pause();</c>) would wait on if its handler ran elsewhere.
+    /// </summary>
+    [Theory]
+    [InlineData(Descriptors.OfTheSystem)]
+    [InlineData(Descriptors.OnMacOS)]
+    [InlineData(Descriptors.OnWindows)]
+    public void ASignalOfTheProgramIsForTheFirstThreadWhereItWaits(Descriptors descriptors)
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <poll.h>
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            enum { Turns = 60 };
+            static pthread_t first;
+            static volatile sig_atomic_t there, elsewhere, is_over;
+            static _Atomic int turn;
+
+            static void handler(int signal)
+            {
+                if (pthread_equal(pthread_self(), first)) there++;
+                else elsewhere++;
+            }
+
+            static void *calls(void *unused)
+            {
+                while (!is_over) getppid();
+                return 0;
+            }
+
+            // (nobody can know that the first thread waits by now: it is given some time, which may be too little now and then)
+            static void *sends(void *unused)
+            {
+                for (int i = 1; i <= Turns; i++) {
+                    while (turn < i) usleep(100);
+                    usleep(3000);
+                    kill(getpid(), SIGTERM);
+                }
+                return 0;
+            }
+
+            int main(void)
+            {
+                pthread_t sender, other;
+                int ends[2];
+                char byte;
+                first = pthread_self();
+                signal(SIGTERM, handler);
+                raise(SIGTERM); // (what calls a handler is compiled by then, on the sender's side too)
+                pipe(ends);
+                pthread_create(&other, 0, calls, 0);
+                pthread_create(&sender, 0, sends, 0);
+                while (turn < Turns) {
+                    int before = there + elsewhere;
+                    turn++;
+                    // It waits in a call of the system's, and for time to pass
+                    while (there + elsewhere == before) {
+                        if (turn % 2) poll(&(struct pollfd) { ends[0], POLLIN }, 1, 20);
+                        else usleep(20000);
+                    }
+                }
+
+                is_over = 1;
+                pthread_join(sender, 0);
+                pthread_join(other, 0);
+                printf("%d %d\n", there + elsewhere == Turns + 1, there > Turns / 2);
+            }
+            """;
+        using var program = Build(Source, AddressModel.Host);
+        Use(program, descriptors);
+        Check(program, "1 1\n");
+    }
+
     /// <summary>Every thread that computes when its program ends does so where it looks for signals, and not the first one alone.</summary>
     [Fact]
     public void AllThreadsThatComputeEndWithTheProgram()

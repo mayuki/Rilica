@@ -86,6 +86,12 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>The signals that have come to the program, for any of its threads.</summary>
         public PendingSignals Pending { get; } = new();
 
+        /// <summary>
+        /// Which threads those of them are for that the others leave to them (<see cref="LeaveTo"/>). What is said here of a
+        /// signal that was taken means nothing. With the lock of the signals.
+        /// </summary>
+        private readonly List<(ulong Signal, ThreadSignals Thread)> _chosen = [];
+
         /// <summary>The program's timer (<c>setitimer</c>).</summary>
         public IntervalTimer Timer => LazyInitializer.EnsureInitialized(ref _timer, () => new IntervalTimer(RaiseAlarm));
 
@@ -197,6 +203,50 @@ public sealed unsafe partial class LinuxSyscallHost
                 return taker;
             }
         }
+
+        /// <summary>
+        /// Has the other threads leave a signal of the program's to the one that it is for (<see cref="FindTaker"/>), if that
+        /// one is sure to look soon: it waits, and is woken, or it is the sender. One that computes may not look for long, and
+        /// then whoever looks first takes it. After the signal is counted, and with the lock of the signals.
+        /// </summary>
+        /// <param name="isAnother">Whether one of the kind waits already, which another thread may have been woken for.</param>
+        public void LeaveTo(ThreadSignals? taker, ulong signal, ThreadSignals? sender = null, bool isAnother = false)
+        {
+            if (!isAnother)
+            {
+                _chosen.RemoveAll(one => one.Signal == signal);
+            }
+
+            // (a thread leaves its wait, and looks then whether there is a signal. Here it is the other way round, so that one of
+            // the two sees the other)
+            Interlocked.MemoryBarrier();
+            if (taker is not null && (taker == sender || taker.IsWaiting || (taker.Awaited & signal) != 0) && !_chosen.Contains((signal, taker)))
+            {
+                _chosen.Add((signal, taker));
+            }
+        }
+
+        /// <summary>Which of the program's signals a thread is not to take, since they are for others that do.</summary>
+        public ulong LeftToOthers(ThreadSignals thread)
+        {
+            ulong others = 0, own = 0;
+            foreach (var (signal, taker) in _chosen)
+            {
+                if (taker == thread)
+                {
+                    own |= signal;
+                }
+                else if (((taker.IsHeld ? ulong.MaxValue : taker.Mask) & ~taker.Awaited & signal) == 0)
+                {
+                    others |= signal;
+                }
+            }
+
+            return others & ~own;
+        }
+
+        /// <summary>Leaves nothing to a thread that has ended.</summary>
+        public void LeaveNothingTo(ThreadSignals thread) => _chosen.RemoveAll(one => one.Thread == thread);
 
         /// <summary>Whether one of some signals has come to the program or to one of its threads, which nobody has taken.</summary>
         public bool HasCome(ulong signals)
