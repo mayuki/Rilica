@@ -304,7 +304,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
         return offset;
     }
 
-    private static int Bits(IRType type) => type is FloatType real ? real.Bits : type.IntegerBits is > 0 and var bits ? bits : 64;
+    private static int Bits(IRType type) => type switch
+    {
+        FloatType real => real.Bits,
+        VectorType vector => vector.Count * Bits(vector.Element),
+        _ => type.IntegerBits is > 0 and var bits ? bits : 64,
+    };
 
     private static bool IsAllOnes(Sum value, IRType type) => value == Truncate(UInt128.MaxValue, Bits(type));
 

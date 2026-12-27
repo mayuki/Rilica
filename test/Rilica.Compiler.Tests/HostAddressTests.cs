@@ -510,6 +510,36 @@ public unsafe class HostAddressTests
         Assert.Equal((int)(place + 8), BitConverter.SingleToInt32Bits(program.Call<float>("cut")));
     }
 
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public void AnAddressInAVectorOfNumbersLeavesTheOthersAsTheyAre(AddressModel model)
+    {
+        const string Source =
+            """
+            @target = global [4 x i32] zeroinitializer
+            define void @fill(ptr %to) {
+              store <2 x double> <double -0.0, double bitcast (i64 ptrtoint (ptr @target to i64) to double)>, ptr %to
+              ret void
+            }
+            define i64 @word(i64 %index) {
+              %to = alloca <2 x double>
+              call void @fill(ptr %to)
+              %at = getelementptr i64, ptr %to, i64 %index
+              %word = load i64, ptr %at
+              ret i64 %word
+            }
+            define i64 @place() {
+              ret i64 ptrtoint (ptr @target to i64)
+            }
+            """;
+        using var program = CompiledProgram.Build(
+            [ModuleLoader.Load(Encoding.UTF8.GetBytes(Source), "input.ll")],
+            new CompiledProgram.Options { Link = options => options.AddressModel = model });
+        Assert.Equal(long.MinValue, program.Call<long>("word", 0L));
+        Assert.Equal(program.Call<long>("place"), program.Call<long>("word", 1L));
+    }
+
     [Fact]
     public void ATruthValueOfAMaskMayBeComputedFromAnAddress()
     {

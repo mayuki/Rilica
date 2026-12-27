@@ -330,9 +330,18 @@ internal sealed partial class FunctionCompiler
                 return;
             }
 
+            // (as numbers, whatever the elements are: a sum of floating-point numbers would be another one than that of their bits)
+            int width = CilTypes.WidthOf(wanted);
+            var lane = CilTypes.LaneOf(wanted);
+            var words = CilTypes.Vector(width, Lane.U64);
+            if (lane != Lane.U64)
+            {
+                EmitAs(width, lane, false, Lane.U64, false);
+            }
+
             loadBase();
             _il.Emit(ILOpCode.Conv_u8);
-            VecMethod(CilTypes.WidthOf(wanted), "Create", VSig(CilTypes.WidthOf(wanted), s_t0), [s_t0], Elem(Lane.U64));
+            VecMethod(width, "Create", VSig(width, s_t0), [s_t0], Elem(Lane.U64));
             if (at.Count < vector.Count)
             {
                 var only = new byte[bytes.Length];
@@ -341,11 +350,15 @@ internal sealed partial class FunctionCompiler
                     only.AsSpan(element, 8).Fill(0xFF);
                 }
 
-                EmitVectorBytes(wanted, only);
-                VecCall(wanted, "BitwiseAnd", 2);
+                EmitVectorBytes(words, only);
+                VecCall(words, "BitwiseAnd", 2);
             }
 
-            VecCall(wanted, "Add", 2);
+            VecCall(words, "Add", 2);
+            if (lane != Lane.U64)
+            {
+                EmitAs(width, Lane.U64, false, lane, false);
+            }
         }
     }
 
