@@ -835,6 +835,22 @@ of native code's time, `webp.lossy.encode` goes from 1.33 to 1.30 under the JIT 
 from 1.18 to 1.20, about as much as its runs differ by; the others take as long as before. None of the other
 programs has such a pointer: SQLite's are in structures that are copied as a whole.
 
+**Vectors of 64 bits.** clang 22 has what `arm_neon.h` calls `int64x1_t` as a number between two vectors, where clang 18 had
+vectors all the way, so that libwebp's transposed matrices went through general registers and back. They stay vectors now, and
+two of them that are stored side by side are one store. On the Apple M4, with IR of clang 22 (`main` before it is `0891120`; the
+median of nine runs by turns), of native code's time:
+
+| Path | JIT before | JIT | Native AOT before | Native AOT |
+|---|---:|---:|---:|---:|
+| `webp.lossy.encode` | 1.32 | 1.21 | 1.30 | 1.20 |
+| `webp.lossy.decode` | 1.21 | 1.20 | 1.19 | 1.18 |
+| `webp.lossless.encode` | 1.18 | 1.18 | 1.14 | 1.14 |
+| `webp.lossless.decode` | 1.13 | 1.14 | 1.12 | 1.13 |
+| `webp.scale` | 1.18 | 1.18 | 1.18 | 1.18 |
+
+Nearly all of it is `FTransform_NEON`, which took 5.89 ms of a pass as Native AOT and takes 3.32, where native code takes 2.17.
+No other program of the benchmark has such code.
+
 What is left there, by how much more it runs:
 
 - **Addresses.** `image.turn` steps two addresses by a constant in machine code and computes them from its counter in the

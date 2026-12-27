@@ -2073,6 +2073,32 @@ internal sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>
+    /// Stores two vectors of 64 bits that are put together only for that: a processor of Arm64 stores them from the two
+    /// registers that they are in.
+    /// </summary>
+    private bool TryEmitStoreOfHalves(StoreInst store)
+    {
+        if (store is not { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic, Operands: [ShuffleVectorInst { Operands: [var first, var second], Mask: var mask } shuffle, _] } ||
+            !IsInlined(shuffle) || first.Type is not VectorType half || IsMask(half) || VectorBytes(half) != 8 || mask.Length != 2 * half.Count ||
+            !Array.TrueForAll([.. mask.Index()], static each => each.Item == each.Index))
+        {
+            return false;
+        }
+
+        EmitAccessAddress(store);
+        var type = CilTypes.Of(half);
+        foreach (var part in (ReadOnlySpan<Value>)[first, second])
+        {
+            EmitVector(part, type);
+            EmitAs(128, CilTypes.LaneOf(type), false, Lane.U64, false);
+        }
+
+        var vector = VSig(128, Elem(Lane.U64));
+        _il.EmitToken(ILOpCode.Call, _module.Ops("VectorStoreHalves", SigType.Void, SigType.NativeInt, vector, vector), 3, 0);
+        return true;
+    }
+
     /// <summary>Stores the vector on the stack through the host address under it: the bytes of its elements.</summary>
     private void EmitVectorStore(VectorType vector, bool isVolatile)
     {

@@ -85,4 +85,18 @@ public static unsafe partial class Ops
             Unsafe.WriteUnaligned((void*)address, vector.GetElement(index));
         }
     }
+
+    /// <summary>Stores the lower halves of two vectors one after the other, by one instruction: what reads both after it has not to wait for two.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void VectorStoreHalves(nint address, Vector128<ulong> first, Vector128<ulong> second)
+    {
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            AdvSimd.Arm64.StorePair((ulong*)address, first.GetLower(), second.GetLower());
+        }
+        else
+        {
+            VectorZipLow(first, second).Store((ulong*)address);
+        }
+    }
 }
