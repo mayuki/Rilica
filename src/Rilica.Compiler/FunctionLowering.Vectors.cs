@@ -12,7 +12,7 @@ namespace Rilica.Compiler;
 /// <para>What computes each element from the same element of its operands is done in stretches: of as many elements as
 /// the widest of what it takes and gives has in those. So with 512 bits <c>zext &lt;64 x i8> to &lt;64 x i64></c> is eight times
 /// one of 8 elements, of a stretch each of the one vector that the bytes are. Elements of 128 bits, which no vector of
-/// the runtime has, are computed one by one.</para>
+/// the runtime has, are computed one by one, and so are those of any width that is none of its (<c>i48</c>).</para>
 /// <para>A vector of truth values is no wider than 64 of them for being compared of a wide one, but is wanted in the
 /// same stretches where it selects such: it is kept as it was computed, and made one value where something asks for
 /// that.</para>
@@ -271,8 +271,8 @@ internal sealed partial class FunctionLowering
         {
             case ShuffleVectorInst shuffle:
                 return AsLeaves(ComputeShuffle(shuffle, code));
-            case { Op: Opcode.BitCast } when IsWide(instruction.Type) || IsWide(instruction.Operands[0].Type):
-                return ComputeWideBitCast(instruction, code);
+            case { Op: Opcode.BitCast } when IsCastInPieces(instruction.Type) || IsCastInPieces(instruction.Operands[0].Type):
+                return ComputeBitCastInPieces(instruction, code);
             case { Op: Opcode.BitCast }:
                 return ComputeBitCast(instruction, code);
             case { Op: Opcode.ExtractElement }:

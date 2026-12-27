@@ -41,6 +41,9 @@ internal sealed class FusedOperations : FunctionRewriting
     /// </summary>
     private const string OfAll = ".all";
 
+    /// <summary>The end of the names for shifts by counts that are the same in all elements.</summary>
+    internal const string OfSame = ".same";
+
     /// <summary>What the names of higher halves of products begin with where there are no more than four.</summary>
     private const string HighOfFour = VectorIdioms.Prefix + "fused.four.";
 
@@ -71,6 +74,10 @@ internal sealed class FusedOperations : FunctionRewriting
             s_methods[sign + "adalp"] = new("VectorAddPairsWidenedAndAdd", isSigned, isSigned);
             s_methods[sign + "rshr"] = new("VectorShiftRightRounded", isSigned, isSigned);
             s_methods[sign + "sra"] = new("VectorShiftRightAndAdd", isSigned, isSigned);
+            AddShift(sign + "shl", "", isSigned);
+            AddShift(sign + "rshl", "Rounded", isSigned);
+            AddShift(saturated + "shl", "Saturated", isSigned);
+            AddShift(saturated + "rshl", "RoundedSaturated", isSigned);
             s_methods[saturated + "shrn"] = new("VectorShiftRightAndNarrowSaturated", isSigned, isSigned);
             s_methods[saturated + "rshrn"] = new("VectorShiftRightRoundedAndNarrowSaturated", isSigned, isSigned);
         }
@@ -135,6 +142,12 @@ internal sealed class FusedOperations : FunctionRewriting
             string Named(string part) => method.Contains("{0}", StringComparison.Ordinal) ? string.Format(null, method, part) : method + part;
         }
 
+        static void AddShift(string name, string kind, bool isSigned)
+        {
+            s_methods[name] = new("VectorShiftBySigned" + kind, isSigned, isSigned, IsGeneric: true);
+            s_methods[name + OfSame] = new("VectorShiftAllBySigned" + kind, isSigned, isSigned, IsGeneric: true);
+        }
+
         static void AddSum(string name, string method, bool isSigned = false)
         {
             s_methods[name] = new(method, isSigned, isSigned);
@@ -153,8 +166,11 @@ internal sealed class FusedOperations : FunctionRewriting
         }
     }
 
-    /// <summary>A method of the runtime, and whether the elements that it takes and those that it gives have a sign.</summary>
-    internal readonly record struct RuntimeMethod(string Name, bool IsSigned = false, bool IsResultSigned = false);
+    /// <summary>
+    /// A method of the runtime, whether the elements that it takes and those that it gives have a sign, and whether it is one for
+    /// all types of them.
+    /// </summary>
+    internal readonly record struct RuntimeMethod(string Name, bool IsSigned = false, bool IsResultSigned = false, bool IsGeneric = false);
 
     /// <summary>The method of the runtime for one of these, or null for any other intrinsic.</summary>
     public static RuntimeMethod? MethodOf(string intrinsic) => s_methods.TryGetValue(intrinsic, out var method) ? method : null;

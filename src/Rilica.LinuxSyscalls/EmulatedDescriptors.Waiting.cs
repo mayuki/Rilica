@@ -21,6 +21,12 @@ internal sealed unsafe partial class EmulatedDescriptors
         public uint Events { get; set; }
         public long Data { get; set; }
 
+        /// <summary>
+        /// Whether what the file has is enough for the one who waits, who may need more than what makes it ready, or null
+        /// where that is so whenever it is.
+        /// </summary>
+        public Func<bool>? IsEnough { get; init; }
+
         /// <summary>What there is to be told of: an error and an end are always.</summary>
         public short Asked => (short)(Events | (ushort)Always);
         public bool TellsOnce => (Events & OneShot) != 0;
@@ -47,7 +53,7 @@ internal sealed unsafe partial class EmulatedDescriptors
         public short NewsOf(short found)
         {
             int news = File.Expand(found) & Asked;
-            return (short)(TellsOfChanges && (news & ~Told) == 0 ? 0 : news);
+            return (short)((TellsOfChanges && (news & ~Told) == 0) || ((news & Always) == 0 && IsEnough?.Invoke() == false) ? 0 : news);
         }
     }
 
@@ -74,9 +80,9 @@ internal sealed unsafe partial class EmulatedDescriptors
             Changed(HostKernel.PollInput);
         }
 
-        public Watch Add(OpenFile file, object key, uint events, long data)
+        public Watch Add(OpenFile file, object key, uint events, long data, Func<bool>? isEnough = null)
         {
-            var watch = new Watch(this, file, key) { Events = events, Data = data, IsOver = file.IsClosed };
+            var watch = new Watch(this, file, key) { Events = events, Data = data, IsOver = file.IsClosed, IsEnough = isEnough };
             Watched.Add(watch);
             _watchesByKey.Add(key, watch);
             if (!watch.IsOver)
@@ -379,6 +385,7 @@ internal sealed unsafe partial class EmulatedDescriptors
                     Take(waiter, epoll, found, maximum);
                     if (found.Count > 0 || isLast)
                     {
+                        SystemWait.EndsWithNextWait |= isInterrupted;
                         return found.Count;
                     }
 
@@ -665,12 +672,18 @@ internal sealed unsafe partial class EmulatedDescriptors
     }
 
     /// <summary>Waits until a file has some of what is asked, or an error: <see cref="LinuxErrno.Again"/> when the time is over.</summary>
-    private LinuxErrno WaitFor(OpenFile file, short asked, TimeSpan? time)
+    /// <param name="isEnough">Whether that is enough for the one who asks, with the lock, where a file that has some may have too little.</param>
+    private LinuxErrno WaitFor(OpenFile file, short asked, TimeSpan? time, Func<bool>? isEnough = null)
     {
+        if (SystemWait.EndsWithNextWait)
+        {
+            return LinuxErrno.Interrupted;
+        }
+
         var epoll = new Epoll(this) { IsOfOneWait = true };
         lock (_lock)
         {
-            epoll.Add(file, epoll, (ushort)asked, 0);
+            epoll.Add(file, epoll, (ushort)asked, 0, isEnough);
         }
 
         var found = new List<(Watch Watch, short Found)>();

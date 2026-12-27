@@ -141,8 +141,9 @@ public sealed partial class LinuxSyscallHost
 
         if (endsProgram && IsTheProcess && taker != CurrentThread?.Signals)
         {
-            // (the thread that takes it may be where nothing wakes it, or compute)
-            EndProcess(128 + signal.Number);
+            // (the thread that takes it may be where nothing wakes it, or compute; the one that this is may be none of the
+            // program's, and goes on)
+            EndProgram(128 + signal.Number);
         }
 
         taker?.Waits.Request();
@@ -229,13 +230,6 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
-    /// <summary>Ends the process from another thread than the program's first.</summary>
-    private void EndProcess(int exitCode)
-    {
-        FlushStandardStreams();
-        Environment.Exit(exitCode);
-    }
-
     private SignalInfo SentByProgram(long signal, int code) => new((int)Math.Clamp(signal, -1, int.MaxValue), code, _processId, _user.User);
 
     /// <summary>
@@ -268,6 +262,9 @@ public sealed partial class LinuxSyscallHost
             default:
                 var sender = CurrentSignals;
                 Raise(signal, sender.Group, to, sender);
+
+                // (one that another thread takes may have ended the program, and then this one does no more either)
+                EndWithProgram();
                 return 0;
         }
     }
@@ -298,7 +295,7 @@ public sealed partial class LinuxSyscallHost
             _ => false,
         };
         var action = _signalActions[SignalSet.Pipe];
-        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler ? action.IsCallable : effect == SignalEffect.End && IsTheProcess))
+        if (isSent && action.EffectOf(SignalSet.Pipe) is var effect && (effect == SignalEffect.Handler ? action.IsCallable : effect == SignalEffect.End && (IsTheProcess || _hosted is not null)))
         {
             var thread = CurrentSignals;
             Raise(SentByProgram(SignalSet.Pipe, SignalInfo.ByUser), thread.Group, thread);
@@ -855,8 +852,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var timer = CurrentSignals.Group.Timer;
-        var before = timer.Set(first, interval);
+        var before = CurrentSignals.Group.SetTimer(first, interval);
         if (previous != 0)
         {
             WriteTimer(previous, before);
