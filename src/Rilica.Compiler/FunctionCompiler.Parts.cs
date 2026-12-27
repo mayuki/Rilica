@@ -81,7 +81,7 @@ internal sealed partial class FunctionCompiler
     // What the sharing of locals knew: the values with locals, the number of each, and what is live into a block
     private List<Instruction>? _liveValues;
     private int[] _liveNumber = [];
-    private BitArray[] _liveInto = [];
+    private Liveness? _live;
     private readonly HashSet<int> _sharedLocals = [];
 
     /// <summary>
@@ -299,13 +299,9 @@ internal sealed partial class FunctionCompiler
         var live = new HashSet<int>();
         if (_liveValues is not null)
         {
-            var into = _liveInto[block.Index];
-            for (int v = 0; v < _liveValues.Count; v++)
+            foreach (int v in _live!.Into(block.Index))
             {
-                if (into[v])
-                {
-                    live.UnionWith(_slots[_liveValues[v]]);
-                }
+                live.UnionWith(_slots[_liveValues[v]]);
             }
 
             foreach (var instruction in block.Instructions)
