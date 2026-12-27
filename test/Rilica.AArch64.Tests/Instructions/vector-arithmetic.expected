@@ -1,0 +1,1525 @@
+a3ad1b2800bfcdaa mul v0.8b, v1.8b, v2.8b
+e2c37daad857e674 mul v0.16b, v1.16b, v2.16b
+8b5da118321aa438 mul v0.4h, v1.4h, v2.4h
+60451504553b05e8 mul v0.8h, v1.8h, v2.8h
+fdf468284b906086 mul v0.2s, v1.2s, v2.2s
+1645a44ea6b5afae mul v0.4s, v1.4s, v2.4s
+50dee63d4837d448 mul v0.8h, v0.8h, v0.8h
+c1dd4327bf1d8908 mla v0.8b, v1.8b, v2.8b
+c3cad85a78753407 mla v0.16b, v1.16b, v2.16b
+eeadc4924b80a48e mla v0.4h, v1.4h, v2.4h
+37f645f276fb4d40 mla v0.8h, v1.8h, v2.8h
+c4a8d238f851df4c mla v0.2s, v1.2s, v2.2s
+1df78186fd0f993d mla v0.4s, v1.4s, v2.4s
+f26c0b53a874de51 mla v0.8h, v0.8h, v0.8h
+a2c40a4de803d294 mls v0.8b, v1.8b, v2.8b
+4699b1c3fdffcb65 mls v0.16b, v1.16b, v2.16b
+223031116b0f531c mls v0.4h, v1.4h, v2.4h
+1631dc86bf1aa4e0 mls v0.8h, v1.8h, v2.8h
+29f55a1ad108ae22 mls v0.2s, v1.2s, v2.2s
+7c3977043f9f380c mls v0.4s, v1.4s, v2.4s
+8c48fa4ba0602967 mls v0.8h, v0.8h, v0.8h
+9c6877bcd19083ed smax v0.8b, v1.8b, v2.8b
+4221c1dfe9919347 smax v0.16b, v1.16b, v2.16b
+700032a009aee299 smax v0.4h, v1.4h, v2.4h
+81162a7e37bc524e smax v0.8h, v1.8h, v2.8h
+34315a2bf9a0c21d smax v0.2s, v1.2s, v2.2s
+47d89fe3c39f7964 smax v0.4s, v1.4s, v2.4s
+9a69148d693869c5 smax v0.8h, v0.8h, v0.8h
+124b39989bcbcfa7 smin v0.8b, v1.8b, v2.8b
+14318a12f18573d0 smin v0.16b, v1.16b, v2.16b
+01cd0831daebb4dc smin v0.4h, v1.4h, v2.4h
+592b6acc327f7141 smin v0.8h, v1.8h, v2.8h
+69c5523cee7d575c smin v0.2s, v1.2s, v2.2s
+e684a6e8bede5449 smin v0.4s, v1.4s, v2.4s
+6547cee7c9ec0025 smin v0.8h, v0.8h, v0.8h
+291ce8eaf2a92ae7 umax v0.8b, v1.8b, v2.8b
+50a2b0c5948ace48 umax v0.16b, v1.16b, v2.16b
+49920e05b74ddeb8 umax v0.4h, v1.4h, v2.4h
+74c31c1a84857a07 umax v0.8h, v1.8h, v2.8h
+bcdfea3958ea2b87 umax v0.2s, v1.2s, v2.2s
+a75bf0580149ee3d umax v0.4s, v1.4s, v2.4s
+4125e2cda5c7faf0 umax v0.8h, v0.8h, v0.8h
+2ce142e86a246dd0 umin v0.8b, v1.8b, v2.8b
+8adf0ea5ef7a988b umin v0.16b, v1.16b, v2.16b
+34111558634b468c umin v0.4h, v1.4h, v2.4h
+de63c96917b82bd4 umin v0.8h, v1.8h, v2.8h
+cf4a5af449ed0266 umin v0.2s, v1.2s, v2.2s
+7aaa047bda30d440 umin v0.4s, v1.4s, v2.4s
+4df7fb2c66f5ad1a umin v0.8h, v0.8h, v0.8h
+ebc36ecb8096be8a sabd v0.8b, v1.8b, v2.8b
+6bccfac0e5eb1965 sabd v0.16b, v1.16b, v2.16b
+4ee0c60ee5ab7900 sabd v0.4h, v1.4h, v2.4h
+d8bb4b7c960bacf8 sabd v0.8h, v1.8h, v2.8h
+d6bbf27c6a039488 sabd v0.2s, v1.2s, v2.2s
+2d4c5d27618080a7 sabd v0.4s, v1.4s, v2.4s
+d2226639c1e8219f sabd v0.8h, v0.8h, v0.8h
+87ec34350a9a8f9b uabd v0.8b, v1.8b, v2.8b
+f52919e04b9c205d uabd v0.16b, v1.16b, v2.16b
+a1d2af150e659a94 uabd v0.4h, v1.4h, v2.4h
+2c270a558a631b64 uabd v0.8h, v1.8h, v2.8h
+0ccb263ae30c35c9 uabd v0.2s, v1.2s, v2.2s
+729fc5b926493742 uabd v0.4s, v1.4s, v2.4s
+1f65f982adb33fb7 uabd v0.8h, v0.8h, v0.8h
+a43c64ed7fbae6d6 saba v0.8b, v1.8b, v2.8b
+7c5dbf589098d359 saba v0.16b, v1.16b, v2.16b
+3dd215c3b48f793c saba v0.4h, v1.4h, v2.4h
+70d91acd79b5dffe saba v0.8h, v1.8h, v2.8h
+c864c99a7163a6f8 saba v0.2s, v1.2s, v2.2s
+b492b5c75fa6ca89 saba v0.4s, v1.4s, v2.4s
+e1d0e28a3491a9ea saba v0.8h, v0.8h, v0.8h
+32314f1bc53250f7 uaba v0.8b, v1.8b, v2.8b
+800fb0f87b8d75c2 uaba v0.16b, v1.16b, v2.16b
+18768dbcbe43dd8f uaba v0.4h, v1.4h, v2.4h
+79704b81f59e40f0 uaba v0.8h, v1.8h, v2.8h
+7c3c3b0cde5ef89b uaba v0.2s, v1.2s, v2.2s
+b2b949fca632a3f2 uaba v0.4s, v1.4s, v2.4s
+20adf3bcbc66bc77 uaba v0.8h, v0.8h, v0.8h
+754be0b4f20e73e3 shadd v0.8b, v1.8b, v2.8b
+c8889bccca29bdeb shadd v0.16b, v1.16b, v2.16b
+8bf1ae2def52be39 shadd v0.4h, v1.4h, v2.4h
+2de9117ba66b6a5a shadd v0.8h, v1.8h, v2.8h
+1c810571ae7c237c shadd v0.2s, v1.2s, v2.2s
+16c6657156616f81 shadd v0.4s, v1.4s, v2.4s
+70d12cdcd6036104 shadd v0.8h, v0.8h, v0.8h
+876b891a012f6857 uhadd v0.8b, v1.8b, v2.8b
+1e9d8dffc5f9f65b uhadd v0.16b, v1.16b, v2.16b
+98f1c66a3ad58104 uhadd v0.4h, v1.4h, v2.4h
+a61b6ef98e11675d uhadd v0.8h, v1.8h, v2.8h
+fa7771366d25041e uhadd v0.2s, v1.2s, v2.2s
+2f0b11de57085257 uhadd v0.4s, v1.4s, v2.4s
+8c5fb700b2631366 uhadd v0.8h, v0.8h, v0.8h
+61e7aa4a1fa8b9d2 srhadd v0.8b, v1.8b, v2.8b
+429ef1fd1c56d8b9 srhadd v0.16b, v1.16b, v2.16b
+34f3df503e92d372 srhadd v0.4h, v1.4h, v2.4h
+a5a7e9fb132ff730 srhadd v0.8h, v1.8h, v2.8h
+ea4cac425dd7ab06 srhadd v0.2s, v1.2s, v2.2s
+6720eac59a9869c2 srhadd v0.4s, v1.4s, v2.4s
+ca72f9073416c5c0 srhadd v0.8h, v0.8h, v0.8h
+8bf6060978edc838 urhadd v0.8b, v1.8b, v2.8b
+a805eeb60ac51040 urhadd v0.16b, v1.16b, v2.16b
+776a9b466ef40358 urhadd v0.4h, v1.4h, v2.4h
+d23c48b4eba12a35 urhadd v0.8h, v1.8h, v2.8h
+799298f3fbdc3a2e urhadd v0.2s, v1.2s, v2.2s
+94300fb8405a6836 urhadd v0.4s, v1.4s, v2.4s
+66badf4044752e61 urhadd v0.8h, v0.8h, v0.8h
+2796e596924fbb1b shsub v0.8b, v1.8b, v2.8b
+581eb248a604d9a5 shsub v0.16b, v1.16b, v2.16b
+70a7110f801e2acc shsub v0.4h, v1.4h, v2.4h
+4e925c957384b74d shsub v0.8h, v1.8h, v2.8h
+7e3963a3725aa40f shsub v0.2s, v1.2s, v2.2s
+bd51241f8abbbf46 shsub v0.4s, v1.4s, v2.4s
+e91afdfa5193d892 shsub v0.8h, v0.8h, v0.8h
+59b4e32377c6e083 uhsub v0.8b, v1.8b, v2.8b
+f30adeaae02ee540 uhsub v0.16b, v1.16b, v2.16b
+8d836d7dea0971e6 uhsub v0.4h, v1.4h, v2.4h
+3e3119172615d847 uhsub v0.8h, v1.8h, v2.8h
+6d38e6c9b8cbf62a uhsub v0.2s, v1.2s, v2.2s
+b05c57800301ceef uhsub v0.4s, v1.4s, v2.4s
+52d7a149d6013d30 uhsub v0.8h, v0.8h, v0.8h
+205b89a727051090 smaxp v0.8b, v1.8b, v2.8b
+7c63a9a57b8bf24b smaxp v0.16b, v1.16b, v2.16b
+f938b638a5f34c00 smaxp v0.4h, v1.4h, v2.4h
+110feb49f012fe5e smaxp v0.8h, v1.8h, v2.8h
+0ca8f5596761cac9 smaxp v0.2s, v1.2s, v2.2s
+bf79a3df0cfa49ad smaxp v0.4s, v1.4s, v2.4s
+04b4c0291efa2f00 smaxp v0.8h, v0.8h, v0.8h
+340d5aa0b8023e44 sminp v0.8b, v1.8b, v2.8b
+ff9b780bdbf0f7f5 sminp v0.16b, v1.16b, v2.16b
+c66a2073be639724 sminp v0.4h, v1.4h, v2.4h
+d1fab581a49e30f7 sminp v0.8h, v1.8h, v2.8h
+c109fc549a0a5bc1 sminp v0.2s, v1.2s, v2.2s
+2e78163affe99ef1 sminp v0.4s, v1.4s, v2.4s
+850a4881033467dc sminp v0.8h, v0.8h, v0.8h
+aa9bc5667cf4d706 umaxp v0.8b, v1.8b, v2.8b
+922de066b7bb017e umaxp v0.16b, v1.16b, v2.16b
+716865ce61c48ad8 umaxp v0.4h, v1.4h, v2.4h
+61310bbd70739ba6 umaxp v0.8h, v1.8h, v2.8h
+73287e882f50e5b8 umaxp v0.2s, v1.2s, v2.2s
+cda2a1782c9ea79b umaxp v0.4s, v1.4s, v2.4s
+e19ba07b3f12dd02 umaxp v0.8h, v0.8h, v0.8h
+2ac9e1cca835d7b0 uminp v0.8b, v1.8b, v2.8b
+95821517d145a45c uminp v0.16b, v1.16b, v2.16b
+aa27930075b45b8d uminp v0.4h, v1.4h, v2.4h
+6950cc1fd7ada0bc uminp v0.8h, v1.8h, v2.8h
+6a60b42097cc5f06 uminp v0.2s, v1.2s, v2.2s
+2ec13b1ecb769290 uminp v0.4s, v1.4s, v2.4s
+570da9e33bd84a1b uminp v0.8h, v0.8h, v0.8h
+cbd8bf39b80c29ee sqadd v0.8b, v1.8b, v2.8b
+16bcb8296dfbd663 sqadd v0.16b, v1.16b, v2.16b
+209c3c5763397f34 sqadd v0.4h, v1.4h, v2.4h
+2ec1d4282c6a8e17 sqadd v0.8h, v1.8h, v2.8h
+5884017ce691bd8e sqadd v0.2s, v1.2s, v2.2s
+d9495d7bf79493c4 sqadd v0.4s, v1.4s, v2.4s
+f1972e0fe0694945 sqadd v0.2d, v1.2d, v2.2d
+ae85a8b6f02852da sqadd v0.4s, v1.4s, v0.4s
+0fbb901c50243b44 sqadd b0, b1, b2
+3eb38601de953547 sqadd h0, h1, h2
+3f13beba72877f64 sqadd s0, s1, s2
+67da4e9a574225dc sqadd d0, d1, d2
+ba0079c3164a4a52 uqadd v0.8b, v1.8b, v2.8b
+d71e72e7cddcfc7d uqadd v0.16b, v1.16b, v2.16b
+7cc5a411ff19c47d uqadd v0.4h, v1.4h, v2.4h
+5ff7397fc0312b0b uqadd v0.8h, v1.8h, v2.8h
+e2a71de3dc8a76ef uqadd v0.2s, v1.2s, v2.2s
+24fdee2c7b6ac849 uqadd v0.4s, v1.4s, v2.4s
+d8b773957ccb7440 uqadd v0.2d, v1.2d, v2.2d
+a68b963ebfbf72cd uqadd v0.4s, v1.4s, v0.4s
+98eb8019b2fd3d38 uqadd b0, b1, b2
+98a4d0e997221a64 uqadd h0, h1, h2
+2ab8a733d13e2d43 uqadd s0, s1, s2
+4d3c9c9c8e9f574a uqadd d0, d1, d2
+4b1b4a95475eb054 sqsub v0.8b, v1.8b, v2.8b
+a35d57431b0bec05 sqsub v0.16b, v1.16b, v2.16b
+cc60be532d6b5a14 sqsub v0.4h, v1.4h, v2.4h
+80bcf60560e3ddc6 sqsub v0.8h, v1.8h, v2.8h
+82f079b7ddddbacd sqsub v0.2s, v1.2s, v2.2s
+94cbf4aa6c5eb5a3 sqsub v0.4s, v1.4s, v2.4s
+6209ed6511859287 sqsub v0.2d, v1.2d, v2.2d
+0022f0b24c3cce6e sqsub v0.4s, v1.4s, v0.4s
+8cc72c7d68d8b86b sqsub b0, b1, b2
+74af5d4e301cda40 sqsub h0, h1, h2
+9a90ff7c6c27a0cc sqsub s0, s1, s2
+04fb37ef9a4744ed sqsub d0, d1, d2
+235d7f70d06d7dff uqsub v0.8b, v1.8b, v2.8b
+627714079c8e8095 uqsub v0.16b, v1.16b, v2.16b
+dc7e8f0258cd0c1c uqsub v0.4h, v1.4h, v2.4h
+d8768b92195f993f uqsub v0.8h, v1.8h, v2.8h
+06fd9478ff8ddf21 uqsub v0.2s, v1.2s, v2.2s
+74429f0c7bf89f7f uqsub v0.4s, v1.4s, v2.4s
+b62b7d4afc2120c3 uqsub v0.2d, v1.2d, v2.2d
+741045455b2ff5a8 uqsub v0.4s, v1.4s, v0.4s
+92cf6ea1b034c898 uqsub b0, b1, b2
+67d1c7ee319717eb uqsub h0, h1, h2
+e688ccdc8dac5af5 uqsub s0, s1, s2
+23a4af37f1686c91 uqsub d0, d1, d2
+e2915fa113775180 sshl v0.8b, v1.8b, v2.8b
+04ddc2d5eb3763c8 sshl v0.16b, v1.16b, v2.16b
+2cad3b57d630d236 sshl v0.4h, v1.4h, v2.4h
+d2a82beef6e67164 sshl v0.8h, v1.8h, v2.8h
+1ae61e32cdaed8e4 sshl v0.2s, v1.2s, v2.2s
+f4f8b37c0f73f2f6 sshl v0.4s, v1.4s, v2.4s
+d5dc499e730ce5d5 sshl v0.2d, v1.2d, v2.2d
+6035f415caa2eb2f sshl v0.4s, v1.4s, v0.4s
+cb59c20f0cbc3d55 sshl d0, d1, d2
+79fceff346571d84 ushl v0.8b, v1.8b, v2.8b
+1a78acae7c48263e ushl v0.16b, v1.16b, v2.16b
+aa81273c9620e854 ushl v0.4h, v1.4h, v2.4h
+e6a7cb1b79d117e7 ushl v0.8h, v1.8h, v2.8h
+b477c677292438a1 ushl v0.2s, v1.2s, v2.2s
+27f4af9fc19f8c0a ushl v0.4s, v1.4s, v2.4s
+7687a4baffc43dc5 ushl v0.2d, v1.2d, v2.2d
+7dddb15b1c4b4be4 ushl v0.4s, v1.4s, v0.4s
+745638059b8204e6 ushl d0, d1, d2
+4476b23fbc8a3ebd srshl v0.8b, v1.8b, v2.8b
+8f3d0386e24eec81 srshl v0.16b, v1.16b, v2.16b
+a233a16807aaa20f srshl v0.4h, v1.4h, v2.4h
+da8eeedb2c202e49 srshl v0.8h, v1.8h, v2.8h
+bc75df3ec6416c72 srshl v0.2s, v1.2s, v2.2s
+6c0f96d75333f144 srshl v0.4s, v1.4s, v2.4s
+b5fd0e3ab241854f srshl v0.2d, v1.2d, v2.2d
+42e5b40baacc3fbf srshl v0.4s, v1.4s, v0.4s
+946ac2450d1e0a4e srshl d0, d1, d2
+0ab768ef3913336e urshl v0.8b, v1.8b, v2.8b
+11616d9dd4750ce3 urshl v0.16b, v1.16b, v2.16b
+f136db87476ce83b urshl v0.4h, v1.4h, v2.4h
+0936c0a86ccffca2 urshl v0.8h, v1.8h, v2.8h
+fdfd9c46d4c3815b urshl v0.2s, v1.2s, v2.2s
+0ae9ca9496660345 urshl v0.4s, v1.4s, v2.4s
+ba643542be76d855 urshl v0.2d, v1.2d, v2.2d
+27a385c3ac9b7be2 urshl v0.4s, v1.4s, v0.4s
+20072913e266dbe5 urshl d0, d1, d2
+4d0408e909abeb71 sqshl v0.8b, v1.8b, v2.8b
+a1f7f92ade19b114 sqshl v0.16b, v1.16b, v2.16b
+4922f398ac4b54e5 sqshl v0.4h, v1.4h, v2.4h
+7d0abccc68346f21 sqshl v0.8h, v1.8h, v2.8h
+473bd83553ce2923 sqshl v0.2s, v1.2s, v2.2s
+3014e626750e30f5 sqshl v0.4s, v1.4s, v2.4s
+1b07a55dbbda92ef sqshl v0.2d, v1.2d, v2.2d
+afeec16252b5d916 sqshl v0.4s, v1.4s, v0.4s
+bb8fdfff852faf4c sqshl b0, b1, b2
+2d99a9eef00611fc sqshl h0, h1, h2
+aa050fc2abaa1c3e sqshl s0, s1, s2
+3c4ccf0e7502b086 sqshl d0, d1, d2
+cf01c5d7a0f51a30 uqshl v0.8b, v1.8b, v2.8b
+cd9cc3abe30de396 uqshl v0.16b, v1.16b, v2.16b
+4a8c1a2ca2e836a6 uqshl v0.4h, v1.4h, v2.4h
+b8af2ec6355bfb66 uqshl v0.8h, v1.8h, v2.8h
+5a1e4436423107b2 uqshl v0.2s, v1.2s, v2.2s
+60d129319cd9083c uqshl v0.4s, v1.4s, v2.4s
+68e9d0c57e4cb48d uqshl v0.2d, v1.2d, v2.2d
+0e011824a62943ed uqshl v0.4s, v1.4s, v0.4s
+a335458cf1803a4c uqshl b0, b1, b2
+dc19795ab0990c46 uqshl h0, h1, h2
+dcb4463648cd03a6 uqshl s0, s1, s2
+561a997e93168059 uqshl d0, d1, d2
+c83881d0d7ee521e sqrshl v0.8b, v1.8b, v2.8b
+d9514a04df56d33b sqrshl v0.16b, v1.16b, v2.16b
+3d3c68851f3de5c1 sqrshl v0.4h, v1.4h, v2.4h
+93f2e36be22790e3 sqrshl v0.8h, v1.8h, v2.8h
+ae80d8365a476cf4 sqrshl v0.2s, v1.2s, v2.2s
+2bd2038682adb62d sqrshl v0.4s, v1.4s, v2.4s
+f3701fcb13552064 sqrshl v0.2d, v1.2d, v2.2d
+37514ffb3d694116 sqrshl v0.4s, v1.4s, v0.4s
+9ab6b74ab0c5eb8f sqrshl b0, b1, b2
+4d431fd142ec475f sqrshl h0, h1, h2
+f99abd84edd490ce sqrshl s0, s1, s2
+b389cd2a1064b476 sqrshl d0, d1, d2
+9ea0fdbc62505bb3 uqrshl v0.8b, v1.8b, v2.8b
+58fe91cc8ac842e8 uqrshl v0.16b, v1.16b, v2.16b
+a39e4e5f38b003af uqrshl v0.4h, v1.4h, v2.4h
+52a819e0f366976b uqrshl v0.8h, v1.8h, v2.8h
+3b5a3b0e5558e688 uqrshl v0.2s, v1.2s, v2.2s
+0d4aecd2d5d82c02 uqrshl v0.4s, v1.4s, v2.4s
+69c9990c4024f8bc uqrshl v0.2d, v1.2d, v2.2d
+bffdc016c3a8b107 uqrshl v0.4s, v1.4s, v0.4s
+d45687a14ea328c0 uqrshl b0, b1, b2
+67a7e17d87e5141f uqrshl h0, h1, h2
+12a182b75408767e uqrshl s0, s1, s2
+5c77065460d6498b uqrshl d0, d1, d2
+5c00182e19c5c9f4 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sshl v0.16b, v1.16b, v16.16b; sshl v3.16b, v1.16b, v17.16b; sshl v4.16b, v1.16b, v2.16b
+4d33e3d697f4ce48 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sshl v0.8h, v1.8h, v16.8h; sshl v3.8h, v1.8h, v17.8h; sshl v4.8h, v1.8h, v2.8h
+ce69194fa4949159 mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sshl v0.4s, v1.4s, v16.4s; sshl v3.4s, v1.4s, v17.4s; sshl v4.4s, v1.4s, v2.4s
+398f3ba29ae31495 mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sshl v0.2d, v1.2d, v16.2d; sshl v3.2d, v1.2d, v17.2d; sshl v4.2d, v1.2d, v2.2d
+d61f6a15ef818ca2 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; ushl v0.16b, v1.16b, v16.16b; ushl v3.16b, v1.16b, v17.16b; ushl v4.16b, v1.16b, v2.16b
+830c48aed1bee3c0 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; ushl v0.8h, v1.8h, v16.8h; ushl v3.8h, v1.8h, v17.8h; ushl v4.8h, v1.8h, v2.8h
+14b20caa66ef08a2 mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; ushl v0.4s, v1.4s, v16.4s; ushl v3.4s, v1.4s, v17.4s; ushl v4.4s, v1.4s, v2.4s
+ddf44ba40a99f651 mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; ushl v0.2d, v1.2d, v16.2d; ushl v3.2d, v1.2d, v17.2d; ushl v4.2d, v1.2d, v2.2d
+06e2ab5a445c2203 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; srshl v0.16b, v1.16b, v16.16b; srshl v3.16b, v1.16b, v17.16b; srshl v4.16b, v1.16b, v2.16b
+19ac2e0179261919 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; srshl v0.8h, v1.8h, v16.8h; srshl v3.8h, v1.8h, v17.8h; srshl v4.8h, v1.8h, v2.8h
+d66c1bea588eb4d3 mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; srshl v0.4s, v1.4s, v16.4s; srshl v3.4s, v1.4s, v17.4s; srshl v4.4s, v1.4s, v2.4s
+3ed35c6d4fc50e6f mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; srshl v0.2d, v1.2d, v16.2d; srshl v3.2d, v1.2d, v17.2d; srshl v4.2d, v1.2d, v2.2d
+af2994bf4b296faf mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; urshl v0.16b, v1.16b, v16.16b; urshl v3.16b, v1.16b, v17.16b; urshl v4.16b, v1.16b, v2.16b
+291fb52a573e5578 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; urshl v0.8h, v1.8h, v16.8h; urshl v3.8h, v1.8h, v17.8h; urshl v4.8h, v1.8h, v2.8h
+11c457d53d278fce mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; urshl v0.4s, v1.4s, v16.4s; urshl v3.4s, v1.4s, v17.4s; urshl v4.4s, v1.4s, v2.4s
+dad59d83ecfe7f5c mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; urshl v0.2d, v1.2d, v16.2d; urshl v3.2d, v1.2d, v17.2d; urshl v4.2d, v1.2d, v2.2d
+49312392bbb6cca6 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqshl v0.16b, v1.16b, v16.16b; sqshl v3.16b, v1.16b, v17.16b; sqshl v4.16b, v1.16b, v2.16b
+396ec53d91ebbb43 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqshl v0.8h, v1.8h, v16.8h; sqshl v3.8h, v1.8h, v17.8h; sqshl v4.8h, v1.8h, v2.8h
+c88f30f74b051b3d mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqshl v0.4s, v1.4s, v16.4s; sqshl v3.4s, v1.4s, v17.4s; sqshl v4.4s, v1.4s, v2.4s
+8b734185a0fe0701 mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqshl v0.2d, v1.2d, v16.2d; sqshl v3.2d, v1.2d, v17.2d; sqshl v4.2d, v1.2d, v2.2d
+ca05397a409e5731 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqshl v0.16b, v1.16b, v16.16b; uqshl v3.16b, v1.16b, v17.16b; uqshl v4.16b, v1.16b, v2.16b
+4052c468cf660e02 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqshl v0.8h, v1.8h, v16.8h; uqshl v3.8h, v1.8h, v17.8h; uqshl v4.8h, v1.8h, v2.8h
+a9eab00a6e68dc06 mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqshl v0.4s, v1.4s, v16.4s; uqshl v3.4s, v1.4s, v17.4s; uqshl v4.4s, v1.4s, v2.4s
+f573f6c8f4f7668a mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqshl v0.2d, v1.2d, v16.2d; uqshl v3.2d, v1.2d, v17.2d; uqshl v4.2d, v1.2d, v2.2d
+0c7bb6a26569c877 mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqrshl v0.16b, v1.16b, v16.16b; sqrshl v3.16b, v1.16b, v17.16b; sqrshl v4.16b, v1.16b, v2.16b
+8276188fc1b5c808 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqrshl v0.8h, v1.8h, v16.8h; sqrshl v3.8h, v1.8h, v17.8h; sqrshl v4.8h, v1.8h, v2.8h
+e8edd105b079482c mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqrshl v0.4s, v1.4s, v16.4s; sqrshl v3.4s, v1.4s, v17.4s; sqrshl v4.4s, v1.4s, v2.4s
+291f964c8e0a0b4e mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; sqrshl v0.2d, v1.2d, v16.2d; sqrshl v3.2d, v1.2d, v17.2d; sqrshl v4.2d, v1.2d, v2.2d
+2b976e189f8a844c mov w9, #0x0709; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqrshl v0.16b, v1.16b, v16.16b; uqrshl v3.16b, v1.16b, v17.16b; uqrshl v4.16b, v1.16b, v2.16b
+d2bc2e0c62627887 mov w9, #0x0f11; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqrshl v0.8h, v1.8h, v16.8h; uqrshl v3.8h, v1.8h, v17.8h; uqrshl v4.8h, v1.8h, v2.8h
+826d7d6bdd153839 mov w9, #0x1f21; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqrshl v0.4s, v1.4s, v16.4s; uqrshl v3.4s, v1.4s, v17.4s; uqrshl v4.4s, v1.4s, v2.4s
+8e49848380bba801 mov w9, #0x3f41; dup v16.8h, w9; ext v2.16b, v2.16b, v16.16b, #8; neg v17.16b, v16.16b; uqrshl v0.2d, v1.2d, v16.2d; uqrshl v3.2d, v1.2d, v17.2d; uqrshl v4.2d, v1.2d, v2.2d
+7d009ae4d150087d sqdmulh v0.4h, v1.4h, v2.4h
+0418a914311352d0 sqdmulh v0.8h, v1.8h, v2.8h
+04842054772ff803 sqdmulh v0.2s, v1.2s, v2.2s
+97ebdf71f0d7cd9f sqdmulh v0.4s, v1.4s, v2.4s
+78a148c7252ec889 sqdmulh h0, h1, h2
+d13ed855101bb3c8 sqdmulh s0, s1, s2
+7c816d5372cdb658 sqrdmulh v0.4h, v1.4h, v2.4h
+d045596f4514c3c6 sqrdmulh v0.8h, v1.8h, v2.8h
+7ae18739240aa5e1 sqrdmulh v0.2s, v1.2s, v2.2s
+db4a03e596cbb05e sqrdmulh v0.4s, v1.4s, v2.4s
+7009bd80ab7ed190 sqrdmulh h0, h1, h2
+98d3fc476b892e42 sqrdmulh s0, s1, s2
+2e0e8b337804e372 addp v0.8b, v1.8b, v2.8b
+9f9bde813d24f670 addp v0.16b, v1.16b, v2.16b
+4385b9350cc6a0be addp v0.4h, v1.4h, v2.4h
+1403e1f820c0b279 addp v0.8h, v1.8h, v2.8h
+f8ae35b4307dac42 addp v0.2s, v1.2s, v2.2s
+77d698cb9f6907ee addp v0.4s, v1.4s, v2.4s
+c57086e483404264 addp v0.2d, v1.2d, v2.2d
+f8aa585a7a014329 pmul v0.8b, v1.8b, v2.8b
+3bfe7327f145106b pmul v0.16b, v1.16b, v2.16b
+f7bf560ab73b8c7b abs v0.8b, v1.8b
+07e83d2f39a17d2e abs v0.16b, v1.16b
+32f42adf1a42266c abs v0.4h, v1.4h
+d41ee356cbf1c900 abs v0.8h, v1.8h
+7cecff281ff529ce abs v0.2s, v1.2s
+e6a9f1a1b7a17da6 abs v0.4s, v1.4s
+6b84e64584cbeb39 abs v0.2d, v1.2d
+8987254479268b01 abs d0, d1
+0a03b1d44ed33d25 sqabs v0.8b, v1.8b
+a7394b9dad5b0e23 sqabs v0.16b, v1.16b
+34026d00c533640a sqabs v0.4h, v1.4h
+f53ab989794c0aaf sqabs v0.8h, v1.8h
+49fade66f7386d51 sqabs v0.2s, v1.2s
+c889b25e1ae48591 sqabs v0.4s, v1.4s
+4a60030c7954c349 sqabs v0.2d, v1.2d
+f6b1cff789dda5bd sqabs b0, b1
+c8182617869f789d sqabs h0, h1
+8b7da558a33ab664 sqabs s0, s1
+a35810d991695cde sqabs d0, d1
+dad89f277d7af9cf sqneg v0.8b, v1.8b
+c6231cae46a74298 sqneg v0.16b, v1.16b
+25009d789fa90140 sqneg v0.4h, v1.4h
+d2781be4e1f9679e sqneg v0.8h, v1.8h
+5b1b05370b61d6ce sqneg v0.2s, v1.2s
+67073ffd67957c87 sqneg v0.4s, v1.4s
+9bfdab6eaa4e6d72 sqneg v0.2d, v1.2d
+d8bd4afc4a4c4b50 sqneg b0, b1
+e9cf5a8c3be54f86 sqneg h0, h1
+bde97651a3a3b487 sqneg s0, s1
+15048c15ebd8652f sqneg d0, d1
+fe4d920067aa0fe0 suqadd v0.8b, v1.8b
+a406363c757a1ad2 suqadd v0.16b, v1.16b
+f83f33c095621931 suqadd v0.4h, v1.4h
+d6647cbc1fc5a9be suqadd v0.8h, v1.8h
+61fbf782a6db8358 suqadd v0.2s, v1.2s
+ce85c458e658b078 suqadd v0.4s, v1.4s
+2f5fa1b811fd034e suqadd v0.2d, v1.2d
+5c7254e1f8fe9807 suqadd b0, b1
+ca21c62a1ea2ecf7 suqadd h0, h1
+5c831e157c5ab0c2 suqadd s0, s1
+37ec19c17cbe874b suqadd d0, d1
+72b61dac8c6a794c usqadd v0.8b, v1.8b
+b871b7c904ff2290 usqadd v0.16b, v1.16b
+6fe4299d403125c2 usqadd v0.4h, v1.4h
+b8311b72de31f0fe usqadd v0.8h, v1.8h
+7b9dd26e0e8c12fe usqadd v0.2s, v1.2s
+8ed7f935d45194df usqadd v0.4s, v1.4s
+e60e6399bb42a854 usqadd v0.2d, v1.2d
+9c0be9ff03272467 usqadd b0, b1
+dafa9b8778c3c746 usqadd h0, h1
+336af3955130fbce usqadd s0, s1
+32d66267695373ac usqadd d0, d1
+53339cbec2a90e28 cls v0.8b, v1.8b
+a6ce0f6c5dea7ea4 cls v0.16b, v1.16b
+ac3b6cf07127772d cls v0.4h, v1.4h
+34aee4eb2ff2ffef cls v0.8h, v1.8h
+fd08e09e6d9584aa cls v0.2s, v1.2s
+35193d9446076a49 cls v0.4s, v1.4s
+168ffdd561e5a112 clz v0.8b, v1.8b
+0937f1c0e8479d68 clz v0.16b, v1.16b
+f14874d83d7f6f59 clz v0.4h, v1.4h
+089e3eb55531584a clz v0.8h, v1.8h
+25ce33cb8345432f clz v0.2s, v1.2s
+5552dc3fd2d15748 clz v0.4s, v1.4s
+e14f40c6e14bcb47 cnt v0.8b, v1.8b
+4da698a9eb0a1b8c cnt v0.16b, v1.16b
+eac0ea35eddbdbed rbit v0.8b, v1.8b
+4304f8e104d0d0c2 rbit v0.16b, v1.16b
+1da3f61a7720ad8d urecpe v0.2s, v1.2s
+8ccbb83d528e60f1 urecpe v0.4s, v1.4s
+f10569707c9578db ursqrte v0.2s, v1.2s
+348776c6e6a78b89 ursqrte v0.4s, v1.4s
+7e9da2bb09d002a5 saddlp v0.4h, v1.8b
+53b1762e95118c39 saddlp v0.8h, v1.16b
+aee7a4d3a579cd4f saddlp v0.2s, v1.4h
+075541e987ee5c8d saddlp v0.4s, v1.8h
+ea95e7569264e234 saddlp v0.1d, v1.2s
+1126656fb3e5790b saddlp v0.2d, v1.4s
+4f6981dd85ee7f4e uaddlp v0.4h, v1.8b
+050e411536c1399a uaddlp v0.8h, v1.16b
+d028b528377e4ead uaddlp v0.2s, v1.4h
+e30e199e5bd9bf27 uaddlp v0.4s, v1.8h
+392c26f9e588a6ec uaddlp v0.1d, v1.2s
+5764b7618421d0b8 uaddlp v0.2d, v1.4s
+0ac738c086baa757 sadalp v0.4h, v1.8b
+c5852eec4186a578 sadalp v0.8h, v1.16b
+989fafe1ba94a97e sadalp v0.2s, v1.4h
+1f838fbd44742a10 sadalp v0.4s, v1.8h
+6d19ae176d73a802 sadalp v0.1d, v1.2s
+e4ac9b14cd571941 sadalp v0.2d, v1.4s
+07a98b4a5e567150 uadalp v0.4h, v1.8b
+871978a996259a26 uadalp v0.8h, v1.16b
+dc0c36a8315dbcd0 uadalp v0.2s, v1.4h
+7305388a760bea43 uadalp v0.4s, v1.8h
+974f75e48e61939a uadalp v0.1d, v1.2s
+6d529d6122b6e86e uadalp v0.2d, v1.4s
+1575fb6585d844b0 saddl v0.8h, v1.8b, v2.8b
+d78081d05d04d079 uaddl v0.8h, v1.8b, v2.8b
+2d5c3caffdce6b54 ssubl v0.8h, v1.8b, v2.8b
+b1eb2c1a4ecd0c23 usubl v0.8h, v1.8b, v2.8b
+9e4858cca9465838 sabdl v0.8h, v1.8b, v2.8b
+0b4a3d74bbcd7873 uabdl v0.8h, v1.8b, v2.8b
+b3551e2cc100b4fe sabal v0.8h, v1.8b, v2.8b
+cd904f05d8c9dad1 uabal v0.8h, v1.8b, v2.8b
+7b4285deaee6db68 smull v0.8h, v1.8b, v2.8b
+af4ed7bac42b7cba umull v0.8h, v1.8b, v2.8b
+b74e572f78bd5fac smlal v0.8h, v1.8b, v2.8b
+c669f65c9a0b8c14 umlal v0.8h, v1.8b, v2.8b
+e87d92f438b3d4e8 smlsl v0.8h, v1.8b, v2.8b
+7ab5d62d5b8ba7b5 umlsl v0.8h, v1.8b, v2.8b
+175720d79ca951f6 saddw v0.8h, v1.8h, v2.8b
+51ab0dad4b1922d3 uaddw v0.8h, v1.8h, v2.8b
+f1d77a5b3b0ad952 ssubw v0.8h, v1.8h, v2.8b
+fc0609af90e5e182 usubw v0.8h, v1.8h, v2.8b
+a16593c9ad002056 addhn v0.8b, v1.8h, v2.8h
+4e254ad618b1b165 subhn v0.8b, v1.8h, v2.8h
+ba418d97b8dc3219 raddhn v0.8b, v1.8h, v2.8h
+9d4287a0457063ca rsubhn v0.8b, v1.8h, v2.8h
+0a913d9729b72627 xtn v0.8b, v1.8h
+5b09e9da9244e89a sqxtn v0.8b, v1.8h
+d15dfaa75418c0ae uqxtn v0.8b, v1.8h
+98df60e195bb58e6 sqxtun v0.8b, v1.8h
+b53250852ba9cce1 shll v0.8h, v1.8b, #8
+75407416fa188694 smlal v0.8h, v0.8b, v0.8b
+5f795c683cafc75e saddl2 v0.8h, v1.16b, v2.16b
+56f5c5ff948d4901 uaddl2 v0.8h, v1.16b, v2.16b
+934670278c5e16c0 ssubl2 v0.8h, v1.16b, v2.16b
+3ee9fd78679a4e4b usubl2 v0.8h, v1.16b, v2.16b
+3a2151d853813001 sabdl2 v0.8h, v1.16b, v2.16b
+ca9e9761697201e0 uabdl2 v0.8h, v1.16b, v2.16b
+75ebc955f77406a9 sabal2 v0.8h, v1.16b, v2.16b
+edebb358d8c1d796 uabal2 v0.8h, v1.16b, v2.16b
+47813d4405c7406d smull2 v0.8h, v1.16b, v2.16b
+8a1328b8ac5189ba umull2 v0.8h, v1.16b, v2.16b
+7bf841667881e3f7 smlal2 v0.8h, v1.16b, v2.16b
+a64ec0fd49be67d1 umlal2 v0.8h, v1.16b, v2.16b
+200d605308502778 smlsl2 v0.8h, v1.16b, v2.16b
+c0f02de978192c0d umlsl2 v0.8h, v1.16b, v2.16b
+e0a56bf481af3537 saddw2 v0.8h, v1.8h, v2.16b
+16d8cbb6d9706c04 uaddw2 v0.8h, v1.8h, v2.16b
+ad69da6907461f22 ssubw2 v0.8h, v1.8h, v2.16b
+52adfe68a2dcf34d usubw2 v0.8h, v1.8h, v2.16b
+63ead85f450f4ba3 addhn2 v0.16b, v1.8h, v2.8h
+2262a9fe158d69e1 subhn2 v0.16b, v1.8h, v2.8h
+ac6143b2573aa3ed raddhn2 v0.16b, v1.8h, v2.8h
+82ff2f795161552a rsubhn2 v0.16b, v1.8h, v2.8h
+a1999cfcfd4bf82c xtn2 v0.16b, v1.8h
+0e599e89f708bba8 sqxtn2 v0.16b, v1.8h
+941e3517992e8ca1 uqxtn2 v0.16b, v1.8h
+3ca7ba3bf172a3ce sqxtun2 v0.16b, v1.8h
+83b133a84219b266 shll2 v0.8h, v1.16b, #8
+5e365fd1316650c6 smlal2 v0.8h, v0.16b, v0.16b
+115887764cb2729c saddl v0.4s, v1.4h, v2.4h
+529f882c38e79444 uaddl v0.4s, v1.4h, v2.4h
+1e5a10ea520c90a5 ssubl v0.4s, v1.4h, v2.4h
+ce50617cc1b8445c usubl v0.4s, v1.4h, v2.4h
+e02f32b07c050784 sabdl v0.4s, v1.4h, v2.4h
+509f737b58faba17 uabdl v0.4s, v1.4h, v2.4h
+057f804dc74fe8bd sabal v0.4s, v1.4h, v2.4h
+cd7403806eeb1134 uabal v0.4s, v1.4h, v2.4h
+16f83749af628feb smull v0.4s, v1.4h, v2.4h
+d47de6a205c16525 umull v0.4s, v1.4h, v2.4h
+49cabf4c46a4fd9a smlal v0.4s, v1.4h, v2.4h
+14731a8a618ee675 umlal v0.4s, v1.4h, v2.4h
+f598ef1acee0404d smlsl v0.4s, v1.4h, v2.4h
+aeee4cc51163b57f umlsl v0.4s, v1.4h, v2.4h
+1de21d0e1b505a7e saddw v0.4s, v1.4s, v2.4h
+d055c39d1c6373f8 uaddw v0.4s, v1.4s, v2.4h
+7bff9cb6566beda0 ssubw v0.4s, v1.4s, v2.4h
+7fb31a8c6b8e44da usubw v0.4s, v1.4s, v2.4h
+1b08ed342b869fcb addhn v0.4h, v1.4s, v2.4s
+37d3eca51f3ed148 subhn v0.4h, v1.4s, v2.4s
+18fe19ba0ea62d2a raddhn v0.4h, v1.4s, v2.4s
+dd2eb92529409d11 rsubhn v0.4h, v1.4s, v2.4s
+d0b5b490f1cb67ca xtn v0.4h, v1.4s
+26cf9a89ea53dcdd sqxtn v0.4h, v1.4s
+675e9f395cc83643 uqxtn v0.4h, v1.4s
+2e9d1c722f0c52b2 sqxtun v0.4h, v1.4s
+8c1623afad3bb8e3 shll v0.4s, v1.4h, #16
+276c671c1101c963 smlal v0.4s, v0.4h, v0.4h
+322a76e17821ea8c saddl2 v0.4s, v1.8h, v2.8h
+2351c9472f77c6ee uaddl2 v0.4s, v1.8h, v2.8h
+aa3a5351b470d244 ssubl2 v0.4s, v1.8h, v2.8h
+31978496aededd3a usubl2 v0.4s, v1.8h, v2.8h
+93e4cce1ff28fffd sabdl2 v0.4s, v1.8h, v2.8h
+49b79b51b919481b uabdl2 v0.4s, v1.8h, v2.8h
+0d3c6c9ee8af7603 sabal2 v0.4s, v1.8h, v2.8h
+238ebc1685d52061 uabal2 v0.4s, v1.8h, v2.8h
+3caf6bb8aa4d177c smull2 v0.4s, v1.8h, v2.8h
+bb90c4f9c79dc172 umull2 v0.4s, v1.8h, v2.8h
+252ed652df9a2b47 smlal2 v0.4s, v1.8h, v2.8h
+69488eedc044bbb9 umlal2 v0.4s, v1.8h, v2.8h
+7a13659c711b09b5 smlsl2 v0.4s, v1.8h, v2.8h
+8dac89fa0499c655 umlsl2 v0.4s, v1.8h, v2.8h
+fc220d4201e19c5f saddw2 v0.4s, v1.4s, v2.8h
+7007254ab54c2b6a uaddw2 v0.4s, v1.4s, v2.8h
+d6a0a869a4fc11a1 ssubw2 v0.4s, v1.4s, v2.8h
+f39acc4ae9f6c577 usubw2 v0.4s, v1.4s, v2.8h
+49793cc625fb5798 addhn2 v0.8h, v1.4s, v2.4s
+b9b5ce2c293c193a subhn2 v0.8h, v1.4s, v2.4s
+3907462ba7ec62e9 raddhn2 v0.8h, v1.4s, v2.4s
+e47f5ac63513f61f rsubhn2 v0.8h, v1.4s, v2.4s
+f4b48df332919cee xtn2 v0.8h, v1.4s
+249aed78beb5df5c sqxtn2 v0.8h, v1.4s
+0596b079230afce7 uqxtn2 v0.8h, v1.4s
+44bd0af617eb0f7e sqxtun2 v0.8h, v1.4s
+e03f12e9b78b88c7 shll2 v0.4s, v1.8h, #16
+3f7fb35f62352c7d smlal2 v0.4s, v0.8h, v0.8h
+93fbf87f9ec5f569 saddl v0.2d, v1.2s, v2.2s
+af741d59cf61286c uaddl v0.2d, v1.2s, v2.2s
+b03991fd4de6f33d ssubl v0.2d, v1.2s, v2.2s
+84d153605afede75 usubl v0.2d, v1.2s, v2.2s
+29605201f7892f72 sabdl v0.2d, v1.2s, v2.2s
+7f859a3edf246301 uabdl v0.2d, v1.2s, v2.2s
+a96f46fae9bc5c83 sabal v0.2d, v1.2s, v2.2s
+ecf1b2372fb918af uabal v0.2d, v1.2s, v2.2s
+d2199636170c0664 smull v0.2d, v1.2s, v2.2s
+d65ca5d6f4c7533c umull v0.2d, v1.2s, v2.2s
+e6f1fb41c0f15a55 smlal v0.2d, v1.2s, v2.2s
+affb71e483340c4e umlal v0.2d, v1.2s, v2.2s
+e41bbf79a8d1f392 smlsl v0.2d, v1.2s, v2.2s
+4b8f82e11cd55f9c umlsl v0.2d, v1.2s, v2.2s
+ce3e43345d8785b5 saddw v0.2d, v1.2d, v2.2s
+50e2dac3c61cb5ae uaddw v0.2d, v1.2d, v2.2s
+7a0f826239cff238 ssubw v0.2d, v1.2d, v2.2s
+354941bf3ad24fbd usubw v0.2d, v1.2d, v2.2s
+25461349d900d638 addhn v0.2s, v1.2d, v2.2d
+0fd12fc028189dc9 subhn v0.2s, v1.2d, v2.2d
+81cf6b7415a22b73 raddhn v0.2s, v1.2d, v2.2d
+d479641698279aa0 rsubhn v0.2s, v1.2d, v2.2d
+3ad44675956e10c0 xtn v0.2s, v1.2d
+09530f69fd9b4a91 sqxtn v0.2s, v1.2d
+4fbeedabcba27bd7 uqxtn v0.2s, v1.2d
+6c43287d424f821e sqxtun v0.2s, v1.2d
+3aaeedd6f03e6544 shll v0.2d, v1.2s, #32
+9c0ec51e6469a6dc smlal v0.2d, v0.2s, v0.2s
+37fd7af51a094c36 saddl2 v0.2d, v1.4s, v2.4s
+7141cd1a85a59545 uaddl2 v0.2d, v1.4s, v2.4s
+c1dc29bf7a74950e ssubl2 v0.2d, v1.4s, v2.4s
+83ccff8697a68c02 usubl2 v0.2d, v1.4s, v2.4s
+72ae466d00e19105 sabdl2 v0.2d, v1.4s, v2.4s
+9aba90d0f287d71d uabdl2 v0.2d, v1.4s, v2.4s
+e71c2025e916caf4 sabal2 v0.2d, v1.4s, v2.4s
+c065ae79512a9e33 uabal2 v0.2d, v1.4s, v2.4s
+69b4980021a82f0c smull2 v0.2d, v1.4s, v2.4s
+d0778728fcc4a631 umull2 v0.2d, v1.4s, v2.4s
+78fa6b06d8e41a3f smlal2 v0.2d, v1.4s, v2.4s
+c9dde7a8accf0b5b umlal2 v0.2d, v1.4s, v2.4s
+26e5d2f970eef99b smlsl2 v0.2d, v1.4s, v2.4s
+febfd108d4b3e43d umlsl2 v0.2d, v1.4s, v2.4s
+a97a54ce4d94260b saddw2 v0.2d, v1.2d, v2.4s
+ecb778fbec79dc70 uaddw2 v0.2d, v1.2d, v2.4s
+d63ff79e6e0ec4b3 ssubw2 v0.2d, v1.2d, v2.4s
+d98964dab63c9ffb usubw2 v0.2d, v1.2d, v2.4s
+d03ce07c4bec6309 addhn2 v0.4s, v1.2d, v2.2d
+e64b68aa9a15f265 subhn2 v0.4s, v1.2d, v2.2d
+6c97bbd8c838bcf9 raddhn2 v0.4s, v1.2d, v2.2d
+a56d261bcd0739cb rsubhn2 v0.4s, v1.2d, v2.2d
+c206b0f6f3896867 xtn2 v0.4s, v1.2d
+8056317e4fdb06c0 sqxtn2 v0.4s, v1.2d
+aed1b904d7c1b137 uqxtn2 v0.4s, v1.2d
+03899802fbb732f9 sqxtun2 v0.4s, v1.2d
+a87aee52137baec8 shll2 v0.2d, v1.4s, #32
+19e018b4db3e3421 smlal2 v0.2d, v0.4s, v0.4s
+6870b59977697e52 sqdmull v0.4s, v1.4h, v2.4h
+a7c12ae18b997043 sqdmull2 v0.4s, v1.8h, v2.8h
+fb1427562a3ad7df sqdmull v0.2d, v1.2s, v2.2s
+f42d34f093c215d9 sqdmull2 v0.2d, v1.4s, v2.4s
+360b902a16ec3fd1 sqdmull s0, h1, h2
+9e3c81067590a2c1 sqdmull d0, s1, s2
+de4d6f1b074f1433 sqdmlal v0.4s, v1.4h, v2.4h
+2ac06239f1891f3a sqdmlal2 v0.4s, v1.8h, v2.8h
+cc86b20a95582e80 sqdmlal v0.2d, v1.2s, v2.2s
+c2f5e9ba9151270f sqdmlal2 v0.2d, v1.4s, v2.4s
+faf423fd3ab3fdbb sqdmlal s0, h1, h2
+d9453fe4f99b2f63 sqdmlal d0, s1, s2
+956e5a43e8aa75ef sqdmlsl v0.4s, v1.4h, v2.4h
+8b5df356ebd66092 sqdmlsl2 v0.4s, v1.8h, v2.8h
+329c7b218e5c309a sqdmlsl v0.2d, v1.2s, v2.2s
+a616b0513d5f5f48 sqdmlsl2 v0.2d, v1.4s, v2.4s
+758f2685466485e4 sqdmlsl s0, h1, h2
+39be9174d5849068 sqdmlsl d0, s1, s2
+ce479f97bc25d8a8 pmull v0.8h, v1.8b, v2.8b
+8e5f17d5c0c80493 pmull2 v0.8h, v1.16b, v2.16b
+8ddb678b5f5ad15c sqxtn b0, h1
+18971b9680540bda sqxtn h0, s1
+e24a056474976874 sqxtn s0, d1
+a833744717582544 uqxtn b0, h1
+8af70a7552760efa uqxtn h0, s1
+0f5274301de10eb1 uqxtn s0, d1
+07fba64fcc8f3e52 sqxtun b0, h1
+6e00dfc7317eb022 sqxtun h0, s1
+0b23e0b7ed4ae2a9 sqxtun s0, d1
+d2237c60a61037c8 mul v0.4h, v1.4h, v2.h[0]
+58ac579eae5d93b5 mul v0.4h, v1.4h, v2.h[3]
+97abefa2f032af03 mul v0.4h, v1.4h, v2.h[4]
+bbbc1ebb343feaac mul v0.4h, v1.4h, v2.h[7]
+acd3455da866617f mla v0.4h, v1.4h, v2.h[0]
+03ccc677b82a3eae mla v0.4h, v1.4h, v2.h[3]
+53aaefb76e8dd17e mla v0.4h, v1.4h, v2.h[4]
+1f2979c4e20f6166 mla v0.4h, v1.4h, v2.h[7]
+1c714140bb5059c4 mls v0.4h, v1.4h, v2.h[0]
+e152ab9bd86275ea mls v0.4h, v1.4h, v2.h[3]
+53636d1ce14fe498 mls v0.4h, v1.4h, v2.h[4]
+66ed5c1c4c5033c6 mls v0.4h, v1.4h, v2.h[7]
+f870948b25bfba4a sqdmulh v0.4h, v1.4h, v2.h[0]
+2e6cd72a88228eea sqdmulh v0.4h, v1.4h, v2.h[3]
+f545d83da4c77f40 sqdmulh v0.4h, v1.4h, v2.h[4]
+a1e520336b1dec04 sqdmulh v0.4h, v1.4h, v2.h[7]
+658b30eaceaec4e7 sqrdmulh v0.4h, v1.4h, v2.h[0]
+1b2f7f5a4755c81d sqrdmulh v0.4h, v1.4h, v2.h[3]
+2518c09e3d1b598c sqrdmulh v0.4h, v1.4h, v2.h[4]
+5b13b4177fbea7a5 sqrdmulh v0.4h, v1.4h, v2.h[7]
+5e0df6d659fa6008 smull v0.4s, v1.4h, v2.h[3]
+1da3c7e0628704d8 smull v0.4s, v1.4h, v2.h[7]
+e323f52238aa3145 umull v0.4s, v1.4h, v2.h[3]
+c633df499bc3cf4b umull v0.4s, v1.4h, v2.h[7]
+1b455730976fa4e6 smlal v0.4s, v1.4h, v2.h[3]
+5ee019378e555236 smlal v0.4s, v1.4h, v2.h[7]
+be2d6a1b718dc1f4 umlal v0.4s, v1.4h, v2.h[3]
+0957e1881ad95a98 umlal v0.4s, v1.4h, v2.h[7]
+2e63ba2e8eac3d89 smlsl v0.4s, v1.4h, v2.h[3]
+069841ad1630624a smlsl v0.4s, v1.4h, v2.h[7]
+4df5ebeaae7fb4a3 umlsl v0.4s, v1.4h, v2.h[3]
+37b505e10e51bc8f umlsl v0.4s, v1.4h, v2.h[7]
+5e61e6577d1f6e18 sqdmull v0.4s, v1.4h, v2.h[3]
+4db7d1306458d94d sqdmull v0.4s, v1.4h, v2.h[7]
+6a1fd21aa0546e36 sqdmlal v0.4s, v1.4h, v2.h[3]
+b0574c04c197f7e6 sqdmlal v0.4s, v1.4h, v2.h[7]
+5b74adf7fccf11d4 sqdmlsl v0.4s, v1.4h, v2.h[3]
+6c7f81dea5a138b7 sqdmlsl v0.4s, v1.4h, v2.h[7]
+80dbc2bd9120e1cb mul v0.8h, v1.8h, v2.h[0]
+62a72386c092aa71 mul v0.8h, v1.8h, v2.h[3]
+7c2f37d3e5df1a63 mul v0.8h, v1.8h, v2.h[4]
+b1781281832e928a mul v0.8h, v1.8h, v2.h[7]
+7ab0dddf8d355fdd mla v0.8h, v1.8h, v2.h[0]
+84c84849498919c5 mla v0.8h, v1.8h, v2.h[3]
+783331f2ea9980cc mla v0.8h, v1.8h, v2.h[4]
+8b697c271dbf0b76 mla v0.8h, v1.8h, v2.h[7]
+259b1df5baad7f13 mls v0.8h, v1.8h, v2.h[0]
+b565951c6d6c7097 mls v0.8h, v1.8h, v2.h[3]
+aa94a7caa08008b0 mls v0.8h, v1.8h, v2.h[4]
+22d06859ce6c786e mls v0.8h, v1.8h, v2.h[7]
+f78a02d47eb69f97 sqdmulh v0.8h, v1.8h, v2.h[0]
+4505c8b543556236 sqdmulh v0.8h, v1.8h, v2.h[3]
+d8decd251f1c5118 sqdmulh v0.8h, v1.8h, v2.h[4]
+9868e1c116ac37a4 sqdmulh v0.8h, v1.8h, v2.h[7]
+2f2152d399fa7de3 sqrdmulh v0.8h, v1.8h, v2.h[0]
+e45aa34d49bc50d4 sqrdmulh v0.8h, v1.8h, v2.h[3]
+b0128ac2294c574d sqrdmulh v0.8h, v1.8h, v2.h[4]
+9b5150ef4cd87811 sqrdmulh v0.8h, v1.8h, v2.h[7]
+a228e3bc504d8830 smull2 v0.4s, v1.8h, v2.h[3]
+13bd8b07bce667fc smull2 v0.4s, v1.8h, v2.h[7]
+03d14147e842b719 umull2 v0.4s, v1.8h, v2.h[3]
+a0792cb96da8b375 umull2 v0.4s, v1.8h, v2.h[7]
+f3bff664ef18f921 smlal2 v0.4s, v1.8h, v2.h[3]
+84bac95cf69e095c smlal2 v0.4s, v1.8h, v2.h[7]
+f9662b13e2cc3a2f umlal2 v0.4s, v1.8h, v2.h[3]
+a8851ab2a35c2ba6 umlal2 v0.4s, v1.8h, v2.h[7]
+5a1928d0883bd2fa smlsl2 v0.4s, v1.8h, v2.h[3]
+f66ff8c5a397aca4 smlsl2 v0.4s, v1.8h, v2.h[7]
+a0e45b3ba5e16906 umlsl2 v0.4s, v1.8h, v2.h[3]
+c8f782c3e7bd8bbb umlsl2 v0.4s, v1.8h, v2.h[7]
+f1b303b525e90d1c sqdmull2 v0.4s, v1.8h, v2.h[3]
+f7a340a8fd7fb3d6 sqdmull2 v0.4s, v1.8h, v2.h[7]
+9be11210d7cfe461 sqdmlal2 v0.4s, v1.8h, v2.h[3]
+53ae92ee2a002cf8 sqdmlal2 v0.4s, v1.8h, v2.h[7]
+ef3b2118049eaf47 sqdmlsl2 v0.4s, v1.8h, v2.h[3]
+c88b005f6801129b sqdmlsl2 v0.4s, v1.8h, v2.h[7]
+33b909e5df280228 mul v0.2s, v1.2s, v2.s[0]
+1735287773083636 mul v0.2s, v1.2s, v2.s[1]
+bce77664ee3fc454 mul v0.2s, v1.2s, v2.s[3]
+874eced1538ca003 mla v0.2s, v1.2s, v2.s[0]
+7f6ce52aef81a2a8 mla v0.2s, v1.2s, v2.s[1]
+d8455fb94f81f17b mla v0.2s, v1.2s, v2.s[3]
+0d9efe644733cb9b mls v0.2s, v1.2s, v2.s[0]
+2d7dfdb257cdba19 mls v0.2s, v1.2s, v2.s[1]
+56054ef610c6371b mls v0.2s, v1.2s, v2.s[3]
+653b6b13101f936e sqdmulh v0.2s, v1.2s, v2.s[0]
+42d7397c1e1ecc57 sqdmulh v0.2s, v1.2s, v2.s[1]
+74b655b3beff987e sqdmulh v0.2s, v1.2s, v2.s[3]
+9867b10ead1d1448 sqrdmulh v0.2s, v1.2s, v2.s[0]
+8bc03b1126dfea48 sqrdmulh v0.2s, v1.2s, v2.s[1]
+ab9f1ccdc1338d9d sqrdmulh v0.2s, v1.2s, v2.s[3]
+40aa82f0a519f43e smull v0.2d, v1.2s, v2.s[1]
+7c74869b2894a873 smull v0.2d, v1.2s, v2.s[3]
+334b7ae96b219687 umull v0.2d, v1.2s, v2.s[1]
+c83ac7dcdfa4d88c umull v0.2d, v1.2s, v2.s[3]
+23ae4a94b3c05618 smlal v0.2d, v1.2s, v2.s[1]
+ee86c9683f75e110 smlal v0.2d, v1.2s, v2.s[3]
+5f86049d3ea9bd36 umlal v0.2d, v1.2s, v2.s[1]
+42aceaa161bfffad umlal v0.2d, v1.2s, v2.s[3]
+b7fed79e3145c0b3 smlsl v0.2d, v1.2s, v2.s[1]
+d3ba34c316aca93b smlsl v0.2d, v1.2s, v2.s[3]
+cf7c5af2439aa987 umlsl v0.2d, v1.2s, v2.s[1]
+23970e8884a3a725 umlsl v0.2d, v1.2s, v2.s[3]
+a958c04a50812371 sqdmull v0.2d, v1.2s, v2.s[1]
+58017647ca261769 sqdmull v0.2d, v1.2s, v2.s[3]
+74c737ebab38ed60 sqdmlal v0.2d, v1.2s, v2.s[1]
+0ccf2341392b8c8c sqdmlal v0.2d, v1.2s, v2.s[3]
+a929e70a236ccb40 sqdmlsl v0.2d, v1.2s, v2.s[1]
+ef5414c839f02e24 sqdmlsl v0.2d, v1.2s, v2.s[3]
+d79af82a09e4f498 mul v0.4s, v1.4s, v2.s[0]
+76a6db772f68258b mul v0.4s, v1.4s, v2.s[1]
+4670804bda67c5bb mul v0.4s, v1.4s, v2.s[3]
+a1a8b8510aae2a8a mla v0.4s, v1.4s, v2.s[0]
+1e020f15620a0243 mla v0.4s, v1.4s, v2.s[1]
+adb06dd07e36807e mla v0.4s, v1.4s, v2.s[3]
+b5414e91e683dc84 mls v0.4s, v1.4s, v2.s[0]
+84dc11bd066fcdc4 mls v0.4s, v1.4s, v2.s[1]
+73ce2075c2973dbe mls v0.4s, v1.4s, v2.s[3]
+b9bc49e593d74b03 sqdmulh v0.4s, v1.4s, v2.s[0]
+034e51d28f2c8785 sqdmulh v0.4s, v1.4s, v2.s[1]
+16356f5dbf520a07 sqdmulh v0.4s, v1.4s, v2.s[3]
+2a808112040045ad sqrdmulh v0.4s, v1.4s, v2.s[0]
+2689d33a87c832fa sqrdmulh v0.4s, v1.4s, v2.s[1]
+f6a1cbacc02bd39f sqrdmulh v0.4s, v1.4s, v2.s[3]
+cfb591cfcb1df560 smull2 v0.2d, v1.4s, v2.s[1]
+d7da8e4a8714a83c smull2 v0.2d, v1.4s, v2.s[3]
+3eec9efa85bf6668 umull2 v0.2d, v1.4s, v2.s[1]
+0916584091bb9ad1 umull2 v0.2d, v1.4s, v2.s[3]
+41ef382a5097c881 smlal2 v0.2d, v1.4s, v2.s[1]
+c55f184daa875f72 smlal2 v0.2d, v1.4s, v2.s[3]
+1b33c26124e90448 umlal2 v0.2d, v1.4s, v2.s[1]
+bc8bbdfaaf5a5dac umlal2 v0.2d, v1.4s, v2.s[3]
+211032f3ef6201b9 smlsl2 v0.2d, v1.4s, v2.s[1]
+42ed67809e76ff2a smlsl2 v0.2d, v1.4s, v2.s[3]
+a9c3864f3cbe4711 umlsl2 v0.2d, v1.4s, v2.s[1]
+bb9522649dc14dae umlsl2 v0.2d, v1.4s, v2.s[3]
+800da8b8ea029ba0 sqdmull2 v0.2d, v1.4s, v2.s[1]
+dcb387f16cf58b9a sqdmull2 v0.2d, v1.4s, v2.s[3]
+4850c37fa42d8908 sqdmlal2 v0.2d, v1.4s, v2.s[1]
+ccfb8798bbb9ee0d sqdmlal2 v0.2d, v1.4s, v2.s[3]
+fe36cda1fc3e6656 sqdmlsl2 v0.2d, v1.4s, v2.s[1]
+3881e20928bb243e sqdmlsl2 v0.2d, v1.4s, v2.s[3]
+7fd1f5080a742ea0 mov v18.16b, v2.16b; mul v0.4s, v1.4s, v18.s[2]; smull v3.2d, v1.2s, v18.s[3]
+367a8845546fb773 mov v15.16b, v2.16b; mov v31.16b, v3.16b; mul v0.8h, v1.8h, v15.h[5]; mla v0.4s, v1.4s, v31.s[1]
+77a9ea731cff3cbc sqdmulh h0, h1, v2.h[6]
+f3bf03b140b27441 sqdmulh s0, s1, v2.s[2]
+b49bf6b428a9851d sqrdmulh h0, h1, v2.h[6]
+226009ccb530c6b4 sqrdmulh s0, s1, v2.s[2]
+bba5796140a0ebce sqdmull s0, h1, v2.h[6]
+3d99027b5c0e4ba7 sqdmull d0, s1, v2.s[2]
+0bc9536df88fb527 sqdmlal s0, h1, v2.h[6]
+e96be07231f8748c sqdmlal d0, s1, v2.s[2]
+252ee39681b216ee sqdmlsl s0, h1, v2.h[6]
+9ab4f6edd0322318 sqdmlsl d0, s1, v2.s[2]
+985562d692b8b2ed sshr v0.8b, v1.8b, #1
+2095374947b7d68e sshr v0.8b, v1.8b, #3
+d88da62764febec0 sshr v0.8b, v1.8b, #7
+96cfa58ff93d0dc0 sshr v0.8b, v1.8b, #8
+89e2bfd26a4d6de4 ushr v0.8b, v1.8b, #1
+62e5c81c9e130165 ushr v0.8b, v1.8b, #3
+2f50254f56b90da7 ushr v0.8b, v1.8b, #7
+fbdfae3f1055aeee ushr v0.8b, v1.8b, #8
+23f551b84503704e ssra v0.8b, v1.8b, #1
+c21e9e18c9b8dd61 ssra v0.8b, v1.8b, #3
+c71e7f398b1028ce ssra v0.8b, v1.8b, #7
+9ce7d5f643214252 ssra v0.8b, v1.8b, #8
+a2dc715d213f6ca8 usra v0.8b, v1.8b, #1
+f8d9990ccb9a1308 usra v0.8b, v1.8b, #3
+46c12ec16fae878f usra v0.8b, v1.8b, #7
+38fa9a888a8a6aa2 usra v0.8b, v1.8b, #8
+1658dc1cab972219 srshr v0.8b, v1.8b, #1
+28335a8b3b131870 srshr v0.8b, v1.8b, #3
+d45741d83b206c51 srshr v0.8b, v1.8b, #7
+981d7a6bd53f301b srshr v0.8b, v1.8b, #8
+3173727a51fa3d0c urshr v0.8b, v1.8b, #1
+10d81551c294dcbc urshr v0.8b, v1.8b, #3
+caeda7eaa4a9867a urshr v0.8b, v1.8b, #7
+3fb566261ec0d91e urshr v0.8b, v1.8b, #8
+105707223e4fe03d srsra v0.8b, v1.8b, #1
+a3e9ffdfbdca2088 srsra v0.8b, v1.8b, #3
+86066109b581f643 srsra v0.8b, v1.8b, #7
+7b6d69fb1b63102f srsra v0.8b, v1.8b, #8
+8d54820316ef2a79 ursra v0.8b, v1.8b, #1
+8fb4a0538b5675fe ursra v0.8b, v1.8b, #3
+f44afd1daa639843 ursra v0.8b, v1.8b, #7
+17f4df1f06c14267 ursra v0.8b, v1.8b, #8
+b379718a77f29d35 sri v0.8b, v1.8b, #1
+dc899c6180ffee19 sri v0.8b, v1.8b, #3
+3166f617927bb847 sri v0.8b, v1.8b, #7
+c8910ea00aeb23c2 sri v0.8b, v1.8b, #8
+64619565c457e6cf shl v0.8b, v1.8b, #0
+9ef06621e9c6a242 shl v0.8b, v1.8b, #1
+cb6808c567483c0a shl v0.8b, v1.8b, #5
+3720d2fe9991ee4c shl v0.8b, v1.8b, #7
+a1f84ccb6c519e46 sli v0.8b, v1.8b, #0
+58cb076be0e8d5e2 sli v0.8b, v1.8b, #1
+1d65ba33a9d86b6d sli v0.8b, v1.8b, #5
+c1739c02a1ab31f5 sli v0.8b, v1.8b, #7
+6a46991d9cae701c sqshl v0.8b, v1.8b, #0
+bce7c37318d05a56 sqshl v0.8b, v1.8b, #1
+5e61d3d1f42719f8 sqshl v0.8b, v1.8b, #5
+68e30411fb36ef6f sqshl v0.8b, v1.8b, #7
+a7c5b737d75a3e6b uqshl v0.8b, v1.8b, #0
+39c005b5d63f81d3 uqshl v0.8b, v1.8b, #1
+0424ec7b3f83245c uqshl v0.8b, v1.8b, #5
+ea80e89ee27809ad uqshl v0.8b, v1.8b, #7
+2e835e887eea64c3 sqshlu v0.8b, v1.8b, #0
+3471e1e2b3c0b4e5 sqshlu v0.8b, v1.8b, #1
+b7ec86560f87ceda sqshlu v0.8b, v1.8b, #5
+7b7921881e1af080 sqshlu v0.8b, v1.8b, #7
+853bd9c5a333a2f8 sshr v0.16b, v1.16b, #1
+4dba3b0c0ff5f6e1 sshr v0.16b, v1.16b, #3
+9dbd52e7ba86a3e8 sshr v0.16b, v1.16b, #7
+e553cf2799d8b9f6 sshr v0.16b, v1.16b, #8
+fba7204c45361c0c ushr v0.16b, v1.16b, #1
+f56db92fa9215425 ushr v0.16b, v1.16b, #3
+bfb5e56b1275bc91 ushr v0.16b, v1.16b, #7
+53f5103955ee8f72 ushr v0.16b, v1.16b, #8
+ccecce0e8f745eb8 ssra v0.16b, v1.16b, #1
+016c0bdeadebdfd9 ssra v0.16b, v1.16b, #3
+ac0e3670fd6db3ac ssra v0.16b, v1.16b, #7
+344c989c08655979 ssra v0.16b, v1.16b, #8
+45a7b41bb2167258 usra v0.16b, v1.16b, #1
+72f7fa48a80b680c usra v0.16b, v1.16b, #3
+e78a61a10ce456bc usra v0.16b, v1.16b, #7
+fe3d13ddaee13b69 usra v0.16b, v1.16b, #8
+0692420e6493b44a srshr v0.16b, v1.16b, #1
+ab8eb93961dee3b8 srshr v0.16b, v1.16b, #3
+61c603837abeca14 srshr v0.16b, v1.16b, #7
+94fda292b02d7ecc srshr v0.16b, v1.16b, #8
+b1506aa674b8e769 urshr v0.16b, v1.16b, #1
+aec3671bfcd4ff0f urshr v0.16b, v1.16b, #3
+a88a95cc8801106c urshr v0.16b, v1.16b, #7
+5d935a9d5e74bc64 urshr v0.16b, v1.16b, #8
+c9e43101c53f3242 srsra v0.16b, v1.16b, #1
+414aa63bd0a15612 srsra v0.16b, v1.16b, #3
+46160df3e6f4561a srsra v0.16b, v1.16b, #7
+6df1c601c0630974 srsra v0.16b, v1.16b, #8
+b31242a798e676d6 ursra v0.16b, v1.16b, #1
+76bfe643d7238763 ursra v0.16b, v1.16b, #3
+1914e344c8034ee1 ursra v0.16b, v1.16b, #7
+7c92c0b3ea0496d6 ursra v0.16b, v1.16b, #8
+fe67598a3f7fcdd2 sri v0.16b, v1.16b, #1
+825900d3f508dff0 sri v0.16b, v1.16b, #3
+e021dc21632a1edf sri v0.16b, v1.16b, #7
+f538d82cd9bf5aae sri v0.16b, v1.16b, #8
+951e3bb6fb690d85 shl v0.16b, v1.16b, #0
+f7794f34aa4742c7 shl v0.16b, v1.16b, #1
+ba760bb82e5d7951 shl v0.16b, v1.16b, #5
+46e3521b81f6b647 shl v0.16b, v1.16b, #7
+8bde3e8f8c752123 sli v0.16b, v1.16b, #0
+f44ff519c206058b sli v0.16b, v1.16b, #1
+5c59f203a0832c2e sli v0.16b, v1.16b, #5
+1d0748b08dbbbb7e sli v0.16b, v1.16b, #7
+a1fe452e51706a8c sqshl v0.16b, v1.16b, #0
+8614fe0f0d1a453b sqshl v0.16b, v1.16b, #1
+871b5af649bdb5fc sqshl v0.16b, v1.16b, #5
+08d96b48c06f5f7f sqshl v0.16b, v1.16b, #7
+bfb344d7f23dc0b5 uqshl v0.16b, v1.16b, #0
+031407412d845a05 uqshl v0.16b, v1.16b, #1
+5aafa3ee897ace0f uqshl v0.16b, v1.16b, #5
+131a849308652fd8 uqshl v0.16b, v1.16b, #7
+27bffd6e85050284 sqshlu v0.16b, v1.16b, #0
+06e1810f2cd0a6f6 sqshlu v0.16b, v1.16b, #1
+b5ff231dc5a185c4 sqshlu v0.16b, v1.16b, #5
+0edf9d5153895612 sqshlu v0.16b, v1.16b, #7
+d33032d8fbc3ac0e sshr v0.4h, v1.4h, #1
+d15702e0f9a81acb sshr v0.4h, v1.4h, #7
+1a5ead9aebbe932c sshr v0.4h, v1.4h, #15
+8521985c07a6b753 sshr v0.4h, v1.4h, #16
+a4892a928a91fcb6 ushr v0.4h, v1.4h, #1
+2e94eda700c74bfa ushr v0.4h, v1.4h, #7
+741a43d2382774be ushr v0.4h, v1.4h, #15
+354b91424e5b9299 ushr v0.4h, v1.4h, #16
+db58634f1351af0d ssra v0.4h, v1.4h, #1
+01fbc035f937e1c6 ssra v0.4h, v1.4h, #7
+270cca8c67589c9b ssra v0.4h, v1.4h, #15
+5e0d64f47fa33717 ssra v0.4h, v1.4h, #16
+6162417d787de1d3 usra v0.4h, v1.4h, #1
+c0ee949d94959a76 usra v0.4h, v1.4h, #7
+04981389e8a621b8 usra v0.4h, v1.4h, #15
+3c1bc9d978123e18 usra v0.4h, v1.4h, #16
+39dd022a3eec2d06 srshr v0.4h, v1.4h, #1
+12e5c301955298a6 srshr v0.4h, v1.4h, #7
+82dfea7bfe5de56c srshr v0.4h, v1.4h, #15
+5caec0a79c36c8d6 srshr v0.4h, v1.4h, #16
+7ac887d1cc0f6aad urshr v0.4h, v1.4h, #1
+939052eec12118f3 urshr v0.4h, v1.4h, #7
+caf3c337c3342174 urshr v0.4h, v1.4h, #15
+e87bc8c0b0c7b6de urshr v0.4h, v1.4h, #16
+3db7ca442d7a675d srsra v0.4h, v1.4h, #1
+c6b4a6282c847038 srsra v0.4h, v1.4h, #7
+ef1f5c6fa089346d srsra v0.4h, v1.4h, #15
+c63d94975cf1e530 srsra v0.4h, v1.4h, #16
+6d7d6e01176d0c5e ursra v0.4h, v1.4h, #1
+7ddee815a3a2d27e ursra v0.4h, v1.4h, #7
+fcec78ad299b0c3d ursra v0.4h, v1.4h, #15
+22865a27ef06365a ursra v0.4h, v1.4h, #16
+c5900ade9c3f37eb sri v0.4h, v1.4h, #1
+f757640ae8c11546 sri v0.4h, v1.4h, #7
+7032a2b2a1553c2a sri v0.4h, v1.4h, #15
+d24000c2290b3586 sri v0.4h, v1.4h, #16
+48bc203101cfb1ce shl v0.4h, v1.4h, #0
+7e9ab1c40d2b037d shl v0.4h, v1.4h, #1
+630083b2c8db7228 shl v0.4h, v1.4h, #9
+5979662a9d969ba4 shl v0.4h, v1.4h, #15
+ff07706b49a8f58d sli v0.4h, v1.4h, #0
+a268be2cd3bac603 sli v0.4h, v1.4h, #1
+14eea8a630f7f47d sli v0.4h, v1.4h, #9
+3f2e1ce379d93f09 sli v0.4h, v1.4h, #15
+d80d20b9b476eee3 sqshl v0.4h, v1.4h, #0
+ab5061db11f52c82 sqshl v0.4h, v1.4h, #1
+49fe5cc28289f71a sqshl v0.4h, v1.4h, #9
+d9b75f07739b91e4 sqshl v0.4h, v1.4h, #15
+517167043792158e uqshl v0.4h, v1.4h, #0
+ac9ed23e0ab7c121 uqshl v0.4h, v1.4h, #1
+f67e5df614c25b0f uqshl v0.4h, v1.4h, #9
+6ac4fd613a09a177 uqshl v0.4h, v1.4h, #15
+8c98c406f1339325 sqshlu v0.4h, v1.4h, #0
+918544f0701a9ae0 sqshlu v0.4h, v1.4h, #1
+4e560343ad5b0087 sqshlu v0.4h, v1.4h, #9
+ad9c641479407c9c sqshlu v0.4h, v1.4h, #15
+0addfc5b7aeff315 sshr v0.8h, v1.8h, #1
+984ef213d8c5fb89 sshr v0.8h, v1.8h, #7
+dc334ecd10fef960 sshr v0.8h, v1.8h, #15
+6f1982b44a7d5334 sshr v0.8h, v1.8h, #16
+3d4fc29b36e20830 ushr v0.8h, v1.8h, #1
+095d2a553d7440e3 ushr v0.8h, v1.8h, #7
+437b671c2c848cdf ushr v0.8h, v1.8h, #15
+96b933d5ed5d3c7e ushr v0.8h, v1.8h, #16
+5e939f9b10195bf6 ssra v0.8h, v1.8h, #1
+47f941399a85b068 ssra v0.8h, v1.8h, #7
+876911050ad794c6 ssra v0.8h, v1.8h, #15
+fe4951fea4144527 ssra v0.8h, v1.8h, #16
+708ebfddef99172f usra v0.8h, v1.8h, #1
+5bd49865d27d75b6 usra v0.8h, v1.8h, #7
+27931069c4222b74 usra v0.8h, v1.8h, #15
+46593ec5327b70f0 usra v0.8h, v1.8h, #16
+776cb1beaaf1affe srshr v0.8h, v1.8h, #1
+b5d85e243694be3e srshr v0.8h, v1.8h, #7
+36a1ae17d7a87b27 srshr v0.8h, v1.8h, #15
+039736d09e0486b9 srshr v0.8h, v1.8h, #16
+424baf69a34d0755 urshr v0.8h, v1.8h, #1
+a8ad7f02a84de5b3 urshr v0.8h, v1.8h, #7
+3eaeabe97946a9d5 urshr v0.8h, v1.8h, #15
+a9c01e584d7925c4 urshr v0.8h, v1.8h, #16
+07436d91d1b977b4 srsra v0.8h, v1.8h, #1
+56d92a2ba251544f srsra v0.8h, v1.8h, #7
+789f5479ff73e1d1 srsra v0.8h, v1.8h, #15
+1bfc7a83cdcbe8d7 srsra v0.8h, v1.8h, #16
+dfde520dde33429f ursra v0.8h, v1.8h, #1
+16e24e69d4575377 ursra v0.8h, v1.8h, #7
+731702911ff5a6e8 ursra v0.8h, v1.8h, #15
+de026f6e8bfbe91d ursra v0.8h, v1.8h, #16
+b688c3631053739b sri v0.8h, v1.8h, #1
+24a191b40e867cb4 sri v0.8h, v1.8h, #7
+8cb30b6436e441d0 sri v0.8h, v1.8h, #15
+e70765f21eea93f5 sri v0.8h, v1.8h, #16
+0da68aa78256c29e shl v0.8h, v1.8h, #0
+90c16f142edd9e74 shl v0.8h, v1.8h, #1
+229dee33ba6c13c9 shl v0.8h, v1.8h, #9
+6be171fd1bcc9dcd shl v0.8h, v1.8h, #15
+9029b4dbac5a9254 sli v0.8h, v1.8h, #0
+197086a6864ec396 sli v0.8h, v1.8h, #1
+e236c6f3d72364d0 sli v0.8h, v1.8h, #9
+df5119699bc2b169 sli v0.8h, v1.8h, #15
+b7dd9aca29b7a97f sqshl v0.8h, v1.8h, #0
+8ca7a09b990a2b2e sqshl v0.8h, v1.8h, #1
+93bfe8570832b4f2 sqshl v0.8h, v1.8h, #9
+db327155d9697e08 sqshl v0.8h, v1.8h, #15
+97094d50763efb7c uqshl v0.8h, v1.8h, #0
+4d843ef11fe206f4 uqshl v0.8h, v1.8h, #1
+ed634c0c59e48141 uqshl v0.8h, v1.8h, #9
+5761286c2d5406ea uqshl v0.8h, v1.8h, #15
+a722566569da7607 sqshlu v0.8h, v1.8h, #0
+3c63b171ad3a894a sqshlu v0.8h, v1.8h, #1
+5d400ae2aa775192 sqshlu v0.8h, v1.8h, #9
+f9d8eeb371e39d35 sqshlu v0.8h, v1.8h, #15
+c36e333e750dceea sshr v0.2s, v1.2s, #1
+7f8b2539d3eb1b78 sshr v0.2s, v1.2s, #15
+df77daf6d520193a sshr v0.2s, v1.2s, #31
+36fb937a4a8c5d44 sshr v0.2s, v1.2s, #32
+3d60555fc377e75d ushr v0.2s, v1.2s, #1
+bd32a970f4b3dc01 ushr v0.2s, v1.2s, #15
+5a82cb58171f00a0 ushr v0.2s, v1.2s, #31
+d28233064eab06ba ushr v0.2s, v1.2s, #32
+c6c7edc871846ba2 ssra v0.2s, v1.2s, #1
+f30854cef80ed715 ssra v0.2s, v1.2s, #15
+be5ef077bace97b5 ssra v0.2s, v1.2s, #31
+9c39088a22e40775 ssra v0.2s, v1.2s, #32
+9e4d57788fab8531 usra v0.2s, v1.2s, #1
+67362c430f814043 usra v0.2s, v1.2s, #15
+530b5a1b8464e113 usra v0.2s, v1.2s, #31
+1f98fa489ecd2c8d usra v0.2s, v1.2s, #32
+71277bfd446157f5 srshr v0.2s, v1.2s, #1
+980d250a065c28b1 srshr v0.2s, v1.2s, #15
+715dbf9da5403c39 srshr v0.2s, v1.2s, #31
+e8e4bc489fa1a504 srshr v0.2s, v1.2s, #32
+5741dfe8c194738a urshr v0.2s, v1.2s, #1
+60457a8fb0287999 urshr v0.2s, v1.2s, #15
+4e398f52153b2043 urshr v0.2s, v1.2s, #31
+fc7c3bdc7ada5d96 urshr v0.2s, v1.2s, #32
+7fff7ab9066ebe71 srsra v0.2s, v1.2s, #1
+4e16ec11f429cd24 srsra v0.2s, v1.2s, #15
+4f55314ddbbd3a7a srsra v0.2s, v1.2s, #31
+0c3b492d363f3156 srsra v0.2s, v1.2s, #32
+09e16ab5f482caf5 ursra v0.2s, v1.2s, #1
+f52504639623e16b ursra v0.2s, v1.2s, #15
+51ec76e95faae41c ursra v0.2s, v1.2s, #31
+9e64002c6c4e6a2b ursra v0.2s, v1.2s, #32
+87789cdc2ce7612e sri v0.2s, v1.2s, #1
+6e919a2253685837 sri v0.2s, v1.2s, #15
+a8b99ea6f15e82da sri v0.2s, v1.2s, #31
+b6407994d6f37f5b sri v0.2s, v1.2s, #32
+f9145315ba776bd2 shl v0.2s, v1.2s, #0
+4fb6e749e66a76b2 shl v0.2s, v1.2s, #1
+739f730232a372a5 shl v0.2s, v1.2s, #17
+5abbd6f2e77901f9 shl v0.2s, v1.2s, #31
+bd910a1c7f000a2c sli v0.2s, v1.2s, #0
+73e4f20d0ed91e9a sli v0.2s, v1.2s, #1
+460c5da9ed2e9a3a sli v0.2s, v1.2s, #17
+81a3c16a878e2b03 sli v0.2s, v1.2s, #31
+65b2e2e8fe422f1d sqshl v0.2s, v1.2s, #0
+eed1fec5223f6cfb sqshl v0.2s, v1.2s, #1
+60f0ca9d0ed32096 sqshl v0.2s, v1.2s, #17
+ac81e61eeb5dd06d sqshl v0.2s, v1.2s, #31
+f59e661377c16d7b uqshl v0.2s, v1.2s, #0
+e437536042fec5dd uqshl v0.2s, v1.2s, #1
+5acea7f9e215ed10 uqshl v0.2s, v1.2s, #17
+2aa4cfdf62777a68 uqshl v0.2s, v1.2s, #31
+204cc6dd9789d8ac sqshlu v0.2s, v1.2s, #0
+6d53d57675afe22d sqshlu v0.2s, v1.2s, #1
+d0baf8810bb66850 sqshlu v0.2s, v1.2s, #17
+c42afd5ad8a53b16 sqshlu v0.2s, v1.2s, #31
+e51dac8b9c9e5c96 sshr v0.4s, v1.4s, #1
+2003912995b9d5f9 sshr v0.4s, v1.4s, #15
+9e968dd22575bd53 sshr v0.4s, v1.4s, #31
+58fa4d84dd902280 sshr v0.4s, v1.4s, #32
+75196dbdd9524f21 ushr v0.4s, v1.4s, #1
+c259871a69973160 ushr v0.4s, v1.4s, #15
+3f1ec8d9f4f23cff ushr v0.4s, v1.4s, #31
+114a112b1b72eca4 ushr v0.4s, v1.4s, #32
+862aae0382c99f8f ssra v0.4s, v1.4s, #1
+75280ec965964782 ssra v0.4s, v1.4s, #15
+4be095291d6ddeb9 ssra v0.4s, v1.4s, #31
+b8bff24c708d90c2 ssra v0.4s, v1.4s, #32
+fde335d779e794c7 usra v0.4s, v1.4s, #1
+4d1a7ce64d98eeb4 usra v0.4s, v1.4s, #15
+7f4d4856f199c44a usra v0.4s, v1.4s, #31
+8710a8a45db8ec2a usra v0.4s, v1.4s, #32
+f1d5e627291b4b8a srshr v0.4s, v1.4s, #1
+77b8d90ae61944f8 srshr v0.4s, v1.4s, #15
+1908f11f30f6c617 srshr v0.4s, v1.4s, #31
+0bae990b899acad4 srshr v0.4s, v1.4s, #32
+647a74ec7d6ce6c4 urshr v0.4s, v1.4s, #1
+95f11534c5feb10c urshr v0.4s, v1.4s, #15
+1ce59334e8bdf1c4 urshr v0.4s, v1.4s, #31
+f4efe99ffd9f0030 urshr v0.4s, v1.4s, #32
+8821bda91ab01a6a srsra v0.4s, v1.4s, #1
+1678b8bf699cd0ac srsra v0.4s, v1.4s, #15
+0e745b1d8c645e7e srsra v0.4s, v1.4s, #31
+eaf24a843bed7d6f srsra v0.4s, v1.4s, #32
+10b46e1caa3c15a7 ursra v0.4s, v1.4s, #1
+92f762230c0957bd ursra v0.4s, v1.4s, #15
+f1ae79d9e9d33f90 ursra v0.4s, v1.4s, #31
+ebe820ad20d28935 ursra v0.4s, v1.4s, #32
+66ede63c28289259 sri v0.4s, v1.4s, #1
+d23b68b594003f61 sri v0.4s, v1.4s, #15
+d571467085a4d61e sri v0.4s, v1.4s, #31
+4f3ea017a708c5df sri v0.4s, v1.4s, #32
+0a3cc998228bb617 shl v0.4s, v1.4s, #0
+6147db1511326154 shl v0.4s, v1.4s, #1
+fc9a9d27484ce2ee shl v0.4s, v1.4s, #17
+562f0192ada587ec shl v0.4s, v1.4s, #31
+0bfb49d55a5cc5c7 sli v0.4s, v1.4s, #0
+ba0bd438c872ecc7 sli v0.4s, v1.4s, #1
+1c0f7f8da3c35421 sli v0.4s, v1.4s, #17
+00958e80a1379760 sli v0.4s, v1.4s, #31
+f791a470ce1efa17 sqshl v0.4s, v1.4s, #0
+74fa0318f0c0eef7 sqshl v0.4s, v1.4s, #1
+5100b391772eee10 sqshl v0.4s, v1.4s, #17
+09b4946cb8265993 sqshl v0.4s, v1.4s, #31
+7bf09dc5b4d0a9f2 uqshl v0.4s, v1.4s, #0
+c3e8e95a67817911 uqshl v0.4s, v1.4s, #1
+7815be4f3b99d401 uqshl v0.4s, v1.4s, #17
+9ea23e233f7a1d19 uqshl v0.4s, v1.4s, #31
+f292436f7c7a1291 sqshlu v0.4s, v1.4s, #0
+9b6f671f5e54274a sqshlu v0.4s, v1.4s, #1
+4638c667321871b9 sqshlu v0.4s, v1.4s, #17
+4b75d8573cf25033 sqshlu v0.4s, v1.4s, #31
+809f476b807494f4 sshr v0.2d, v1.2d, #1
+a80199dccfb91377 sshr v0.2d, v1.2d, #31
+02d642234ffe7813 sshr v0.2d, v1.2d, #63
+fcf7e09fa6134d89 sshr v0.2d, v1.2d, #64
+3e9206bef07029c3 ushr v0.2d, v1.2d, #1
+e2078c2b067038ed ushr v0.2d, v1.2d, #31
+de784a52865c3fcb ushr v0.2d, v1.2d, #63
+3b9affc834a03cc6 ushr v0.2d, v1.2d, #64
+02cb937f5635d182 ssra v0.2d, v1.2d, #1
+94f2de1e9cdc95f3 ssra v0.2d, v1.2d, #31
+4f47ca2398b54fb2 ssra v0.2d, v1.2d, #63
+62529194fd46dc88 ssra v0.2d, v1.2d, #64
+b9d372711a3fbb6c usra v0.2d, v1.2d, #1
+39cb35335bb72ae3 usra v0.2d, v1.2d, #31
+e8bcd682d66dcc5d usra v0.2d, v1.2d, #63
+0752c80d3ed4ca52 usra v0.2d, v1.2d, #64
+c0b1d35cbd5eec22 srshr v0.2d, v1.2d, #1
+cd571987239637cd srshr v0.2d, v1.2d, #31
+9eafaa104726a450 srshr v0.2d, v1.2d, #63
+ab130ffe40ff72a6 srshr v0.2d, v1.2d, #64
+693d31e96be4b90b urshr v0.2d, v1.2d, #1
+e5a8336355d3f650 urshr v0.2d, v1.2d, #31
+ff1b90ba5a69b82a urshr v0.2d, v1.2d, #63
+68076126bd94e7f8 urshr v0.2d, v1.2d, #64
+e4a0e993f858aa9e srsra v0.2d, v1.2d, #1
+136673e51740fc14 srsra v0.2d, v1.2d, #31
+7aa86dd760af8a80 srsra v0.2d, v1.2d, #63
+35768862867ae91e srsra v0.2d, v1.2d, #64
+dd57a865469d2e55 ursra v0.2d, v1.2d, #1
+1ee9900399516945 ursra v0.2d, v1.2d, #31
+a3b0a7fe98ff2c25 ursra v0.2d, v1.2d, #63
+9b4c05440963b45b ursra v0.2d, v1.2d, #64
+56292f2584bf88f7 sri v0.2d, v1.2d, #1
+c50e9be49b50d8c1 sri v0.2d, v1.2d, #31
+4f1a0fc84d859602 sri v0.2d, v1.2d, #63
+3ed435df3a50b765 sri v0.2d, v1.2d, #64
+25572350ed7624c0 shl v0.2d, v1.2d, #0
+6d5031b377bba0b1 shl v0.2d, v1.2d, #1
+8b039bf27779f204 shl v0.2d, v1.2d, #33
+b09327ce2bea85db shl v0.2d, v1.2d, #63
+194ca5f3e5fcffa6 sli v0.2d, v1.2d, #0
+5ca055a4bab4680d sli v0.2d, v1.2d, #1
+06ead72e97d0a0b2 sli v0.2d, v1.2d, #33
+f0aa5ca9e1bf9d89 sli v0.2d, v1.2d, #63
+e1f2ff9d45abc75d sqshl v0.2d, v1.2d, #0
+8f52a0e7247c8e06 sqshl v0.2d, v1.2d, #1
+13f5ba92782d6bee sqshl v0.2d, v1.2d, #33
+aa5b9d809ba5795f sqshl v0.2d, v1.2d, #63
+ede9b20dce9f1468 uqshl v0.2d, v1.2d, #0
+f9b1bf0defba1ff9 uqshl v0.2d, v1.2d, #1
+b0cad431ccc1563a uqshl v0.2d, v1.2d, #33
+399fe805d56e1cb3 uqshl v0.2d, v1.2d, #63
+d5bcb5976a9a580e sqshlu v0.2d, v1.2d, #0
+f0e04e7a6632702c sqshlu v0.2d, v1.2d, #1
+909690ad39966b53 sqshlu v0.2d, v1.2d, #33
+a14e62b92d9f3f4e sqshlu v0.2d, v1.2d, #63
+ff5088cfda211119 sshr d0, d1, #1
+3f425784dcffc431 sshr d0, d1, #37
+fadd413b4c22d4a0 sshr d0, d1, #64
+4d2d015c442b573d ushr d0, d1, #1
+bdc9f0356a2065ff ushr d0, d1, #37
+0da370127fb04bd6 ushr d0, d1, #64
+b547b1e340e6c549 ssra d0, d1, #1
+ccd94400da42c0e0 ssra d0, d1, #37
+4d2824d130b3ec49 ssra d0, d1, #64
+97f85475d2f534f1 usra d0, d1, #1
+838ee53c38dba2c2 usra d0, d1, #37
+b106818505e94edb usra d0, d1, #64
+3d2abe2411c795b2 srshr d0, d1, #1
+4a3fd6afe1a95887 srshr d0, d1, #37
+0bb999f887f31fb1 srshr d0, d1, #64
+7e2e235ae9ff23dc urshr d0, d1, #1
+43f8c94f6cb27cdc urshr d0, d1, #37
+80aed7b848478f32 urshr d0, d1, #64
+c383928997cf5143 srsra d0, d1, #1
+c0fa597ea235b196 srsra d0, d1, #37
+1e5d663fbdef6ad6 srsra d0, d1, #64
+a84085fb8c31b2bd ursra d0, d1, #1
+126f641087c76fb5 ursra d0, d1, #37
+fefa74dbddbc28fa ursra d0, d1, #64
+7d92d7355142e1db sri d0, d1, #1
+6bed893708a008da sri d0, d1, #37
+6c360dcfc1011311 sri d0, d1, #64
+6bedb422e9180379 shl d0, d1, #0
+185cdf9134868291 shl d0, d1, #37
+9bb9673a389e38c3 sli d0, d1, #0
+bf3c422daf4ec0a6 sli d0, d1, #37
+deb7be3e9db7a134 sqshl b0, b1, #1
+503d6396d2c57370 sqshl b0, b1, #7
+aa712b5f7e0a177c sqshl h0, h1, #1
+a9454b6d072f1816 sqshl h0, h1, #7
+ee00d09bc64068e8 sqshl s0, s1, #1
+6206786887aa059e sqshl s0, s1, #7
+b24974e9d60e96d7 sqshl d0, d1, #1
+9629e9f49a50af10 sqshl d0, d1, #7
+5a7b79f0db2674de uqshl b0, b1, #1
+7cfe0a3205a35f95 uqshl b0, b1, #7
+c007e85518e3269a uqshl h0, h1, #1
+c1f2e13093d4308c uqshl h0, h1, #7
+c7854065359a0a18 uqshl s0, s1, #1
+e80960acc74af1c9 uqshl s0, s1, #7
+2057d3e98307f4c9 uqshl d0, d1, #1
+a079cc0531df99b3 uqshl d0, d1, #7
+43aef12e970820d5 sqshlu b0, b1, #1
+df5531b9e3245597 sqshlu b0, b1, #7
+485e5f85b188d309 sqshlu h0, h1, #1
+052987fabc332cb5 sqshlu h0, h1, #7
+efe54fd8803a9e57 sqshlu s0, s1, #1
+a6a0f1616f205112 sqshlu s0, s1, #7
+83d8d6c3f160e4b6 sqshlu d0, d1, #1
+ed74f36787747038 sqshlu d0, d1, #7
+968f6ade2a2ef38f shrn v0.8b, v1.8h, #1
+af4b6e2f3cf2e394 shrn v0.8b, v1.8h, #7
+f496128f89307f1a shrn v0.8b, v1.8h, #8
+d9b6ed212fb0ee5e rshrn v0.8b, v1.8h, #1
+17effe3c81dbf131 rshrn v0.8b, v1.8h, #7
+285ade9d99192f99 rshrn v0.8b, v1.8h, #8
+da19ea6e54fc8a14 sqshrn v0.8b, v1.8h, #1
+5a38fdb5ef20258e sqshrn v0.8b, v1.8h, #7
+4461740358e938d1 sqshrn v0.8b, v1.8h, #8
+ef752c1bc3224238 uqshrn v0.8b, v1.8h, #1
+f75fd86ecdccb21e uqshrn v0.8b, v1.8h, #7
+89589c75c64feaa2 uqshrn v0.8b, v1.8h, #8
+f10ff29ecb29195a sqshrun v0.8b, v1.8h, #1
+46646daa80e07ebe sqshrun v0.8b, v1.8h, #7
+d560e5c8fe6979b8 sqshrun v0.8b, v1.8h, #8
+a39bef353662084f sqrshrn v0.8b, v1.8h, #1
+60b435a26802418c sqrshrn v0.8b, v1.8h, #7
+3c5e0ad52f592190 sqrshrn v0.8b, v1.8h, #8
+8ed00926a1b2138b uqrshrn v0.8b, v1.8h, #1
+b03a031f1362b3f3 uqrshrn v0.8b, v1.8h, #7
+3db1de6f80c32a37 uqrshrn v0.8b, v1.8h, #8
+16e528b7f434ab06 sqrshrun v0.8b, v1.8h, #1
+ec270c14f18b350f sqrshrun v0.8b, v1.8h, #7
+2a49eee916287d30 sqrshrun v0.8b, v1.8h, #8
+002940563284c29f sshll v0.8h, v1.8b, #0
+0155c50bf0be6196 sshll v0.8h, v1.8b, #1
+4062d955852a9544 sshll v0.8h, v1.8b, #7
+ae388362ac1cd1eb ushll v0.8h, v1.8b, #0
+2069671fce6b6fe8 ushll v0.8h, v1.8b, #1
+3793c8e56a09704d ushll v0.8h, v1.8b, #7
+85aea2e258dd32b0 shrn2 v0.16b, v1.8h, #1
+6c66ba9f3a74c5a2 shrn2 v0.16b, v1.8h, #7
+ff8c53342033396b shrn2 v0.16b, v1.8h, #8
+fb2dfbc9b342ee66 rshrn2 v0.16b, v1.8h, #1
+a0bae528d01c93fb rshrn2 v0.16b, v1.8h, #7
+1a4054cdb048a088 rshrn2 v0.16b, v1.8h, #8
+9bfeca98a24f7f23 sqshrn2 v0.16b, v1.8h, #1
+0d87229ed7cb4f56 sqshrn2 v0.16b, v1.8h, #7
+16e8ebfd79955bd8 sqshrn2 v0.16b, v1.8h, #8
+a2a124c48bb21515 uqshrn2 v0.16b, v1.8h, #1
+167f8c8d493bb2f4 uqshrn2 v0.16b, v1.8h, #7
+16ad56b9b2404ab8 uqshrn2 v0.16b, v1.8h, #8
+a72f685c62edecd6 sqshrun2 v0.16b, v1.8h, #1
+873424021569534d sqshrun2 v0.16b, v1.8h, #7
+c2bff2690e3d724b sqshrun2 v0.16b, v1.8h, #8
+a65324bc894a39e4 sqrshrn2 v0.16b, v1.8h, #1
+60ea251604b78841 sqrshrn2 v0.16b, v1.8h, #7
+f6e4e00074da7908 sqrshrn2 v0.16b, v1.8h, #8
+f23e26ff00e31154 uqrshrn2 v0.16b, v1.8h, #1
+40daffde28932288 uqrshrn2 v0.16b, v1.8h, #7
+e5b066419545ee6c uqrshrn2 v0.16b, v1.8h, #8
+4ed1f134ed68fe72 sqrshrun2 v0.16b, v1.8h, #1
+78812fa32aa6333c sqrshrun2 v0.16b, v1.8h, #7
+f068af56ef55cd26 sqrshrun2 v0.16b, v1.8h, #8
+19d5b5800d4c4bb0 sshll2 v0.8h, v1.16b, #0
+637c1420cec20f4b sshll2 v0.8h, v1.16b, #1
+0e7c7f8c9d7bb792 sshll2 v0.8h, v1.16b, #7
+0595bd4aa488aed8 ushll2 v0.8h, v1.16b, #0
+3b76e4c786fd9395 ushll2 v0.8h, v1.16b, #1
+bb64ae772e8fdeba ushll2 v0.8h, v1.16b, #7
+1eeafbdfb27d6d24 shrn v0.4h, v1.4s, #1
+b6153d2a2d0431c3 shrn v0.4h, v1.4s, #15
+7cda464dc626e5c3 shrn v0.4h, v1.4s, #16
+0a021b657c5d70c6 rshrn v0.4h, v1.4s, #1
+f34c84fd686e91ee rshrn v0.4h, v1.4s, #15
+a6a686b0ca0ecc74 rshrn v0.4h, v1.4s, #16
+7106ef551502e2fb sqshrn v0.4h, v1.4s, #1
+04fe3fd83eddcb0a sqshrn v0.4h, v1.4s, #15
+8aca9782cfce2eb8 sqshrn v0.4h, v1.4s, #16
+07331e23aaff65dc uqshrn v0.4h, v1.4s, #1
+d2e4997935ca0da9 uqshrn v0.4h, v1.4s, #15
+64abc8d4e9cbcc3f uqshrn v0.4h, v1.4s, #16
+9baa83f7ca428850 sqshrun v0.4h, v1.4s, #1
+6a7cda3a677fca0a sqshrun v0.4h, v1.4s, #15
+884c71e32a2c5b47 sqshrun v0.4h, v1.4s, #16
+865545a11825107a sqrshrn v0.4h, v1.4s, #1
+5674d86681e321e0 sqrshrn v0.4h, v1.4s, #15
+e1a3897d04b73357 sqrshrn v0.4h, v1.4s, #16
+9d9beeeac755de01 uqrshrn v0.4h, v1.4s, #1
+e103c7ffd5830483 uqrshrn v0.4h, v1.4s, #15
+4b99c38bb6998874 uqrshrn v0.4h, v1.4s, #16
+6340a6556af0a8bc sqrshrun v0.4h, v1.4s, #1
+026392df1e468386 sqrshrun v0.4h, v1.4s, #15
+43539ede74578a0e sqrshrun v0.4h, v1.4s, #16
+67e344dbdea5f9a7 sshll v0.4s, v1.4h, #0
+0732adf6bb492863 sshll v0.4s, v1.4h, #1
+21464b8fd57c9064 sshll v0.4s, v1.4h, #15
+eff2334c58b635a4 ushll v0.4s, v1.4h, #0
+6b9edb7635dab615 ushll v0.4s, v1.4h, #1
+fe0c4b4e8122d633 ushll v0.4s, v1.4h, #15
+f9a71dc90a019536 shrn2 v0.8h, v1.4s, #1
+8240434d91d08111 shrn2 v0.8h, v1.4s, #15
+fd6bfe1572513cb9 shrn2 v0.8h, v1.4s, #16
+5ba97f06222f91f0 rshrn2 v0.8h, v1.4s, #1
+ec10a484676db2cc rshrn2 v0.8h, v1.4s, #15
+d6344c48f148f973 rshrn2 v0.8h, v1.4s, #16
+26064942e961ef1f sqshrn2 v0.8h, v1.4s, #1
+950edb213d655ae6 sqshrn2 v0.8h, v1.4s, #15
+2ea730218276283a sqshrn2 v0.8h, v1.4s, #16
+38c23c5461af6223 uqshrn2 v0.8h, v1.4s, #1
+dc4fba0127477e9f uqshrn2 v0.8h, v1.4s, #15
+9628f6edded6c568 uqshrn2 v0.8h, v1.4s, #16
+84acc4d0a655b77b sqshrun2 v0.8h, v1.4s, #1
+f5819a357b8e23f3 sqshrun2 v0.8h, v1.4s, #15
+d0a74cef967bd32b sqshrun2 v0.8h, v1.4s, #16
+8f2ab1f06fda1aef sqrshrn2 v0.8h, v1.4s, #1
+f7dc5dc551f51f50 sqrshrn2 v0.8h, v1.4s, #15
+6f23d7b305724429 sqrshrn2 v0.8h, v1.4s, #16
+2deea25b994b1cdb uqrshrn2 v0.8h, v1.4s, #1
+e58187cd2a4505c2 uqrshrn2 v0.8h, v1.4s, #15
+92928fb58aa160d3 uqrshrn2 v0.8h, v1.4s, #16
+2857a27301e57b16 sqrshrun2 v0.8h, v1.4s, #1
+2c953b4403ff6a19 sqrshrun2 v0.8h, v1.4s, #15
+ffac30f4f4ebfb69 sqrshrun2 v0.8h, v1.4s, #16
+ee482ec51c855d16 sshll2 v0.4s, v1.8h, #0
+9b375b7e914a0282 sshll2 v0.4s, v1.8h, #1
+d436bcdd7f0266c5 sshll2 v0.4s, v1.8h, #15
+ab93b7af85677252 ushll2 v0.4s, v1.8h, #0
+5134ca05aceb8a2d ushll2 v0.4s, v1.8h, #1
+fdc703b565c6c3ae ushll2 v0.4s, v1.8h, #15
+0bcbb17942148327 shrn v0.2s, v1.2d, #1
+76515ec9e3c3cb45 shrn v0.2s, v1.2d, #31
+3a5a304689d2ecf5 shrn v0.2s, v1.2d, #32
+8ad180b2438cc3c7 rshrn v0.2s, v1.2d, #1
+310bee9f5bed764e rshrn v0.2s, v1.2d, #31
+c5aeb7b8238472fd rshrn v0.2s, v1.2d, #32
+a13a162fa7b43ef3 sqshrn v0.2s, v1.2d, #1
+4b55859a3b7b1819 sqshrn v0.2s, v1.2d, #31
+bf49b4b27352ff33 sqshrn v0.2s, v1.2d, #32
+4cec23b8e82d70ef uqshrn v0.2s, v1.2d, #1
+6c59c9b56b86c669 uqshrn v0.2s, v1.2d, #31
+5e217448548d1dbb uqshrn v0.2s, v1.2d, #32
+e79d8597dddc68d2 sqshrun v0.2s, v1.2d, #1
+cfc3835482f98ccd sqshrun v0.2s, v1.2d, #31
+8e6fb9ff3956e074 sqshrun v0.2s, v1.2d, #32
+3a66f27685dad8aa sqrshrn v0.2s, v1.2d, #1
+0ee8c7878a8bb6ec sqrshrn v0.2s, v1.2d, #31
+231032db6294da0f sqrshrn v0.2s, v1.2d, #32
+8a460fec8270bea3 uqrshrn v0.2s, v1.2d, #1
+6551a97bf7d7faef uqrshrn v0.2s, v1.2d, #31
+edc73eb55a482176 uqrshrn v0.2s, v1.2d, #32
+9dcd88db09635b70 sqrshrun v0.2s, v1.2d, #1
+7b1b01445dc3a823 sqrshrun v0.2s, v1.2d, #31
+dc6b0c194c4e533a sqrshrun v0.2s, v1.2d, #32
+80a439adda06d39e sshll v0.2d, v1.2s, #0
+5666cf6aca24988d sshll v0.2d, v1.2s, #1
+a24fdeb6e3a6a598 sshll v0.2d, v1.2s, #31
+c41fe0ba6069f6b8 ushll v0.2d, v1.2s, #0
+b8d4884798f29515 ushll v0.2d, v1.2s, #1
+089d90a920bb39ac ushll v0.2d, v1.2s, #31
+1c00234a5b338cb1 shrn2 v0.4s, v1.2d, #1
+57cd42df5a335704 shrn2 v0.4s, v1.2d, #31
+f34f182c3383081e shrn2 v0.4s, v1.2d, #32
+6ffb5f879338ab01 rshrn2 v0.4s, v1.2d, #1
+7bf6e08816a85bfb rshrn2 v0.4s, v1.2d, #31
+2e950644b1b11f99 rshrn2 v0.4s, v1.2d, #32
+16fc2c4d96110f54 sqshrn2 v0.4s, v1.2d, #1
+75ead2fb36a89559 sqshrn2 v0.4s, v1.2d, #31
+0433684364fa2d94 sqshrn2 v0.4s, v1.2d, #32
+dc113c3206b50f73 uqshrn2 v0.4s, v1.2d, #1
+b40f6e3c84a36338 uqshrn2 v0.4s, v1.2d, #31
+540c3efa96939bc9 uqshrn2 v0.4s, v1.2d, #32
+87ede46d097640e6 sqshrun2 v0.4s, v1.2d, #1
+6018c2368861820e sqshrun2 v0.4s, v1.2d, #31
+03b8a9a368c81bf0 sqshrun2 v0.4s, v1.2d, #32
+5e116a5242cdce27 sqrshrn2 v0.4s, v1.2d, #1
+bb2acad6ac346cd1 sqrshrn2 v0.4s, v1.2d, #31
+e89cfccc148e29e0 sqrshrn2 v0.4s, v1.2d, #32
+e148124ea3555231 uqrshrn2 v0.4s, v1.2d, #1
+f1364627e74db8b9 uqrshrn2 v0.4s, v1.2d, #31
+02cb10f120b6ead8 uqrshrn2 v0.4s, v1.2d, #32
+bacf8a876883e710 sqrshrun2 v0.4s, v1.2d, #1
+30fa8b97b7ecd7f3 sqrshrun2 v0.4s, v1.2d, #31
+6a682cc51f1f06f7 sqrshrun2 v0.4s, v1.2d, #32
+195975719ef604c8 sshll2 v0.2d, v1.4s, #0
+851087fccc789d79 sshll2 v0.2d, v1.4s, #1
+a605ba7d0e0da2c4 sshll2 v0.2d, v1.4s, #31
+f72084902c00d51b ushll2 v0.2d, v1.4s, #0
+a30c805c8b76482b ushll2 v0.2d, v1.4s, #1
+e5215f8ef5c18a27 ushll2 v0.2d, v1.4s, #31
+86acc12e3f5e4c91 sqshrn b0, h1, #1
+a899bcbf10f7f5af sqshrn b0, h1, #8
+6003eaff559c187f sqshrn h0, s1, #1
+d6f448cff07be715 sqshrn h0, s1, #8
+edcbf9fb1476a291 sqshrn s0, d1, #1
+fe6f5567137699c1 sqshrn s0, d1, #8
+499bd5e9c4dd746d uqshrn b0, h1, #1
+9a5b44e37778ad30 uqshrn b0, h1, #8
+043c57769addf4da uqshrn h0, s1, #1
+ac589d6ef0f4e07d uqshrn h0, s1, #8
+30f278e0ae926797 uqshrn s0, d1, #1
+1d692872f8f7c4b2 uqshrn s0, d1, #8
+aad8d1588791d61a sqshrun b0, h1, #1
+ad3fe652791f04a7 sqshrun b0, h1, #8
+22b5b74f883b0146 sqshrun h0, s1, #1
+e6cffedb14e9ebc3 sqshrun h0, s1, #8
+1f8152a55725cfbb sqshrun s0, d1, #1
+d1b2fca0c7f5c28c sqshrun s0, d1, #8
+7d78313d270a817c sqrshrn b0, h1, #1
+787f2f58bbdd2b53 sqrshrn b0, h1, #8
+1c9f85ced9343d6a sqrshrn h0, s1, #1
+607b866bcf97c500 sqrshrn h0, s1, #8
+06f4ea86dc6ce3a2 sqrshrn s0, d1, #1
+45a7e334708adbc8 sqrshrn s0, d1, #8
+e39a1123ba5a094d uqrshrn b0, h1, #1
+cc0dcc4e6cd398e1 uqrshrn b0, h1, #8
+c71a394b23741289 uqrshrn h0, s1, #1
+789350b122dc96be uqrshrn h0, s1, #8
+618238ea5e769622 uqrshrn s0, d1, #1
+455a459ee803ea8c uqrshrn s0, d1, #8
+7ad06507ad2d06f7 sqrshrun b0, h1, #1
+429bfe3d99ff3320 sqrshrun b0, h1, #8
+76c583c91cbb69c8 sqrshrun h0, s1, #1
+4ebf7ed24690c221 sqrshrun h0, s1, #8
+8a5585a963a521c6 sqrshrun s0, d1, #1
+26d68c7b6b014121 sqrshrun s0, d1, #8
+88c74c5d94498abc addv b0, v1.8b
+ca2e3895812be82e smaxv b0, v1.8b
+5d1c860961329a3b sminv b0, v1.8b
+1fc20b76eb787513 umaxv b0, v1.8b
+018e48d58e3ba50f uminv b0, v1.8b
+17fd290b07bf8a1f saddlv h0, v1.8b
+723a92dd31fa3f00 uaddlv h0, v1.8b
+f415dad1162a1bde addv b0, v1.16b
+07ace2a9544e5908 smaxv b0, v1.16b
+5bc63b33587a5536 sminv b0, v1.16b
+abcaf41970885a3f umaxv b0, v1.16b
+e75fd2e1ae4cdd70 uminv b0, v1.16b
+8e92141bf358e235 saddlv h0, v1.16b
+c10b6a29243df832 uaddlv h0, v1.16b
+3b03f4b18a2d5f24 addv h0, v1.4h
+7db427e754954bee smaxv h0, v1.4h
+5a5585001ac34e25 sminv h0, v1.4h
+5b32b34c3e02f039 umaxv h0, v1.4h
+371edf3241957bd8 uminv h0, v1.4h
+35d380d8a48027b8 saddlv s0, v1.4h
+4b9a1dd115d745de uaddlv s0, v1.4h
+3136c1b663db1029 addv h0, v1.8h
+0290fa90fa1c88eb smaxv h0, v1.8h
+15652eadf47be6f4 sminv h0, v1.8h
+30a1f3186ff3b967 umaxv h0, v1.8h
+261eb1e02f986b2f uminv h0, v1.8h
+9c0b4c9351535835 saddlv s0, v1.8h
+96bf5a3dd91c2a37 uaddlv s0, v1.8h
+f5f09652d62dec73 addv s0, v1.4s
+4afc4cd2dc4aa6f8 smaxv s0, v1.4s
+1e6a0f68eef3b7ac sminv s0, v1.4s
+cfe15eceb233e2e5 umaxv s0, v1.4s
+5a01d57a1a1467a2 uminv s0, v1.4s
+4444d4656ee9bbe2 saddlv d0, v1.4s
+d3e2f0f8730f03e1 uaddlv d0, v1.4s
+6e52d5ad467110a5 addp d0, v1.2d
+725a3720c20e1ff4 uaddlv h0, v1.16b; umov w0, v0.h[0]; umov w1, v0.s[0]
+185ddae3524efb8c tbl v0.8b, {v1.16b}, v5.8b
+e62bbefcbfa5c254 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.8b, {v1.16b}, v5.8b
+a874e9f8c0c72a43 tbl v0.8b, {v1.16b, v2.16b}, v5.8b
+c7a7c474279765ff movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.8b, {v1.16b, v2.16b}, v5.8b
+edd18211d352cb47 tbl v0.8b, {v1.16b, v2.16b, v3.16b}, v5.8b
+a2180d974df2da83 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.8b, {v1.16b, v2.16b, v3.16b}, v5.8b
+05068eec57ea453b tbl v0.8b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.8b
+a69d83d65dfa33a7 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.8b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.8b
+dc756b43208e1eef tbl v0.16b, {v1.16b}, v5.16b
+4f5f50cf22f7deea movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.16b, {v1.16b}, v5.16b
+3bb24731e76ae0ab tbl v0.16b, {v1.16b, v2.16b}, v5.16b
+bf20246fee4229d0 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.16b, {v1.16b, v2.16b}, v5.16b
+a1b1b214a9787fc0 tbl v0.16b, {v1.16b, v2.16b, v3.16b}, v5.16b
+a6fc2e1388f5ae35 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.16b, {v1.16b, v2.16b, v3.16b}, v5.16b
+1af31b706af61f63 tbl v0.16b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.16b
+729d008ebf7583e9 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbl v0.16b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.16b
+a219776621efb6d7 mov v31.16b, v7.16b; movi v16.16b, #0x1f; and v5.16b, v5.16b, v16.16b; tbl v0.16b, {v31.16b, v0.16b}, v5.16b
+18bc558f2e41bc2b movi v0.8b, #5; tbl v0.8b, {v1.16b}, v0.8b
+d5257f5e0767da01 tbx v0.8b, {v1.16b}, v5.8b
+ab771e3afacc284b movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.8b, {v1.16b}, v5.8b
+f848fa634734401f tbx v0.8b, {v1.16b, v2.16b}, v5.8b
+cb316fe62acfe3d8 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.8b, {v1.16b, v2.16b}, v5.8b
+b8450960c75dfeba tbx v0.8b, {v1.16b, v2.16b, v3.16b}, v5.8b
+c7b19c918e8ca417 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.8b, {v1.16b, v2.16b, v3.16b}, v5.8b
+abce181606fc79fa tbx v0.8b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.8b
+3059ba3d66f7bb4f movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.8b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.8b
+1b4d7c87bbdda977 tbx v0.16b, {v1.16b}, v5.16b
+94c87a4fffaffcff movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.16b, {v1.16b}, v5.16b
+97fc9f5b702facf5 tbx v0.16b, {v1.16b, v2.16b}, v5.16b
+bca86cc73e5fb518 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.16b, {v1.16b, v2.16b}, v5.16b
+842f8db7620cd30b tbx v0.16b, {v1.16b, v2.16b, v3.16b}, v5.16b
+71b601a6f2518671 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.16b, {v1.16b, v2.16b, v3.16b}, v5.16b
+7d3c378e98ea26fe tbx v0.16b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.16b
+f7925a47d6aa0089 movi v16.16b, #0x47; and v5.16b, v5.16b, v16.16b; tbx v0.16b, {v1.16b, v2.16b, v3.16b, v4.16b}, v5.16b
+8a376bdb251ed581 mov v31.16b, v7.16b; movi v16.16b, #0x1f; and v5.16b, v5.16b, v16.16b; tbx v0.16b, {v31.16b, v0.16b}, v5.16b
+691a336ff916fbde movi v0.8b, #5; tbx v0.8b, {v1.16b}, v0.8b
+b6068b231590308c movi v16.16b, #0x0f; and v5.16b, v5.16b, v16.16b; tbl v1.16b, {v1.16b}, v5.16b; tbl v1.16b, {v1.16b}, v5.16b
+d6928940c7ccd05e uaddl v16.8h, v0.8b, v3.8b; uaddl v17.8h, v1.8b, v2.8b; movi v18.8h, #20; mul v17.8h, v17.8h, v18.8h; sub v16.8h, v16.8h, v17.8h; sqrshrun v0.8b, v16.8h, #5
+9cbc59d8a51bdf1f smull v16.4s, v1.4h, v0.h[0]; smlal v16.4s, v2.4h, v0.h[1]; smlal v16.4s, v3.4h, v0.h[2]; smlal v16.4s, v4.4h, v0.h[3]; sqrshrn v1.4h, v16.4s, #7; smull2 v17.4s, v1.8h, v0.h[4]; smlal2 v17.4s, v2.8h, v0.h[5]; sqrshrn2 v1.8h, v17.4s, #7
+d2f15598b24cecc3 uabdl v16.8h, v0.8b, v1.8b; uabal2 v16.8h, v0.16b, v1.16b; uabal v16.8h, v2.8b, v3.8b; uaddlv s0, v16.8h; fmov w0, s0
+06e345319563feaa uabd v16.16b, v0.16b, v1.16b; uaddlp v16.8h, v16.16b; uadalp v16.8h, v2.16b; addv h0, v16.8h; umov w0, v0.h[0]
+53007a3ed60b0160 xtn v16.2s, v1.2d; shrn v17.2s, v1.2d, #32; xtn v18.2s, v2.2d; umull v0.2d, v16.2s, v18.2s; umlal v0.2d, v17.2s, v18.2s; usra v3.2d, v0.2d, #26; shl v4.2d, v0.2d, #38
+60e9c5f4735c0856 shl v16.4s, v1.4s, #7; sri v16.4s, v1.4s, #25; eor v0.16b, v0.16b, v16.16b; ushr v17.2d, v2.2d, #63; sli v17.2d, v2.2d, #1
+c5c688f7b705aec5 cmeq v16.16b, v1.16b, v2.16b; shrn v16.8b, v16.8h, #4; fmov x0, d16; rbit x0, x0; clz x0, x0; lsr x0, x0, #2
+535314790d7ae97a sqxtn v0.4h, v1.4s; sqxtn2 v0.8h, v2.4s; sqxtun v0.8b, v0.8h; uqxtn2 v0.16b, v3.8h
+658dcc4bda3873ca ushll v16.8h, v1.8b, #0; ushll2 v17.8h, v1.16b, #0; mla v16.8h, v17.8h, v2.h[2]; uqshrn v0.8b, v16.8h, #6

@@ -119,10 +119,10 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
 make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
 (`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code with integers, and some of that with
-vectors** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for. `rilica inspect`
-counts the instructions of such objects by the names of their encodings, and the features that they need, so that one
-can see what a library asks for.
+and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
+registers and in vectors** ([What is translated](#what-is-translated-of-it)), which is why it has to be asked for.
+`rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
+so that one can see what a library asks for.
 
 Assembly that is written into C goes the same way, and nobody has to ask for it
 ([Assembly in C](#assembly-in-c)).
@@ -330,11 +330,14 @@ models.
   products and quotients, conditions, branches, calls, jumps by a table, the stack, barriers, the CRC32 instructions, and
   the relocations of addresses, literals and branches.
 - **Vector registers**: loads and stores of all kinds (`ldr`, `ldp`, `ld1` to `ld4` and `st1` to `st4` of whole registers and
-  of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic, `add`,
-  `sub`, `neg`, comparisons of integers, and the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their
-  like). Arguments and results of C in them are those of floating point, vectors, and structures of up to four of a kind.
-- Not yet: the rest of what vectors of integers have (products, shifts, widening and narrowing, sums that stay in their
-  range, tables), floating point, atomic instructions, system calls, and the lines of the source (`.debug_line`).
+  of single elements, `ld1r` to `ld4r`), moves of elements and between the kinds of registers, constants, logic,
+  comparisons, the orders of elements (`zip1`, `uzp1`, `trn1`, `ext`, `rev64` and their like), and the arithmetic of
+  integers: sums and products, also with one element for all, those that stay in their range or round, shifts, wider and
+  narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`). Arguments and results of C in them are those
+  of floating point, vectors, and structures of up to four of a kind.
+- Not yet: the instructions for vectors that a processor may lack (sums of products of bytes as `sdot`, `sqrdmlah`, the
+  product of 128 bits and the others that are for encryption), floating point, atomic instructions, system calls, and the
+  lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
 
@@ -345,14 +348,16 @@ Some of it is as it is because of what a program here is:
   stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
+- The bit that says that some result was kept in its range (`QC` of `fpsr`) is not kept, and code that reads it is not
+  translated.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
-`Instructions/IntegerInstructions.cs`), 1,110 for those of vectors (`VectorInstructions.cs`), and 47 that use the stack,
-call and jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what
-they can be, and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host
-that is one) it compares with the record of such a run.
+`Instructions/IntegerInstructions.cs`), 2,635 for those of vectors (`VectorInstructions.cs`,
+`VectorArithmeticInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs
+translated and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no
+such processor is at hand (qemu's user mode on Linux, or a host that is one) it compares with the record of such a run.
 
 ## The linker (`Rilica.Linker`)
 

@@ -495,6 +495,21 @@ internal sealed partial class FunctionLifter
             case A64Group.asimdmisc or A64Group.asisdmisc:
                 ComputeVectorOfOne(instruction);
                 break;
+            case A64Group.asimddiff or A64Group.asisddiff:
+                ComputeOtherWidth(instruction);
+                break;
+            case A64Group.asimdelem or A64Group.asisdelem:
+                ComputeWithElement(instruction);
+                break;
+            case A64Group.asimdshf or A64Group.asisdshf:
+                ShiftVector(instruction);
+                break;
+            case A64Group.asimdall or A64Group.asisdpair:
+                ReduceVector(instruction);
+                break;
+            case A64Group.asimdtbl:
+                LookUp(instruction);
+                break;
             case A64Group.asimdext:
                 Extract(instruction);
                 break;
