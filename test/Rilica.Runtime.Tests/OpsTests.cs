@@ -160,6 +160,19 @@ public unsafe class OpsTests
     }
 
     [Fact]
+    public void GivesTheDataOfAProgramBack()
+    {
+        // (in all more than a process has addresses for, if any of it stayed)
+        const long Size = 1L << 30;
+        for (int i = 0; i < 150_000; i++)
+        {
+            byte* made = (byte*)Ops.CreateImage(0, 0, 0, 0, Size, i % 2 == 0 ? 1 : 1 << 20);
+            made[Size - 1] = 1;
+            Ops.ReleaseImage((nint)made, Size);
+        }
+    }
+
+    [Fact]
     public void CopiesAndFillsBlocksAtAddressesOfTheHost()
     {
         // Short and past where the first byte is copied before the others, and overlapping either way

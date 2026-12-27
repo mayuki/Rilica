@@ -59,30 +59,95 @@ internal static unsafe partial class VirtualMemory
     }
 
     /// <summary>
-    /// Allocates zeroed memory for good, at a multiple of an alignment (a power of two) and of a page. The platform
-    /// has no memory behind a page of it until the page is touched, where it can reserve address space.
+    /// Allocates zeroed memory at a multiple of an alignment (a power of two) and of a page, which
+    /// <see cref="ReleaseZeroed"/> gives back. The platform has no memory behind a page of it until the page is touched,
+    /// where it can reserve address space.
     /// </summary>
     public static byte* AllocateZeroed(nuint size, nuint alignment)
     {
-        // A page of 64 KiB is a multiple of every platform's own
-        const nuint Page = 65536;
-        nuint committed = checked(size + Page - 1) & ~(Page - 1);
-        nuint aligned = Math.Max(alignment, Page);
-        byte* reserved = Reserve(checked(committed + aligned - 1));
-        if (reserved is not null)
+        nuint committed = PagesOf(size), aligned = Math.Max(alignment, Page);
+        byte* address = ReserveAligned(committed, aligned);
+        if (address is not null)
         {
-            byte* address = (byte*)(((nuint)reserved + aligned - 1) & ~(aligned - 1));
             if (Commit(address, committed))
             {
                 return address;
             }
 
-            Release(reserved, committed + aligned - 1);
+            Release(address, committed);
+        }
+
+        if (CanReserve)
+        {
+            throw new OutOfMemoryException();
         }
 
         byte* allocated = (byte*)NativeMemory.AlignedAlloc(committed, aligned);
         NativeMemory.Clear(allocated, committed);
         return allocated;
+    }
+
+    /// <summary>Gives back what <see cref="AllocateZeroed"/> gave for a size.</summary>
+    public static void ReleaseZeroed(byte* address, nuint size)
+    {
+        if (CanReserve)
+        {
+            Release(address, PagesOf(size));
+        }
+        else
+        {
+            NativeMemory.AlignedFree(address);
+        }
+    }
+
+    /// <summary>A multiple of every platform's own page. Windows reserves address space at multiples of it.</summary>
+    private const nuint Page = 65536;
+
+    private static nuint PagesOf(nuint size) => checked(size + Page - 1) & ~(Page - 1);
+
+    private static bool CanReserve => OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
+
+    /// <summary>Reserves address space that begins at a multiple of an alignment, and nothing around it; null when there is none.</summary>
+    private static byte* ReserveAligned(nuint size, nuint alignment)
+    {
+        nuint larger = checked(size + alignment);
+        if (!OperatingSystem.IsWindows())
+        {
+            byte* reserved = Reserve(larger);
+            if (reserved is null)
+            {
+                return null;
+            }
+
+            byte* aligned = AlignedIn(reserved);
+            if (aligned != reserved)
+            {
+                Release(reserved, (nuint)(aligned - reserved));
+            }
+
+            Release(aligned + size, (nuint)(reserved + larger - (aligned + size)));
+            return aligned;
+        }
+
+        // Windows gives a reservation back as a whole and by its first address alone, so that no part of a larger one will
+        // do. Where a larger one was, there is room at the right place, unless another thread takes it first
+        const int Attempts = 100;
+        byte* found = alignment == Page ? Reserve(size) : null;
+        for (int i = 0; found is null && alignment > Page && i < Attempts; i++)
+        {
+            byte* room = Reserve(larger);
+            if (room is null)
+            {
+                return null;
+            }
+
+            Release(room, larger);
+            found = (byte*)VirtualAlloc(AlignedIn(room), size, MemReserve, PageNoAccess);
+        }
+
+        return found;
+
+        byte* AlignedIn(byte* start) => (byte*)(((nuint)start + alignment - 1) & ~(alignment - 1));
     }
 
     public static void Release(byte* address, nuint size)
