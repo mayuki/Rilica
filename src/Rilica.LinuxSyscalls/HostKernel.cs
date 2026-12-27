@@ -36,9 +36,6 @@ internal static unsafe partial class HostKernel
     /// <summary>Whether files can be mapped into memory (<see cref="Map"/>, and what is done with such pages).</summary>
     public static bool HasMappings => s_isLinux || s_isMacOS || s_isWindows;
 
-    /// <summary>What a place in a file has to be a multiple of for the system to map the file from there.</summary>
-    public static long MappingGranularity { get; } = s_isWindows ? 65536 : Environment.SystemPageSize;
-
     /// <summary>
     /// Whether the system is to be given no page of a mapped file to read a file into, or to write one from. macOS waits
     /// for itself without end where it is a page of the file at the very place that is read or written, and the process
@@ -251,24 +248,30 @@ internal static unsafe partial class HostKernel
         s_isWindows ? Windows.GetStatus(path, flags, out status) :
         statx(CurrentDirectory, path, flags, BasicStatus, out status) == -1 ? -Marshal.GetLastPInvokeError() : 0;
 
-    /// <summary>Maps a file into memory at a place of the kernel's choice: the address, or an error.</summary>
+    /// <summary>Maps a file into memory at a place of the kernel's choice: the address of what was asked for, or an error.</summary>
     /// <param name="length">
     /// How much of the file. On Windows it may be less in the end: what the file does not have yet can be mapped of a
     /// file that is written to through its pages only.
     /// </param>
-    public static long Map(SafeFileHandle file, ref long length, int protection, bool shared, long offset)
+    /// <param name="offset">From which place of the file on: a multiple of the program's pages.</param>
+    /// <param name="before">
+    /// How much of the file is mapped before that: the system's pages may be larger than the program's, or it maps files from
+    /// certain places only.
+    /// </param>
+    public static long Map(SafeFileHandle file, ref long length, int protection, bool shared, long offset, out long before)
     {
         if (s_isWindows)
         {
-            return Windows.Map(file, ref length, protection, shared, offset);
+            return Windows.Map(file, ref length, protection, shared, offset, out before);
         }
 
         const int Shared = 1, Private = 2;
-        void* result = mmap(null, (nuint)length, protection, shared ? Shared : Private, file, offset);
-        return result == (void*)-1 ? Answer(-1) : (long)result;
+        before = offset % Environment.SystemPageSize;
+        void* result = mmap(null, (nuint)(length + before), protection, shared ? Shared : Private, file, offset - before);
+        return result == (void*)-1 ? Answer(-1) : (long)result + before;
     }
 
-    /// <summary>Gives back all that <see cref="Map"/> mapped at an address.</summary>
+    /// <summary>Gives back all that <see cref="Map"/> mapped, by where that begins and how much it is.</summary>
     public static void Unmap(long address, long length)
     {
         if (s_isWindows)

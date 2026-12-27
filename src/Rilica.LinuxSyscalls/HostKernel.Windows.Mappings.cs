@@ -13,11 +13,23 @@ internal static unsafe partial class HostKernel
     {
         private const uint NoAccess = 1, ReadOnlyPages = 2, ReadWritePages = 4, CopyOnWritePages = 8;
 
+        /// <summary>What a place in a file has to be a multiple of for Windows to map the file from there.</summary>
+        private const long Granularity = 65536;
+
         /// <summary>Pages that are a file's.</summary>
+        /// <param name="address">Where they begin.</param>
         /// <param name="section">What the pages are mapped from, as long as the file was when it was last looked at.</param>
         /// <param name="file">The file, which the program may have closed.</param>
-        private sealed class View(nint section, SafeFileHandle file, FileKey key, long offset, long length, uint writable) : IDisposable
+        /// <param name="pages">What the pages are for before the program says otherwise.</param>
+        private sealed class View(long address, nint section, SafeFileHandle file, FileKey key, long offset, long length, uint writable, uint pages) : IDisposable
         {
+            /// <summary>
+            /// What pages are for that the file does not have yet, which Windows can be told of no sooner: each from its place to
+            /// that of the next.
+            /// </summary>
+            private List<(long Start, uint Pages)> _later = [(0, pages)];
+
+            public long Address => address;
             public nint Section => section;
             public SafeFileHandle File => file;
             public FileKey Key => key;
@@ -25,15 +37,39 @@ internal static unsafe partial class HostKernel
             /// <summary>What pages that may be written to are for Windows: the file's, or copies once they are written to.</summary>
             public uint Writable => writable;
 
-            /// <summary>What the program does with pages that the file does not have yet.</summary>
-            public uint Later { get; set; }
-
             /// <summary>How much there is of it to access.</summary>
             public long Accessible { get; private set; }
 
             public bool Grows => Accessible < length;
 
             public void SetFileSize(long size) => Accessible = Math.Min(ProgramMemory.PageUp(size) - offset, length);
+
+            /// <summary>Keeps what a range of pages is for until the file has them.</summary>
+            public void SetLater(long start, long end, uint pages)
+            {
+                uint after = _later.FindLast(part => part.Start <= end).Pages;
+                _later = [.. _later.TakeWhile(part => part.Start < start), (start, pages), (end, after), .. _later.SkipWhile(part => part.Start <= end)];
+                for (int i = _later.Count - 1; i > 0; i--)
+                {
+                    if (_later[i].Pages == _later[i - 1].Pages)
+                    {
+                        _later.RemoveAt(i);
+                    }
+                }
+            }
+
+            /// <summary>What the pages of a range are for once the file has them.</summary>
+            public IEnumerable<(long Start, long End, uint Pages)> Later(long start, long end)
+            {
+                for (int i = 0; i < _later.Count; i++)
+                {
+                    long from = Math.Max(_later[i].Start, start), to = Math.Min(i + 1 < _later.Count ? _later[i + 1].Start : length, end);
+                    if (from < to)
+                    {
+                        yield return (from, to, _later[i].Pages);
+                    }
+                }
+            }
 
             public void Dispose()
             {
@@ -48,12 +84,13 @@ internal static unsafe partial class HostKernel
         /// <summary>How many of them are for more than their files have.</summary>
         private static int s_growing;
 
-        public static long Map(SafeFileHandle file, ref long length, int protection, bool shared, long offset)
+        public static long Map(SafeFileHandle file, ref long length, int protection, bool shared, long offset, out long before)
         {
             const uint Query = 1, MayWrite = 2, MayRead = 4, MayExtend = 0x10, Commit = 0x8000000, Reserve = 0x2000;
             const long LargestAddress = 1L << 47;
             const int AccessDenied = unchecked((int)0xc0000022), ThisProcess = -1, NotInherited = 2;
             bool writes = (protection & 2) != 0;
+            before = 0;
             if (length > LargestAddress - offset)
             {
                 return -(long)LinuxErrno.NoMemory;
@@ -64,11 +101,16 @@ internal static unsafe partial class HostKernel
                 return LastError();
             }
 
-            if (offset >= standard.Size)
+            if (standard.Size == 0)
             {
                 // (where Linux has pages that become the file's later)
                 return -(long)LinuxErrno.Invalid;
             }
+
+            // From a place that the file has: what the program asks for may begin after the file's end
+            long from = Math.Min(offset, standard.Size - 1) / Granularity * Granularity;
+            before = offset - from;
+            long whole = length + before;
 
             nint section;
             int status;
@@ -97,12 +139,17 @@ internal static unsafe partial class HostKernel
             bool mayGrow = access == ReadWritePages;
             if (!mayGrow)
             {
-                length = Math.Min(length, ProgramMemory.PageUp(standard.Size) - offset);
+                whole = Math.Min(whole, ProgramMemory.PageUp(standard.Size) - from);
+                if (whole <= before)
+                {
+                    CloseHandle(section);
+                    return -(long)LinuxErrno.Invalid;
+                }
             }
 
             void* address = null;
-            nuint size = (nuint)length;
-            status = NtMapViewOfSection(section, ThisProcess, &address, 0, 0, &offset, &size, NotInherited, mayGrow ? Reserve : 0, access);
+            nuint size = (nuint)whole;
+            status = NtMapViewOfSection(section, ThisProcess, &address, 0, 0, &from, &size, NotInherited, mayGrow ? Reserve : 0, access);
             if (status < 0)
             {
                 CloseHandle(section);
@@ -118,23 +165,24 @@ internal static unsafe partial class HostKernel
                 return error;
             }
 
-            var view = new View(section, duplicate, key, offset, length, access == ReadOnlyPages ? ReadOnlyPages : writable) { Later = access };
+            var view = new View((long)address, section, duplicate, key, from, whole, access == ReadOnlyPages ? ReadOnlyPages : writable, access);
             view.SetFileSize(standard.Size);
             lock (s_views)
             {
-                s_views.Add((long)address, view);
+                s_views.Add(view.Address, view);
                 s_growing += view.Grows ? 1 : 0;
             }
 
             if (access != ReadOnlyPages && !writes || (protection & 3) == 0)
             {
-                Protect((long)address, length, protection);
+                Protect(view.Address, whole, protection);
             }
 
-            return (long)address;
+            length = whole - before;
+            return view.Address + before;
         }
 
-        /// <summary>Gives back pages of a file, all of those that <see cref="Map"/> mapped at an address.</summary>
+        /// <summary>Gives back pages of a file, all of those that <see cref="Map"/> mapped, by where they begin.</summary>
         public static void Unmap(long address)
         {
             lock (s_views)
@@ -164,7 +212,7 @@ internal static unsafe partial class HostKernel
             }
 
             var view = s_views.GetValueAtIndex(low - 1);
-            length = Math.Clamp(s_views.GetKeyAtIndex(low - 1) + view.Accessible - address, 0, length);
+            length = Math.Clamp(view.Address + view.Accessible - address, 0, length);
             return view;
         }
 
@@ -186,7 +234,8 @@ internal static unsafe partial class HostKernel
 
                 if (accessible < length)
                 {
-                    view.Later = pages;
+                    long start = address - view.Address;
+                    view.SetLater(start + accessible, start + length, pages);
                 }
 
                 return accessible == 0 || VirtualProtect((void*)address, (nuint)accessible, pages, out _) ? 0 : LastError();
@@ -265,7 +314,7 @@ internal static unsafe partial class HostKernel
 
             lock (s_views)
             {
-                foreach (var (address, view) in s_views)
+                foreach (var view in s_views.Values)
                 {
                     long before = view.Accessible;
                     if (!view.Grows || view.Key != key || !GetFileInformation(file, StandardInformation, out Standard standard, (uint)sizeof(Standard)))
@@ -282,9 +331,12 @@ internal static unsafe partial class HostKernel
 
                     view.SetFileSize(size);
                     s_growing -= view.Grows ? 0 : 1;
-                    if (view.Later != ReadWritePages && view.Accessible > before)
+                    foreach (var (start, end, pages) in view.Later(before, view.Accessible))
                     {
-                        VirtualProtect((void*)(address + before), (nuint)(view.Accessible - before), view.Later, out _);
+                        if (pages != ReadWritePages)
+                        {
+                            VirtualProtect((void*)(view.Address + start), (nuint)(end - start), pages, out _);
+                        }
                     }
                 }
             }
