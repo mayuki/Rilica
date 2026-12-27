@@ -102,7 +102,7 @@ internal static unsafe partial class HostKernel
                     (true, true) => pwritev64(file, first, buffers.Length, place),
                 };
             }
-            while (IsInterrupted(result));
+            while (IsInterrupted(result) && SystemWait.GoesOn);
 
             return AnswerOf(result);
         }

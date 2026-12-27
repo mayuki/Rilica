@@ -14,8 +14,12 @@ namespace Rilica.Runtime;
 /// </remarks>
 internal static unsafe partial class HostProcess
 {
-    /// <summary>The size of a program's stack: what Linux gives the first thread of a process.</summary>
-    private const int StackSize = 8 << 20;
+    /// <summary>
+    /// The size of the stack of the thread that runs a program. Linux gives the first thread of a process 8 MiB, but .NET's
+    /// frames are larger than a C compiler's, and a program with a memory of its own has its variables there besides. So a
+    /// program that recurses as deep as it may natively would end here. What is not used of it takes addresses and no memory.
+    /// </summary>
+    private const int StackSize = 256 << 20;
 
     /// <summary>
     /// The name that the process was started by, as a native program has it in <c>argv[0]</c>: a program that is several
@@ -194,6 +198,7 @@ internal static unsafe partial class HostProcess
     /// </summary>
     public static int Run(Func<int> program)
     {
+        IsTheProgram = true;
         FindClosedStreams();
         int exitCode = 0;
         var thread = new Thread(() => exitCode = program(), StackSize);
@@ -201,6 +206,9 @@ internal static unsafe partial class HostProcess
         thread.Join();
         return exitCode;
     }
+
+    /// <summary>Whether the process is a program that <see cref="Run"/> runs, and not one that has a program of C in it.</summary>
+    public static bool IsTheProgram { get; private set; }
 
     /// <summary>
     /// The standard streams that whoever started the process closed (<c>>&amp;-</c>), a bit for each. .NET would read and

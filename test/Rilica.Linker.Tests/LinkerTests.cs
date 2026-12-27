@@ -1298,6 +1298,19 @@ public class LinkerTests
         Assert.Contains("stack", Assert.Throws<LinkException>(() => Link(sized, Plain)).Message);
     }
 
+    /// <summary>A variable without a size (an empty array of C) has an address, which may lie past the last byte of the data or before the first.</summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Host, "char flag = 1; _Alignas(64) char empty[0];")]
+    [InlineData(AddressModel.Isolated, "_Alignas(64) char empty[0]; char flag = 1;")]
+    [InlineData(AddressModel.Host, "_Alignas(64) char empty[0]; char flag = 1;")]
+    public void AVariableOfNoSizeMayLieOutsideTheData(AddressModel model, string variables)
+    {
+        var program = Link(new LinkOptions { AddressModel = model }, variables + " char *where(void) { return empty; } char *other(void) { return &flag; }");
+        Assert.Equal(1, Memory(program, Address(program, "flag"), 1)[0]);
+        Assert.Equal(0, Address(program, "empty") % 64);
+    }
+
     [Fact]
     public void RefusesWhatDoesNotGoWithHostAddresses()
     {
