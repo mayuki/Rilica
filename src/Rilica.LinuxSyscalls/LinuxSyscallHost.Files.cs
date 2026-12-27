@@ -2026,24 +2026,36 @@ public sealed partial class LinuxSyscallHost
 
     private readonly ref struct Renaming
     {
-        private readonly bool _isKnown;
+        private readonly bool _isCounted, _isBesideOthers;
 
         public Renaming(LinuxSyscallHost host)
         {
-            // (a call that is alone asks for a name by itself, and one that has the host's lock goes without, as with Use)
-            if (OperatingSystem.IsWindows() && !host._lock.IsHeldByCurrentThread && !s_renames.IsWriteLockHeld)
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            // (one that asks again is alone already, and one that has the host's lock goes without, as with Use. Who looks
+            // for something beside them has to know of both)
+            _isBesideOthers = !host._lock.IsHeldByCurrentThread && !s_renames.IsWriteLockHeld;
+            if (_isBesideOthers)
             {
                 s_renames.EnterReadLock();
-                Interlocked.Increment(ref s_renamesBegun);
-                _isKnown = true;
             }
+
+            Interlocked.Increment(ref s_renamesBegun);
+            _isCounted = true;
         }
 
         public void Dispose()
         {
-            if (_isKnown)
+            if (_isCounted)
             {
                 Interlocked.Increment(ref s_renamesEnded);
+            }
+
+            if (_isBesideOthers)
+            {
                 s_renames.ExitReadLock();
             }
         }

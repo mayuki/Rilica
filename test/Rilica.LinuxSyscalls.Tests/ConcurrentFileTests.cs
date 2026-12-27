@@ -253,8 +253,11 @@ public sealed partial class ConcurrentFileTests : IDisposable
     /// A name that something else takes over is there all the time, also for who goes through it, and what is not there is
     /// not found by that either. (Windows itself puts no directory in the place of another, so there it is two steps.)
     /// </summary>
-    [Fact]
-    public void ADirectoryThatIsReplacedIsThereAllTheTime()
+    /// <param name="threads">How many replace it. They take what they make from each other, so some find nothing to rename.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void ADirectoryThatIsReplacedIsThereAllTheTime(int threads)
     {
         Directory.CreateDirectory(Path.Join(_directory, "name"));
         long name = Text("/name"), next = Text("/next"), through = Text("/name/."), nothing = Text("/nothing"), buffer = Text(new string(' ', 200));
@@ -267,17 +270,20 @@ public sealed partial class ConcurrentFileTests : IDisposable
             Looks("open", 0, () => Call(OpenAt, Here, name) is >= 0 and var descriptor ? Call(Close, descriptor) : NoEntry),
             Looks("access to nothing", NoEntry, () => Call(Access, Here, nothing)),
         ];
-        long result = 0;
-        Start(() =>
+        Thread[] renames = [.. Enumerable.Range(0, threads).Select(_ => Start(() =>
         {
-            for (int i = 0; i < 500 && result == 0; i++)
+            for (int i = 0; i < 500; i++)
             {
-                result = Call(MakeDirectory, Here, next, 0x1ed) is not 0 and var error ? error : Call(RenameAt, Here, next, Here, name);
+                long made = Call(MakeDirectory, Here, next, 0x1ed), renamed = Call(RenameAt, Here, next, Here, name);
+                if ((made, renamed) is not (0, 0) && (threads == 1 || made is not (0 or Exists) || renamed is not (0 or NoEntry)))
+                {
+                    wrong.Enqueue($"mkdir: {made}, rename: {renamed}");
+                }
             }
-        }).Join();
+        }))];
+        Array.ForEach(renames, static thread => thread.Join());
         Volatile.Write(ref isOver, true);
         Array.ForEach(looks, static thread => thread.Join());
-        Assert.Equal(0, result);
         Assert.Empty(wrong);
 
         Thread Looks(string what, long expected, Func<long> call) => Start(() =>
