@@ -125,7 +125,10 @@ internal static unsafe partial class HostKernel
 
     /// <summary>Opens a file: 0, or an error.</summary>
     /// <param name="append">Whether it is written behind its end, wherever that is by then.</param>
-    /// <param name="nonBlocking">Whether neither this nor what is done with the file waits for the other end, where it is a pipe.</param>
+    /// <param name="nonBlocking">
+    /// Whether neither this nor what is done with the file waits for the other end, where it is a pipe. A wait here is ended by
+    /// what ends one of <see cref="SystemWait"/>.
+    /// </param>
     /// <param name="permissions">Those of a file that is made.</param>
     public static long Open(string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, int permissions, out SafeFileHandle file)
     {
@@ -152,7 +155,7 @@ internal static unsafe partial class HostKernel
         {
             result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
         }
-        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+        while (IsInterrupted(result) && SystemWait.GoesOn);
 
         // (a socket cannot be opened, which macOS says otherwise)
         long answer = Answer(result);

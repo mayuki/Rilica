@@ -1,0 +1,223 @@
+using System.Diagnostics;
+using Rilica.Linker;
+
+namespace Rilica.LinuxSyscalls.Tests;
+
+/// <summary>
+/// A pipe that has a name (<c>mkfifo</c>), whose <c>open</c> waits until somebody opens the other end. The programs say
+/// what they say as built for Linux by itself.
+/// </summary>
+public sealed class NamedPipeTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("rilica-named-pipe-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private const string Signals =
+        """
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <string.h>
+        #include <sys/stat.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        static volatile sig_atomic_t count, open_at = -1, other = -1;
+
+        static void handler(int signal)
+        {
+            // (both ends at once, which waits for nobody)
+            if (++count == open_at) other = open("/pipe", O_RDWR);
+        }
+
+        static void timer(int flags, int first, int then)
+        {
+            struct sigaction action = { .sa_handler = handler, .sa_flags = flags };
+            struct itimerval time = { { 0, then }, { 0, first } };
+            sigaction(SIGALRM, &action, 0);
+            count = 0;
+            setitimer(ITIMER_REAL, &time, 0);
+        }
+
+        static void show(const char *name, int fd)
+        {
+            int error = errno, seen = count;
+            timer(0, 0, 0);
+            if (fd >= 0) printf("%s %d after %d\n", name, fd, seen);
+            else printf("%s %s after %d\n", name, error == EINTR ? "EINTR" : strerror(error), seen);
+        }
+
+        int main(void)
+        {
+            // A handler ends the wait, whichever end is opened
+            timer(0, 20000, 0);
+            show("read", open("/pipe", O_RDONLY));
+            timer(0, 20000, 0);
+            show("write", open("/pipe", O_WRONLY));
+            umask(022);
+            timer(0, 20000, 0);
+            show("create", open("/pipe", O_WRONLY | O_CREAT, 0600));
+
+            // With SA_RESTART it goes on, until there is somebody
+            open_at = 3;
+            timer(SA_RESTART, 20000, 20000);
+            int fd = open("/pipe", O_RDONLY);
+            timer(0, 0, 0);
+            printf("restarts %d %d\n", fd >= 0, other >= 0 && other != fd);
+            open_at = -1;
+            char text[4] = "";
+            write(other, "abc", 3);
+            printf("%zd %s\n", read(fd, text, 3), text);
+            close(fd);
+            close(other);
+
+            // A file is there without a wait, and nothing interrupts that
+            int failed = 0;
+            timer(0, 200, 200);
+            while (count < 200) {
+                if ((fd = open("/file", O_RDWR | O_CREAT, 0600)) < 0) failed++;
+                else close(fd);
+            }
+            timer(0, 0, 0);
+            printf("file %d\n", failed);
+
+            // (none was lost)
+            printf("next %d\n", open("/file", O_RDONLY));
+            return 0;
+        }
+        """;
+
+    private const string SignalsOutput =
+        """
+        read EINTR after 1
+        write EINTR after 1
+        create EINTR after 1
+        restarts 1 1
+        3 abc
+        file 0
+        next 3
+
+        """;
+
+    private const string Threads =
+        """
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <pthread.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <unistd.h>
+
+        static volatile int begun, ended;
+
+        static void handler(int signal) { }
+
+        static void *reads(void *unused)
+        {
+            int fd = open("/pipe", O_RDONLY);
+            long sum = 0;
+            for (unsigned char byte; read(fd, &byte, 1) == 1;) sum += byte;
+            close(fd);
+            return (void *)sum;
+        }
+
+        static void *waits(void *unused)
+        {
+            begun = 1;
+            int fd = open("/pipe", O_RDONLY);
+            long error = fd < 0 ? errno : 0;
+            ended = 1;
+            return (void *)error;
+        }
+
+        int main(void)
+        {
+            pthread_t thread;
+            void *result;
+
+            // The two ends are opened by two threads, one of which waits for the other
+            int right = 0;
+            for (int i = 0; i < 100; i++) {
+                pthread_create(&thread, 0, reads, 0);
+                if (i % 2) usleep(500);
+                int fd = open("/pipe", O_WRONLY);
+                write(fd, "\1\2\3", 3);
+                close(fd);
+                pthread_join(thread, &result);
+                right += (long)result == 6;
+            }
+            printf("both ends %d\n", right);
+
+            // What waits keeps no other from its files, and a signal for it ends the wait
+            sigaction(SIGUSR1, &(struct sigaction) { .sa_handler = handler }, 0);
+            pthread_create(&thread, 0, waits, 0);
+            while (!begun) { }
+            usleep(20000);
+            int file = open("/file", O_RDWR | O_CREAT, 0600);
+            long written = write(file, "x", 1);
+            printf("file %ld %d %d\n", written, close(file), ended);
+            pthread_kill(thread, SIGUSR1);
+            pthread_join(thread, &result);
+            printf("%s\n", (long)result == EINTR ? "EINTR" : "another");
+
+            // It can be cancelled
+            begun = ended = 0;
+            pthread_create(&thread, 0, waits, 0);
+            while (!begun) { }
+            usleep(20000);
+            pthread_cancel(thread);
+            pthread_join(thread, &result);
+            printf("cancelled %d %d\n", result == PTHREAD_CANCELED, ended);
+            printf("next %d\n", open("/file", O_RDONLY));
+
+            // The program ends all the same
+            begun = 0;
+            pthread_create(&thread, 0, waits, 0);
+            while (!begun) { }
+            usleep(20000);
+            return 0;
+        }
+        """;
+
+    private const string ThreadsOutput =
+        """
+        both ends 100
+        file 1 0 0
+        EINTR
+        cancelled 1 0
+        next 3
+
+        """;
+
+    [Theory]
+    [InlineData(Signals, SignalsOutput, AddressModel.Isolated)]
+    [InlineData(Signals, SignalsOutput, AddressModel.Host)]
+    [InlineData(Threads, ThreadsOutput, AddressModel.Host)]
+    public void IsOpenedAsOnLinux(string source, string output, AddressModel model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no pipes among its files.");
+        string pipe = Path.Combine(_directory, "pipe");
+        using (var make = Process.Start("mkfifo", [pipe]))
+        {
+            make.WaitForExit();
+        }
+
+        var program = LinuxProgram.BuildWithLibc(source, model);
+        program.Host.RootDirectory = _directory;
+        int code = -1;
+        Exception? error = null;
+        var thread = new Thread(() => error = Record.Exception(() => code = program.Run()), 8 << 20) { IsBackground = true };
+        thread.Start();
+
+        // (a program that still waits keeps its memory: it may go on when the test is over)
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), $"The program does not end. It said: {program.Output}");
+        using (program)
+        {
+            Assert.Null(error);
+            Assert.Equal((output, "", 0), (program.Output, program.Error, code));
+            Assert.Empty(program.Logged);
+        }
+    }
+}
