@@ -171,6 +171,28 @@ public abstract unsafe class FusedOperationTests(int widest)
         Run(count, bits, $"{x}%r = add {type} %x, %x", static (a, _, _) => a + a, isSigned);
     }
 
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void ElementsAreWidenedAndShifted(int count, int bits, bool isSigned)
+    {
+        string type = $"<{count} x i{2 * bits}>", x = Widen("x", "a", count, bits, isSigned);
+        foreach (int by in (int[])[1, bits - 1, bits, (2 * bits) - 1])
+        {
+            string places = string.Join(", ", Enumerable.Repeat($"i{2 * bits} {by}", count));
+            var calls = Run(count, bits, $"{x}%r = shl {type} %x, <{places}>", (a, _, _) => a << by, isSigned);
+            int size = 2 * bits * count;
+            if (Math.Min(size, widest) <= 128 && size <= 256)
+            {
+                // (the instruction shifts by less than an element of what is widened has bits)
+                Assert.Equal(by < bits ? 1 : 0, calls.Count(static call => call == "VectorShiftLeftWidened"));
+                Assert.Equal(by < bits && size > widest ? 1 : 0, calls.Count(static call => call == "VectorShiftLeftWidenedUpper"));
+            }
+
+            // What is widened and used otherwise too is widened by itself
+            Run(count, bits, $"{x}%s = shl {type} %x, <{places}>\n%r = xor {type} %s, %x", (a, _, _) => (a << by) ^ a, isSigned);
+        }
+    }
+
     private static BigInteger Signed(BigInteger value, int bits) => value >= BigInteger.One << (bits - 1) ? value - (BigInteger.One << bits) : value;
 
     [Theory]
@@ -242,6 +264,9 @@ public abstract unsafe class FusedOperationTests(int widest)
         Assert.Contains("VectorAddWidenedUpper", Run(all, bits, $"{x}%r = add {type} %c, %x", static (a, _, c) => c + a, isSigned, count));
         Assert.Contains("VectorAddBothWidenedUpper", Run(all, bits, $"{x}{y}%r = add {type} %x, %y", static (a, b, _) => a + b, isSigned, count));
         Assert.Contains("VectorSubtractBothWidenedUpper", Run(all, bits, $"{x}{y}%r = sub {type} %x, %y", static (a, b, _) => a - b, isSigned, count));
+        Assert.Contains(
+            "VectorShiftLeftWidenedUpper",
+            Run(all, bits, $"{x}%r = shl {type} %x, <{string.Join(", ", Enumerable.Repeat($"i{2 * bits} 3", count))}>", static (a, _, _) => a << 3, isSigned, count));
         Assert.Contains("VectorMultiplyWidenedUpper", Run(all, bits, $"{x}{y}%r = mul {type} %x, %y", static (a, b, _) => a * b, isSigned, count));
         Assert.Contains(
             "VectorMultiplyWidenedUpperAndAdd", Run(all, bits, $"{x}{y}%p = mul {type} %x, %y\n%r = add {type} %p, %c", static (a, b, c) => c + (a * b), isSigned, count));
