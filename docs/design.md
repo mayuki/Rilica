@@ -3032,9 +3032,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   has such a place too, but nothing that a file is opened with says to write behind the end and to read anywhere: there
   the host keeps that, and asks for it with each write. A read or a write at a place of the call's own (`pread`,
   `pwrite`) moves the file's place there, and the host puts it back: threads of the process never see that, another
-  process that has the same open file may. And a `pwrite` to a file of `O_APPEND` writes at the place that it says there,
-  as POSIX has it, where Linux writes behind the end. A pipe among the files (`mkfifo`) is one of the system's as well, with
-  `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program may open meanwhile.
+  process that has the same open file may. A `pwrite` to a file of `O_APPEND` writes behind the end, whatever place it
+  names, as on Linux. Windows and macOS would write where it says, so there the host writes as `write` does and puts
+  the place back. On macOS another thread that uses that very file's place meanwhile may meet that: a `read` finds it
+  moved, and what a `read`, a `write` or an `lseek` makes of it may be undone. A pipe among the files (`mkfifo`) is one
+  of the system's as well, with `O_NONBLOCK`. Its `open` waits for the other end, which another thread of the program
+  may open meanwhile.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
