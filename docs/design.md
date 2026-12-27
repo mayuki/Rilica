@@ -2662,10 +2662,11 @@ start the program (`LinuxSyscallHost.Processes.cs`).
 
 - **The numbers of descriptors are the program's**, and the system knows what they stand for by others. So the host
   does itself what the list says (`posix_spawn_file_actions_adddup2` and so on), on a list of what the program has open,
-  and opens the files of the list as it opens any of the program's. Then all that the other program is to have, which is
-  what is not marked `FD_CLOEXEC`, gets one more descriptor of the system's, with a number behind all of the program's,
-  and the system's `posix_spawn` moves each from there to its place: so none is written over that is needed yet. What the
-  process has open besides is .NET's, and marked so that no other program has it.
+  and opens the files of the list as it opens any of the program's. Then the system's `posix_spawn` has the other
+  process move all that its program is to have, which is what is not marked `FD_CLOEXEC`: first what has a number that
+  may be the program's to one behind all of these, then each to its place, so none is written over that is needed yet.
+  This process makes no copies, since it would lose its locks on a file (`fcntl`) when it closes one. What it has open
+  besides is .NET's, and marked so that no other program has it.
 - **The directory** is the program's, which the process's need not be (`posix_spawn_file_actions_addchdir_np`; glibc has
   that since 2.29, and with an older one a program in another directory than the process's starts none, `ENOSYS`).
 - **The search in `PATH`** (`posix_spawnp`) is the host's, by the program's own `PATH`, which it may have changed: it
@@ -2688,6 +2689,9 @@ start the program (`LinuxSyscallHost.Processes.cs`).
 What is not as natively:
 
 - **No handler is called** when one ends (`SIGCHLD`).
+- **A file that the list opens** (`posix_spawn_file_actions_addopen`) is opened by this process. Where it is one that
+  the program has locked by `fcntl`, the locks end, and where it is a pipe (`mkfifo`), the program's other threads can
+  open and close nothing until somebody opens the other end.
 - **`kill(0, ...)` and `kill(-1, ...)`** reach the program and those that it has started, and no others of the group or
   of the user.
 - **A stream that the caller has set** (`LinuxSyscallHost.StandardOutput`) is nothing that another program can have. It

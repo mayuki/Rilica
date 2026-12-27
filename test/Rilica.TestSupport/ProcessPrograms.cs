@@ -412,6 +412,12 @@ public static class ProcessPrograms
             memset(&info, 0x11, sizeof info);
             say("waitid", waitid(P_ALL, 0, &info, WEXITED | WNOHANG), info.si_pid);
             say("kill 0", kill(child, 0), 0);
+
+            /* Neither is it of the group 1, nor a thread, and to ask for these changes nothing for it */
+            errno = 0;
+            say("group 1", getpgrp() == 1 ? -1 : waitid(P_PGID, 1, &info, WEXITED | WNOHANG), getpgrp() == 1 ? ECHILD : errno);
+            errno = 0;
+            say("clone", waitpid(-1, &status, __WCLONE | WNOHANG), errno);
             write(gate[1], "x\n", 2);
 
             /* What became of it is told as often as it is asked for, until it is taken */
@@ -490,6 +496,8 @@ public static class ProcessPrograms
         lives 0 55
         waitid 0 0
         kill 0 0 0
+        group 1 -1 a
+        clone -1 a
         waitid 0 7
         1 1 1 1
         waitid 0 7

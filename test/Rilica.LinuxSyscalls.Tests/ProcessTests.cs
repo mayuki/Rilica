@@ -102,6 +102,34 @@ public sealed class ProcessTests : IDisposable
         Assert.Equal(ProcessPrograms.OutputOfWaits.ReplaceLineEndings("\n") + "\n", program.Output);
     }
 
+    /// <summary>No C library has the last argument, which would be left as it was.</summary>
+    [Fact]
+    public void AreNotWaitedForWithAnArgumentThatNothingIsDoneWith()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), HasNoProcesses);
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <stdio.h>
+            #include <sys/resource.h>
+            #include <sys/syscall.h>
+            #include <sys/wait.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                siginfo_t info;
+                struct rusage usage;
+                for (int i = 0; i < 2; i++) printf("%ld %d;", syscall(SYS_waitid, P_ALL, 0, &info, WEXITED | WNOHANG, i ? &usage : 0), errno);
+                return 0;
+            }
+            """;
+        using var program = Build(Source, AddressModel.Isolated);
+
+        Assert.Equal(0, program.Run());
+        Assert.Equal("-1 10;-1 38;", program.Output);
+    }
+
     /// <summary>What a program reads that waits for it in a <c>poll</c> meanwhile, and what the host makes itself on macOS.</summary>
     [Theory]
     [InlineData(false)]

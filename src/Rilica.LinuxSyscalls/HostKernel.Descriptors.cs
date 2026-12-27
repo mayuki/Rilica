@@ -141,7 +141,7 @@ internal static unsafe partial class HostKernel
 
         // (a program that is started before the ends are marked would have them, and the other end not see them closed)
         long answer;
-        lock (s_starting)
+        lock (Starting)
         {
             answer = TakePair(Answer(pipe(ends)), ends, out read, out write);
             if (answer >= 0)

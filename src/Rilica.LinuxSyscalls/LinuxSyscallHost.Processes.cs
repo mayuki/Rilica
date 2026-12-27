@@ -91,7 +91,7 @@ public sealed partial class LinuxSyscallHost
         var asked = MemoryMarshal.Read<AskedProgram>(_memory.GetSpan(program, Unsafe.SizeOf<AskedProgram>()));
         fixed (byte** arguments = PointersTo(asked.Arguments), variables = PointersTo(asked.Variables))
         {
-            using var process = new HostKernel.NewProcess();
+            var process = new HostKernel.NewProcess();
             var used = new List<IDisposable>();
             try
             {
@@ -124,9 +124,11 @@ public sealed partial class LinuxSyscallHost
             {
                 int flags = (int)asked.Flags;
                 bool leads = (flags & HostKernel.NewProcess.HasSession) != 0 || ((flags & HostKernel.NewProcess.HasGroup) != 0 && (int)asked.Group == 0);
-                _children.Add((int)result, leads ? result
+
+                // (the number may be there: nobody asks for the end of those that a program ignores the end of)
+                _children[(int)result] = leads ? result
                     : (flags & HostKernel.NewProcess.HasGroup) != 0 ? (int)asked.Group
-                    : HostKernel.GetGroup(0));
+                    : HostKernel.GetGroup(0);
             }
 
             return result;
@@ -327,7 +329,7 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Has the other program have the descriptors, each by the program's number. What this process has them by are other
-    /// numbers, which may be the program's for something else: so each is given one more first, behind all of the program's.
+    /// numbers, which nothing else is to have until the other program has started.
     /// </summary>
     private long Give(HostKernel.NewProcess process, Dictionary<int, Descriptor> given, HashSet<int> closed, List<IDisposable> used)
     {
@@ -340,7 +342,6 @@ public sealed partial class LinuxSyscallHost
             }
         }
 
-        int behind = 1 + given.Keys.Where(number => !closed.Contains(number)).DefaultIfEmpty(StandardStreams).Max();
         foreach (var (number, open) in given)
         {
             if (closed.Contains(number))
@@ -360,20 +361,13 @@ public sealed partial class LinuxSyscallHost
                 continue;
             }
 
+            used.Add(new Held(handle));
             if (handle.DangerousGetHandle() == number && HostKernel.IsInherited(number))
             {
                 continue;
             }
 
-            result = HostKernel.DuplicateFrom(handle, behind, out var source);
-            if (result < 0)
-            {
-                // (there is no number so high)
-                return result == Error(LinuxErrno.Invalid) ? Error(LinuxErrno.TooManyOpenFiles) : result;
-            }
-
-            used.Add(source);
-            process.Give((int)source.DangerousGetHandle(), number);
+            process.Give((int)handle.DangerousGetHandle(), number);
         }
 
         foreach (int number in closed)
@@ -386,6 +380,21 @@ public sealed partial class LinuxSyscallHost
         }
 
         return 0;
+    }
+
+    /// <summary>A descriptor that stays open until this is disposed, also where another thread closes it before.</summary>
+    private sealed class Held : IDisposable
+    {
+        private readonly SafeHandle _handle;
+
+        public Held(SafeHandle handle)
+        {
+            bool isHeld = false;
+            handle.DangerousAddRef(ref isHeld);
+            _handle = handle;
+        }
+
+        public void Dispose() => _handle.DangerousRelease();
     }
 
     /// <summary>What the system has of a descriptor, or null for one that is the host's own alone.</summary>
@@ -475,9 +484,16 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// The options of a wait: that it does not wait, what is told besides an end (and that too, in <c>waitid</c>), that it
-    /// stays to be told again, and those for threads, which change nothing for a process.
+    /// stays to be told again, and those for threads, of which one asks for no process that is started here.
     /// </summary>
     private const long NoHang = 1, Stopped = 2, Exited = 4, Continued = 8, NoWait = 0x1000000, OfThreads = 0xe0000000;
+
+    /// <summary>Whether a wait is only for what <c>clone</c> has started without a signal for its end (<c>__WCLONE</c> and not <c>__WALL</c>).</summary>
+    private static bool IsForNoProcess(long options)
+    {
+        const long All = 0x40000000, OfClone = 0x80000000;
+        return (options & (All | OfClone)) == OfClone;
+    }
 
     /// <summary><c>wait4</c>.</summary>
     private unsafe long WaitForProcess(long process, long status, long options, long usage)
@@ -486,6 +502,11 @@ public sealed partial class LinuxSyscallHost
         if (((uint)options & ~(NoHang | Stopped | Continued | OfThreads)) != 0)
         {
             return Error(LinuxErrno.Invalid);
+        }
+
+        if (IsForNoProcess(options))
+        {
+            return Error(LinuxErrno.NoChild);
         }
 
         int* told = status == 0 ? null : (int*)_memory.PointerTo(status, sizeof(int));
@@ -513,7 +534,8 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary><c>waitid</c>.</summary>
-    private unsafe long WaitForNews(long kind, long number, long news, long options)
+    /// <param name="usage">Where the system call writes what the process has used, which no C library asks for.</param>
+    private unsafe long WaitForNews(long kind, long number, long news, long options, long usage)
     {
         const int Any = 0, Process = 1, Group = 2;
         const int EndedByItself = 1, Dumped = 3;
@@ -524,11 +546,25 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
+        if (usage != 0)
+        {
+            LogOnce("waitid does not tell what a process has used (ENOSYS), which wait4 does");
+            return Error(LinuxErrno.NotImplemented);
+        }
+
+        if (IsForNoProcess(options))
+        {
+            return Error(LinuxErrno.NoChild);
+        }
+
+        // (the group 1, which would be any process as wait4 has it, has one of the program's where that is in it itself)
+        const int NoGroup = int.MinValue;
         var told = news == 0 ? null : (HostKernel.ProcessNews*)_memory.PointerTo(news, sizeof(HostKernel.ProcessNews));
-        int asked = kind == Any ? -1 : kind == Process ? (int)number : -(int)number;
+        int asked = kind == Any ? -1 : kind == Process ? (int)number
+            : (int)number != 1 ? -(int)number : HostKernel.GetGroup(0) == 1 ? 0 : NoGroup;
         long result = WaitForChild(asked, (options & NoHang) != 0, (child, waits) =>
         {
-            var (childKind, childNumber) = child > 0 ? (Process, child) : child == -1 ? (Any, 0) : (Group, -child);
+            var (childKind, childNumber) = child == asked ? ((int)kind, (int)number) : (Process, child);
             long result = HostKernel.Wait(childKind, childNumber, (int)(waits ? options & ~NoHang : options | NoHang), out var found);
             if (result < 0)
             {

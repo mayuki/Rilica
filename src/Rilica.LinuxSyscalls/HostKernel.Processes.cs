@@ -21,13 +21,6 @@ internal static unsafe partial class HostKernel
         return fcntl(handle, GetDescriptorFlags, 0) is >= 0 and var flags && (flags & CloseOnExecute) == 0;
     }
 
-    /// <summary>One more descriptor of what one is of, no less than a number, which no program that is started has.</summary>
-    public static long DuplicateFrom(SafeHandle descriptor, int least, out SafeFileHandle made)
-    {
-        const int OnLinux = 1030, OnMacOS = 67;
-        return Take(s_isMacOS ? MacOS.Control(descriptor, OnMacOS, least) : fcntl(descriptor, OnLinux, least), out made);
-    }
-
     /// <summary>Has no program that is started have a descriptor.</summary>
     private static void CloseOnStart(SafeHandle descriptor)
     {
@@ -36,7 +29,7 @@ internal static unsafe partial class HostKernel
     }
 
     /// <summary>Held where a program is started, and where a descriptor is made that it is not to have and has at first.</summary>
-    private static readonly Lock s_starting = new();
+    internal static readonly Lock Starting = new();
 
     /// <summary>
     /// Sets what new files are not given of their mode, for the whole process and what it starts, and answers what it was.
@@ -169,59 +162,71 @@ internal static unsafe partial class HostKernel
     /// What another program is started with, besides its arguments. It has the descriptors of this process that are not to
     /// be closed for it, and what is said here, in the order that it is said in.
     /// </summary>
-    public sealed class NewProcess : IDisposable
+    public sealed class NewProcess
     {
         /// <summary>The flags of <c>posix_spawnattr_t</c>.</summary>
         public const int ResetsUser = 1, HasGroup = 2, HasDefaults = 4, HasMask = 8, HasSession = 0x80;
 
-        // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
-        private const int Enough = 512;
-
-        private readonly void* _actions = NativeMemory.AllocZeroed(Enough), _attributes = NativeMemory.AllocZeroed(Enough);
-
-        public NewProcess()
-        {
-            Check(posix_spawn_file_actions_init(_actions));
-            Check(posix_spawnattr_init(_attributes));
-        }
-
-        private static void Check(int error)
-        {
-            if (error != 0)
-            {
-                throw new OutOfMemoryException();
-            }
-        }
+        private readonly List<(int Descriptor, int Number)> _given = [];
+        private readonly List<int> _closed = [];
+        private string? _directory;
+        private int _flags, _group;
+        private ulong _mask, _defaults;
 
         /// <summary>Whether the program can begin in another directory than this process is in.</summary>
         public static bool HasDirectory { get; } =
             HasProcesses && NativeLibrary.TryGetExport(NativeLibrary.GetMainProgramHandle(), "posix_spawn_file_actions_addchdir_np", out _);
 
-        public void BeginIn(string directory) => Check(posix_spawn_file_actions_addchdir_np(_actions, directory));
+        public void BeginIn(string directory) => _directory = directory;
 
-        /// <summary>Gives the program what a descriptor of this process is of, at a number.</summary>
-        public void Give(int descriptor, int number) => Check(posix_spawn_file_actions_adddup2(_actions, descriptor, number));
+        /// <summary>
+        /// Gives the program what a descriptor of this process is of, at a number, which another one may have here. The
+        /// descriptor is not to be closed before the program has started.
+        /// </summary>
+        public void Give(int descriptor, int number) => _given.Add((descriptor, number));
 
-        public void Close(int number) => Check(posix_spawn_file_actions_addclose(_actions, number));
+        public void Close(int number) => _closed.Add(number);
 
         /// <param name="group">The group of processes that it is in, or 0 for one of its own (<see cref="HasGroup"/>).</param>
         /// <param name="mask">The signals that it does not take yet (<see cref="HasMask"/>), a bit for each.</param>
         /// <param name="defaults">Those that it is not to ignore (<see cref="HasDefaults"/>), whatever this process does.</param>
-        public void Set(int flags, int group, ulong mask, ulong defaults)
-        {
-            const int SessionOnMacOS = 0x400;
-            short native = (short)(s_isMacOS && (flags & HasSession) != 0 ? (flags & ~HasSession) | SessionOnMacOS : flags);
-            Check(posix_spawnattr_setflags(_attributes, native));
-            Check(posix_spawnattr_setpgroup(_attributes, group));
+        public void Set(int flags, int group, ulong mask, ulong defaults) => (_flags, _group, _mask, _defaults) = (flags, group, mask, defaults);
 
-            // (sigset_t has 128 bytes at most, of which the first have the signals)
-            const int WordsOfSet = 16;
-            ulong* signals = stackalloc ulong[WordsOfSet];
-            new Span<ulong>(signals, WordsOfSet).Clear();
-            *signals = s_isMacOS ? MacOS.SignalsOf(mask) : mask;
-            Check(posix_spawnattr_setsigmask(_attributes, signals));
-            *signals = s_isMacOS ? MacOS.SignalsOf(defaults) : defaults;
-            Check(posix_spawnattr_setsigdefault(_attributes, signals));
+        /// <summary>
+        /// What is done to the numbers of the descriptors, one after the other: each is given what another is of, or is closed
+        /// (null). None is written over that is needed later: what has a number that may be the program's goes to one behind
+        /// all of the program's first.
+        /// </summary>
+        /// <remarks>
+        /// The other process does all of it, with its own list of descriptors. If this one made copies and closed them after
+        /// that, it would lose its locks on the files (<c>fcntl</c>): one descriptor of a file that is closed ends them all.
+        /// </remarks>
+        private List<(int Number, int? Source)> GetMoves()
+        {
+            int behind = 1 + _given.Select(static one => one.Number).Concat(_closed).DefaultIfEmpty(0).Max();
+            var sources = _given.Select(static one => one.Descriptor).ToHashSet();
+            var (first, then, last) = (new List<(int, int?)>(), new List<(int, int?)>(), new List<(int, int?)>());
+            int free = behind;
+            foreach (var (descriptor, number) in _given)
+            {
+                int source = descriptor;
+                if (source < behind)
+                {
+                    while (sources.Contains(free))
+                    {
+                        free++;
+                    }
+
+                    // (whatever has this number here is .NET's or somebody else's, and nothing to the program)
+                    source = free++;
+                    first.Add((source, descriptor));
+                    last.Add((source, null));
+                }
+
+                then.Add((number, source));
+            }
+
+            return [.. first, .. then, .. last, .. _closed.Select(static number => (number, (int?)null))];
         }
 
         /// <summary>Starts the program: the number of its process, or an error, after which there is none.</summary>
@@ -230,21 +235,60 @@ internal static unsafe partial class HostKernel
         /// <param name="variables">Its environment variables, in the same way.</param>
         public long Start(byte* path, byte** arguments, byte** variables)
         {
-            int process, error;
-            lock (s_starting)
+            // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
+            const int Enough = 512, SessionOnMacOS = 0x400;
+            byte* actions = stackalloc byte[Enough], attributes = stackalloc byte[Enough];
+            new Span<byte>(actions, Enough).Clear();
+            new Span<byte>(attributes, Enough).Clear();
+            Check(posix_spawn_file_actions_init(actions));
+            Check(posix_spawnattr_init(attributes));
+            try
             {
-                error = posix_spawn(&process, path, _actions, _attributes, arguments, variables);
-            }
+                if (_directory is not null)
+                {
+                    Check(posix_spawn_file_actions_addchdir_np(actions, _directory));
+                }
 
-            return error == 0 ? process : -(long)(ErrnoOf(error) ?? LinuxErrno.IO);
+                foreach (var (number, source) in GetMoves())
+                {
+                    Check(source is { } descriptor
+                        ? posix_spawn_file_actions_adddup2(actions, descriptor, number)
+                        : posix_spawn_file_actions_addclose(actions, number));
+                }
+
+                Check(posix_spawnattr_setflags(attributes, (short)(s_isMacOS && (_flags & HasSession) != 0 ? (_flags & ~HasSession) | SessionOnMacOS : _flags)));
+                Check(posix_spawnattr_setpgroup(attributes, _group));
+
+                // (sigset_t has 128 bytes at most, of which the first have the signals)
+                const int WordsOfSet = 16;
+                ulong* signals = stackalloc ulong[WordsOfSet];
+                new Span<ulong>(signals, WordsOfSet).Clear();
+                *signals = s_isMacOS ? MacOS.SignalsOf(_mask) : _mask;
+                Check(posix_spawnattr_setsigmask(attributes, signals));
+                *signals = s_isMacOS ? MacOS.SignalsOf(_defaults) : _defaults;
+                Check(posix_spawnattr_setsigdefault(attributes, signals));
+
+                int process, error;
+                lock (Starting)
+                {
+                    error = posix_spawn(&process, path, actions, attributes, arguments, variables);
+                }
+
+                return error == 0 ? process : -(long)(ErrnoOf(error) ?? LinuxErrno.IO);
+            }
+            finally
+            {
+                _ = posix_spawn_file_actions_destroy(actions);
+                _ = posix_spawnattr_destroy(attributes);
+            }
         }
 
-        public void Dispose()
+        private static void Check(int error)
         {
-            _ = posix_spawn_file_actions_destroy(_actions);
-            _ = posix_spawnattr_destroy(_attributes);
-            NativeMemory.Free(_actions);
-            NativeMemory.Free(_attributes);
+            if (error != 0)
+            {
+                throw new OutOfMemoryException();
+            }
         }
     }
 

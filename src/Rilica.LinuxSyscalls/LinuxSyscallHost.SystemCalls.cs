@@ -49,7 +49,7 @@ public sealed partial class LinuxSyscallHost
             case NewProgram:
                 return StartProgram(a);
             case 95: // waitid
-                return WaitForNews(a, b, c, d);
+                return WaitForNews(a, b, c, d, e);
             case 260: // wait4
                 return WaitForProcess(a, b, c, d);
         }
