@@ -112,9 +112,9 @@ internal sealed class BytesAsNumbers : FunctionRewriting
                     FindLoads(number, taken);
                 }
             }
-
-            FindStores(block);
         }
+
+        Function.Blocks.ForEach(FindStores);
     }
 
     // ---- What is read ----
@@ -168,7 +168,8 @@ internal sealed class BytesAsNumbers : FunctionRewriting
 
         _numbers[number] = new Assembled(pieces, others);
 
-        // Takes a value apart whose lowest bit is one of the number's, and of which so many bits come into it
+        // Takes a value apart whose lowest bit is one of the number's, and of which so many bits come into it. (A number of an earlier
+        // block that is put together already comes into it as it is)
         bool Gather(Value value, int shift, int room)
         {
             if (inner.Count > Limit)
@@ -176,7 +177,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
                 return false;
             }
 
-            if (value is Instruction instruction && (value == number || _uses[value] == 1))
+            if (value is Instruction instruction && (value == number || (_uses[value] == 1 && !taken.Contains(instruction))))
             {
                 switch (instruction)
                 {
@@ -232,7 +233,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
             if (instruction is StoreInst store && IsPlain(store) && SizeOf(store.Operands[0].Type) is > 0 and var size)
             {
                 var (to, offset) = PlaceOf(store.Operands[1]);
-                if (open.Count > 0 && (to != place || open.Count == Limit || open.Exists(other => offset < other.Offset + other.Size && other.Offset < offset + size)))
+                if (open.Count > 0 && (to != place || open.Count == Limit || open.Exists(other => IsWithin(offset, other.Offset, other.Size) || IsWithin(other.Offset, offset, size))))
                 {
                     Close();
                 }
@@ -248,6 +249,9 @@ internal sealed class BytesAsNumbers : FunctionRewriting
         }
 
         Close();
+
+        // (from one offset to the other is as far as addresses go around)
+        bool IsWithin(long at, long from, int size) => AsOffset(at - from, place.Pointer.Type) is >= 0 and var further && further < size;
 
         void Close()
         {
@@ -271,7 +275,7 @@ internal sealed class BytesAsNumbers : FunctionRewriting
     }
 
     /// <summary>The number whose bits a store writes, and which.</summary>
-    private static (Value? Number, Piece? Piece) NumberOf(StoreInst store, long offset)
+    private (Value? Number, Piece? Piece) NumberOf(StoreInst store, long offset)
     {
         var value = store.Operands[0];
         if (value.Type is IntType { Bits: (8 or 16 or 32) and var bits })
@@ -313,11 +317,11 @@ internal sealed class BytesAsNumbers : FunctionRewriting
 
     /// <summary>
     /// What a value was shifted to the right and cut from, if some bits of it from a place on are such of that, which are then so
-    /// many places further.
+    /// many places further. What is put together of loads is not taken apart: only the whole of it is left.
     /// </summary>
-    private static Value SourceOf(Value value, int bits, int from, ref int shift)
+    private Value SourceOf(Value value, int bits, int from, ref int shift)
     {
-        while (value is Instruction instruction)
+        while (value is Instruction instruction && !_numbers.ContainsKey(instruction))
         {
             switch (instruction)
             {
@@ -421,8 +425,11 @@ internal sealed class BytesAsNumbers : FunctionRewriting
             place = place with { Pointer = gep.Operands[0] };
         }
 
-        return (place, offset);
+        return (place, AsOffset(offset, place.Pointer.Type));
     }
+
+    /// <summary>A number of bytes from an address on: of all that lead to the same address the nearest.</summary>
+    private static long AsOffset(long bytes, IRType pointer) => pointer is PointerType { Bits: 32 } ? (int)bytes : bytes;
 
     private static bool IsPlain(Instruction access) =>
         access is LoadInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic } or StoreInst { IsVolatile: false, Ordering: AtomicOrdering.NotAtomic };
@@ -499,9 +506,10 @@ internal sealed class BytesAsNumbers : FunctionRewriting
             {
                 Add(value, piece.Shift, piece.IsSigned);
             }
-            else if (unused == 0)
+            else if (unused == 0 || type.IntegerBits is not (32 or 64))
             {
-                Add(SwapBytes(code, value), 0, isSigned: false);
+                // (no processor turns the bytes of a number of 24 bits or of 40 round)
+                Add(SwapBytes(code, value), piece.Shift, piece.IsSigned);
             }
             else
             {
