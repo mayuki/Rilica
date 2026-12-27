@@ -289,14 +289,43 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             // (Windows gives no other name to a directory with a file in it that is open)
             long check(void)
             {
-                if (make_directory("used", 0755) || make_directory("empty", 0755)) return 1;
+                if (make_directory("used", 0755)) return 1;
                 long fd = open_at("used/file", 0102);
                 if (fd < 0) return 2;
                 if (rename("used", "empty") == 0) return access("used", 0) != -2 || access("empty/file", 0);
                 return access("used/file", 0) || access("empty", 0) ? 3 : close_it(fd);
             }
             """);
+        var empty = Directory.CreateDirectory(PathOf("empty"));
+        if (OperatingSystem.IsWindows())
+        {
+            empty.Attributes |= FileAttributes.Hidden;
+        }
+
         Assert.Equal(0, program.Call<long>("check"));
+
+        // What is still there is what it was, and nothing is left over
+        bool isRenamed = !Directory.Exists(PathOf("used"));
+        Assert.Equal(isRenamed ? ["empty"] : ["empty", "used"], Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order());
+        Assert.True(!OperatingSystem.IsWindows() || isRenamed || new DirectoryInfo(PathOf("empty")).Attributes.HasFlag(FileAttributes.Hidden));
+    }
+
+    [Fact]
+    public void KeepsALinkWhereAFileCannotTakeItsPlace()
+    {
+        Assert.SkipUnless(CanLink(), "This user may not make symbolic links.");
+        using var program = Build(
+            """
+            // The way to the file is through the link whose name it is to have: Linux does that, and Windows need not
+            long check(void)
+            {
+                if (make_directory("inner", 0755) || create("inner/file", 0, 0644) || symlink("inner", "way")) return 1;
+                if (rename("way/file", "way") == 0) return access("inner/file", 0) != -2 || leads_to("way", "inner") || access("way", 0);
+                return access("inner/file", 0) || !leads_to("way", "inner") ? 2 : 0;
+            }
+            """);
+        Assert.Equal(0, program.Call<long>("check"));
+        Assert.Equal(["inner", "way"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
     }
 
     [Fact]

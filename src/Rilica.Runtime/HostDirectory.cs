@@ -23,7 +23,7 @@ internal static partial class HostDirectory
 
     private static int RenameOnWindows(string from, string to)
     {
-        const int NotDirectory = 20, IsDirectory = 21, Invalid = 22, NotEmpty = 39;
+        const int OtherDevice = 18, NotDirectory = 20, IsDirectory = 21, Invalid = 22, NotEmpty = 39;
         if (IsIn(from, to))
         {
             return Invalid;
@@ -31,9 +31,10 @@ internal static partial class HostDirectory
 
         if (WindowsFiles.AreSame(from, to))
         {
-            // What can change is how the name is written, and not where the directory is, whatever way leads there
+            // What can change is how the name is written, and not where the directory is, whatever way leads there. (A name
+            // of another form, as the short one that Windows makes, is no other name to give)
             string written = Path.Join(Path.GetDirectoryName(from), Path.GetFileName(to));
-            if (written != from)
+            if (written != from && string.Equals(written, from, StringComparison.OrdinalIgnoreCase))
             {
                 Directory.Move(from, written);
             }
@@ -41,13 +42,18 @@ internal static partial class HostDirectory
             return 0;
         }
 
-        bool isLink = IsLink(from), isOverLink = IsLink(to);
-        if (isOverLink ? !isLink : File.Exists(to))
+        if (!string.Equals(Path.GetPathRoot(from), Path.GetPathRoot(to), StringComparison.OrdinalIgnoreCase))
+        {
+            return OtherDevice;
+        }
+
+        bool isLink = IsLink(from), isOverLink = IsLink(to), isOverDirectory = !isOverLink && Directory.Exists(to);
+        bool isOverFile = !isOverLink && File.Exists(to);
+        if (!isLink && (isOverLink || isOverFile))
         {
             return NotDirectory;
         }
 
-        bool isOverDirectory = !isOverLink && Directory.Exists(to);
         if (isOverDirectory && isLink)
         {
             return IsDirectory;
@@ -58,24 +64,54 @@ internal static partial class HostDirectory
             return NotEmpty;
         }
 
-        // Windows puts nothing in the place of a directory
-        if (isOverDirectory || isOverLink)
+        if (isOverLink || isOverFile || isOverDirectory)
         {
-            Directory.Delete(to);
+            Replace(to, () => Directory.Move(from, to));
         }
-
-        try
+        else
         {
             Directory.Move(from, to);
         }
-        catch when (isOverDirectory)
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Has something put in the place of an empty directory, of a link or of a file, where Windows itself refuses that. What
+    /// is there keeps its place if it cannot be done.
+    /// </summary>
+    /// <param name="move">Gives <paramref name="path"/> to what is to have it, or throws.</param>
+    public static void Replace(string path, Action move)
+    {
+        // Not deleted before the move is done: a file that is open, say, may be in the way of that, and what a directory or
+        // a link was could not all be made again
+        string aside = Path.Join(Path.GetDirectoryName(path), $".{Guid.NewGuid():N}");
+        Directory.Move(path, aside);
+        try
         {
-            // (a file in the one that was to be renamed is open, say)
-            Directory.CreateDirectory(to);
+            move();
+        }
+        catch
+        {
+            Directory.Move(aside, path);
             throw;
         }
 
-        return 0;
+        // (that it may not be written is no matter to who takes its name, as on Linux)
+        var attributes = File.GetAttributes(aside);
+        if ((attributes & FileAttributes.ReadOnly) != 0)
+        {
+            File.SetAttributes(aside, attributes & ~FileAttributes.ReadOnly);
+        }
+
+        if ((attributes & FileAttributes.Directory) != 0)
+        {
+            Directory.Delete(aside);
+        }
+        else
+        {
+            File.Delete(aside);
+        }
     }
 
     /// <summary>Whether a path leads through a directory of Windows'.</summary>

@@ -1470,7 +1470,8 @@ public sealed partial class LinuxSyscallHost
             // one that is renamed, by a name that the file system takes for the same)
             if (!WindowsFiles.AreSame(from, to))
             {
-                HostKernel.Delete(to);
+                HostDirectory.Replace(to, () => HostKernel.Rename(from, to));
+                return 0;
             }
         }
         else if (Directory.Exists(to))

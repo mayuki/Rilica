@@ -292,21 +292,77 @@ public sealed class FileTests : IDisposable
     public void PutsNoLinkInThePlaceOfTheDirectoryThatItLeadsTo()
     {
         Directory.CreateDirectory(Path.Combine(_directory, "inner"));
+        Link("link", "inner");
+        using var program = Build(Renames + """int check(void) { return rename("link", "inner") != 31 || rename("inner", "link") != 54 || rename("link", "LINK"); }""");
+
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal(["LINK", "inner"], Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal("inner", LinkTargetOf("LINK"));
+    }
+
+    [Fact]
+    public void PutsALinkInThePlaceOfAFileAndOfAnotherLink()
+    {
+        Directory.CreateDirectory(Path.Combine(_directory, "inner"));
+        Directory.CreateDirectory(Path.Combine(_directory, "other"));
+        File.WriteAllText(Path.Combine(_directory, "file"), "x");
+        Link("link", "inner");
+        Link("another", "other");
+        Link(Path.Combine("inner", "deep"), ".");
+        using var program = Build(
+            Renames +
+            """
+            int check(void) { return rename("link", "file") || rename("file", "another"); }
+
+            // The way to the link is through the one whose name it is to have: Linux does that, and Windows need not
+            int through(void) { return rename("another/deep", "another"); }
+            """);
+
+        Assert.Equal(0, program.Call<int>("check"));
+        Assert.Equal(["another", "inner", "other"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal("inner", LinkTargetOf("another"));
+
+        bool isRenamed = program.Call<int>("through") == 0;
+        Assert.Equal(["another", "inner", "other"], Directory.EnumerateFileSystemEntries(_directory).Select(Path.GetFileName).Order());
+        Assert.Equal(isRenamed ? (".", null) : ("inner", "."), (LinkTargetOf("another"), LinkTargetOf(Path.Combine("inner", "deep"))));
+        Assert.True(isRenamed || OperatingSystem.IsWindows());
+    }
+
+    [Fact]
+    public void MovesNoDirectoryToAnotherFileSystem()
+    {
+        const string Other = "/dev/shm";
+        Assert.SkipUnless(OperatingSystem.IsLinux() && Directory.Exists(Other), "There is no other file system that is known.");
+        Directory.CreateDirectory(Path.Combine(_directory, "box"));
+        using var program = Build("""int move(void) { return path_rename(3, "box", 3, 4, "box", 3); }""");
+        string other = Path.Combine(Other, Path.GetFileName(_directory));
         try
         {
-            Directory.CreateSymbolicLink(Path.Combine(_directory, "link"), "inner");
+            program.Host.Preopen("/other", Directory.CreateDirectory(other).FullName);
+
+            // (a program copies it then)
+            Assert.Equal((int)WasiErrno.OtherDevice, program.Call<int>("move"));
+            Assert.True(Directory.Exists(Path.Combine(_directory, "box")));
+        }
+        finally
+        {
+            Directory.Delete(other, recursive: true);
+        }
+    }
+
+    private void Link(string path, string target)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(Path.Combine(_directory, path), target);
         }
         catch (Exception exception) when (OperatingSystem.IsWindows() && exception is IOException or UnauthorizedAccessException)
         {
             Assert.Skip("This user may not make symbolic links.");
         }
-
-        using var program = Build(Renames + """int check(void) { return rename("link", "inner") != 31 || rename("inner", "link") != 54 || rename("link", "LINK"); }""");
-
-        Assert.Equal(0, program.Call<int>("check"));
-        Assert.Equal(["LINK", "inner"], Directory.EnumerateDirectories(_directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        Assert.Equal("inner", new DirectoryInfo(Path.Combine(_directory, "LINK")).LinkTarget);
     }
+
+    private string? LinkTargetOf(string path) => new DirectoryInfo(Path.Combine(_directory, path)).LinkTarget;
 
     [Fact]
     public void ADirectoryOpenedToBeReadIsNotWrittenTo()

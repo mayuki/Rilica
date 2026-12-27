@@ -847,6 +847,7 @@ public sealed partial class WasiHost
                     13 => WasiErrno.Access,
                     16 => WasiErrno.Busy,
                     17 or 39 or 66 => WasiErrno.NotEmpty,
+                    18 => WasiErrno.OtherDevice,
                     20 => WasiErrno.NotDirectory,
                     21 => WasiErrno.IsDirectory,
                     22 => WasiErrno.Invalid,
