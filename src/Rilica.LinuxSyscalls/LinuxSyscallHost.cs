@@ -508,7 +508,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         long random = text;
-        Random(_memory.GetSpan(random, RandomSize));
+        Random(_memory.GetWritableSpan(random, RandomSize));
         text += RandomSize;
 
         Word(arguments.Length);
@@ -564,7 +564,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             return Error(LinuxErrno.Invalid);
         }
 
-        var span = _memory.GetSpan(time, 16);
+        var span = _memory.GetWritableSpan(time, 16);
         BinaryPrimitives.WriteInt64LittleEndian(span, now / NanosecondsPerSecond);
         BinaryPrimitives.WriteInt64LittleEndian(span[8..], now % NanosecondsPerSecond);
         return 0;
@@ -579,7 +579,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
         if (resolution != 0)
         {
-            var span = _memory.GetSpan(resolution, 16);
+            var span = _memory.GetWritableSpan(resolution, 16);
             span.Clear();
             BinaryPrimitives.WriteInt64LittleEndian(span[8..], ClockOf(clock) switch
             {
@@ -637,7 +637,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
 
     private long GetRandom(long buffer, long length)
     {
-        var bytes = _memory.GetSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
+        var bytes = _memory.GetWritableSpan(buffer, (int)Math.Clamp(length, 0, MaximumTransfer));
         Random(bytes);
         return bytes.Length;
     }
@@ -790,14 +790,14 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         return !HasOwners ? 0
-            : HostKernel.GetGroups(MemoryMarshal.Cast<byte, uint>(count == 0 ? [] : _memory.GetSpan(groups, (int)Math.Min(count, Maximum) * 4)));
+            : HostKernel.GetGroups(MemoryMarshal.Cast<byte, uint>(count == 0 ? [] : _memory.GetWritableSpan(groups, (int)Math.Min(count, Maximum) * 4)));
     }
 
     private long GetSystemName(long buffer)
     {
         const int FieldSize = 65;
         string[] fields = ["Linux", "rilica", "6.6.0", "#1 Rilica", "aarch64", "(none)"];
-        var name = _memory.GetSpan(buffer, FieldSize * fields.Length);
+        var name = _memory.GetWritableSpan(buffer, FieldSize * fields.Length);
         name.Clear();
         for (int i = 0; i < fields.Length; i++)
         {

@@ -268,10 +268,19 @@ internal static unsafe partial class HostKernel
             return Windows.Map(file, ref length, protection, shared, offset, out before);
         }
 
-        const int Shared = 1, Private = 2;
         before = offset % Environment.SystemPageSize;
-        void* result = mmap(null, (nuint)(length + before), protection, shared ? Shared : Private, file, offset - before);
-        return result == (void*)-1 ? Answer(-1) : (long)result + before;
+        long result = MapAt(0, file, length + before, protection, shared, offset - before);
+        return result < 0 ? result : result + before;
+    }
+
+    /// <summary>Maps a file into memory where the caller says, on Linux and macOS: the address, or an error.</summary>
+    /// <param name="at">Where to put it, in place of what is there, or 0 for a place of the system's choice.</param>
+    /// <param name="offset">From which place of the file on: a multiple of the system's pages.</param>
+    public static long MapAt(long at, SafeFileHandle file, long length, int protection, bool shared, long offset)
+    {
+        const int Shared = 1, Private = 2, Fixed = 0x10;
+        void* result = mmap((void*)at, (nuint)length, protection, (shared ? Shared : Private) | (at != 0 ? Fixed : 0), file, offset);
+        return result == (void*)-1 ? Answer(-1) : (long)result;
     }
 
     /// <summary>Gives back all that <see cref="Map"/> mapped, by where that begins and how much it is.</summary>
@@ -286,6 +295,28 @@ internal static unsafe partial class HostKernel
             VirtualMemory.Release((byte*)address, (nuint)length);
         }
     }
+
+    /// <summary>
+    /// Whether the system gives a range of a file its place where the file is kept (<see cref="Allocate"/>), and begins to
+    /// write one there (<see cref="WriteBack"/>).
+    /// </summary>
+    public static bool HasRangesOfFiles => s_isLinux;
+
+    /// <summary>Has a range of a file have its place where the file is kept, or gives that up, or moves what is there (<c>fallocate</c>).</summary>
+    public static long Allocate(SafeFileHandle file, int mode, long offset, long length)
+    {
+        int result;
+        do
+        {
+            result = fallocate(file, mode, offset, length);
+        }
+        while (result == -1 && Marshal.GetLastPInvokeError() == Interrupted);
+
+        return Answer(result);
+    }
+
+    /// <summary>Has what was written to a range of a file go to where the file is kept, or waits for that (<c>sync_file_range</c>).</summary>
+    public static long WriteBack(SafeFileHandle file, long offset, long length, uint flags) => Answer(sync_file_range(file, offset, length, flags));
 
     /// <param name="flags">Those of <c>msync</c>, of which the program has asked for no two that exclude each other.</param>
     public static long Synchronize(long address, long length, int flags) =>
@@ -340,6 +371,12 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int statx(int directory, string path, int flags, uint mask, out FileStatus status);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int fallocate(SafeFileHandle file, int mode, long offset, long length);
+
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int sync_file_range(SafeFileHandle file, long offset, long length, uint flags);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial void* mmap(void* address, nuint length, int protection, int flags, SafeFileHandle file, long offset);
