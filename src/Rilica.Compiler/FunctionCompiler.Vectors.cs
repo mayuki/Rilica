@@ -334,6 +334,17 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        // (what is above a small vector is any value: the same once more is the constant that every element has, where one is, and
+        // that a processor needs no memory for)
+        int used = IsMask(vector) ? vector.Count * CilTypes.BitsOf(CilTypes.LaneOf(wanted)) / 8 : VectorBytes(vector);
+        if (addresses.Count == 0 && ofThread.Count == 0)
+        {
+            for (int i = used; i < bytes.Length; i++)
+            {
+                bytes[i] = bytes[i - used];
+            }
+        }
+
         EmitVectorBytes(wanted, bytes);
         AddToElements(addresses, () => _il.LoadLocal(MemoryLocal));
         AddToElements(ofThread, EmitThreadLocals);
@@ -632,8 +643,12 @@ internal sealed partial class FunctionCompiler
     }
 
     /// <summary>True for a vector that is known to have its first element in every element.</summary>
-    internal static bool IsSplat(Value value) =>
-        value is ShuffleVectorInst shuffle && Array.TrueForAll(shuffle.Mask, static index => index <= 0);
+    internal static bool IsSplat(Value value) => value switch
+    {
+        ShuffleVectorInst shuffle => Array.TrueForAll(shuffle.Mask, static index => index <= 0),
+        CallInst call => IsOnArm(call) && IsSplat(call.Operands[^1]),
+        _ => false,
+    };
 
     // ---- Instructions ----
 
@@ -2367,7 +2382,7 @@ internal sealed partial class FunctionCompiler
     // ---- Intrinsics ----
 
     private static bool IsVectorCall(CallInst call) =>
-        call.Type is VectorType || Array.Exists(call.Operands, static operand => operand.Type is VectorType);
+        call.Type is VectorType || Array.Exists(call.Operands, static operand => operand.Type is VectorType) || IsOnArm(call);
 
     /// <summary>
     /// Emits an operation of integers of one bit, if it is one. An element here has more bits, all of them the same: it
@@ -2416,6 +2431,12 @@ internal sealed partial class FunctionCompiler
     {
         string name = call.IntrinsicName!;
         var arguments = call.Operands;
+        if (ArmInstructions.Is(BaseName(name)))
+        {
+            EmitOnArm(call);
+            return;
+        }
+
         if (VectorIdioms.IsIdiom(BaseName(name)))
         {
             EmitIdiom(call, BaseName(name));
