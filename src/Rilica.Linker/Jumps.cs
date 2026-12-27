@@ -26,9 +26,16 @@ public static class Jumps
     /// <summary>The module that has what the linker made.</summary>
     public const string ModuleName = "<jumps>";
 
-    // (sigsetjmp is a macro of __sigsetjmp in some libraries, and a function in others. The mask of signals that it
-    // is told to keep is not kept: a program here is sent no signals.)
-    private static readonly string[] s_setters = ["setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp"];
+    /// <summary>
+    /// The function of the C library that keeps the mask of signals in a buffer for <c>sigsetjmp</c>, whose second
+    /// argument asks for that, and sets it again after a jump. Its arguments are the buffer and what <c>setjmp</c> gave.
+    /// It is musl's, whose <c>sigsetjmp</c> is that call after one of <c>setjmp</c>.
+    /// </summary>
+    internal const string MaskKeeper = "__sigsetjmp_tail";
+
+    // (sigsetjmp is a macro of __sigsetjmp in some libraries, and a function in others)
+    private static readonly string[] s_maskKeepers = ["sigsetjmp", "__sigsetjmp"];
+    private static readonly string[] s_setters = ["setjmp", "_setjmp", .. s_maskKeepers];
     private static readonly string[] s_jumpers = ["longjmp", "_longjmp", "siglongjmp"];
 
     /// <summary>The names that are made, each where the program refers to it and does not define it.</summary>
@@ -38,11 +45,22 @@ public static class Jumps
     public static bool IsSetter(Function function) =>
         function.Blocks is [{ Instructions: [CallInst { IntrinsicName: SetIntrinsic }, ..] }];
 
+    /// <summary>Whether a function of this name also keeps the mask of signals, where it is asked to.</summary>
+    internal static bool KeepsMask(string name) => Array.IndexOf(s_maskKeepers, name) >= 0;
+
+    /// <summary>
+    /// The library's function that keeps the mask of signals for a function that was made to note a place; null for one
+    /// that keeps none. Nothing gets to the call of it in that function: the compiler puts such calls where the place is.
+    /// </summary>
+    public static Function? KeeperOf(Function function) =>
+        IsSetter(function) && function.Blocks[0].Instructions[1] is CallInst { Callee: Function keeper } ? keeper : null;
+
     /// <summary>
     /// Makes the function of a name, with the type that the program declares it with; null where that is not a type
     /// such a function has, and the name is then left to whatever the program takes it for.
     /// </summary>
-    internal static Function? Make(string name, FunctionType type, PointerType pointer)
+    /// <param name="keepsMasks">Whether the program has the function that keeps the mask of signals.</param>
+    internal static Function? Make(string name, FunctionType type, PointerType pointer, bool keepsMasks)
     {
         bool isSetter = Array.IndexOf(s_setters, name) >= 0;
         if (type.IsVarArg || type.Params.Length < 1 || type.Params[0] is not PointerType ||
@@ -61,25 +79,28 @@ public static class Jumps
             Arguments = [.. type.Params.Select(static (parameter, index) => new Argument { Type = parameter, Index = index })],
         };
 
-        var nothing = new VoidType();
-        Value[] operands = isSetter ? [] : function.Arguments;
-        var signature = new FunctionType { Return = nothing, Params = [.. operands.Select(static operand => operand.Type)] };
-        var block = function.AddBlock(new BasicBlock { Type = new LabelType() });
-        block.Instructions.Add(new CallInst
+        CallInst Call(string callee, IRType returns, BasicBlock block, params Value[] operands)
         {
-            Type = nothing,
-            Op = Opcode.Call,
-            Callee = new Function
+            var signature = new FunctionType { Return = returns, Params = [.. operands.Select(static operand => operand.Type)] };
+            return new CallInst
             {
-                Type = pointer,
-                Name = isSetter ? SetIntrinsic : JumpIntrinsic,
+                Type = returns,
+                Op = Opcode.Call,
+                Callee = new Function { Type = pointer, Name = callee, FunctionType = signature, Linkage = Linkage.External },
                 FunctionType = signature,
-                Linkage = Linkage.External,
-            },
-            FunctionType = signature,
-            Operands = operands,
-            Parent = block,
-        });
+                Operands = operands,
+                Parent = block,
+            };
+        }
+
+        var nothing = new VoidType();
+        var block = function.AddBlock(new BasicBlock { Type = new LabelType() });
+        block.Instructions.Add(isSetter ? Call(SetIntrinsic, nothing, block) : Call(JumpIntrinsic, nothing, block, function.Arguments));
+        if (keepsMasks && KeepsMask(name) && type.Params is [_, IntType { Bits: 32 }])
+        {
+            block.Instructions.Add(Call(MaskKeeper, type.Return, block, function.Arguments));
+        }
+
         block.Instructions.Add(new Instruction { Type = nothing, Op = Opcode.Unreachable, Parent = block });
         return function;
     }
