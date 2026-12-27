@@ -111,6 +111,22 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static ulong VectorFirst(Vector128<ulong> vector) => Sse2.X64.IsSupported ? Sse2.X64.ConvertToUInt64(vector) : vector.ToScalar();
 
+    /// <summary>
+    /// An element by an index that is not a constant, and is one of the vector's: read from memory, as <c>GetElement</c> does,
+    /// which is <c>ToScalar</c> where the JIT finds the index to be 0.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T VectorElement<T>(Vector128<T> vector, int index)
+        where T : unmanaged => Unsafe.Add(ref Unsafe.As<Vector128<T>, T>(ref vector), index);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T VectorElement<T>(Vector256<T> vector, int index)
+        where T : unmanaged => Unsafe.Add(ref Unsafe.As<Vector256<T>, T>(ref vector), index);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static T VectorElement<T>(Vector512<T> vector, int index)
+        where T : unmanaged => Unsafe.Add(ref Unsafe.As<Vector512<T>, T>(ref vector), index);
+
     /// <summary>Stores the lower halves of two vectors one after the other, by one instruction: what reads both after it has not to wait for two.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void VectorStoreHalves(nint address, Vector128<ulong> first, Vector128<ulong> second)

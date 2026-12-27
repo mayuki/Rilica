@@ -1153,7 +1153,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   (`Sse2.ConvertToInt32`), and not by the runtime's `ToScalar` or `GetElement`. The JIT of .NET 10.0 for x64 compiles
   `Vector128.CreateScalarUnsafe(x).AsInt64().ToScalar()` of a `double` that is in a register to `mov rax, xmm0`, which is a move of
   another register: small vectors are read as floating point, so what a function without optimization copied from one variable
-  to another was wrong. .NET 11 does not do that.
+  to another was wrong. .NET 11 does not do that. `GetElement` by an index in a variable is that `ToScalar` where the JIT finds the
+  index to be 0, so such an element is a shift of the whole of a small vector, taken out as an integer, and is read from
+  memory (`Ops.VectorElement`) of a larger one. The index is kept within the vector: LLVM lets it be anything where the
+  result is not used, and an exception would be seen.
 - **By the processor's instructions, in the runtime** (`Ops.VectorElements.cs`): shifts whose counts differ by element,
   and the counts of bits (`ctpop`, `ctlz`, `cttz`). .NET has no operation on `Vector128<T>` for them, so a helper that
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes

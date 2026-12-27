@@ -1380,17 +1380,23 @@ internal sealed partial class FunctionCompiler
         ReturnScratch(type, result);
     }
 
-    /// <summary>Pushes the index of an element as the methods that get and set one take it.</summary>
-    private void EmitElementIndex(Value index)
+    /// <summary>
+    /// Pushes the index of an element as the methods that get and set one take it. Any element is right for one that the vector
+    /// does not have, and no exception is: LLVM moves such an instruction before what keeps the index within the vector.
+    /// </summary>
+    private void EmitElementIndex(Value index, CilType type)
     {
+        int last = (CilTypes.WidthOf(type) / CilTypes.BitsOf(CilTypes.LaneOf(type))) - 1;
         if (index is ConstantInt constant)
         {
-            _il.LoadConstant((int)constant.ZExtValue);
+            _il.LoadConstant((int)constant.ZExtValue & last);
             return;
         }
 
         EmitValue(index, Extension.Zero);
         EmitConvert(CilTypes.Of(index.Type), CilType.I4, signed: false);
+        _il.LoadConstant(last);
+        _il.Emit(ILOpCode.And);
     }
 
     /// <summary>Whether the element that an instruction takes out of a vector has all the bits that the runtime's has, which are 8 or 16.</summary>
@@ -1402,20 +1408,52 @@ internal sealed partial class FunctionCompiler
         var source = extract.Operands[0];
         var type = TypeOf(source);
         int width = CilTypes.WidthOf(type);
+        var lane = CilTypes.LaneOf(type);
+        var index = extract.Operands[1];
         EmitVector(source, type);
-        EmitSigned(type, signed);
-        if (extract.Operands[1] is ConstantInt { IsZero: true })
+        if (index is ConstantInt { IsZero: true })
         {
-            EmitFirst(width, CilTypes.LaneOf(type), signed);
+            EmitSigned(type, signed);
+            EmitFirst(width, lane, signed);
+        }
+        else if (index is ConstantInt || CilTypes.IsFloat(lane))
+        {
+            EmitSigned(type, signed);
+            EmitElementIndex(index, type);
+            VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(lane, signed));
+        }
+        else if (((VectorType)source.Type).Count * CilTypes.BitsOf(lane) <= 64)
+        {
+            // (GetElement stores the vector and reads the element, and is the first one's way where the JIT knows that it is 0:
+            // the elements of a small vector are an integer, which is shifted)
+            EmitAs(width, lane, false, Lane.U64, false);
+            EmitFirst(width, Lane.U64);
+            EmitElementIndex(index, type);
+            _il.LoadConstant(BitOperations.Log2((uint)CilTypes.BitsOf(lane)));
+            _il.Emit(ILOpCode.Shl);
+            _il.Emit(ILOpCode.Shr_un);
+            switch (lane)
+            {
+                case Lane.U8:
+                    _il.Emit(signed ? ILOpCode.Conv_i1 : ILOpCode.Conv_u1);
+                    break;
+                case Lane.U16:
+                    _il.Emit(signed ? ILOpCode.Conv_i2 : ILOpCode.Conv_u2);
+                    break;
+                case Lane.U32:
+                    _il.Emit(ILOpCode.Conv_i4);
+                    break;
+            }
         }
         else
         {
-            EmitElementIndex(extract.Operands[1]);
-            VecMethod(width, "GetElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(CilTypes.LaneOf(type), signed));
+            EmitSigned(type, signed);
+            EmitElementIndex(index, type);
+            _il.EmitToken(ILOpCode.Call, _module.VectorOps("VectorElement", s_t0, [VSig(width, s_t0), SigType.Int32], Elem(lane, signed)), 2, 1);
         }
 
         // (a truth value of an element of 64 bits)
-        if (CilTypes.LaneOf(type) == Lane.U64 && CilTypes.Of(extract.Type) == CilType.I4)
+        if (lane == Lane.U64 && CilTypes.Of(extract.Type) == CilType.I4)
         {
             _il.Emit(ILOpCode.Conv_i4);
         }
@@ -1464,7 +1502,7 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitVector(vector, type);
-        EmitElementIndex(index);
+        EmitElementIndex(index, type);
         EmitLaneScalar(element, lane);
         VecMethod(width, "WithElement", VSig(width, s_t0), [VSig(width, s_t0), SigType.Int32, s_t0], Elem(lane));
     }
