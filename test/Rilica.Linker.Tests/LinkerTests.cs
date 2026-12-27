@@ -581,6 +581,7 @@ public class LinkerTests
     [Theory]
     [InlineData("return __builtin_thread_pointer();", true)]
     [InlineData("""void *pointer; __asm__("mrs %0, tpidr_el0" : "=r" (pointer)); return pointer;""", true)]
+    [InlineData("""void *pointer; __asm__("mrs %0, tpidr_el0; // the thread" : "=r" (pointer)); return pointer;""", true)]
     [InlineData("""void *pointer; __asm__("mrs %0, tpidrro_el0" : "=r" (pointer)); return pointer;""", false)]
     [InlineData("return 0;", false)]
     public void TakesTheMemberThatHasTheThreadPointerForAProgramThatReadsIt(string body, bool isNeeded)

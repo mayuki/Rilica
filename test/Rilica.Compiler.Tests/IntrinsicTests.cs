@@ -45,6 +45,28 @@ public class IntrinsicTests
     }
 
     [Fact]
+    public void NoInstructionsAreKeptThatWouldHaveToBeReadAgain()
+    {
+        // (what __builtin___clear_cache is, by which a program says that it has written machine code there)
+        using var program = Build("""
+            declare void @llvm.clear_cache(ptr, ptr)
+            define ptr @next(ptr %p) noinline {
+              store i32 42, ptr %p
+              ret ptr %p
+            }
+            define i32 @clear(ptr %address) {
+              %p = call ptr @next(ptr %address)
+              %end = getelementptr i8, ptr %p, i32 64
+              call void @llvm.clear_cache(ptr %p, ptr %end)
+              %v = load i32, ptr %address
+              ret i32 %v
+            }
+            """);
+        Assert.Equal([], MethodCode.CallsOf(program, "clear").Except(["next"]));
+        Assert.Equal(42, program.Call<int>("clear", 0x100));
+    }
+
+    [Fact]
     public void IgnoringAnInstructionCacheHintStillEvaluatesItsAddress()
     {
         using var program = Build("""

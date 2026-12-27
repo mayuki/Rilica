@@ -1683,7 +1683,8 @@ zlib's times by the length of the data are in [programs-benchmark.md](programs-b
 `wfe` sleeps until another processor has an event for it, but may return without one, and C code has it in a loop that
 looks again: so no thread sleeps here, and `sev` has none to wake. `isb` has the processor fetch its instructions again,
 which has no meaning for CIL. Loops that wait have it because that takes a while, where `yield` does nothing on many
-processors of Arm's.
+processors of Arm's. `__builtin___clear_cache` (`llvm.clear_cache`), by which a program says that it has written machine
+code, is nothing: no machine code of a program's own runs here.
 
 A loop reads what it waits for again after each of them. The C compiler sees to that, with a load that is as any other,
 and the JIT would take the load out of the loop, which then never ends. So `Ops.Pause` has a barrier for loads besides
@@ -1772,6 +1773,8 @@ Other inline assembly is the empty templates of C and a few instructions
 [of AArch64](#aggregates-and-the-calling-convention-of-aarch64); anything else is an error. An empty template is a
 barrier, or hides values from the optimizer: each output, a result or in memory, has the value of the input that is tied
 to it, wherever that is among the operands. An output without one has no value that anything says, and is an error.
+Comments are taken out first, and a `;` is the end of a line, as for LLVM's assembler (`InlineAsm.Instructions`), so a
+template that only says what it is for (`"# forget that %0 is const"`) is an empty one.
 
 ### Atomic operations
 

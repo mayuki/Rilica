@@ -73,7 +73,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// <summary>
     /// Reads inline assembly. The only assembly a program compiled this way can have is what reads and writes the
     /// globals of a WebAssembly module, which are the register globals here, the empty templates that C code hides
-    /// values from its compiler with, and the few instructions of AArch64 that libraries write so: one beside functions
+    /// values from its compiler with (or templates of comments alone), and the few instructions of AArch64 that libraries write so: one beside functions
     /// of <c>arm_neon.h</c>, so that clang makes no vectors of the products there (xxHash), those for a checksum (zlib),
     /// and those by which threads wait for each other and know themselves (mimalloc). Anything else is an error: it
     /// cannot be compiled.
@@ -84,7 +84,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// <summary>Reads inline assembly, and returns null for what cannot be compiled.</summary>
     public static InlineAssembly? TryParse(InlineAsm asm)
     {
-        string[] words = asm.AsmString.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string[] words = asm.Instructions.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0)
         {
             return TryParseEmpty(asm);
@@ -166,7 +166,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
             return null;
         }
 
-        return asm.AsmString.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) switch
+        return asm.Instructions.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) switch
         {
             // isb is no hint by its name: it empties the processor's pipeline, and loops that wait have it for the time
             // that takes, since many processors do nothing for yield. wfe may always return without an event
@@ -187,7 +187,7 @@ internal sealed record InlineAssembly(InlineAssemblyKind Kind, string? Global = 
     /// </summary>
     private static InlineAssembly? TryParseChecksum(InlineAsm asm)
     {
-        string[] words = asm.AsmString.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries);
+        string[] words = asm.Instructions.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries);
         if (words is not [var instruction, "${0:w}", var sum, var data] || FunctionCompiler.ChecksumMethod(instruction) is null)
         {
             return null;

@@ -91,7 +91,7 @@ public static class Libcalls
     /// instruction too (<c>mrs x0, tpidr_el0</c>).
     /// </summary>
     public static string? NameOf(InlineAsm assembly) =>
-        assembly.AsmString.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries) is [var read, "$0" or "${0:x}", var register] &&
+        assembly.Instructions.Split([' ', '\t', '\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries) is [var read, "$0" or "${0:x}", var register] &&
         read.Equals("mrs", StringComparison.OrdinalIgnoreCase) && register.Equals("tpidr_el0", StringComparison.OrdinalIgnoreCase) &&
         assembly.Constraints.Split(',') is ["=r" or "=&r", .. var others] && others.All(static constraint => constraint.StartsWith('~'))
             ? ThreadPointer
