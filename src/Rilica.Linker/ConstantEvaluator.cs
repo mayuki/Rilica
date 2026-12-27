@@ -293,7 +293,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                     type = array.Element;
                     break;
                 case VectorType vector:
-                    offset += index * vector.Element.Size;
+                    offset += index * vector.Element.StoreSize;
                     type = vector.Element;
                     break;
                 default:

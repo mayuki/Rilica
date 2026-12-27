@@ -1272,20 +1272,21 @@ internal sealed partial class FunctionCompiler
 
             var have = CilTypes.Of(vector);
             int size = vector.Count * ElementBits(vector.Element);
-            if (CilTypes.WidthOf(have) != 128 || size is not (8 or 16 or 32 or 64 or 128))
+            if (CilTypes.WidthOf(have) != 128)
             {
                 throw new CompileException($"a bitcast from {vector} to {cast.Type} is not supported");
             }
 
+            // (the bits above those of the vector are any, as those above a number's are)
             EmitVector(source, have);
-            if (size == 128)
+            if (size > 64)
             {
                 EmitAs(128, CilTypes.LaneOf(have), false, Lane.U64, false);
                 _il.EmitToken(ILOpCode.Call, _module.Ops("VectorToInt128", _module.Sig(CilType.I128), VSig(128, SigType.UInt64)), 1, 1);
                 return;
             }
 
-            var lane = CilTypes.IntegerOf(size);
+            var lane = CilTypes.IntegerOf(FunctionLowering.IntegerOf(size).Align * 8);
             EmitAs(128, CilTypes.LaneOf(have), false, lane, false);
             EmitFirst(128, lane);
             if (scalar == CilType.R4)
@@ -1305,13 +1306,13 @@ internal sealed partial class FunctionCompiler
             var result = (VectorType)cast.Type;
             var target = CilTypes.Of(result);
             int size = result.Count * ElementBits(result.Element);
-            if (IsMask(result) || CilTypes.WidthOf(target) != 128 || size is not (8 or 16 or 32 or 64 or 128))
+            if (IsMask(result) || CilTypes.WidthOf(target) != 128)
             {
                 throw new CompileException($"a bitcast from {source.Type} to {result} is not supported");
             }
 
             EmitValue(source);
-            if (size == 128)
+            if (size > 64)
             {
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Int128ToVector", VSig(128, SigType.UInt64), _module.Sig(CilType.I128)), 1, 1);
                 EmitAs(128, Lane.U64, false, CilTypes.LaneOf(target), false);
@@ -1327,7 +1328,7 @@ internal sealed partial class FunctionCompiler
                 Ops("DoubleToInt64Bits", CilType.I8, CilType.R8);
             }
 
-            var lane = size == 64 ? Lane.U64 : Lane.U32;
+            var lane = size > 32 ? Lane.U64 : Lane.U32;
             EmitScalarVector(128, lane);
             EmitAs(128, lane, false, CilTypes.LaneOf(target), false);
         }
@@ -1942,13 +1943,7 @@ internal sealed partial class FunctionCompiler
             }
             else
             {
-                stepped = stepped switch
-                {
-                    ArrayType array => array.Element,
-                    VectorType vector => vector.Element,
-                    _ => throw new CompileException($"getelementptr steps into {stepped}, which has no elements"),
-                };
-                size = stepped.Size;
+                size = StepInto(ref stepped);
             }
 
             if (index is ConstantInt scalar)
