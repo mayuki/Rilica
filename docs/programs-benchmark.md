@@ -897,6 +897,22 @@ Zstandard 0.983. On the M4, measured as above:
 `webp.scale` as Native AOT is where it was before the products of a counter, 1.18 times native code's time: its loops lie
 elsewhere again.
 
+**Variables near the start of the data.** An address in the program's data was two instructions more than the JIT needs for
+one that is within 4 KiB of its start. The variables that loops use are there now
+([design.md](design.md#the-linker-rilicalinker)). On Arm64 `zstd.compress.19` runs 0.956 of the instructions,
+`zstd.compress.3` 0.981, libwebp 0.990, zlib 0.993, and bzip2 and SQLite 0.994. On the M4, measured as above:
+
+| | JIT | of `native`'s | AOT | of `native`'s |
+|---|---:|---:|---:|---:|
+| `zstd.decompress` | 0.914 | 1.23 to 1.12 | 0.928 | 1.24 to 1.15 |
+| `zlib.crc32` | 0.919 | 6.03 to 5.54 | 0.919 | 6.03 to 5.54 |
+| `webp.lossy.encode` | 0.989 | 1.18 to 1.17 | 0.995 | 1.15 to 1.14 |
+| `zstd.compress.19` | 0.993 | 1.04 to 1.03 | 0.994 | 1.03 to 1.02 |
+| `sqlite.group` | 1.001 | 1.11 to 1.11 | 1.013 | 1.03 to 1.04 |
+| all 36 paths | 0.994 | 1.163 to 1.156 | 0.995 | 1.141 to 1.135 |
+
+Fewer of these instructions are less time than of others: a processor makes such a number beside the rest.
+
 What is left there, by how much more it runs:
 
 - **Addresses.** The address of an array on the stack is computed at each access.
