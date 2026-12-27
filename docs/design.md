@@ -1364,6 +1364,10 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   steps as before for any other processor, so nothing changes for x64: there the products of bytes and of 16 bits with
   their sums stay as `VectorIdioms` has found them. A constant that such a step widens is given in both widths, since
   the JIT does not compute it.
+  Shifts by a count in a register, to the left or to the right as its sign says (`sshl`, `urshl`, `sqshl`), are among them
+  too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
+  its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
+  one count for each size, which is taken where the counts are seen to be the same.
   (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
