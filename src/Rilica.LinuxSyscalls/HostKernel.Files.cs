@@ -17,6 +17,11 @@ internal static unsafe partial class HostKernel
     /// <summary>The numbers of <c>O_APPEND</c> and <c>O_NONBLOCK</c>, which are of the system and not of the processor.</summary>
     private static readonly (int Append, int NonBlocking) s_fileFlags = OperatingSystem.IsLinux() ? (0x400, NonBlocking) : (8, 4);
 
+    /// <summary>The number of <c>O_NOFOLLOW</c>, which on Linux some processors have of their own.</summary>
+    private static readonly int s_noFollow = !OperatingSystem.IsLinux() ? 0x100
+        : RuntimeInformation.ProcessArchitecture is Architecture.Arm64 or Architecture.Arm or Architecture.Armv6 or Architecture.Ppc64le ? 0x8000
+        : 0x20000;
+
     /// <summary>
     /// Whether a place in a file is of 64 bits only for calls of another name, as with glibc where an address is of 32.
     /// (With musl it always is, and newer ones do not have those names.)

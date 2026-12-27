@@ -440,7 +440,7 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Whether Linux makes a call once more that a signal has interrupted, where the handler is of that kind (<c>SA_RESTART</c>).</summary>
     private bool IsMadeAgain(long number, long a, long d) => number switch
     {
-        25 or 32 or 95 or 260 => true, // fcntl, flock, waitid, wait4
+        25 or 32 or 56 or 95 or 260 => true, // fcntl, flock, openat, waitid, wait4
         98 => d == 0, // futex, without a time (its argument after the value)
         63 or 65 or 202 or 207 or 212 or 242 or 243 => !HasTimeLimit(a, ofSending: false), // read, readv, accept, recvfrom, recvmsg, accept4, recvmmsg
         64 or 66 or 71 or 203 or 206 or 211 => !HasTimeLimit(a, ofSending: true), // write, writev, sendfile, connect, sendto, sendmsg
@@ -609,6 +609,7 @@ public sealed partial class LinuxSyscallHost
         {
             for (bool isInterrupted = false; ;)
             {
+                bool hasSenders = thread.Group.HasSenders;
                 SignalInfo? found;
                 lock (_signalLock)
                 {
@@ -637,7 +638,7 @@ public sealed partial class LinuxSyscallHost
                     return Error(LinuxErrno.Again);
                 }
 
-                if (deadline.Left is null && !thread.Group.HasSenders)
+                if (deadline.Left is null && !hasSenders)
                 {
                     return Error(LinuxErrno.NotImplemented);
                 }
