@@ -22,6 +22,12 @@ internal sealed class SteppedProducts
     /// <summary>The most values that are stepped in one loop: each takes a register for all of it.</summary>
     private const int Most = 4;
 
+    /// <summary>
+    /// The most instructions that are computed before a loop for them, on each way into it. A step saves a product at each turn,
+    /// and many loops have few turns.
+    /// </summary>
+    private const int MostBefore = 16;
+
     private readonly Function _function;
     private readonly Dominators _dominators;
     private readonly Dictionary<Value, List<Instruction>> _users = new(ReferenceEqualityComparer.Instance);
@@ -35,6 +41,11 @@ internal sealed class SteppedProducts
             foreach (var operand in instruction.Operands)
             {
                 UsersOf(operand).Add(instruction);
+            }
+
+            if (instruction is CallInst { Callee: Instruction callee })
+            {
+                UsersOf(callee).Add(instruction);
             }
         }
     }
@@ -140,14 +151,15 @@ internal sealed class SteppedProducts
             }
         }
 
-        if (stepped.Count is 0 or > Most)
+        if (stepped.Count is 0 or > Most || !AreFewBefore(stepped, courses))
         {
             return;
         }
 
+        var starts = new Dictionary<(Value, BasicBlock), Value>();
         foreach (var instruction in stepped)
         {
-            Replace(instruction, courses, header, latch);
+            Replace(instruction, courses, starts, header, latch);
         }
 
         // What only the products were computed from
@@ -158,6 +170,25 @@ internal sealed class SteppedProducts
                 Remove(instruction);
             }
         }
+    }
+
+    /// <summary>Whether few instructions are to be computed before a loop, each once however many of the others take it.</summary>
+    private static bool AreFewBefore(List<Instruction> stepped, Dictionary<Value, Course> courses)
+    {
+        var before = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
+        var next = new Stack<Instruction>(stepped);
+        while (before.Count <= MostBefore && next.TryPop(out var instruction))
+        {
+            if (instruction is not PhiInst && before.Add(instruction))
+            {
+                foreach (var operand in instruction.Operands.Where(courses.ContainsKey))
+                {
+                    next.Push((Instruction)operand);
+                }
+            }
+        }
+
+        return before.Count <= MostBefore;
     }
 
     private Course? CourseOf(Instruction instruction, BasicBlock header, BasicBlock latch, Dictionary<Value, Course> courses, Func<Value, bool> isOfLoop)
@@ -249,7 +280,12 @@ internal sealed class SteppedProducts
     };
 
     /// <summary>Puts a variable of the loop in the place of a value: computed before the loop, and stepped at the end of each turn.</summary>
-    private void Replace(Instruction instruction, Dictionary<Value, Course> courses, BasicBlock header, BasicBlock latch)
+    private void Replace(
+        Instruction instruction,
+        Dictionary<Value, Course> courses,
+        Dictionary<(Value, BasicBlock), Value> starts,
+        BasicBlock header,
+        BasicBlock latch)
     {
         var counters = header.Instructions.OfType<PhiInst>().ToArray();
         var from = counters[0].IncomingBlocks.Distinct().ToArray();
@@ -266,9 +302,16 @@ internal sealed class SteppedProducts
         foreach (var user in UsersOf(instruction).ToArray())
         {
             SetOperands(user, Array.ConvertAll(user.Operands, operand => operand == instruction ? phi : operand));
+            if (user is CallInst call && call.Callee == instruction)
+            {
+                UsersOf(instruction).Remove(call);
+                UsersOf(phi).Add(call);
+                call.Callee = phi;
+            }
         }
 
-        // What a value is where the counters are what they are when the loop is entered from a block
+        // What a value is where the counters are what they are when the loop is entered from a block: computed there once, also
+        // where several take it
         Value AtStart(Value value, BasicBlock block)
         {
             if (value is not Instruction made || !courses.ContainsKey(value))
@@ -281,18 +324,23 @@ internal sealed class SteppedProducts
                 return counter.Operands[Array.IndexOf(counter.IncomingBlocks, block)];
             }
 
-            var operands = Array.ConvertAll(made.Operands, operand => AtStart(operand, block));
-            if (Known(made, operands) is { } known)
+            if (starts.TryGetValue((value, block), out var start))
             {
-                return known;
+                return start;
             }
 
-            Instruction copy = made is GetElementPtrInst gep
-                ? new GetElementPtrInst { Type = made.Type, Op = made.Op, SourceElementType = gep.SourceElementType }
-                : new Instruction { Type = made.Type, Op = made.Op };
-            Put(copy, block, block.Instructions.Count - 1, instruction);
-            SetOperands(copy, operands);
-            return copy;
+            var operands = Array.ConvertAll(made.Operands, operand => AtStart(operand, block));
+            if (Known(made, operands) is not { } known)
+            {
+                Instruction copy = made is GetElementPtrInst gep
+                    ? new GetElementPtrInst { Type = made.Type, Op = made.Op, SourceElementType = gep.SourceElementType }
+                    : new Instruction { Type = made.Type, Op = made.Op };
+                Put(copy, block, block.Instructions.Count - 1, instruction);
+                SetOperands(copy, operands);
+                known = copy;
+            }
+
+            return starts[(value, block)] = known;
         }
     }
 

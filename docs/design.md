@@ -1867,8 +1867,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   step (`StrengthReductionContext`), and not where a loop reads the points of a row and writes those of a column. A variable
   takes a register for the whole loop. Doing it for every address, as `opt`'s `loop-reduce` does before Rilica sees the
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
-  where the loop calls a function. With addresses of the host only: in a memory of the program's own each access masks its
-  address anew.
+  where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
+  computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several

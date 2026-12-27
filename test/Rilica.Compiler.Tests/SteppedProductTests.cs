@@ -248,4 +248,96 @@ public class SteppedProductTests
         Assert.Equal(5 * 1, program.Call<long>("run", 1L));
         Assert.Equal((24 * 10) + 27, program.Call<long>("run", 10L));
     }
+
+    /// <summary>What several parts of a value take is computed before the loop once, and not again for each of them, which doubles at every step.</summary>
+    [Theory]
+    [InlineData(7, 0)]
+    [InlineData(60, 1)]
+    public void WhatPartsShareIsComputedOnce(int steps, int products)
+    {
+        string turn = "%a0 = mul i64 %i, 3\n" + string.Join('\n', Enumerable.Range(0, steps).Select(static n => $"%b{n} = add i64 %a{n}, %k\n%a{n + 1} = add i64 %b{n}, %a{n}"));
+        using var program = Build(Loop($"{turn}\n%v = add i64 %a{steps}, 1"));
+        long expected = 0;
+        for (long i = 0; i < 5; i++)
+        {
+            long value = i * 3;
+            for (int n = 0; n < steps; n++)
+            {
+                value = unchecked(value + 7 + value);
+            }
+
+            expected = unchecked(expected + value + 1);
+        }
+
+        Assert.Equal(expected, program.Call<long>("run", (nint)0, 5L, 7L));
+
+        // (the product of each turn stays where there would be too much before the loop)
+        Assert.Equal(products, Products(program, "run"));
+        Assert.InRange(MethodCode.Of(program, "run").CountOf(OpCodes.Add), 2 * steps, (2 * steps) + 8);
+    }
+
+    [Fact]
+    public void AProductThatIsOnlyCalledIsAUse()
+    {
+        // (the last turn is the one that has the function's own address)
+        using var program = Build("""
+            define i32 @seven() {
+              ret i32 7
+            }
+            define i32 @run(i64 %n) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i64 [ %n, %entry ], [ %j, %loop ]
+              %a = mul i64 %i, 3
+              %f = getelementptr i8, ptr @seven, i64 %a
+              %j = add i64 %i, -1
+              %again = icmp ne i64 %i, 0
+              br i1 %again, label %loop, label %done
+            done:
+              %r = call i32 %f()
+              ret i32 %r
+            }
+            """);
+        Assert.Equal((7, 7), (program.Call<int>("run", 0L), program.Call<int>("run", 9L)));
+    }
+
+    [Theory]
+    [InlineData(0x7FFF_FFFE, 1)]
+    [InlineData(-3, 1)]
+    [InlineData(unchecked((int)0x8000_0002), -1)]
+    [InlineData(5, 0x4000_0001)]
+    public void ACounterOf32BitsGoesAroundWithItsProduct(int first, int by)
+    {
+        using var program = Build($$"""
+            define i64 @run(i32 %n, i32 %first) {
+            entry:
+              br label %loop
+            loop:
+              %i = phi i32 [ %first, %entry ], [ %j, %loop ]
+              %t = phi i32 [ 0, %entry ], [ %u, %loop ]
+              %sum = phi i64 [ 0, %entry ], [ %more, %loop ]
+              %a = mul i32 %i, 24
+              %b = add i32 %a, %n
+              %v = zext i32 %b to i64
+              %w = sext i32 %a to i64
+              %x = sub i64 %v, %w
+              %more = add i64 %sum, %x
+              %j = add i32 %i, {{by}}
+              %u = add i32 %t, 1
+              %again = icmp ult i32 %u, %n
+              br i1 %again, label %loop, label %done
+            done:
+              ret i64 %more
+            }
+            """);
+        Assert.InRange(Products(program, "run"), 1, 2);
+        long expected = 0;
+        for (int t = 0, i = first; t < 9; t++, i = unchecked(i + by))
+        {
+            expected += unchecked((uint)((i * 24) + 9)) - (long)unchecked(i * 24);
+        }
+
+        Assert.Equal(expected, program.Call<long>("run", 9, first));
+    }
 }
