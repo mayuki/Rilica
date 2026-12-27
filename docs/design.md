@@ -1210,8 +1210,11 @@ in musl's files here are the compiler's:
 **The stack** has at least 8 MiB, and otherwise 32 times what the program asks for up to 256 MiB, or what it asks for
 if that is more. musl gives a thread 128 KiB, and programs ask for as little as 16, by what machine code needs; the
 frames of methods are larger, above all before the JIT has optimized them, and the JIT itself works on the same stack.
-Only what is used takes memory. A stack that the program allocated itself (`pthread_attr_setstack`) is not used, but
-for its size.
+Only what is used takes memory, but all of it takes addresses. Where a thread with such a stack is refused, it is tried
+once more with what the program asks for, and at least 8 MiB: a process may have a limit of addresses (`ulimit -v`),
+and Linux may count what is not used (`vm.overcommit_memory` of 2). There are fewer threads than natively then, since
+those before have the large stacks: with 16 GiB of addresses 46 that ask for 8 MiB. A stack that the program allocated
+itself (`pthread_attr_setstack`) is not used, but for its size.
 
 **How one ends.** The function returns, or `pthread_exit` is called anywhere below it. The thread runs its cleanup
 handlers and the destructors of its keys, is gone from the library's list, and wakes who joins it. `pthread_exit`
