@@ -132,6 +132,8 @@ public sealed partial class LinuxSyscallHost
             endsProgram = effect == SignalEffect.End && isTaken;
         }
 
+        TellSignalQueues(SignalSet.Of(signal.Number));
+
         if (endsProgram && IsTheProcess && taker != CurrentThread?.Signals)
         {
             // (the thread that takes it may be where nothing wakes it, or compute)
@@ -194,6 +196,8 @@ public sealed partial class LinuxSyscallHost
             _signals -= thread.Pending.Clear() + (thread.Call is null ? 0 : 1);
             thread.Call = null;
         }
+
+        TellSignalQueues();
 
         if (Volatile.Read(ref _signals) != 0)
         {
@@ -299,6 +303,7 @@ public sealed partial class LinuxSyscallHost
         ulong mask = thread.Mask;
         bool result = FindHandler(thread, endsWait);
         LeaveToOthers(thread, thread.Mask & ~mask);
+        TellSignalQueues();
         return result;
     }
 
@@ -549,6 +554,21 @@ public sealed partial class LinuxSyscallHost
         }
     }
 
+    /// <summary>Takes one of some signals that has come to a thread, or to the program, with the lock of the signals.</summary>
+    private SignalInfo? TakePending(ThreadSignals thread, ulong asked)
+    {
+        foreach (var pending in (ReadOnlySpan<PendingSignals>)[thread.Pending, thread.Group.Pending])
+        {
+            if ((pending.Set & asked) is var found and not 0)
+            {
+                _signals--;
+                return pending.Take(BitOperations.TrailingZeroCount(found) + 1);
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>Takes one of some signals without its handler, and waits for one where none has come (<c>sigwait</c>).</summary>
     private long AcceptSignal(long signals, long information, long time, long maskSize)
     {
@@ -565,24 +585,22 @@ public sealed partial class LinuxSyscallHost
         {
             for (bool isInterrupted = false; ;)
             {
+                SignalInfo? found;
                 lock (_signalLock)
                 {
-                    foreach (var pending in (ReadOnlySpan<PendingSignals>)[thread.Pending, thread.Group.Pending])
-                    {
-                        if ((pending.Set & asked) is var found and not 0)
-                        {
-                            var taken = pending.Take(BitOperations.TrailingZeroCount(found) + 1);
-                            _signals--;
-                            if (information != 0)
-                            {
-                                taken.Write(_memory.GetWritableSpan(information, SignalInfo.Size));
-                            }
+                    found = TakePending(thread, asked);
+                    thread.Awaited = found is null ? asked : 0;
+                }
 
-                            return taken.Number;
-                        }
+                if (found is { } taken)
+                {
+                    TellSignalQueues();
+                    if (information != 0)
+                    {
+                        taken.Write(_memory.GetWritableSpan(information, SignalInfo.Size));
                     }
 
-                    thread.Awaited = asked;
+                    return taken.Number;
                 }
 
                 if ((HasSignals && TakeHandler(thread, endsWait: true)) || (isInterrupted && thread.EndsWait()))
@@ -653,6 +671,8 @@ public sealed partial class LinuxSyscallHost
                     _signals -= thread.Group.Forget(number);
                 }
             }
+
+            TellSignalQueues();
         }
 
         return 0;

@@ -1081,6 +1081,478 @@ public sealed class SignalTests : IDisposable
         """;
 
     /// <summary>The descriptors of Linux, and the host's own as they are over the sockets of the other systems.</summary>
+    private const string Reads =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <fcntl.h>
+        #include <poll.h>
+        #include <signal.h>
+        #include <stddef.h>
+        #include <stdio.h>
+        #include <string.h>
+        #include <sys/epoll.h>
+        #include <sys/mman.h>
+        #include <sys/select.h>
+        #include <sys/signalfd.h>
+        #include <sys/stat.h>
+        #include <sys/syscall.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        static int fd, calls;
+
+        static void say(const char *name, long result)
+        {
+            int error = errno;
+            if (result >= 0) printf("%s %ld\n", name, result);
+            else printf("%s %s\n", name, error == EINTR ? "EINTR" : error == EAGAIN ? "EAGAIN" : error == EINVAL ? "EINVAL" : error == EBADF ? "EBADF" : error == EFAULT ? "EFAULT" : strerror(error));
+        }
+
+        // Where a system call finds nothing: after the end of a memory of the program's own, whose addresses are small, and else
+        // in a page that may not be read. (It is a file's, since that of no file always may on Windows)
+        static char *no_room(void)
+        {
+            if ((unsigned long)&calls >> 32 == 0) return (char *)(1L << 40);
+            int file = open("page", O_RDWR | O_CREAT, 0600);
+            ftruncate(file, 4096);
+            char *page = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+            mprotect(page, 4096, PROT_NONE);
+            close(file);
+            return page;
+        }
+
+        static sigset_t set_of(int one, int other, int third)
+        {
+            sigset_t set;
+            sigemptyset(&set);
+            if (one) sigaddset(&set, one);
+            if (other) sigaddset(&set, other);
+            if (third) sigaddset(&set, third);
+            return set;
+        }
+
+        static int is_ready(int of)
+        {
+            struct pollfd entry = { of, POLLIN | POLLOUT, 0 };
+            int count = poll(&entry, 1, 0);
+            return count < 0 ? -1 : count == 0 ? 0 : entry.revents;
+        }
+
+        // Reads what there is, and tells of each
+        static void read_all(const char *name, int of)
+        {
+            struct signalfd_siginfo found[8];
+            memset(found, 0x55, sizeof found);
+            long size = read(of, found, sizeof found);
+            say(name, size);
+            for (int i = 0; i < size / (long)sizeof *found; i++) {
+                struct signalfd_siginfo *s = &found[i];
+                int other = 0;
+                for (unsigned k = offsetof(struct signalfd_siginfo, ssi_utime); k < sizeof *s; k++) other |= ((char *)s)[k];
+                printf("  %s%d code %d process %s user %s int %d ptr %d others %d\n", s->ssi_signo >= SIGRTMIN ? "RT" : "", s->ssi_signo >= SIGRTMIN ? s->ssi_signo - SIGRTMIN : s->ssi_signo,
+                    s->ssi_code, s->ssi_pid == getpid() ? "own" : s->ssi_pid ? "?" : "none", s->ssi_uid == (s->ssi_code == SI_KERNEL ? 0 : getuid()) ? "right" : "?",
+                    s->ssi_int, (int)s->ssi_ptr, other | s->ssi_errno | s->ssi_fd | s->ssi_tid | s->ssi_band | s->ssi_overrun | s->ssi_trapno | s->ssi_status);
+            }
+        }
+
+        static void timer(int first, int then)
+        {
+            struct itimerval time = { { 0, then * 1000 }, { 0, first * 1000 } };
+            setitimer(ITIMER_REAL, &time, 0);
+        }
+
+        static void handler(int signal) { calls++; if (signal == SIGALRM) kill(getpid(), SIGUSR1); }
+
+        int main(void)
+        {
+            setvbuf(stdout, 0, _IONBF, 0);
+            sigset_t all = set_of(SIGUSR1, SIGUSR2, SIGRTMIN), blocked = all, other;
+            sigaddset(&blocked, SIGALRM);
+            sigaddset(&blocked, SIGURG);
+            sigprocmask(SIG_BLOCK, &blocked, 0);
+
+            // What has come is there to be read, in the order in which it would be taken
+            fd = signalfd(-1, &all, SFD_NONBLOCK | SFD_CLOEXEC);
+            printf("made %d\n", fd > 2);
+            read_all("nothing", fd);
+            say("ready", is_ready(fd));
+            kill(getpid(), SIGUSR1);
+            say("ready", is_ready(fd));
+            kill(getpid(), SIGUSR1);
+            sigqueue(getpid(), SIGRTMIN, (union sigval){ .sival_int = 7 });
+            sigqueue(getpid(), SIGRTMIN, (union sigval){ .sival_int = 8 });
+            raise(SIGUSR2);
+            read_all("several", fd);
+            say("ready", is_ready(fd));
+            sigpending(&other);
+            printf("pending %d %d\n", sigismember(&other, SIGUSR1), sigismember(&other, SIGRTMIN));
+
+            // As many as there is room for
+            char room[1024], *nowhere = no_room();
+            say("small", read(fd, room, 127));
+            kill(getpid(), SIGUSR1);
+            kill(getpid(), SIGUSR2);
+            say("small", read(fd, room, 127));
+            say("nowhere", read(fd, nowhere, 128));
+            say("one", read(fd, room, 255));
+            say("ready", is_ready(fd));
+            read_all("rest", fd);
+            say("write", write(fd, room, 8));
+            say("ready", is_ready(fd));
+
+            // What it is
+            struct stat status;
+            fstat(fd, &status);
+            printf("flags %d %d mode %o\n", fcntl(fd, F_GETFL) & (O_ACCMODE | O_NONBLOCK), fcntl(fd, F_GETFD), status.st_mode);
+
+            // With others that are waited for
+            int epoll = epoll_create1(0), ends[2];
+            pipe(ends);
+            struct epoll_event event = { EPOLLIN, { .fd = fd } }, seen[4];
+            say("add", epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &event));
+            event.data.fd = ends[0];
+            epoll_ctl(epoll, EPOLL_CTL_ADD, ends[0], &event);
+            say("epoll", epoll_wait(epoll, seen, 4, 0));
+            kill(getpid(), SIGUSR1);
+            say("epoll", epoll_wait(epoll, seen, 4, -1));
+            printf("its own %d %d\n", seen[0].data.fd == fd, seen[0].events);
+            say("again", epoll_wait(epoll, seen, 4, 0));
+            read_all("read", fd);
+            say("epoll", epoll_wait(epoll, seen, 4, 0));
+            event = (struct epoll_event){ EPOLLIN | EPOLLET, { .fd = fd } };
+            epoll_ctl(epoll, EPOLL_CTL_MOD, fd, &event);
+            kill(getpid(), SIGUSR1);
+            say("edge", epoll_wait(epoll, seen, 4, 0));
+            say("edge", epoll_wait(epoll, seen, 4, 0));
+            kill(getpid(), SIGUSR2);
+            say("edge", epoll_wait(epoll, seen, 4, 0));
+            read_all("read", fd);
+            fd_set reads;
+            FD_ZERO(&reads);
+            FD_SET(fd, &reads);
+            say("select", select(fd + 1, &reads, 0, 0, &(struct timeval){ 0, 1000 }));
+            kill(getpid(), SIGUSR1);
+            FD_SET(fd, &reads);
+            say("select", select(fd + 1, &reads, 0, 0, 0));
+
+            // What it is for can be changed, for all of its descriptors
+            int twin = dup(fd);
+            other = set_of(SIGUSR2, 0, 0);
+            printf("same %d\n", signalfd(fd, &other, 0) == fd);
+            say("ready", is_ready(twin));
+            read_all("changed", twin);
+            kill(getpid(), SIGUSR2);
+            read_all("changed", twin);
+            printf("same %d\n", signalfd(twin, &all, 0) == twin);
+            say("ready", is_ready(fd));
+            close(fd);
+            read_all("twin", twin);
+            fd = twin;
+
+            // Whoever else takes a signal leaves nothing to be read
+            kill(getpid(), SIGUSR1);
+            other = set_of(SIGUSR1, 0, 0);
+            say("sigwaitinfo", sigwaitinfo(&other, 0) == SIGUSR1);
+            say("ready", is_ready(fd));
+            kill(getpid(), SIGUSR1);
+            signal(SIGUSR1, SIG_IGN);
+            say("ignored", is_ready(fd));
+            kill(getpid(), SIGUSR1);
+            say("ignored", is_ready(fd));
+            read(fd, room, sizeof room);
+            signal(SIGUSR1, handler);
+            kill(getpid(), SIGUSR1);
+            say("handled", is_ready(fd));
+            sigprocmask(SIG_UNBLOCK, &other, 0);
+            say("handled", is_ready(fd));
+            printf("calls %d\n", calls);
+            sigprocmask(SIG_BLOCK, &other, 0);
+
+            // One that nothing is done about has come only where it is blocked
+            other = set_of(SIGURG, 0, 0);
+            int urgent = signalfd(-1, &other, SFD_NONBLOCK);
+            kill(getpid(), SIGURG);
+            read_all("urgent", urgent);
+            sigprocmask(SIG_UNBLOCK, &other, 0);
+            kill(getpid(), SIGURG);
+            read_all("urgent", urgent);
+            close(urgent);
+
+            // One waits for what comes
+            other = set_of(SIGALRM, SIGUSR1, 0);
+            int waits = signalfd(-1, &other, 0);
+            timer(20, 0);
+            read_all("alarm", waits);
+            timer(20, 0);
+            struct pollfd entry = { waits, POLLIN, 0 };
+            say("poll", poll(&entry, 1, -1));
+            read_all("alarm", waits);
+            timer(5, 5);
+            int ticks = 0;
+            while (ticks < 5) ticks += read(waits, room, 128) == 128;
+            timer(0, 0);
+            printf("ticks %d\n", ticks);
+            fcntl(waits, F_SETFL, O_NONBLOCK);
+            while (read(waits, room, 128) == 128);
+            say("empty", read(waits, room, 128));
+            fcntl(waits, F_SETFL, 0);
+
+            // A handler ends the wait, or not
+            other = set_of(SIGUSR1, 0, 0);
+            signalfd(waits, &other, 0);
+            struct sigaction action = { .sa_handler = handler };
+            sigaction(SIGALRM, &action, 0);
+            other = set_of(SIGALRM, 0, 0);
+            sigprocmask(SIG_UNBLOCK, &other, 0);
+            timer(20, 0);
+            say("interrupted", read(waits, room, 128));
+            say("then", read(waits, room, 128));
+            action.sa_flags = SA_RESTART;
+            sigaction(SIGALRM, &action, 0);
+            timer(20, 0);
+            say("restarted", read(waits, room, 128));
+
+            // What is wrong
+            say("flags", signalfd(-1, &all, 1));
+            say("closed", signalfd(99, &all, 0));
+            say("pipe", signalfd(ends[0], &all, 0));
+            say("counter", signalfd(epoll, &all, 0));
+            say("size", syscall(SYS_signalfd4, -1, &all, 4, 0));
+            say("nowhere", syscall(SYS_signalfd4, -1, nowhere, 8, 0));
+            sigfillset(&other);
+            say("all", signalfd(waits, &other, 0) == waits);
+            kill(getpid(), SIGUSR2);
+            read_all("all", waits);
+            return 0;
+        }
+        """;
+
+    private const string ReadsOutput =
+        """
+        made 1
+        nothing EAGAIN
+        ready 0
+        ready 1
+        several 512
+          12 code -6 process own user right int 0 ptr 0 others 0
+          10 code 0 process own user right int 0 ptr 0 others 0
+          RT0 code -1 process own user right int 7 ptr 7 others 0
+          RT0 code -1 process own user right int 8 ptr 8 others 0
+        ready 0
+        pending 0 0
+        small EINVAL
+        small EINVAL
+        nowhere EFAULT
+        one 128
+        ready 0
+        rest EAGAIN
+        write EINVAL
+        ready 0
+        flags 2050 1 mode 600
+        add 0
+        epoll 0
+        epoll 1
+        its own 1 1
+        again 1
+        read 128
+          10 code 0 process own user right int 0 ptr 0 others 0
+        epoll 0
+        edge 1
+        edge 0
+        edge 1
+        read 256
+          10 code 0 process own user right int 0 ptr 0 others 0
+          12 code 0 process own user right int 0 ptr 0 others 0
+        select 0
+        select 1
+        same 1
+        ready 0
+        changed EAGAIN
+        changed 128
+          12 code 0 process own user right int 0 ptr 0 others 0
+        same 1
+        ready 1
+        twin 128
+          10 code 0 process own user right int 0 ptr 0 others 0
+        sigwaitinfo 1
+        ready 0
+        ignored 0
+        ignored 1
+        handled 1
+        handled 0
+        calls 1
+        urgent 128
+          23 code 0 process own user right int 0 ptr 0 others 0
+        urgent EAGAIN
+        alarm 128
+          14 code 128 process none user right int 0 ptr 0 others 0
+        poll 1
+        alarm 128
+          14 code 128 process none user right int 0 ptr 0 others 0
+        ticks 5
+        empty EAGAIN
+        interrupted EINTR
+        then 128
+        restarted 128
+        flags EINVAL
+        closed EBADF
+        pipe EINVAL
+        counter EINVAL
+        size EINVAL
+        nowhere EFAULT
+        all 1
+        all 128
+          12 code 0 process own user right int 0 ptr 0 others 0
+
+        """;
+
+    private const string Readers =
+        """
+        #define _GNU_SOURCE
+        #include <errno.h>
+        #include <pthread.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <sys/epoll.h>
+        #include <sys/signalfd.h>
+        #include <sys/syscall.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        enum { Times = 500 };
+        static int reads, epoll, answers[2];
+
+        // Reads what is sent to the process, and to it alone
+        static void *reader(void *unused)
+        {
+            struct signalfd_siginfo found;
+            for (long i = 0; i < Times; i++) {
+                if (read(reads, &found, sizeof found) != sizeof found || found.ssi_signo != SIGUSR1) return "read";
+                write(answers[1], "r", 1);
+            }
+
+            // Waits for it among others
+            for (long i = 0; i < Times; i++) {
+                struct epoll_event event;
+                if (epoll_wait(epoll, &event, 1, -1) != 1 || read(reads, &found, sizeof found) != sizeof found || found.ssi_signo != SIGUSR2) return "epoll";
+                write(answers[1], "r", 1);
+            }
+
+            return 0;
+        }
+
+        static void *one_of_several(void *unused)
+        {
+            struct signalfd_siginfo found;
+            while (read(reads, &found, sizeof found) == sizeof found) {
+                write(answers[1], found.ssi_signo == SIGUSR1 ? "s" : "e", 1);
+                if (found.ssi_signo != SIGUSR1) break;
+            }
+
+            return 0;
+        }
+
+        static volatile sig_atomic_t calls, begun, ended;
+
+        static void handler(int signal) { calls++; }
+
+        static void *interrupted(void *unused)
+        {
+            struct signalfd_siginfo found;
+            begun = 1;
+            long result = read(reads, &found, sizeof found);
+            ended = 1;
+            return result < 0 && errno == EINTR ? "EINTR" : "read";
+        }
+
+        int main(void)
+        {
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR1);
+            sigaddset(&set, SIGUSR2);
+            sigaddset(&set, SIGALRM);
+            pthread_sigmask(SIG_BLOCK, &set, 0);
+            sigdelset(&set, SIGALRM);
+            reads = signalfd(-1, &set, 0);
+            epoll = epoll_create1(0);
+            struct epoll_event event = { EPOLLIN };
+            epoll_ctl(epoll, EPOLL_CTL_ADD, reads, &event);
+            pipe(answers);
+
+            // (a timer beside it, that nobody reads)
+            struct itimerval time = { { 0, 1000 }, { 0, 1000 } };
+            setitimer(ITIMER_REAL, &time, 0);
+            pthread_t thread;
+            pthread_create(&thread, 0, reader, 0);
+            char answer;
+            int done = 0;
+            for (int i = 0; i < Times; i++) {
+                if (i % 2) kill(getpid(), SIGUSR1);
+                else pthread_kill(thread, SIGUSR1);
+                done += read(answers[0], &answer, 1) == 1;
+            }
+
+            for (int i = 0; i < Times; i++) {
+                kill(getpid(), SIGUSR2);
+                done += read(answers[0], &answer, 1) == 1;
+            }
+
+            void *wrong;
+            pthread_join(thread, &wrong);
+            printf("%d %s\n", done, wrong ? (char *)wrong : "right");
+
+            // Several that read the same share what comes, until each has read that it is to end
+            pthread_t several[4];
+            for (int i = 0; i < 4; i++) pthread_create(&several[i], 0, one_of_several, 0);
+            done = 0;
+            for (int i = 0; i < Times; i++) {
+                kill(getpid(), SIGUSR1);
+                done += read(answers[0], &answer, 1) == 1 && answer == 's';
+            }
+
+            for (int i = 0; i < 4; i++) {
+                kill(getpid(), SIGUSR2);
+                done += read(answers[0], &answer, 1) == 1 && answer == 'e';
+            }
+
+            for (int i = 0; i < 4; i++) pthread_join(several[i], 0);
+            printf("%d\n", done);
+
+            // One that has come to this thread is nothing that another can read, whose handlers are called while it waits
+            struct sigaction action = { .sa_handler = handler };
+            sigaction(SIGURG, &action, 0);
+            pthread_kill(pthread_self(), SIGUSR2);
+            pthread_create(&thread, 0, interrupted, 0);
+            while (!begun) { }
+            usleep(20000);
+            pthread_kill(thread, SIGURG);
+            for (int i = 0; i < 2000 && !ended; i++) usleep(1000);
+            printf("%s", ended ? "" : "late ");
+            struct signalfd_siginfo found;
+            read(reads, &found, sizeof found);
+            pthread_join(thread, &wrong);
+            printf("%s %d %d\n", (char *)wrong, calls, found.ssi_signo == SIGUSR2);
+
+            // The error that the program itself gives with one
+            siginfo_t told = { .si_signo = SIGUSR1, .si_errno = 5, .si_code = SI_QUEUE };
+            syscall(SYS_rt_sigqueueinfo, getpid(), SIGUSR1, &told);
+            read(reads, &found, sizeof found);
+            printf("%d\n", found.ssi_errno);
+            return 0;
+        }
+        """;
+
+    private const string ReadersOutput =
+        """
+        1000 right
+        504
+        EINTR 1 1
+        5
+
+        """;
+
     public enum Descriptors { OfTheSystem, OnLinux, OnMacOS, OnWindows }
 
     [Theory]
@@ -1104,6 +1576,14 @@ public sealed class SignalTests : IDisposable
     [InlineData(Chosen, ChosenOutput, AddressModel.Host)]
     [InlineData(Chosen, ChosenOutput, AddressModel.Host, Descriptors.OnMacOS)]
     [InlineData(Chosen, ChosenOutput, AddressModel.Host, Descriptors.OnWindows)]
+    [InlineData(Reads, ReadsOutput, AddressModel.Isolated)]
+    [InlineData(Reads, ReadsOutput, AddressModel.Host)]
+    [InlineData(Reads, ReadsOutput, AddressModel.Host, Descriptors.OnLinux)]
+    [InlineData(Reads, ReadsOutput, AddressModel.Host, Descriptors.OnMacOS)]
+    [InlineData(Reads, ReadsOutput, AddressModel.Host, Descriptors.OnWindows)]
+    [InlineData(Readers, ReadersOutput, AddressModel.Host)]
+    [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnMacOS)]
+    [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnWindows)]
     public void AProgramHasItsSignalsAsOnLinux(string source, string output, AddressModel model, Descriptors descriptors = Descriptors.OfTheSystem)
     {
         Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");

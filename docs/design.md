@@ -2664,8 +2664,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 
 A program has its handlers called for what it sends itself (`raise`, `kill`, `pthread_kill`, `sigqueue`), for its timer
 (`setitimer`, `alarm`) and for a pipe that nobody reads (`SIGPIPE`), and can block signals, wait for them (`sigsuspend`,
-`sigtimedwait`) and be ended by them. It is so in both address models, and on Windows as on Linux: a signal here is the
-host's own thing, and none of the system's. What the process is sent from outside goes to .NET as before.
+`sigtimedwait`), read them from a descriptor (`signalfd`) and be ended by them. It is so in both address models, and on
+Windows as on Linux: a signal here is the host's own thing, and none of the system's. What the process is sent from
+outside goes to .NET as before.
 
 **A handler runs where the program makes a system call**: before the call is made, while it waits, or when it is done.
 Nothing can interrupt a method of .NET's in its middle and have it call another. A signal that comes is noted
@@ -2714,6 +2715,13 @@ handler.
 **The timer** is .NET's clock on a thread of the host's (`DueWork`), and not the pool's, which a program that computes on
 all of its threads would keep waiting. It begins with the first timer that is set.
 
+**A descriptor that signals are read from** (`signalfd`, `SignalQueue`) keeps none: they stay where they are until
+somebody takes them, be it a `read` of it, `sigwaitinfo` or a handler. What `poll`, `select` and `epoll` wait for is a
+counter (`eventfd`), the system's on Linux and the host's own elsewhere, so nothing that waits for descriptors has to
+know of signals. The host has it count for as long as a signal has come that the descriptor is for, and looks at that
+anew whenever one comes (once more too for each that comes while others are there, which `EPOLLET` tells of) or was
+taken.
+
 **A failing instruction** is a signal natively. `__rilica_fault(signal, code)` of the library is that for one that is known
 to fail when the program is compiled: the handler runs there and then, and a program that asks what the processor has
 jumps away from it (`siglongjmp`). Where it returns, or there is none, or the signal is blocked, it is a trap. An access to
@@ -2730,6 +2738,10 @@ an address that is not there stays an exception of .NET's.
 - What is written to the standard output is not interrupted, and neither is `open` of a pipe that has a name.
 - A signal goes to a thread that waits before one that computes, where Linux prefers the first thread: that one would take
   it later.
+- A descriptor of signals is ready for every thread once one has come for a thread (`pthread_kill`), where on Linux it is
+  so for that thread alone. A `read` by another waits on, or says that there is nothing (`EAGAIN`). So another thread that
+  goes back to waiting for the descriptor (`epoll_wait`, `poll`) is told at once each time, and keeps a processor busy
+  until the first has read its signal.
 
 ### Sockets, and what waits for them
 
@@ -2770,8 +2782,9 @@ What is not simply passed on:
   does. So is a standard stream that the caller has set (`LinuxSyscallHost.StandardInput`), of which nothing tells whether a
   read would wait.
 - **A wait for nothing** (`poll` with neither descriptors nor a time, which is what musl's `pause` is) is over when a
-  signal comes. Where nothing is there that could send one (the only thread of a program that is not the process, with no
-  timer set) it is answered `ENOSYS`, and does not wait for ever.
+  signal comes, and so is a `read` of the signals themselves (`signalfd`). Where nothing is there that could send one
+  (the only thread of a program that is not the process, with no timer set) it is answered `ENOSYS`, and does not wait
+  for ever.
 - **The signal for a connection that is closed** is the host's. The system's `SIGPIPE` would end the process and not the
   program: what is written to a socket is sent with `MSG_NOSIGNAL`, and .NET has the signal ignored for pipes. A program
   that has a handler has it called; one that does nothing about it gets `EPIPE` alone, unless it [starts by
@@ -2846,7 +2859,7 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals from other processes, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading,
+  `EAGAIN`), signals from other processes, `fork` and `exec`, `timerfd` and `inotify`, dynamic loading,
   exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine code is read and not
   translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call of what is
   not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the
