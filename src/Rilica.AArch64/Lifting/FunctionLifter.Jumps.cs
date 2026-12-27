@@ -128,9 +128,36 @@ internal sealed partial class FunctionLifter
             // (it has to be another function's: whether it can be shows once all of this one is there)
             _jumpsToOthers.Add((_place, value, instruction.Rn));
             _waysBack.Add((_place, Read64(LinkRegister), IsOwn: true));
+            if (MayBeSaved(value))
+            {
+                ReturnIfWayBack(value);
+            }
+
             CallPointer(value);
             Return();
         }
+    }
+
+    /// <summary>
+    /// Whether a value may be one that the function has saved before: loaded from memory, and not what a register has at its
+    /// start, which its caller may have put there for something else.
+    /// </summary>
+    private bool MayBeSaved(Value value) => Known(value) is var known and (LoadInst or PhiInst or Instruction { Op: Opcode.Select }) && Array.IndexOf(_atEntry, known) < 0;
+
+    /// <summary>
+    /// Goes back to the caller if a value says so: the way back is saved on the stack as the address of a function is, and
+    /// only once it is loaded it shows which of them it is.
+    /// </summary>
+    private void ReturnIfWayBack(Value value)
+    {
+        var before = _build.Block;
+        BasicBlock returning = _function.AddBlock(new BasicBlock { Type = IRTypes.Label }), calling = _function.AddBlock(new BasicBlock { Type = IRTypes.Label });
+        _registers.Add(returning, before);
+        _registers.Add(calling, before);
+        _build.Branch(_build.Compare(IntPredicate.Eq, value, s_wayBack), returning, calling);
+        _build.Block = returning;
+        Return();
+        _build.Block = calling;
     }
 
     /// <summary>Writes the jumps to places of the function and the calls by tables, once all else is there.</summary>
@@ -160,7 +187,7 @@ internal sealed partial class FunctionLifter
 
             foreach (var way in ways!)
             {
-                way.Elements.ForEach(element => _context.NoteTable(way.Table!, element));
+                way.Elements.ForEach(element => _context.NoteTable(way.Table!, element, isCall));
             }
 
             var blocks = targets.ToDictionary(static target => target.Place, static target => target.Block);
@@ -276,6 +303,7 @@ internal sealed partial class FunctionLifter
     private static string OriginOf(uint register, Value value) => $"x{register} " + value switch
     {
         Instruction { Op: Opcode.PtrToInt, Operands: [Argument] } => "has what the caller left there",
+        Instruction { Op: Opcode.PtrToInt, Operands: [CallInst] } => "is what a function left there",
         LoadInst => "is loaded from memory",
         PhiInst => "has one of several values",
         CallInst => "is what a function left there",
@@ -389,7 +417,7 @@ internal sealed partial class FunctionLifter
                 Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeFunction(one) && MayBeFunction(other),
                 LoadInst { Operands: [var place] } => !IsOfConstants(place),
                 CallInst or Argument => true,
-                Instruction { Op: Opcode.PtrToInt, Operands: [Argument] } => true,
+                Instruction { Op: Opcode.PtrToInt, Operands: [CallInst or Argument] } => true,
                 _ => ReferenceOf(value) is { IsCode: false },
             };
         }
@@ -568,22 +596,34 @@ internal sealed partial class FunctionLifter
         var elements = new List<long>();
         int size = (int)load.Type.Size, each = Math.Max(1, size / Math.Max(1, step));
         var (end, isKnown) = number is null ? ((long)first.Number + size, true) : _source.EndOfTable(section, (long)first.Number);
-        for (long i = 0; places.Count < MostElements && (long)first.Number + (i * step) + size <= end; i += each)
+        for (long i = 0; (long)first.Number + (i * step) + size <= end; i += each)
         {
+            long at = (long)first.Number + (i * step);
             var found = Computed((ulong)i);
             if (PlaceOf(found) is { } place)
             {
+                if (places.Count == MostElements)
+                {
+                    return null;
+                }
+
                 places.Add((i, place));
-                elements.Add((long)first.Number + (i * step));
+                elements.Add(at);
             }
-            else if (ofCall && (found is { In: not null } || (found is null && isKnown)))
+            else if (ofCall && found is { In: not (null or ElfSection) })
             {
                 // (a function of another object, or of C)
                 return null;
             }
-            else if (!isKnown)
+            else if (!isKnown && _source.ElementAt(section, at, size) is not { In: null, Less: null, Number: 0 })
             {
-                // (what is no place of the code comes after the table)
+                // What is no place of the code comes after the table, or the table has something else as well: a call of an
+                // address finds what that is of when the program runs. (A table may have a 0 for what there is not)
+                if (ofCall && ReferenceEquals(Known(computed), load))
+                {
+                    return null;
+                }
+
                 break;
             }
 

@@ -12,7 +12,7 @@ public sealed class InstructionTests
         ["integers"] = new InstructionGroup(IntegerInstructions.All),
         ["calls"] = new InstructionGroup(CallInstructions.All, CallInstructions.Assembly, CallInstructions.C),
         ["vectors"] = new InstructionGroup(VectorInstructions.All, HasVectors: true),
-        ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true),
+        ["vector-arithmetic"] = new InstructionGroup(VectorArithmeticInstructions.All, HasVectors: true, HasMatrices: true),
         ["ciphers"] = new InstructionGroup(CipherInstructions.All, HasVectors: true),
     };
 
@@ -59,6 +59,7 @@ public sealed class InstructionTests
     public void WhatIsRecordedIsWhatAProcessorDoes(string group)
     {
         Assert.SkipUnless(InstructionProgram.CanRunNatively, "Nothing here runs programs for AArch64 (qemu-aarch64-static and aarch64-linux-gnu-gcc, or such a host with clang).");
+        Assert.SkipUnless(InstructionProgram.HasInstructionsOf(s_groups[group]), "The processor lacks instructions that are recorded (I8MM).");
         var pieces = s_groups[group].Pieces;
         string[] record = Record(pieces, InstructionProgram.RunNatively(s_groups[group]));
         if (Environment.GetEnvironmentVariable("RILICA_RECORD") is { Length: > 0 } directory)

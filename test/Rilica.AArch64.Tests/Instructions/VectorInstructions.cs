@@ -12,6 +12,9 @@ internal static class VectorInstructions
     public static IReadOnlyList<string> All { get; } =
     [
         .. Memory(), .. Structures(), .. Elements(), .. Moves(), .. Constants(), .. Logic(), .. Sums(), .. Comparisons(), .. Orders(), .. Together(),
+
+        // (each piece has the values that its number gives it, so what is new comes last)
+        "fmov d0, d1", "fmov s0, s1", "fmov d0, d0; fmov s1, s1",
     ];
 
     private static int SizeOf(string element) => element[^1] switch { 'b' => 1, 'h' => 2, 's' => 4, _ => 8 };

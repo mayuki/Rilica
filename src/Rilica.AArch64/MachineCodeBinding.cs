@@ -507,12 +507,13 @@ internal sealed partial class MachineCodeBinding(MachineCodeRequest request, Mis
         }
 
         var type = IRTypes.OfBits(bits);
-        bool isOfJump = _tables.Contains((section, (long)relocation.Offset));
-        if (reference.IsCode && (isDistance || isOfJump))
+        bool isOfTable = _tables.TryGetValue((section, (long)relocation.Offset), out bool isOfCall);
+        if (reference.IsCode && (isDistance || (isOfTable && !isOfCall)))
         {
             // Code has no place in memory from which a distance could be. The elements of a table of jumps are read from the
-            // object. (An address in one would be that of a function, which nobody calls)
-            if (!isOfJump)
+            // object. (An address in one would be that of a function, which nobody calls. That of one that is called is what
+            // it is: others may have the address from there as well)
+            if (!isOfTable)
             {
                 NoteDistanceToCode(source, $"{section.Name}+0x{relocation.Offset:x}");
             }

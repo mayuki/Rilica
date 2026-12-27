@@ -204,7 +204,7 @@ public sealed class MachineCodeVectorTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void FunctionsInAssemblyCallEachOtherAndCByTheirVectors(AddressModel model) => Check(
         """
-            .globl run, call_c, of_machine_code, kept
+            .globl run, call_c, of_machine_code, kept, above_anything, high
         run:
             // run(memory): what the called ones do not change stays, and what they change comes back
             stp x29, x30, [sp, #-16]!
@@ -296,11 +296,39 @@ public sealed class MachineCodeVectorTests
             ldp d8, d9, [sp, #16]
             ldp x29, x30, [sp], #48
             ret
+        above_anything:
+            // Above whatever the caller has left in x9 there is zero, and not what was there before
+            stp x29, x30, [sp, #-16]!
+            movi v0.16b, #0xff
+            bl upper
+            fmov d0, x9
+            bl upper
+            ldp x29, x30, [sp], #16
+            ret
+        upper:
+            umov x0, v0.d[1]
+            ret
+        high:
+            // The last registers
+            stp x29, x30, [sp, #-16]!
+            dup v27.2d, x0
+            dup v29.2d, x1
+            movi v31.2d, #0
+            bl changes_high
+            add v0.2d, v27.2d, v29.2d
+            add v0.2d, v0.2d, v31.2d
+            umov x0, v0.d[1]
+            ldp x29, x30, [sp], #16
+            ret
+        changes_high:
+            add v31.2d, v31.2d, v27.2d
+            add v29.2d, v29.2d, v29.2d
+            ret
         """,
         Types +
         """
         void run(bytes *, long), call_c(void *), of_machine_code(void);
-        long kept(long, long);
+        long kept(long, long), above_anything(void), high(long, long);
         double mixes(float a, double b, bytes c, half d) { return a + b + c[15] + (d[1] >> 24); }
         struct of_float three(float x) { return (struct of_float){ x, x + 1, x + 2 }; }
         struct of_bytes four(bytes b) { return (struct of_bytes){ { b, b + 1, b + 2, b + 3 } }; }
@@ -323,6 +351,8 @@ public sealed class MachineCodeVectorTests
             CHECK(r.f[5] == 28 - 1 + 80 + 900);
             CHECK(r.b[4][15] == 22);
             CHECK(kept(50, 8) == 42);
+            CHECK(above_anything() == 0);
+            CHECK(high(5, 100) == 210);
             return 0;
         }
         """,
@@ -387,7 +417,7 @@ public sealed class MachineCodeVectorTests
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void ConstantsOfTheObjectAreLoadedIntoVectors(AddressModel model) => Check(
         """
-            .globl literal, by_page, tables, with_address
+            .globl literal, above, by_page, tables, with_address
         literal:
             ldr q1, constant
             ldr d2, constant + 8
@@ -399,6 +429,12 @@ public sealed class MachineCodeVectorTests
             .p2align 4
         constant:
             .byte 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+        above:
+            ldr s0, constant + 4
+            umov x0, v0.d[1]
+            umov x1, v0.d[0]
+            orr x0, x1, x0, ror #8
+            ret
         by_page:
             adrp x9, table
             ldr q1, [x9, :lo12:table]
@@ -433,6 +469,7 @@ public sealed class MachineCodeVectorTests
         Types +
         """
         bytes literal(bytes), by_page(void), tables(void);
+        long above(void);
         int *with_address(void);
         int variable = 77;
 
@@ -440,6 +477,7 @@ public sealed class MachineCodeVectorTests
         {
             bytes b = literal(from(100));
             CHECK(b[0] == 100 + 1 + 9 + 5 && b[3] == 103 + 4 + 12 + 8 && b[7] == 107 + 8 + 16 && b[8] == 108 + 9);
+            CHECK(above() == 0x08070605);
             b = by_page();
             CHECK(b[0] == 0 + 20 + 24 && b[3] == 3 + 23 + 27 && b[7] == 7 + 31 && b[15] == 15);
             b = tables();

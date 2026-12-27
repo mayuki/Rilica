@@ -9,6 +9,7 @@
     <ProjectReference Include="..\..\src\Rilica.Runtime\Rilica.Runtime.csproj" />
     <ProjectReference Include="..\..\src\Rilica.LinuxSyscalls\Rilica.LinuxSyscalls.csproj" />
     <ProjectReference Include="..\Rilica.TestSupport\Rilica.TestSupport.csproj" />
+    <EmbeddedResource Include="..\..\eng\musl\arch\aarch64\syscall_arch.h" LogicalName="syscall_arch.h" />
   </ItemGroup>
 
 </Project>

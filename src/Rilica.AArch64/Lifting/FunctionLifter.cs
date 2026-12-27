@@ -41,8 +41,8 @@ internal interface ILiftingContext
     /// <summary>The function that tells the program of a signal which the processor would raise, where it has one.</summary>
     Function? Fault { get; }
 
-    /// <summary>Notes that a jump goes by an element of a table, which need not be there for it any more.</summary>
-    void NoteTable(ElfSection section, long offset);
+    /// <summary>Notes that a jump or a call goes by an element of a table, which need not be there for it any more.</summary>
+    void NoteTable(ElfSection section, long offset, bool isOfCall);
 
     /// <summary>Notes that a function has an instruction which the processor lacks that is presented to the program.</summary>
     void NoteLacking(string function, string features);
@@ -575,6 +575,9 @@ internal sealed partial class FunctionLifter
                 break;
             case A64Group.cryptoaes or A64Group.cryptosha2 or A64Group.cryptosha3:
                 Encipher(instruction);
+                break;
+            case A64Group.floatdp1:
+                ComputeNumberOfOne(instruction);
                 break;
             case A64Group.float2int:
                 MoveBetweenKinds(instruction);

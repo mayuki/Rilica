@@ -15,6 +15,13 @@ public sealed unsafe partial class LinuxSyscallHost
     /// </summary>
     private const int LeastStackSize = 8 << 20;
 
+    /// <summary>
+    /// How many times what a thread asks for it is given, and up to what size: one that recurses until its 8 MiB are full
+    /// has as much here as the first thread of a program (<c>HostProcess</c>). Beyond that it is given what it asks for,
+    /// since a system with little memory may refuse a thread with a stack larger than that.
+    /// </summary>
+    private const int StackSizeFactor = 32, LargestEnlargedStackSize = 256 << 20;
+
     /// <summary>What is known of the thread that asks, where it is one of a program: null where it merely calls a library.</summary>
     [ThreadStatic]
     private static ProgramThread? t_thread;
@@ -332,6 +339,16 @@ public sealed unsafe partial class LinuxSyscallHost
     /// <param name="stackSize">The stack that the program asks for.</param>
     /// <returns>The thread's number.</returns>
     private long StartThread(long method, long argument, long stackSize)
+    {
+        long enlarged = Math.Max(stackSize, Math.Min(Math.Min(stackSize, int.MaxValue) * StackSizeFactor, LargestEnlargedStackSize));
+        long number = StartThreadWithStack(method, argument, enlarged);
+
+        // There may be a thread all the same where one with a larger stack is refused: the process has a limit of
+        // addresses (ulimit -v), or the system counts all that a stack may become (vm.overcommit_memory=2)
+        return number == Error(LinuxErrno.Again) && enlarged > stackSize ? StartThreadWithStack(method, argument, stackSize) : number;
+    }
+
+    private long StartThreadWithStack(long method, long argument, long stackSize)
     {
         if (!TakesHostAddresses)
         {

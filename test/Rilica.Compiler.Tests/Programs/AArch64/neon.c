@@ -547,7 +547,7 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     TEST2N(v##f##q_laneq_##s, 2, q, e, q, e, q, e, expected(e, a[i], b[2]))
 
 // Sums of four products of bytes added to what an element has, and of eight: the rows of one matrix by the columns of another
-#define DOT(x, y) ((x)[0] * (y)[0] + (x)[1] * (y)[1] + (x)[2] * (y)[2] + (x)[3] * (y)[3])
+#define DOT(x, y) ((wide)(x)[0] * (y)[0] + (x)[1] * (y)[1] + (x)[2] * (y)[2] + (x)[3] * (y)[3])
 #define SUMS_OF_FOUR(f, s, r, x, y) \
     TEST3(v##f##_##s, r##32x2_t, r##32_t, r##32x2_t, r##32_t, x##8x8_t, x##8_t, y##8x8_t, y##8_t, a[i] + DOT(b + 4 * i, c + 4 * i)) \
     TEST3(v##f##q_##s, r##32x4_t, r##32_t, r##32x4_t, r##32_t, x##8x16_t, x##8_t, y##8x16_t, y##8_t, a[i] + DOT(b + 4 * i, c + 4 * i))
@@ -562,8 +562,8 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
         a[i] + DOT(b + i / 2 * 8, c + i % 2 * 8) + DOT(b + i / 2 * 8 + 4, c + i % 2 * 8 + 4))
 
 // The higher half of twice a product, rounded once it is added to a number or taken from it
-#define QRDMLAH(e, x, y, z) SATURATED(e, (((wide)(x) << BITS(e)) + 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
-#define QRDMLSH(e, x, y, z) SATURATED(e, (((wide)(x) << BITS(e)) - 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
+#define QRDMLAH(e, x, y, z) SATURATED(e, ((wide)(x) * ((wide)1 << BITS(e)) + 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
+#define QRDMLSH(e, x, y, z) SATURATED(e, ((wide)(x) * ((wide)1 << BITS(e)) - 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
 #define ADDED(s, e, d, q, f, expected) \
     TEST3(v##f##_##s, d, e, d, e, d, e, d, e, expected(e, a[i], b[i], c[i])) TEST3(v##f##q_##s, q, e, q, e, q, e, q, e, expected(e, a[i], b[i], c[i])) \
     TEST(v##f##_lane_##s##_1, d, e, d, e, d, e, d, e, v##f##_lane_##s(va, vb, vc, 1), expected(e, a[i], b[i], c[1])) \

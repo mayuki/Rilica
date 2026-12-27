@@ -19,7 +19,8 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
  * which the host takes back after the thread that asks for it has ended. STACK_BOUNDS writes where the thread's stack
  * begins and ends to two words, unless the program has its stack in a memory of its own: they stay as they are then.
  * START_THREAD has a new thread call a method (rilica.method.address) with an argument, on a stack of at least so many
- * bytes, and gives its number.
+ * bytes, and gives its number. FIND_ADDRESSES and FIND_NAME look up the names of machines (src/network). START_PROGRAM
+ * starts another program (src/process/posix_spawn.c), and gives its process's.
  *
  * A system call answers SIGNAL when a signal has come whose handler is to be called first (src/signal/sigaction.c).
  * TAKE_SIGNAL tells which, END_SIGNAL that it has returned, and whether there is another. FAULT has one come for an
@@ -36,6 +37,9 @@ __attribute__((__visibility__("hidden"))) long __rilica_call_handlers(long n, lo
 #define RILICA_END_SIGNAL (-0x7fffffffffffffffL + 5)
 #define RILICA_FAULT (-0x7fffffffffffffffL + 6)
 #define RILICA_LOOK (-0x7fffffffffffffffL + 7)
+#define RILICA_FIND_ADDRESSES (-0x7fffffffffffffffL + 15)
+#define RILICA_FIND_NAME (-0x7fffffffffffffffL + 16)
+#define RILICA_START_PROGRAM (-0x7fffffffffffffffL + 23)
 #define RILICA_CALLS_HANDLERS 0x52494c53
 
 /* An entry of the auxiliary vector (Linux has none of this type): threads of the host's call the library as they like,

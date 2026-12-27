@@ -7,7 +7,8 @@ using Rilica.TestSupport;
 namespace Rilica.AArch64.Tests.Instructions;
 
 /// <summary>Pieces of assembly, and what they call: functions of assembly and of C.</summary>
-internal sealed record InstructionGroup(IReadOnlyList<string> Pieces, string Assembly = "", string C = "", bool HasVectors = false);
+/// <param name="HasMatrices">Whether there are instructions among them that not every processor of today has: <c>usdot</c> and <c>smmla</c> (I8MM).</param>
+internal sealed record InstructionGroup(IReadOnlyList<string> Pieces, string Assembly = "", string C = "", bool HasVectors = false, bool HasMatrices = false);
 
 /// <summary>
 /// A program that runs pieces of assembly, mostly of one instruction, on many values: a function of assembly around each,
@@ -178,6 +179,13 @@ internal static class InstructionProgram
     /// <summary>Whether there is something here that runs programs for AArch64: the host itself, or QEMU with a compiler for it.</summary>
     public static bool CanRunNatively =>
         RuntimeInformation.OSArchitecture == Architecture.Arm64 && !OperatingSystem.IsWindows() ? Clang.Path is not null : Emulator is not null && CrossCompiler is not null;
+
+    /// <summary>Whether what runs programs here has the instructions of a group. (QEMU has them all, an Apple M1 has not.)</summary>
+    public static bool HasInstructionsOf(InstructionGroup group) =>
+        !group.HasMatrices || RuntimeInformation.OSArchitecture != Architecture.Arm64 ||
+        (OperatingSystem.IsMacOS()
+            ? Run("sysctl", ["-n", "hw.optional.arm.FEAT_I8MM"]).Trim() == "1"
+            : File.ReadLines("/proc/cpuinfo").Any(static line => line.StartsWith("Features", StringComparison.Ordinal) && line.Split(' ').Contains("i8mm")));
 
     private static string? Emulator => Find("qemu-aarch64-static") ?? Find("qemu-aarch64");
 
