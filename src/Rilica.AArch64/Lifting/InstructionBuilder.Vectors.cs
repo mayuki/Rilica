@@ -18,7 +18,12 @@ internal sealed partial class InstructionBuilder
 {
     // ---- Constant vectors ----
 
-    public static IR.Constant Zero(IRType type) => type is IntType ? Constant(type, 0) : new ConstantZero { Type = type };
+    public static IR.Constant Zero(IRType type) => type switch
+    {
+        IntType => Constant(type, 0),
+        FloatType number => PointOf(number, 0)!,
+        _ => new ConstantZero { Type = type },
+    };
 
     /// <summary>A vector that has a number in each of its elements.</summary>
     public static IR.Constant Repeated(VectorType type, UInt128 element)
@@ -50,11 +55,11 @@ internal sealed partial class InstructionBuilder
                 return new byte[value.Type.Size];
             case ConstantBytes bytes:
                 return bytes.Data;
-            case ConstantInt number:
+            case ConstantInt or ConstantFloat:
             {
                 var result = new byte[16];
-                BinaryPrimitives.WriteUInt128LittleEndian(result, number.Value);
-                return result[..(int)number.Type.Size];
+                BinaryPrimitives.WriteUInt128LittleEndian(result, value is ConstantInt number ? number.Value : BitsOf((ConstantFloat)value));
+                return result[..(int)value.Type.Size];
             }
 
             default:
@@ -90,10 +95,18 @@ internal sealed partial class InstructionBuilder
         {
             ConstantUndef => Undefined(type),
             _ when BytesOf(value) is { } bytes && type is VectorType vector => OfBytes(vector, bytes),
-            _ when BytesOf(value) is { } bytes && type is IntType => Constant(type, NumberIn(bytes)),
+            _ when BytesOf(value) is { } bytes && ScalarOf(type, bytes) is { } scalar => scalar,
             _ => Append(Opcode.BitCast, type, value),
         };
     }
+
+    /// <summary>A number of a type that has the bits, or null where it cannot be a constant.</summary>
+    private static IR.Constant? ScalarOf(IRType type, ReadOnlySpan<byte> bytes) => type switch
+    {
+        IntType => Constant(type, NumberIn(bytes)),
+        FloatType number => PointOf(number, NumberIn(bytes)),
+        _ => null,
+    };
 
     /// <summary>The value that others are only the same bits of.</summary>
     public static Value Origin(Value value)
@@ -177,7 +190,7 @@ internal sealed partial class InstructionBuilder
         var type = ((VectorType)vector.Type).Element;
         int size = (int)type.Size;
         return vector is ConstantUndef ? Undefined(type)
-            : type is IntType && BytesOf(vector) is { } bytes ? Constant(type, NumberIn(bytes.AsSpan(index * size, size)))
+            : BytesOf(vector) is { } bytes && ScalarOf(type, bytes.AsSpan(index * size, size)) is { } known ? known
             : Append(Opcode.ExtractElement, type, vector, Constant(IRTypes.I64, index));
     }
 

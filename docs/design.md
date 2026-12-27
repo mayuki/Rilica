@@ -322,8 +322,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **Inline assembly** (`asm`). A piece becomes a function that has only it as its content, which LLVM compiles, and the
   module calls that function. What the text means depends on the registers that the operands get, by their constraints,
   and on what else it says it changes. That is LLVM's work here as it is in a build for a processor; the function
-  has its arguments and results where AAPCS64 puts them. Pieces that are the same in a module are one function, but for
-  those that put something in another section, which is a variable of each.
+  has its arguments and results where AAPCS64 puts them. (Results may be more than any of C's: numbers in both kinds of
+  registers, or more than eight of a kind. They are where LLVM puts them then, the first in the registers of each kind,
+  the second all in memory, whose address the function gets in `x8`.) Pieces that are the same in a module are one function,
+  but for those that put something in another section, which is a variable of each.
 - **Operands that have to be known** (the constraints `i`, `n`, `S` and those for the numbers that an instruction has room
   for) stay in the function, as LLVM takes no argument there. So the call is made anew without them, and the same text
   with another number is another function.
@@ -363,11 +365,12 @@ models.
   narrower elements, sums and extremes of all elements, tables (`tbl`, `tbx`), sums of products of bytes (`sdot`, `usdot`,
   `smmla` and their like). Arguments and results of C in them are those of floating point, vectors, and structures of up to
   four of a kind.
+- **Floating point** of 16, 32 and 64 bits, one number or a vector ([below](#floating-point-in-machine-code)).
 - **Instructions for ciphers**: the rounds of AES, SHA-1 and SHA-256, and the products of GCM
   ([below](#the-processor-that-a-program-finds)).
-- **Registers of the system**: the flags, and the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which
-  are those of `Stopwatch`.
-- Not yet: floating point, atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
+- **Registers of the system**: the flags, the count of the time with its frequency (`cntvct_el0`, `cntfrq_el0`), which are
+  those of `Stopwatch`, and `fpcr` and `fpsr`, which have nothing.
+- Not yet: atomic instructions, system calls, the registers that say which processor it is (`midr_el1`), and
   the lines of the source (`.debug_line`).
 
 Some of it is as it is because of what a program here is:
@@ -379,17 +382,48 @@ Some of it is as it is because of what a program here is:
   stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the
   addresses of the host are not known when the program is linked.
-- The bit that says that some result was kept in its range (`QC` of `fpsr`) is not kept, and code that reads it is not
-  translated.
+- The bits that say what happened to some result, that it was kept in its range or rounded, are not kept: `fpsr` is always 0.
 - The distance from data to a function (`R_AARCH64_PREL32` of its name) is an error, where it is one of another object,
   and zero with a warning for code of the same object.
 
 `Rilica.AArch64.Tests` has a small function for each instruction with each kind of its operands (1,570 of them,
 `Instructions/IntegerInstructions.cs`), 2,711 for those of vectors (`VectorInstructions.cs`,
-`VectorArithmeticInstructions.cs`), 46 for those of ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and
-jump (`CallInstructions.cs`), which it runs translated and by a processor, with numbers at the edges of what they can be,
-and compares all results and flags. Where no such processor is at hand (qemu's user mode on Linux, or a host that is one) it
-compares with the record of such a run.
+`VectorArithmeticInstructions.cs`), 1,119 for those of floating point (`FloatingPointInstructions.cs`), 46 for those of
+ciphers (`CipherInstructions.cs`), and 47 that use the stack, call and jump (`CallInstructions.cs`), which it runs translated
+and by a processor, with numbers at the edges of what they can be, and compares all results and flags. Where no such
+processor is at hand (qemu's user mode on Linux, or a host that is one and has the instructions) it compares with the record
+of such a run.
+
+### Floating point in machine code
+
+`FunctionLifter.FloatingPoint.cs` has each name of an instruction once, for one number and for vectors of all sizes: the IR's
+instructions are for both, and what it has none for is LLVM's intrinsic for the vectors of AArch64 with the instruction's
+name, which the compiler knows from `arm_neon.h`. So a function of assembly and one with the same intrinsics become the same
+code.
+
+- **What a register has** is the number that was written last, whatever its type, and it is taken for another only where an
+  instruction asks for another. A loop that adds up one number has it in one local as a number, and one in an FFT has its
+  vectors of `float` as such.
+- **`fmla` and `fmadd` are rounded once**, by `llvm.fma`. That is one instruction on Arm64, and on x64 where that has FMA; else
+  the C library's or .NET's function for it, which is slow.
+- **A comparison** (`fcmp`) sets the four flags, and what is asked of them is asked of the numbers instead, as for integers:
+  `b.gt` after it is a jump that compares. `NumberFlags` has which question each condition is, also where one of the two is no
+  number (NaN): `b.lt` is then taken and `b.mi` is not.
+- **The least and greatest**: `fmax` gives NaN where one is that, `fmaxnm` the other. Where one of the two is a NaN that
+  signals, `fmaxnm` gives a NaN on AArch64 and the other here.
+- **Which NaN** comes out of a sum or a product is the host's choice: x64 makes one with the sign, AArch64 one without, and
+  of two they take different ones. The tests take all for one.
+- **Halves** are computed with as floats, one operation at a time ([Values](#values)). Between them and an integer of 32 or 64
+  bits with digits behind the point (`scvtf h0, x0, #12`) it goes by a double, and one of more than 53 digits is first
+  made one that has zeros at its end and is rounded to the same half.
+- **How numbers are rounded** cannot be set. `mrs` of `fpcr` gives 0: to the nearest, no flush of small numbers to zero, NaNs
+  as they are. `msr` of 0, or of what was read there, does nothing, and any other is not translated: a library that
+  has small numbers flushed to zero for speed has to be built without that.
+
+OpenBLAS (its kernels for Neoverse N1) passes its tests of the C interface, and FFmpeg's functions for sound and its
+transforms pass its `checkasm`. Loops of vectors are as fast there as those of a build for x64 with vectors of 128 bits. The
+products of matrices are not: each of those functions has all sizes of blocks unrolled, some 2,400 instructions, and is past
+the size up to which [the JIT optimizes](#the-jits-tiers).
 
 ### The processor that a program finds
 
@@ -404,8 +438,9 @@ it for a process, and the auxiliary vector and the machine code both ask there.
 - **The instructions for ciphers** are there if the host's processor has some for the same: AES and the products of GCM on
   Arm64 and on nearly all of x64 (AES-NI, `pclmulqdq`), SHA-1 and SHA-256 on Arm64 only, as .NET has no method for x64's.
   Without them the library's other code is the faster one: SHA-256 step by step takes longer than OpenSSL's in vectors.
-- **What is not translated yet** is not told of (floating point of half precision and atomic instructions are the
-  processor's, but no bit of `AT_HWCAP` says so): code that asks for these has another way.
+- **What is slow or not translated yet** is not told of. Arithmetic with halves (FP16) is the processor's, but each vector of
+  them is made one of floats and back: code that asks has another way, which is that with fewer such conversions. Atomic
+  instructions are not translated yet.
 - **The setting** `Rilica.MachineCpu` of the process adds and takes away: `+crypto`, `+aes`, `+sha2` and the same with `-`,
   several with commas, of which the last one counts. `rilica compile --executable --machine-cpu=+sha2` writes it into the
   program's `runtimeconfig.json`, and as `MachineCpu` it is a property of `eng/executable`. For a library it is a
@@ -430,7 +465,8 @@ signal (`SIGILL`, with the position of the machine's stack as it is there), if i
 ends with an exception that names the setting. The intrinsics of C have no check: who compiles for a processor with
 AES says that it has it.
 
-An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way.
+An instruction that this processor never has (SVE, random numbers by `rndr`) is an illegal one in the same way, and what
+follows it is not looked at.
 
 The tests of OpenSSL 3.5 for its ciphers, hashes, elliptic curves, RSA and TLS, those of wolfSSL's `testwolfcrypt`, those
 of mbedTLS for its ciphers and hashes, and the functions for ciphers and hashes of libgcrypt and BoringSSL were run with

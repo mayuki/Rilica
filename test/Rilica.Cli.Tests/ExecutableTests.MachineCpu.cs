@@ -13,7 +13,7 @@ public sealed partial class ExecutableTests
     private const string CiphersInAssembly =
         """
             .arch armv8-a+crypto
-            .globl try_aes, try_pmull, try_sha1, try_sha256, deep, perhaps, loop
+            .globl try_aes, try_pmull, try_sha1, try_sha256, deep, join, perhaps, loop
         try_aes:
             aese v0.16b, v0.16b
             ret
@@ -40,6 +40,12 @@ public sealed partial class ExecutableTests
             mov w0, #2
         1:  add w0, w0, #1
             ret
+        // (one of the ways to the last instruction has had one before)
+        join:
+            cbz w0, 1f
+            aese v0.16b, v0.16b
+        1:  aese v1.16b, v1.16b
+            ret
         loop:
             movi v0.16b, #0
             dup v1.4s, w0
@@ -58,7 +64,7 @@ public sealed partial class ExecutableTests
         #include <signal.h>
         #include <stdio.h>
         #include <sys/auxv.h>
-        void try_aes(void), try_pmull(void), try_sha1(void), try_sha256(void), deep(long);
+        void try_aes(void), try_pmull(void), try_sha1(void), try_sha256(void), deep(long), join(int);
         int perhaps(int), loop(int);
         static sigjmp_buf back;
         static volatile int code;
@@ -75,15 +81,16 @@ public sealed partial class ExecutableTests
             printf(" others %d%d%d %d", is & 1, is >> 1 & 1, is >> 7 & 1, getauxval(AT_HWCAP2) == 1 << 13);
             printf(" without %d", perhaps(0));
             if (!sigsetjmp(back, 1)) { deep(3); printf(" deep"); }
+            if (!sigsetjmp(back, 1)) { join(0); printf(" join"); }
             if (!sigsetjmp(back, 1)) printf(" loop %08x", loop(3));
         }
         """;
 
     [Theory]
-    [InlineData("+crypto", "hwcap 1111 found 1111 code 0 others 111 1 without 1 deep loop 3062c2b7")]
+    [InlineData("+crypto", "hwcap 1111 found 1111 code 0 others 111 1 without 1 deep join loop 3062c2b7")]
     [InlineData("-crypto", "hwcap 0000 found 0000 code 1 others 111 1 without 1")]
     [InlineData("-crypto", "hwcap 0000 found 0000 code 1 others 111 1 without 1", "--address-model", "isolated")]
-    [InlineData("-crypto,+aes", "hwcap 1100 found 1100 code 1 others 111 1 without 1 loop 3062c2b7")]
+    [InlineData("-crypto,+aes", "hwcap 1100 found 1100 code 1 others 111 1 without 1 join loop 3062c2b7")]
     [InlineData("+sha2,-aes", "hwcap 0011 found 0011 code 1 others 111 1 without 1 deep", "--address-model", "isolated")]
     public void AProgramFindsTheInstructionsForCiphersThatItIsToFind(string setting, string expected, params string[] options)
     {
