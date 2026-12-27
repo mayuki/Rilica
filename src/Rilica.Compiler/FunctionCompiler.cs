@@ -688,6 +688,7 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        EmitPlacesInMemory(prologue);
         _il.Prepend(prologue);
     }
 

@@ -619,7 +619,10 @@ internal sealed partial class FunctionCompiler
         }
 
         // One pass over them by where their stretches begin; a local is free again after its value's last use
-        var order = Enumerable.Range(0, values).Where(v => united[v] == v).OrderBy(v => start[v]).ThenBy(v => v).ToArray();
+        // (The values of an interpreter's loop have locals of their own, and the first ones: those that lie near in the frame)
+        var (changing, atRest) = FindValuesOfInterpreters(tracked, united, liveOut);
+        var order = Enumerable.Range(0, values).Where(v => united[v] == v)
+            .OrderByDescending(v => changing.Contains(v) || atRest.Contains(v)).ThenBy(v => start[v]).ThenBy(v => v).ToArray();
         var slotsOf = new int[values][];
         int others = _locals.Count;
         Assign(shares: true);
@@ -661,7 +664,7 @@ internal sealed partial class FunctionCompiler
                 }
 
                 slotsOf[v] = slots;
-                if (shares)
+                if (shares && !changing.Contains(v) && !atRest.Contains(v))
                 {
                     active.Enqueue(v, end[v]);
                 }
@@ -671,6 +674,20 @@ internal sealed partial class FunctionCompiler
         for (int v = 0; v < values; v++)
         {
             _slots[tracked[v]] = slotsOf[united[v]];
+        }
+
+        if (changing.Count > 0)
+        {
+            foreach (int v in changing)
+            {
+                // (it holds nothing from one of the function's methods to another)
+                int local = slotsOf[v][0], place = NewLocal(_locals[local]);
+                _scratchLocals.Add(_placeAside[local] = place);
+                _placesInMemory.Add(place);
+            }
+
+            _placesInMemory.AddRange(atRest.Select(v => slotsOf[v][0]));
+            PlanAroundCalls(tracked, number, united, written, lastRead, liveIn, liveOut, [.. changing]);
         }
 
         if (IsSplit)

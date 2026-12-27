@@ -1,0 +1,407 @@
+using System.Collections;
+using Rilica.Compiler.Emit;
+using Rilica.IR;
+using ILOpCode = System.Reflection.Metadata.ILOpCode;
+
+namespace Rilica.Compiler;
+
+/// <summary>The registers of an interpreter's loop: which values of it the JIT is to keep out of them.</summary>
+/// <remarks>
+/// <para>
+/// The JIT gives a local one interval for the whole method. The program counter and the stack pointer of an interpreter
+/// are needed after the calls that its long instructions make, so each wants one of the registers that calls keep, as
+/// everything does that the loop only carries along. Where there are more such values than registers, the JIT puts all of
+/// them into memory and back at each instruction of the program that is interpreted, also at the short ones that call
+/// nothing. (LLVM splits the interval around the calls.)
+/// </para>
+/// <para>
+/// Two things in the CIL give the JIT what LLVM has. What changes from one instruction to the next is <em>set aside</em>
+/// around the calls: its value goes to a place in memory before a call and comes back from there after it, so the local
+/// itself is needed after no call and may be in any register. What the loop only carries along is <em>at rest</em> in
+/// memory: each use loads it from there, and it takes no register from the short instructions.
+/// </para>
+/// <para>
+/// A place in memory is a local whose address the JIT takes for known elsewhere (<see cref="EmitPlacesInMemory"/>). It would see
+/// through a copy to a common local, and drop both the copy and the way back.
+/// </para>
+/// </remarks>
+internal sealed partial class FunctionCompiler
+{
+    /// <summary>How many ways a switch in a loop has at least that is taken for an interpreter's.</summary>
+    private const int LeastWaysOfInterpreter = 16;
+
+    /// <summary>
+    /// How many values the loop may hold without any of this: as many as Arm64 has registers that calls keep (x19 to
+    /// x28). x64 has five to seven, but there an operand may as well be in memory.
+    /// </summary>
+    private const int RegistersThatCallsKeep = 10;
+
+    /// <summary>
+    /// How many values may change from one instruction to the next. Each is a store and a load around every call: with
+    /// the eight of SQLite's loop, whose instructions call something almost all, that was more than the JIT's own way.
+    /// </summary>
+    private const int MostValuesThatChange = 4;
+
+    private enum LocalEvent
+    {
+        Read,
+        Call,
+        ReadAfterCall,
+        Write,
+    }
+
+    /// <summary>By the local that is set aside: its place in memory.</summary>
+    private readonly Dictionary<int, int> _placeAside = [];
+
+    /// <summary>The locals that are places in memory.</summary>
+    private readonly List<int> _placesInMemory = [];
+
+    /// <summary>By the call: the locals that are set aside before it, and those that come back after it.</summary>
+    private readonly Dictionary<CallInst, (int[] Before, int[] After)> _aroundCalls = [];
+
+    /// <summary>
+    /// Finds the values of interpreters' loops, by what stands for all that is held in one local with them: those that
+    /// change from one instruction to the next, and those that the loop only carries along.
+    /// </summary>
+    private (HashSet<int> Changing, HashSet<int> AtRest) FindValuesOfInterpreters(List<Instruction> tracked, int[] united, BitArray[] liveOut)
+    {
+        var changing = new HashSet<int>();
+        var atRest = new HashSet<int>();
+        if (HasJumps)
+        {
+            // (a jump that comes back finds the locals as they were left)
+            return (changing, atRest);
+        }
+
+        foreach (var block in _function.Blocks)
+        {
+            if (block.Terminator is not (SwitchInst or IndirectBrInst) || Successors(block.Terminator).Distinct().Count() < LeastWaysOfInterpreter)
+            {
+                continue;
+            }
+
+            var carried = new HashSet<int>();
+            HashSet<int> own = [], made = [];
+            for (int v = 0; v < tracked.Count; v++)
+            {
+                if (liveOut[block.Index][v] && TypeOf(tracked[v]) is CilType.I4 or CilType.I8 or CilType.Ptr && tracked[v].Type is not StructType)
+                {
+                    carried.Add(united[v]);
+                    if (tracked[v].Parent == block)
+                    {
+                        (tracked[v] is PhiInst ? own : made).Add(united[v]);
+                    }
+                }
+            }
+
+            if (carried.Count > RegistersThatCallsKeep && own.Count is > 0 and <= MostValuesThatChange && IsInLoop(block))
+            {
+                changing.UnionWith(own);
+                atRest.UnionWith(carried.Except(made));
+            }
+        }
+
+        // What has another value at each instruction of one loop is no value at rest in another
+        atRest.ExceptWith(changing);
+        return (changing, atRest);
+    }
+
+    private bool IsInLoop(BasicBlock block)
+    {
+        var seen = new HashSet<BasicBlock>();
+        var ahead = new Stack<BasicBlock>(Successors(block.Terminator));
+        while (ahead.TryPop(out var next))
+        {
+            if (next == block)
+            {
+                return true;
+            }
+
+            if (seen.Add(next))
+            {
+                foreach (var successor in Successors(next.Terminator))
+                {
+                    ahead.Push(successor);
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Finds where the values that change are set aside, and where they come back: a value that is in its place is not put
+    /// there again until it changes, and it comes back where on some way a use is next, not where another call is.
+    /// </summary>
+    /// <param name="tracked">The values that have locals.</param>
+    /// <param name="number">By the instruction: its place among them.</param>
+    /// <param name="united">By the value: the one that stands for all that are held in its local.</param>
+    /// <param name="written">By the value: when it is written.</param>
+    /// <param name="lastRead">By the value and the block: when the block reads it last.</param>
+    /// <param name="changing">The values, by what stands for them.</param>
+    private void PlanAroundCalls(
+        List<Instruction> tracked, int[] number, int[] united, int[] written, Dictionary<long, int> lastRead, BitArray[] liveIn, BitArray[] liveOut,
+        int[] changing)
+    {
+        // A bit for each of them: there are never many, and what is beyond 64 stays as it is
+        int blocks = _function.Blocks.Count;
+        var held = Enumerable.Range(0, tracked.Count).Where(v => MaskOf(tracked[v]) != 0).ToArray();
+        ulong MaskOf(Value value) =>
+            value is Instruction instruction && number[instruction.Id] is >= 0 and var v && Array.IndexOf(changing, united[v]) is >= 0 and < 64 and var bit ? 1UL << bit : 0;
+
+        // What each block does with them, in order. The phis are written on the edges. (A part is no loop, and its calls
+        // are as they are)
+        var events = new List<(int At, LocalEvent Kind, ulong Mask, CallInst? Call)>[blocks];
+        foreach (var block in _function.Blocks)
+        {
+            int b = block.Index;
+            var own = events[b] = [];
+            foreach (var instruction in block.Instructions)
+            {
+                if (instruction is PhiInst)
+                {
+                    continue;
+                }
+
+                int at = 2 * _evaluatedAt[instruction.Id];
+                ulong read = 0;
+                for (int i = 0; i < instruction.Operands.Length; i++)
+                {
+                    read |= MaskOf(OperandOf(instruction, i));
+                }
+
+                if (instruction is CallInst call)
+                {
+                    read |= MaskOf(call.Callee);
+                    if (IsRealCall(call) && !IsTailCall(call) && (!IsSplit || _plan!.PartOf[b] == 0) && MaskAcross(call, b, at) is not 0 and var across)
+                    {
+                        own.Add((at, LocalEvent.Call, across, call));
+                    }
+                }
+                else if (read != 0)
+                {
+                    // (which may compute a call among its operands first)
+                    own.Add((at, LocalEvent.ReadAfterCall, read, null));
+                }
+
+                if (read != 0)
+                {
+                    own.Add((at, LocalEvent.Read, read, null));
+                }
+
+                if (MaskOf(instruction) is not 0 and var mask)
+                {
+                    own.Add((written[number[instruction.Id]], LocalEvent.Write, mask, null));
+                }
+            }
+
+            own.Sort(static (a, b) => a.At != b.At ? a.At.CompareTo(b.At) : a.Kind.CompareTo(b.Kind));
+        }
+
+        // The values that are there before a call and needed after it
+        ulong MaskAcross(CallInst call, int b, int at)
+        {
+            ulong across = 0;
+            foreach (int v in held)
+            {
+                bool isThere = liveIn[b][v] || (tracked[v].Parent.Index == b && written[v] < at && _evaluatedAt[tracked[v].Id] != _evaluatedAt[call.Id]);
+                if (isThere && (liveOut[b][v] || (lastRead.TryGetValue(((long)v * blocks) + b, out int last) && last > at)))
+                {
+                    across |= MaskOf(tracked[v]);
+                }
+            }
+
+            return across;
+        }
+
+        // The edges: which of them they write, and which they read
+        var dominators = new Dominators(_function);
+        var edges = new List<(int From, int To, ulong Written, ulong Read)>();
+        foreach (int b in dominators.Order)
+        {
+            foreach (int successor in dominators.Successors[b])
+            {
+                ulong writes = 0, reads = 0;
+                foreach (var instruction in _function.Blocks[successor].Instructions)
+                {
+                    if (instruction is not PhiInst phi)
+                    {
+                        break;
+                    }
+
+                    var source = phi.Operands[Array.IndexOf(phi.IncomingBlocks, _function.Blocks[b])];
+                    if (number[phi.Id] is >= 0 and var p && !(source is Instruction value && number[value.Id] is >= 0 and var s && united[s] == united[p]))
+                    {
+                        writes |= MaskOf(phi);
+                        reads |= MaskOf(source);
+                    }
+                }
+
+                if (IsSplit && _plan!.PartOf[b] != _plan.PartOf[successor])
+                {
+                    // The function's methods hand each other the locals, and know nothing of the places of the first
+                    writes = ulong.MaxValue;
+                    foreach (int v in held)
+                    {
+                        if (liveIn[successor][v] || (tracked[v] is PhiInst && tracked[v].Parent.Index == successor))
+                        {
+                            reads |= MaskOf(tracked[v]);
+                        }
+                    }
+                }
+
+                edges.Add((b, successor, writes, reads));
+            }
+        }
+
+        // Which are in their places where a block begins, whichever way led there
+        var asideInto = new ulong[blocks];
+        var asideOutOf = new ulong[blocks];
+        Array.Fill(asideOutOf, ulong.MaxValue);
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            Array.Fill(asideInto, ulong.MaxValue);
+            asideInto[0] = 0;
+            foreach (var (from, to, writes, _) in edges)
+            {
+                asideInto[to] &= asideOutOf[from] & ~writes;
+            }
+
+            foreach (int b in dominators.Order)
+            {
+                ulong aside = asideInto[b];
+                foreach (var (_, kind, mask, _) in events[b])
+                {
+                    aside = AsideAfter(aside, kind, mask);
+                }
+
+                changed |= asideOutOf[b] != aside;
+                asideOutOf[b] = aside;
+            }
+        }
+
+        static ulong AsideAfter(ulong aside, LocalEvent kind, ulong mask) => kind switch
+        {
+            LocalEvent.Write => aside & ~mask,
+            LocalEvent.Call => aside | mask,
+            _ => aside,
+        };
+
+        // Which locals are read next on some way from where a block begins, before they are written, or in their places at a
+        // call again (a call that has yet to set one aside reads it)
+        var readFrom = new ulong[blocks];
+        var readAfter = new ulong[blocks];
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            Array.Clear(readAfter);
+            foreach (var (from, to, writes, reads) in edges)
+            {
+                readAfter[from] |= (readFrom[to] & ~writes) | reads;
+            }
+
+            for (int i = dominators.Order.Count - 1; i >= 0; i--)
+            {
+                int b = dominators.Order[i];
+                ulong needed = NeededFrom(b, isLast: false);
+                changed |= readFrom[b] != needed;
+                readFrom[b] = needed;
+            }
+        }
+
+        foreach (int b in dominators.Order)
+        {
+            NeededFrom(b, isLast: true);
+        }
+
+        ulong NeededFrom(int block, bool isLast)
+        {
+            var own = events[block];
+            var asideAt = new ulong[own.Count];
+            ulong aside = asideInto[block];
+            for (int i = 0; i < own.Count; i++)
+            {
+                asideAt[i] = aside;
+                aside = AsideAfter(aside, own[i].Kind, own[i].Mask);
+            }
+
+            ulong needed = readAfter[block];
+            for (int i = own.Count - 1; i >= 0; i--)
+            {
+                var (_, kind, mask, call) = own[i];
+                switch (kind)
+                {
+                    case LocalEvent.Call:
+                        ulong isSet = mask & ~asideAt[i];
+                        if (isLast)
+                        {
+                            _aroundCalls[call!] = (LocalsOf(isSet), LocalsOf(mask & needed));
+                        }
+
+                        needed = (needed & ~mask) | isSet;
+                        break;
+                    case LocalEvent.Write:
+                        needed &= ~mask;
+                        break;
+                    default:
+                        needed |= mask;
+                        break;
+                }
+            }
+
+            return needed;
+        }
+
+        int[] LocalsOf(ulong mask) => [.. changing.Where((_, bit) => bit < 64 && (mask >> bit & 1) != 0).Select(v => _slots[tracked[v]][0])];
+    }
+
+    /// <summary>
+    /// By the exit of a part: the locals that are needed there and that the part's call does not hand back, so that they are
+    /// set aside around it.
+    /// </summary>
+    private List<int>[] AsideAroundPart(Part part, List<int>[] handed) =>
+        [.. part.Exits.Select((exit, number) => HeldAt(exit.To, _placeAside.Keys.Except(handed[number])))];
+
+    private void EmitSetAside(IEnumerable<int> locals)
+    {
+        foreach (int local in locals)
+        {
+            _il.LoadLocal(local);
+            _il.StoreLocal(_placeAside[local]);
+        }
+    }
+
+    private void EmitBringBack(IEnumerable<int> locals)
+    {
+        foreach (int local in locals)
+        {
+            _il.LoadLocal(_placeAside[local]);
+            _il.StoreLocal(local);
+        }
+    }
+
+    /// <summary>
+    /// Has the JIT keep some locals in memory: a number is computed from their addresses. It is needed nowhere, so nothing
+    /// is left of it in the code, but a local whose address was more than loaded or stored by is one that others may know of
+    /// (<c>LocalAddressVisitor</c>, lclmorph.cpp).
+    /// </summary>
+    private void EmitPlacesInMemory(ILBuilder prologue)
+    {
+        if (_placesInMemory.Count == 0)
+        {
+            return;
+        }
+
+        prologue.LoadConstant(1);
+        prologue.Emit(ILOpCode.Conv_i);
+        foreach (int local in _placesInMemory)
+        {
+            prologue.LoadLocalAddress(local);
+            prologue.Emit(ILOpCode.Conv_u);
+            prologue.Emit(ILOpCode.Xor);
+        }
+
+        prologue.StoreLocal(NewLocal(CilType.Ptr));
+    }
+}
