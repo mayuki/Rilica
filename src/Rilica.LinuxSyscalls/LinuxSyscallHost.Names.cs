@@ -93,6 +93,12 @@ public sealed partial class LinuxSyscallHost
             return Error(errno);
         }
 
+        if (kind != AddressFamily.Unspecified)
+        {
+            // (.NET 10 answers with all addresses for the machine's own name, whichever kind is asked for)
+            found = Array.FindAll(found, address => address.AddressFamily == kind);
+        }
+
         if (found.Length == 0)
         {
             return Error(LinuxErrno.NoData);

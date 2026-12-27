@@ -151,6 +151,31 @@ public abstract class NameTests(AddressModel model) : IDisposable
             Run(program));
     }
 
+    [Fact]
+    public void AreOfTheKindThatWasAskedForAlsoWhereTheSystemTellsOthers()
+    {
+        // (.NET 10 does so with the machine's own name)
+        using var program = Build(
+            """
+            int main(void)
+            {
+                find("careless.example", AF_INET, 0);
+                find("careless.example", AF_INET6, 0);
+                find("careless.example", AF_INET, AI_CANONNAME);
+                find("careless.example", AF_UNSPEC, 0);
+                return 0;
+            }
+            """, out _);
+        Assert.Equal(
+            [
+                "careless.example: 192.0.2.7",
+                "careless.example: 2001:db8::7 2001:db8::8",
+                "careless.example: (careless.example) 192.0.2.7",
+                "careless.example: 2001:db8::7 192.0.2.7 2001:db8::8",
+            ],
+            Run(program));
+    }
+
     private const string FindsItself =
         """
         #include <unistd.h>
@@ -444,7 +469,7 @@ public abstract class NameTests(AddressModel model) : IDisposable
             Asked.Add(name);
             IPAddress[] all = name switch
             {
-                "both.example" => [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("192.0.2.7"), IPAddress.Parse("2001:db8::8")],
+                "both.example" or "careless.example" => [IPAddress.Parse("2001:db8::7"), IPAddress.Parse("192.0.2.7"), IPAddress.Parse("2001:db8::8")],
                 "near.example" => [IPAddress.Parse("fe80::1%7")],
                 "alias.example" => [IPAddress.Parse("192.0.2.9")],
                 "many.example" => [.. Enumerable.Range(0, 100).Select(static i => new IPAddress([192, 0, 2, (byte)i]))],
@@ -454,7 +479,7 @@ public abstract class NameTests(AddressModel model) : IDisposable
                 "odd.example" => throw new ArgumentException("This is no name."),
                 _ => throw new SocketException((int)SocketError.HostNotFound),
             };
-            return [.. all.Where(address => family == AddressFamily.Unspecified || address.AddressFamily == family)];
+            return [.. all.Where(address => name == "careless.example" || family == AddressFamily.Unspecified || address.AddressFamily == family)];
         }
 
         public override IPAddress[] FindAddresses(string name, AddressFamily family, out string canonicalName)
