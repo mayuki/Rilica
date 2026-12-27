@@ -30,6 +30,12 @@ internal sealed partial class FunctionCompiler
     private const double SeldomCall = 0.5;
 
     /// <summary>
+    /// After how many calls a value may be needed: that each of so many is seldom made does not say that they are together. A <c>printf</c>
+    /// has a call for each kind of argument, and makes a few for every one.
+    /// </summary>
+    private const int MostSeldomCalls = 32;
+
+    /// <summary>
     /// How often a block runs at least for each round of its loop, for its reads and writes to count. An estimate of blocks that run less
     /// says too little.
     /// </summary>
@@ -59,14 +65,17 @@ internal sealed partial class FunctionCompiler
             return [];
         }
 
-        // What it costs to set each aside, and how often the most frequent of the calls is made that it is needed after
+        // What it costs to set each aside, and how often the most frequent of the calls is made that it is needed after, and how many
+        // there are
         double[] aside = new double[tracked.Count], called = new double[tracked.Count];
+        int[] crossed = new int[tracked.Count];
         foreach (var (block, across) in calls)
         {
             foreach (int v in across)
             {
                 aside[v] += 2 * frequencies[block];
                 called[v] = Math.Max(called[v], frequencies[block]);
+                crossed[v]++;
             }
         }
 
@@ -109,7 +118,7 @@ internal sealed partial class FunctionCompiler
         }
 
         return [.. Enumerable.Range(0, tracked.Count)
-            .Where(v => aside[v] > 0 && aside[v] <= SeldomCall * uses[v] && called[v] <= SeldomCall * used[v])
+            .Where(v => crossed[v] is > 0 and <= MostSeldomCalls && aside[v] <= SeldomCall * uses[v] && called[v] <= SeldomCall * used[v])
             .OrderByDescending(v => uses[v] - aside[v]).ThenBy(static v => v).Take(MostSetAside)];
 
         void Use(int v, double times)

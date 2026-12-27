@@ -2713,7 +2713,8 @@ The compiler sets such values aside around the calls, as those of an interpreter
 (`FunctionCompiler.SeldomCalls.cs`). That costs a store and a load at each call for each, so it is done for a value only where the
 estimated frequencies say that the loops read and write it at least twice as often, and that a block which does runs at least twice as often as
 any of these calls. Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
-interpreter's loop: what runs there is not to be told from the code. Two kinds of functions are left as they are:
+interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls stays as it is, for the
+estimate of each may be right and that of all together wrong. Two kinds of functions are left as they are:
 
 - Those in which no call has more values across it than calls keep registers (ten on Arm64).
 - Those in which one has more than 24: some of the values are in memory whatever is done, and the JIT chooses better which when all of them are

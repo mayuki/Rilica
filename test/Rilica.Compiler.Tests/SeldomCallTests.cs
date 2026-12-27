@@ -20,9 +20,9 @@ public class SeldomCallTests
 
     /// <summary>
     /// The loop of a decoder: it goes over numbers and asks for more bits where one is not 0. The variables beside its own make up how
-    /// many values there are after the call.
+    /// many values there are after the call, and there may be more calls, which are never made.
     /// </summary>
-    private static string Decoder(int variables, string condition) => $$"""
+    private static string Decoder(int variables, string condition, int more = 0) => $$"""
         __attribute__((noinline)) long more(long left) { static long given; return left + (given += 3); }
         long run(const short *at, long n, long x)
         {
@@ -33,6 +33,7 @@ public class SeldomCallTests
                 if ({{condition}})
                 {
                     if (bits < 5) bits = more(bits);
+                    {{string.Concat(Enumerable.Range(0, more).Select(static i => $"if (__builtin_expect(bits == {i + 100_000}, 0)) bits = more(bits * {i + 3});\n"))}}
                     bits -= at[k];
                     found += k {{string.Concat(Enumerable.Range(0, variables).Select(static i => $"^ (v{i} += k)"))}};
                 }
@@ -42,16 +43,18 @@ public class SeldomCallTests
         """;
 
     [Theory]
-    [InlineData(2, "at[k] != 0", false)]
-    [InlineData(9, "at[k] != 0", true)]
-    [InlineData(9, "__builtin_expect(at[k] != 0, 0)", true)]
-    [InlineData(30, "__builtin_expect(at[k] != 0, 0)", false)]
-    public unsafe void ValuesAreSetAsideWhereRegistersThatCallsKeepAreShort(int variables, string condition, bool isSetAside)
+    [InlineData(2, "at[k] != 0", 0, false)]
+    [InlineData(9, "at[k] != 0", 0, true)]
+    [InlineData(9, "__builtin_expect(at[k] != 0, 0)", 0, true)]
+    [InlineData(30, "__builtin_expect(at[k] != 0, 0)", 0, false)]
+    [InlineData(9, "at[k] != 0", 20, true)]
+    [InlineData(9, "at[k] != 0", 32, false)]
+    public unsafe void ValuesAreSetAsideWhereRegistersThatCallsKeepAreShort(int variables, string condition, int moreCalls, bool isSetAside)
     {
         long[] results = new long[2];
         for (int level = 1; level <= 2; level++)
         {
-            using var program = Build(Decoder(variables, condition), $"-O{level}", Clang.TripleAArch64, AddressModel.Host);
+            using var program = Build(Decoder(variables, condition, moreCalls), $"-O{level}", Clang.TripleAArch64, AddressModel.Host);
             Assert.Equal(isSetAside, PlacesIn(program, "run") > 0);
             short[] numbers = [.. Enumerable.Range(0, 300).Select(static i => (short)(i % 7 == 3 ? i % 5 : 0))];
             fixed (short* at = numbers)
