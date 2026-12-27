@@ -969,6 +969,11 @@ known to have zeros above their width (`FindZeroExtendedPhis`). A loop's phi tak
 are taken to be such first, and those that take a value that is not are struck out until none is left that does. A loop
 that carries a byte it has loaded, as zlib's search for a match has two, extended it at every turn before.
 
+**An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
+header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be
+another's, or on a page that is not there. One of 3, 5, 6 or 7 bytes is copied (`Ops.LoadBytes`), and one of 9 to 15 is
+its first eight bytes and its last eight, which have some in common (`Ops.LoadBytes128`): two moves and a shift.
+
 **One of two values.** A `select` is a move over a jump: the value for where the condition does not hold is
 stored in a local, and where it holds, the other is stored over it (`FunctionCompiler.EmitSelect`). The JIT makes a
 conditional move of that, and only outside a loop: inside one it keeps the jump, since a conditional move there may
@@ -1113,7 +1118,7 @@ of more than 128 bits as well where the source has the types or the vectorizer i
 | Pointers | As integers of the pointer's width |
 | `i1` (what a comparison makes) | Elements of all ones or of none, as wide as what was compared |
 | More bits than the widest vector (`--widest-vector`, 256) | Several, of so many bits but for the last |
-| `i128`, `fp128`, and wider integers of whole bytes | Each element a value of its own |
+| `fp128`, and integers of more than 64 bits that are whole bytes | Each element a value of its own |
 
 - **A vector narrower than its container** (`<2 x i32>`, `<3 x float>`, `<4 x i8>`) is in the lower elements, and
   the others have no meaning: an operation by elements may leave anything there, and what looks at the whole
@@ -3296,6 +3301,9 @@ What is not as natively:
 - **In a library** the program's `umask` and the signals that it ignores are not those of the programs that it starts,
   since both are the whole process's.
 - **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
+- **On macOS a wait may miss that a program was stopped or goes on** (`WUNTRACED`, `WCONTINUED`), and then goes on for
+  ever. That is rare, and happens where the signal comes just after the program has begun or was stopped, as with a
+  native program there.
 
 #### Another program in the place of this one
 
