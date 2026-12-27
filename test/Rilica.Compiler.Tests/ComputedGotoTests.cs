@@ -2,6 +2,7 @@ using System.Reflection.Emit;
 using System.Text;
 using Rilica.Linker;
 using Rilica.Llvm;
+using Rilica.Runtime;
 using Rilica.TestSupport;
 
 namespace Rilica.Compiler.Tests;
@@ -94,6 +95,9 @@ public class ComputedGotoTests
             Assert.Single(code, static op => op == OpCodes.Switch);
             Assert.Equal(count, PlacesOfSwitch(program));
         }
+
+        // (undefined in C)
+        Assert.All([count, count + 6, -1L], index => Assert.Throws<TrapException>(() => program.Call<int>("run", index, 1)));
     }
 
     /// <summary>The index may be narrower than an address, with a sign or without, and may count from the middle of the table.</summary>

@@ -2636,7 +2636,8 @@ place), if they lie close enough together. The JIT's code for one is a compariso
 and a jump to an address: nine instructions on Arm64 and seven on x64. So fewer runs are comparisons, of which each halves what is
 left (`FunctionCompiler.EmitSwitchRuns`): two or three find one of four. LLVM makes a table on AArch64 from ten on too. A
 run at the end of what the comparisons before have left is one comparison and not two, and where the program says that there is no other
-value (`default: __builtin_unreachable()`) the last run is not asked for. Zstandard's search for matches asks at each position which of four
+value (`default: __builtin_unreachable()`) the last run is not asked for (`SwitchInst.IsAlwaysACase`: LLVM's `unreachable` says so, while
+WebAssembly's is a trap). Zstandard's search for matches asks at each position which of four
 hashes it uses: with this 3% fewer instructions run there.
 
 ### A jump to the address of a block

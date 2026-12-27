@@ -1957,8 +1957,7 @@ internal sealed partial class FunctionCompiler
         }
 
         var defaultLabel = EdgeLabel(block, instruction.DefaultTarget, stubs);
-        bool isWhole = instruction.DefaultTarget.Instructions is [{ Op: Opcode.Unreachable }];
-        EmitSwitchRuns(scrutinee, type, runs, 0, runs.Count, 0, value.Type is IntType { Bits: < 64 and var bits } ? (1UL << bits) - 1 : ulong.MaxValue, defaultLabel, isWhole);
+        EmitSwitchRuns(scrutinee, type, runs, 0, runs.Count, 0, value.Type is IntType { Bits: < 64 and var bits } ? (1UL << bits) - 1 : ulong.MaxValue, defaultLabel, instruction.IsAlwaysACase);
         _il.Branch(ILOpCode.Br, defaultLabel);
         EmitEdgeStubs(block, stubs);
     }
@@ -1978,7 +1977,7 @@ internal sealed partial class FunctionCompiler
     /// otherwise a comparison that halves them. A value that is in none falls through. (<paramref name="least"/> and
     /// <paramref name="greatest"/> are what the comparisons before leave of the value.)
     /// </summary>
-    private void EmitSwitchRuns(int scrutinee, CilType type, List<SwitchRun> runs, int from, int to, ulong least, ulong greatest, ILLabel defaultLabel, bool isWhole)
+    private void EmitSwitchRuns(int scrutinee, CilType type, List<SwitchRun> runs, int from, int to, ulong least, ulong greatest, ILLabel defaultLabel, bool isAlwaysACase)
     {
         int count = to - from;
         if (count == 0)
@@ -2027,7 +2026,7 @@ internal sealed partial class FunctionCompiler
             for (int i = from; i < to; i++)
             {
                 var (first, last, label) = runs[i];
-                if ((first == least && last == greatest) || (isWhole && i == to - 1))
+                if ((first == least && last == greatest) || (isAlwaysACase && i == to - 1))
                 {
                     _il.Branch(ILOpCode.Br, label);
                     return;
@@ -2069,10 +2068,10 @@ internal sealed partial class FunctionCompiler
         _il.LoadLocal(scrutinee);
         EmitInteger(runs[middle].Low, type);
         _il.Branch(ILOpCode.Bge_un, upper);
-        EmitSwitchRuns(scrutinee, type, runs, from, middle, least, runs[middle].Low - 1, defaultLabel, isWhole);
+        EmitSwitchRuns(scrutinee, type, runs, from, middle, least, runs[middle].Low - 1, defaultLabel, isAlwaysACase);
         _il.Branch(ILOpCode.Br, done);
         _il.MarkLabel(upper);
-        EmitSwitchRuns(scrutinee, type, runs, middle, to, runs[middle].Low, greatest, defaultLabel, isWhole);
+        EmitSwitchRuns(scrutinee, type, runs, middle, to, runs[middle].Low, greatest, defaultLabel, isAlwaysACase);
         _il.MarkLabel(done);
     }
 
