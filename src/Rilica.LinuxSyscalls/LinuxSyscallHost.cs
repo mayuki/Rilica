@@ -13,7 +13,7 @@ namespace Rilica.LinuxSyscalls;
 public delegate void LinuxRandomSource(Span<byte> buffer);
 
 /// <summary>
-/// What a program built for Linux on AArch64 asks of its kernel, as a process that starts no others needs it: its arguments
+/// What a program built for Linux on AArch64 asks of its kernel, as a process that does not fork needs it: its arguments
 /// and environment, memory, files under one directory of the host, sockets, the standard streams, clocks and random bytes. The
 /// program is one that <c>rilica compile</c> made of its bitcode and musl's (<c>eng/musl</c>), with the imports of the
 /// module <c>env</c> bound to <see cref="SyscallImports"/>.
@@ -24,9 +24,10 @@ public delegate void LinuxRandomSource(Span<byte> buffer);
 /// <see cref="Enter"/> made the thread's, or <see cref="Default"/> for a thread that has none.
 /// </para>
 /// <para>
-/// A program starts no process, and gets no signals but its own: those that it sends itself, and those of its timer. A
-/// handler is called at the end of a system call, or where one waits, and nowhere else. A system call that is not here
-/// answers <c>ENOSYS</c> and is told to <see cref="Log"/>.
+/// A program can start others where <see cref="StartsProcesses"/> says so, but not a copy of itself (<c>fork</c>). It gets
+/// no signals but its own: those that it sends itself, and those of its timer. A handler is called at the end of a system
+/// call, or where one waits, and nowhere else. A system call that is not here answers <c>ENOSYS</c> and is told to
+/// <see cref="Log"/>.
 /// </para>
 /// <para>
 /// A program whose pointers are addresses of the host may start threads, each of which is one of .NET's. Those of a
@@ -282,7 +283,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
             (HasOwners, _user) = (true, HostKernel.GetUser());
         }
 
-        HasNetwork = HasSurroundings = true;
+        HasNetwork = HasSurroundings = StartsProcesses = true;
         RootDirectory = FileSystemRoot;
         try
         {
@@ -417,6 +418,7 @@ public sealed partial class LinuxSyscallHost : IDisposable
         }
 
         _threadsOfLibraries.End(0);
+        ForgetChildren();
         foreach (var descriptor in _descriptors.Where(static descriptor => descriptor is { StaysOpen: false }).Distinct())
         {
             descriptor?.Dispose();
