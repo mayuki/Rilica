@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Rilica.LinuxSyscalls;
 
@@ -40,17 +41,32 @@ internal static unsafe partial class HostKernel
         {
             const int InPlace = 0x40, Suspended = 0x80;
             const int Kill = 9;
-            long process = Start(path, arguments, variables, Suspended);
-            if (process < 0)
+            lock (s_starting)
             {
-                return process;
-            }
+                // (in the place of this one, a program is given nothing of a descriptor that is closed for it)
+                CloseGivenOnStart(false);
+                long process = Start(path, arguments, variables, Suspended, closesGiven: true);
+                if (process < 0)
+                {
+                    CloseGivenOnStart(true);
+                    return process;
+                }
 
-            _ = kill((int)process, Kill);
-            _ = Wait((int)process, 0, out _, null);
-            RemoveFilesOfRuntime();
-            long error = Start(path, arguments, variables, InPlace);
-            throw new InvalidOperationException($"The system started a program and did not put it in the place of this one ({(LinuxErrno)(-error)}).");
+                _ = kill((int)process, Kill);
+                _ = Wait((int)process, 0, out _, null);
+                RemoveFilesOfRuntime();
+                long error = Start(path, arguments, variables, InPlace, closesGiven: true);
+                throw new InvalidOperationException($"The system started a program and did not put it in the place of this one ({(LinuxErrno)(-error)}).");
+            }
+        }
+
+        private void CloseGivenOnStart(bool closes)
+        {
+            foreach (var (descriptor, _) in _given)
+            {
+                using var given = new SafeFileHandle(descriptor, ownsHandle: false);
+                CloseOnStart(given, closes);
+            }
         }
 
         /// <summary>
@@ -83,20 +99,22 @@ internal static unsafe partial class HostKernel
             Place[] places = [.. _given.Select(one => PlaceOf(one.Number, one.Descriptor, behind)), .. _closed.Select(number => PlaceOf(number, -1, behind))];
             fixed (Place* first = places)
             {
-                // Everything that .NET still has to do for a method before it runs is to be done while the numbers are its own
+                // Everything that .NET still has to do for a method before it runs, and for each kind of call in it before that is
+                // made, is to be done while the numbers are its own: so it runs all that it will, with nothing that there is
+                const int Pipe = 13, IsProgram = 1;
+                bool resetsPipe = (_defaults >> (Pipe - 1) & 1) != 0;
                 byte nothing = 0;
                 Place none = new() { Number = -1, Source = int.MaxValue, Before = -1 };
                 byte* list = null;
-                _ = Execute(&calls, &none, 1, 0, resetsPipe: false, &nothing, -1, &list, &list);
-                _ = Execute(&calls, null, 0, 0, resetsPipe: false, &nothing, -1, &list, &list);
+                _ = Execute(&calls, &none, 1, 0, resetsPipe, &nothing, -1, &list, &list);
+                _ = Execute(&calls, null, 0, 0, resetsPipe, path is null ? null : &nothing, -1, &list, &list);
 
-                const int Pipe = 13, IsProgram = 1;
                 if (path is null || access(path, IsProgram) == 0)
                 {
                     RemoveFilesOfRuntime();
                 }
 
-                int error = Execute(&calls, first, places.Length, _mask, (_defaults >> (Pipe - 1) & 1) != 0, path, descriptor, arguments, variables);
+                int error = Execute(&calls, first, places.Length, _mask, resetsPipe, path, descriptor, arguments, variables);
                 if (before is not null)
                 {
                     _ = chdir(before);
@@ -142,7 +160,7 @@ internal static unsafe partial class HostKernel
         private static Place PlaceOf(int number, int source, int behind)
         {
             const int CloseOnExecute = 0x80000;
-            using var now = new Microsoft.Win32.SafeHandles.SafeFileHandle(number, ownsHandle: false);
+            using var now = new SafeFileHandle(number, ownsHandle: false);
             bool isInherited = IsInherited(number);
 
             // (whoever began to close it here would close it for this thread alone, which ends right after)
@@ -183,18 +201,25 @@ internal static unsafe partial class HostKernel
         /// <remarks>
         /// .NET's own descriptors are lost to this thread meanwhile, that of the memory for compiled code among them, and so
         /// nothing may be compiled, looked up or allocated here. The method is compiled once and for all, therefore, and calls
-        /// nothing but addresses that it is given. The signals are held back, since .NET's handler writes to a pipe.
+        /// nothing but addresses that it is given.
+        /// The signals are held back, since .NET's handlers write to a pipe by a number that is the other program's now. They
+        /// are let through before <c>execve</c>, as the other program would not take them otherwise, and so without handlers:
+        /// a signal does then what it does a moment later in any case.
         /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveOptimization | MethodImplOptions.NoInlining)]
         private static int Execute(
             Calls* calls, Place* places, int count, ulong mask, bool resetsPipe, byte* path, int descriptor, byte** arguments, byte** variables)
         {
-            const int Pipe = 13, Sets = 2;
+            const int Pipe = 13, Sets = 2, Signals = 32;
+
+            // (faults and abort, which the runtime needs in its other threads and whose handlers write to none)
+            const uint Faults = 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 11;
 
             // (sigset_t has 128 bytes at most, and struct sigaction less than 256, which begins with the handler)
             const int WordsOfSet = 16, WordsOfAction = 32;
             ulong* all = stackalloc ulong[WordsOfSet], before = stackalloc ulong[WordsOfSet], signals = stackalloc ulong[WordsOfSet];
-            ulong* action = stackalloc ulong[WordsOfAction], actionBefore = stackalloc ulong[WordsOfAction];
+            ulong* byDefault = stackalloc ulong[WordsOfAction], actions = stackalloc ulong[Signals * WordsOfAction];
+            uint reset = 0;
             for (int i = 0; i < WordsOfSet; i++)
             {
                 (all[i], signals[i]) = (ulong.MaxValue, 0);
@@ -202,7 +227,7 @@ internal static unsafe partial class HostKernel
 
             for (int i = 0; i < WordsOfAction; i++)
             {
-                action[i] = 0;
+                byDefault[i] = 0;
             }
 
             *signals = mask;
@@ -222,11 +247,17 @@ internal static unsafe partial class HostKernel
 
             if (error == 0)
             {
-                // (.NET has the process ignore this one, which the other program would go on with. No thread has a mask or an
-                // action of its own for it: for this moment one that writes to a closed pipe would end the process.)
-                if (resetsPipe)
+                // (.NET has the process ignore that of a pipe, which the other program would go on with. No thread has an action
+                // of its own for a signal: for this moment one that writes to a closed pipe would end the process.)
+                const ulong Ignores = 1;
+                for (int signal = 1; signal < Signals; signal++)
                 {
-                    calls->SetAction(Pipe, action, actionBefore);
+                    ulong* now = actions + (signal * WordsOfAction);
+                    if ((Faults >> signal & 1) == 0 && calls->SetAction(signal, null, now) == 0 && (*now > Ignores || (signal == Pipe && resetsPipe)))
+                    {
+                        calls->SetAction(signal, byDefault, null);
+                        reset |= 1u << signal;
+                    }
                 }
 
                 calls->SetMask(Sets, signals, null);
@@ -241,9 +272,12 @@ internal static unsafe partial class HostKernel
 
                 error = *calls->Error();
                 calls->SetMask(Sets, all, null);
-                if (resetsPipe)
+                for (int signal = 1; signal < Signals; signal++)
                 {
-                    calls->SetAction(Pipe, actionBefore, null);
+                    if ((reset >> signal & 1) != 0)
+                    {
+                        calls->SetAction(signal, actions + (signal * WordsOfAction), null);
+                    }
                 }
             }
 

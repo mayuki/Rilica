@@ -28,11 +28,12 @@ internal static unsafe partial class HostKernel
         return Take(s_isMacOS ? MacOS.Control(descriptor, OnMacOS, least) : fcntl(descriptor, OnLinux, least), out made);
     }
 
-    /// <summary>Has no program that is started have a descriptor.</summary>
-    private static void CloseOnStart(SafeHandle descriptor)
+    /// <summary>Has no program that is started have a descriptor, or every one again.</summary>
+    private static void CloseOnStart(SafeHandle descriptor, bool closes = true)
     {
         const int SetDescriptorFlags = 2, CloseOnExecute = 1;
-        _ = s_isMacOS ? MacOS.Control(descriptor, SetDescriptorFlags, CloseOnExecute) : fcntl(descriptor, SetDescriptorFlags, CloseOnExecute);
+        int flags = closes ? CloseOnExecute : 0;
+        _ = s_isMacOS ? MacOS.Control(descriptor, SetDescriptorFlags, flags) : fcntl(descriptor, SetDescriptorFlags, flags);
     }
 
     /// <summary>Held where a program is started, and where a descriptor is made that it is not to have and has at first.</summary>
@@ -203,7 +204,8 @@ internal static unsafe partial class HostKernel
         public long Start(byte* path, byte** arguments, byte** variables) => Start(path, arguments, variables, 0);
 
         /// <param name="flags">What the system does besides what is said here.</param>
-        private long Start(byte* path, byte** arguments, byte** variables, int flags)
+        /// <param name="closesGiven">Whether the program would have the descriptors that it is given at their old numbers, too, but for being told to close them.</param>
+        private long Start(byte* path, byte** arguments, byte** variables, int flags, bool closesGiven = false)
         {
             // (each is a pointer on macOS, and with the C libraries of Linux a structure, of 80 and of 336 bytes at most)
             const int Enough = 512, SessionOnMacOS = 0x400;
@@ -224,7 +226,7 @@ internal static unsafe partial class HostKernel
                     Check(posix_spawn_file_actions_adddup2(actions, descriptor, number));
                 }
 
-                foreach (int number in _closed)
+                foreach (int number in closesGiven ? _closed.Concat(_given.Select(static one => one.Descriptor)) : _closed)
                 {
                     Check(posix_spawn_file_actions_addclose(actions, number));
                 }
