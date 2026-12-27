@@ -902,9 +902,17 @@ public sealed class WindowsPathTests : IDisposable
         }
 
         Assert.SkipWhen(new DirectoryInfo(link).LinkTarget is null, "This is no Windows that makes junctions.");
-        Assert.Equal((0, $"{OfTheLibrary}/long directory"), Call("lead", $"{OfTheLibrary}/link"));
-        Assert.Equal((0, $"{OfTheLibrary}/long directory/file.txt"), Call("resolve", $"{OfTheLibrary}/link/file.txt"));
-        Assert.Equal((0, "content"), Call("load", $"{OfTheLibrary}/link/file.txt"));
+        try
+        {
+            Assert.Equal((0, $"{OfTheLibrary}/long directory"), Call("lead", $"{OfTheLibrary}/link"));
+            Assert.Equal((0, $"{OfTheLibrary}/long directory/file.txt"), Call("resolve", $"{OfTheLibrary}/link/file.txt"));
+            Assert.Equal((0, "content"), Call("load", $"{OfTheLibrary}/link/file.txt"));
+        }
+        finally
+        {
+            // (not left to Dispose: .NET 10 takes a junction inside of what it deletes for a volume's mount point, and throws)
+            Directory.Delete(link);
+        }
     }
 
     /// <summary><c>nul</c> is a device where a user names it, or C# code, and otherwise a name as others.</summary>
