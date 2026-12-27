@@ -18,6 +18,9 @@ public sealed partial class LinuxSyscallHost
     /// <summary>The longest name of a machine, as musl has room for it with the zero that ends it.</summary>
     private const int LongestName = 255;
 
+    /// <summary>The name of the machine to a program that is not to know which one it runs on.</summary>
+    private const string OwnName = "rilica";
+
     /// <summary>Who knows the names: the operating system, until a test sets another.</summary>
     internal SystemNames SystemNames { get; set; } = new();
 
@@ -64,12 +67,13 @@ public sealed partial class LinuxSyscallHost
     /// <param name="canonicalName">Where to write the name that this one is another for, or 0.</param>
     private long FindAddresses(long name, long family, long addresses, long count, long canonicalName)
     {
-        if (RefuseNames() is not 0 and var refusal)
+        string text = _memory.ReadCString(name, LongestName + 1);
+        bool isOwn = !HasSurroundings && text.Equals(OwnName, StringComparison.OrdinalIgnoreCase);
+        if (!isOwn && RefuseNames() is not 0 and var refusal)
         {
             return refusal;
         }
 
-        string text = _memory.ReadCString(name, LongestName + 1);
         var kind = family switch
         {
             FamilyInternet => AddressFamily.InterNetwork,
@@ -80,7 +84,9 @@ public sealed partial class LinuxSyscallHost
         string canonical = "";
         try
         {
-            found = canonicalName == 0 ? SystemNames.FindAddresses(text, kind) : SystemNames.FindAddresses(text, kind, out canonical);
+            // (nobody else knows the machine by that name: this is what a machine has in its /etc/hosts)
+            found = isOwn ? [kind == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback]
+                : canonicalName == 0 ? SystemNames.FindAddresses(text, kind) : SystemNames.FindAddresses(text, kind, out canonical);
         }
         catch (Exception exception) when (ErrnoOfNames(exception) is { } errno)
         {
