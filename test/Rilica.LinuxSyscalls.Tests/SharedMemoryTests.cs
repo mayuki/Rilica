@@ -17,6 +17,7 @@ public abstract class SharedMemoryTests(AddressModel model)
 
         long map_as(long length, long flags) { return keep(CALL(222, 0, length, 3, flags, -1)); }
         long give_back(long from, long length) { return unmap(at + from, length); }
+        long give_back_at(long address, long length) { return unmap((char *)address, length); }
         long protect(long from, long length, long protection) { return CALL(226, at + from, length, protection, 0, 0); }
         long drop(long from, long length) { return CALL(233, at + from, length, 4, 0, 0); }
         long synchronize(long from, long length) { return CALL(227, at + from, length, 4, 0, 0); }
@@ -343,12 +344,59 @@ public abstract class SharedMemoryTests(AddressModel model)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void ASegmentIsUnmappedPartByPart(bool ofTheSystem)
+    {
+        using var program = BuildFor(ofTheSystem);
+        long id = program.Call<long>("segment_of", 0L, 2 * Large, 0x180L);
+        Assert.Equal(0, program.Call<long>("attach", id, 0L));
+        long first = program.Call<long>("where");
+        Assert.Equal(0, program.Call<long>("give_back", 0L, Large));
+        Assert.Equal(0, program.Call<long>("attach", id, 0L));
+        long second = program.Call<long>("where");
+        Assert.Equal(0, program.Call<long>("remove_segment", id));
+
+        // The rest of the first time, and then the second one as a whole
+        Assert.Equal(0, program.Call<long>("give_back_at", first + Large, Large));
+        Assert.Equal(0, program.Call<long>("tell", id));
+        Assert.Equal(1, program.Call<long>("told_count"));
+        program.Call<long>("put", 7L, 70L);
+        Assert.Equal(0, program.Call<long>("detach", second));
+        Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("tell", id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASegmentIsAsItWasAskedForEachTime(bool ofTheSystem)
+    {
+        // What the program said of its pages is over once it has given them back, in whichever way
+        using var program = BuildFor(ofTheSystem);
+        long id = program.Call<long>("segment_of", 0L, 2 * Large, 0x180L);
+        foreach (bool detaches in (bool[])[true, false])
+        {
+            Assert.Equal(0, program.Call<long>("attach", id, 0L));
+            Assert.Equal(0, program.Call<long>("protect", 0L, Large, 1L));
+            Assert.Equal(0, program.Call<long>("protect", Large, Large, 0L));
+            Assert.Equal(0, detaches ? program.Call<long>("detach", program.Call<long>("where")) : program.Call<long>("give_back", 0L, 2 * Large));
+            Assert.Equal(0, program.Call<long>("attach", id, 0L));
+            program.Call<long>("put", 7L, 70L);
+            program.Call<long>("put", Large + 7, 71L);
+            Assert.Equal((70, 71), (program.Call<long>("get", 7L), program.Call<long>("get", Large + 7)));
+            Assert.Equal(0, program.Call<long>("detach", program.Call<long>("where")));
+        }
+
+        Assert.Equal(0, program.Call<long>("remove_segment", id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void ASegmentIsAskedForAsLinuxHasIt(bool ofTheSystem)
     {
         const long Remap = 0x4000;
         using var program = BuildFor(ofTheSystem);
         long key = Random.Shared.Next(1, int.MaxValue);
-        long id = program.Call<long>("segment_of", key, 10L, Create | 0x180);
+        long id = program.Call<long>("segment_of", key, 10L, Create | Exclusive | 0x180);
         try
         {
             Assert.Equal(-(long)LinuxErrno.Invalid, program.Call<long>("segment_of", key, -1L, 0L));
@@ -367,7 +415,7 @@ public abstract class SharedMemoryTests(AddressModel model)
         // (the host's own, whose program is a user without rights over others)
         using var program = Build();
         long key = Random.Shared.Next(1, int.MaxValue);
-        long id = program.Call<long>("segment_of", key, 10L, Create | 0x100);
+        long id = program.Call<long>("segment_of", key, 10L, Create | Exclusive | 0x100);
         Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("attach", id, 0L));
         Assert.Equal(-(long)LinuxErrno.Access, program.Call<long>("segment_of", key, 10L, 0x180L));
         Assert.Equal(id, program.Call<long>("segment_of", key, 10L, 0x100L));
@@ -435,7 +483,7 @@ public abstract class SharedMemoryTests(AddressModel model)
         using var program = Build();
         using var other = Build();
         long key = Random.Shared.Next(1, int.MaxValue);
-        Assert.True(program.Call<long>("segment_of", key, 10L, Create | 0x180) >= 0);
+        Assert.True(program.Call<long>("segment_of", key, 10L, Create | Exclusive | 0x180) >= 0);
         Assert.Equal(-(long)LinuxErrno.NoEntry, other.Call<long>("segment_of", key, 10L, 0L));
     }
 

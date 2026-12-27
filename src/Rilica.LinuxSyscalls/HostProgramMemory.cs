@@ -58,7 +58,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
 
     private static bool IsAddress(long address) => address >= LowestAddress;
 
-    public override Span<byte> GetSpan(long address, int length)
+    protected override Span<byte> At(long address, int length)
     {
         if (length < 0 || (length > 0 && !IsAddress(address)))
         {
@@ -68,6 +68,8 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         return new Span<byte>((void*)address, length);
     }
 
+    protected override long CountFrom(long address) => IsAddress(address) ? long.MaxValue - address : 0;
+
     /// <summary>
     /// (Looked for only where the system needs it. The pages that another library of the process has mapped are not known
     /// here.)
@@ -75,7 +77,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     public override bool MustBeCopied(long address, int length) =>
         HostKernel.HangsOnMappedBuffers && Within(address, address + length).Any(static range => range.Mapping.Pages is { IsFile: true });
 
-    public override string ReadCString(long address, int maximumLength)
+    protected override string ReadString(long address, int maximumLength)
     {
         if (!IsAddress(address))
         {
@@ -131,6 +133,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         {
             var pages = new SystemPages(start, start + length, protection, shared: true, isFile: false);
             _mappings.Insert(FirstAfter(start), new Mapping(start, start + length, pages) { IsSegment = segment is not null });
+            SetProtection(start, start + length, protection);
         }
 
         return start;
@@ -169,6 +172,7 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
         }
 
         _mappings.Insert(FirstAfter(start), new Mapping(start, start + length, new SystemPages(start, start + length, protection, shared, isFile: true), before));
+        SetProtection(start, start + length, protection);
         return start;
     }
 
@@ -209,7 +213,10 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
                 continue;
             }
 
+            // (what is there next need not be the program's)
+            const int ReadWrite = 3;
             _mappings.RemoveAt(i);
+            SetProtection(mapping.Start, mapping.End, ReadWrite);
             mapping.Release();
         }
     }
@@ -253,9 +260,24 @@ internal sealed unsafe class HostProgramMemory : ProgramMemory
     {
         foreach (var range in Within(start, end))
         {
-            if (range.Mapping.Pages?.Protect(range.Start, range.End, protection) is < 0 and var error)
+            if (range.Mapping.Pages is { } pages)
             {
-                return (LinuxErrno)(-error);
+                if (pages.Protect(range.Start, range.End, protection) is < 0 and var error)
+                {
+                    return (LinuxErrno)(-error);
+                }
+
+                SetProtection(range.Start, range.End, protection);
+            }
+        }
+
+        // (memory that is not known here may be the program's all the same)
+        for (int i = FirstAfter(start); i < _mappings.Count && _mappings[i].Start < end; i++)
+        {
+            var mapping = _mappings[i];
+            if (!PageRanges.Cover(mapping.Mapped, Math.Max(mapping.Start, start), Math.Min(mapping.End, end)))
+            {
+                return LinuxErrno.NoMemory;
             }
         }
 

@@ -2333,8 +2333,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   take it for its own. musl's allocator maps pages where it is refused. In both there are pages of the program's alone and
   shared ones, and none at an address the program names, nor huge ones (`MAP_HUGETLB`: `ENOMEM`, as from a system that
   has none set aside). `mprotect` counts for pages that are the system's own mapping, of a file or shared; for all others,
-  and on Windows for shared ones without a file, it says yes and changes nothing. `mremap` says that it has no memory, for
-  which musl copies.
+  and on Windows for shared ones without a file, it says yes and changes nothing. With addresses of the host it finds a
+  hole in a range (`ENOMEM`) only where it is in what the host gave at once. `mremap` says that it has no memory, for which
+  musl copies.
 - **Shared pages without a file** (`mmap` with `MAP_SHARED | MAP_ANONYMOUS`) are for a program and the processes that it
   makes, and are the system's own such pages on Linux (x64 and Arm64) and on macOS with Apple silicon, so that a process
   made of this one has them in common with it. A program with a memory of its own has them in it: the system puts them in
@@ -2350,16 +2351,19 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   relies on just that to find out whether another server still uses its directory. For any other program, which is to know
   nothing of other processes, and on Windows and macOS (which has 4 MB of them in all as it is delivered) the host keeps
   them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
-  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. Its
-  mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written to. In
-  neither can the program say where it is to be (`EINVAL`).
+  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. What
+  `mprotect` said of its pages is over when it is asked for the next time. Its mode is asked as Linux does, but one that the
+  program asks for only to read it (`SHM_RDONLY`) can be written to. In neither can the program say where it is to be
+  (`EINVAL`), and `SHM_EXEC` changes nothing.
 - **A file in memory** (`mmap` of a descriptor) is there on Linux, on macOS with Apple silicon and, for programs with
   addresses of the host, on Windows: the operating system's own mapping, shared (`MAP_SHARED`) or private. A program with a
   memory of its own has it in that, in place of the memory's own pages, as it has shared pages. What the program
   writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
   SQLite's write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file
-  has grown (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`,
-  `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
+  has grown (`ftruncate`); an access before that, after the last of the system's pages that the file has a part of, ends the
+  process (`SIGBUS`), as it ends a native one. `msync`, `mprotect` and `madvise` of its pages are the system's; where those are
+  larger than the program's, `MADV_DONTNEED` of a part of one in a private mapping is refused (`EINVAL`), for the system
+  would drop what was written beside it too. A place in the file that is no multiple of 4 KiB is refused
   (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
   then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. Any other program is refused
   (`ENODEV`): on Windows one with a memory of its own, since a file is put there only into room that was set aside for just
@@ -2388,6 +2392,11 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   waits for the end of it, for whom all of the file is written.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
+  In both the host knows which of the pages that are the system's own mapping the program may not write to, or not read
+  either (`mmap`, `mprotect`): what it does there itself would end the process, so each call says whether it reads
+  (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT` for those. A call that transfers as much as it
+  can does so up to such a page (`CountAccessible`). It does not know which pages are after a mapped file's end:
+  what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread, and since a program starts some. The host answers one at a time, files among them: two threads that read two
   files take turns for as long as each read lasts. What is there to wait is answered beside the others: a sleep,
