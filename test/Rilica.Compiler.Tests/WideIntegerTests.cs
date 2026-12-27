@@ -10,7 +10,7 @@ namespace Rilica.Compiler.Tests;
 
 /// <summary>
 /// Integers of more than 128 bits, which LLVM's passes make of vectors (a part of <c>&lt;32 x i32></c> is a shift and a
-/// truncation of an <c>i1024</c> to them), against <see cref="BigInteger"/>.
+/// truncation of an <c>i1024</c> to them), and those of any other width that no processor has, against <see cref="BigInteger"/>.
 /// </summary>
 public abstract unsafe class WideIntegerTests(int widest)
 {
@@ -82,10 +82,29 @@ public abstract unsafe class WideIntegerTests(int widest)
             numbers.Add(BigInteger.One << random.Next(bits));
         }
 
-        return [.. numbers];
+        return [.. numbers.Select(each => each & most).Distinct()];
     }
 
     [Theory]
+    [InlineData(17)]
+    [InlineData(24)]
+    [InlineData(33)]
+    [InlineData(40)]
+    [InlineData(48)]
+    [InlineData(56)]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(72)]
+    [InlineData(80)]
+    [InlineData(88)]
+    [InlineData(96)]
+    [InlineData(100)]
+    [InlineData(104)]
+    [InlineData(112)]
+    [InlineData(120)]
+    [InlineData(127)]
+    [InlineData(128)]
     [InlineData(129)]
     [InlineData(160)]
     [InlineData(192)]
@@ -96,12 +115,16 @@ public abstract unsafe class WideIntegerTests(int widest)
     public void ComputesAsNumbersOfAnyWidth(int bits)
     {
         string[] operations = ["add", "sub", "and", "or", "xor"], shifts = ["shl", "lshr", "ashr"];
+        string[] divisions = ["udiv", "urem", "sdiv", "srem"];
+        if (bits <= 128)
+        {
+            operations = [.. operations, "mul", .. divisions];
+        }
+
         string[] comparisons = ["eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"];
         int[] counts = [1, 7, 64, 65, 128, bits - 1], narrower = [8, 64, 100, 128, 129], from = [1, 32, 64, 100, 128];
-        (counts, narrower) = ([.. counts.Distinct()], [.. narrower.Where(width => width < bits)]);
-
-        // (an i100 is in memory as the i128 that it is a part of)
-        static int InMemory(int width) => width == 100 ? 128 : width;
+        counts = [.. counts.Where(count => count < bits).Distinct()];
+        (narrower, from) = ([.. narrower.Where(width => width < bits)], [.. from.Where(width => width < bits)]);
         string type = $"i{bits}";
         var ir = new StringBuilder();
         foreach (string operation in operations)
@@ -125,7 +148,7 @@ public abstract unsafe class WideIntegerTests(int widest)
                 $$"""
                 define void @{{shift}}(ptr %to, ptr %p, i32 %count) {
                   %a = load {{type}}, ptr %p, align 1
-                  %by = zext i32 %count to {{type}}
+                  %by = {{(bits < 32 ? "trunc" : "zext")}} i32 %count to {{type}}
                   %c = {{shift}} {{type}} %a, %by
                   store {{type}} %c, ptr %to, align 1
                   ret void
@@ -168,8 +191,7 @@ public abstract unsafe class WideIntegerTests(int widest)
                 define void @trunc_{{width}}(ptr %to, ptr %p) {
                   %a = load {{type}}, ptr %p, align 1
                   %c = trunc {{type}} %a to i{{width}}
-                  {{(width == 100 ? "%whole = zext i100 %c to i128" : "")}}
-                  store i{{InMemory(width)}} {{(width == 100 ? "%whole" : "%c")}}, ptr %to, align 1
+                  store i{{width}} %c, ptr %to, align 1
                   ret void
                 }
 
@@ -183,8 +205,7 @@ public abstract unsafe class WideIntegerTests(int widest)
                 ir.Append(
                     $$"""
                     define void @{{extension}}_{{width}}(ptr %to, ptr %p) {
-                      %{{(width == 100 ? "whole" : "a")}} = load i{{InMemory(width)}}, ptr %p, align 1
-                      {{(width == 100 ? "%a = trunc i128 %whole to i100" : "")}}
+                      %a = load i{{width}}, ptr %p, align 1
                       %c = {{extension}} i{{width}} %a to {{type}}
                       store {{type}} %c, ptr %to, align 1
                       ret void
@@ -204,7 +225,26 @@ public abstract unsafe class WideIntegerTests(int widest)
             {
                 foreach (string operation in operations)
                 {
-                    var expected = operation switch { "add" => a + b, "sub" => a - b, "and" => a & b, "or" => a | b, _ => a ^ b };
+                    // (a quotient that has no room is undefined, as that by zero is)
+                    var (left, right) = (Signed(a, bits), Signed(b, bits));
+                    if (divisions.Contains(operation) && (b == 0 || (right == -1 && left == -(BigInteger.One << (bits - 1)))))
+                    {
+                        continue;
+                    }
+
+                    var expected = operation switch
+                    {
+                        "add" => a + b,
+                        "sub" => a - b,
+                        "and" => a & b,
+                        "or" => a | b,
+                        "mul" => a * b,
+                        "udiv" => a / b,
+                        "urem" => a % b,
+                        "sdiv" => left / right,
+                        "srem" => left % right,
+                        _ => a ^ b,
+                    };
                     Assert.Equal(BytesOf(expected, bits), Made(program, operation, size, bytes, BytesOf(b, bits)));
                 }
 
@@ -230,14 +270,14 @@ public abstract unsafe class WideIntegerTests(int widest)
             foreach (int width in narrower)
             {
                 var narrow = a & ((BigInteger.One << width) - 1);
-                Assert.Equal(BytesOf(narrow, InMemory(width)), Made(program, $"trunc_{width}", SizeOf(InMemory(width)), bytes));
+                Assert.Equal(BytesOf(narrow, width), Made(program, $"trunc_{width}", SizeOf(width), bytes));
             }
 
             foreach (int width in from)
             {
                 var narrow = a & ((BigInteger.One << width) - 1);
-                Assert.Equal(BytesOf(narrow, bits), Made(program, $"zext_{width}", size, BytesOf(narrow, InMemory(width))));
-                Assert.Equal(BytesOf(Signed(narrow, width), bits), Made(program, $"sext_{width}", size, BytesOf(narrow, InMemory(width))));
+                Assert.Equal(BytesOf(narrow, bits), Made(program, $"zext_{width}", size, BytesOf(narrow, width)));
+                Assert.Equal(BytesOf(Signed(narrow, width), bits), Made(program, $"sext_{width}", size, BytesOf(narrow, width)));
             }
         }
     }
@@ -291,6 +331,10 @@ public abstract unsafe class WideIntegerTests(int widest)
     [InlineData(1024, "<16 x double>")]
     [InlineData(1024, "<4 x i256>")]
     [InlineData(1024, "<8 x i128>")]
+    [InlineData(288, "<3 x i96>")]
+    [InlineData(192, "<2 x i96>")]
+    [InlineData(144, "<2 x i72>")]
+    [InlineData(480, "<4 x i120>")]
     public void IsTheBitsOfAVector(int bits, string vector)
     {
         // (a vector of truth values is not loaded: it is made of the bytes)

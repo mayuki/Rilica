@@ -50,8 +50,10 @@ from.
   nginx serves HTTP so. So do `setjmp` and `longjmp`, for any target: a jump is an exception of .NET that the function
   that called `setjmp` catches, which takes microseconds
   ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
-  (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals and processes do
-  not work yet, and a program that starts one is told so when it is compiled. C++ without exceptions
+  (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals that a program
+  sends itself and its timer (`setitimer`) have their handlers called at its next system call or read of a volatile
+  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Processes do not work
+  yet, and a program that starts one is told so when it is compiled. C++ without exceptions
   works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
@@ -206,7 +208,8 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum) { Arg
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
-A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`.
+A program has the network where `linux.HasNetwork` is set, and no files without a `RootDirectory`. The two do not depend
+on each other: a root does not keep the program from the network, nor from the names of machines that the system finds.
 A socket under a path is one of its files: with all files (`/`) it can talk to the system's services that have one, such
 as a container's engine, without the network too. One made with `--executable` has both, as any program of the process's.
 
@@ -217,6 +220,14 @@ runs. For WASI the start is `_start`, the type `Rilica.Wasi.WasiSnapshotPreview1
 
 A call of something that cannot work with musl here (`fork`, and `pthread_create` with `--address-model isolated`) is a
 warning; `--unsupported-calls error` makes such calls errors, and `ignore` says nothing of them.
+
+Files of assembly (`.S`), which clang makes ELF objects of, are left out of the link, and it says so. With
+`--machine-code lift` they are linked like the rest, and the functions of them that the program calls are translated. That
+works for functions that compute with integers, in vectors too (GMP's, dav1d's and x264's, Arm's `strcmp`), and for ciphers
+(OpenSSL's, with the processor's instructions for AES); for any other the compiler says what it lacks
+([docs/design.md](docs/design.md#machine-code-for-aarch64-rilicaaarch64)). A library that has C for the same functions is
+better built without its assembly until then. Assembly in C (`asm`, `asm goto`) needs no option and is translated in the
+same way, with the same limits: that of mbedTLS's large numbers and of PHP's arithmetic is within them.
 
 A C library that is called from C# has no `main`: it is linked with the other start. With the process's addresses for
 pointers and `--start`, which names what starts it, its functions are called and nothing else is done for it:
@@ -256,8 +267,9 @@ way, behind a small class that takes spans.
 clang uses what every AArch64 processor has, and the instructions for a CRC are not of that: zlib's `crc32` looks up
 tables unless clang is given `-march=armv8-a+crc`. With it the same assembly uses the instructions on Arm64, and on x64,
 which has none, what takes a sixth to nine tenths of the tables' time for all but a few bytes. The option does as much
-for any library that has code for `__ARM_FEATURE_CRC32`, and nothing for one that asks the system at run time, which is
-told that there are none.
+for any library that has code for `__ARM_FEATURE_CRC32`. One that asks the system at run time (`getauxval`) is told that there
+are some, and of those for AES where the processor has its own; `--machine-cpu` says otherwise
+([docs/design.md](docs/design.md#the-processor-that-a-program-finds)).
 
 Without the two options a library has a memory of its own, as the last program above, and its host starts it
 (`--export _initialize`, `LinuxSyscallHost.Initialize`, `LinuxSyscallHost.Enter`) and copies what goes in and out.
@@ -278,9 +290,9 @@ For a kernel, and for an assembly that Rulidot's host starts (`rilica compile --
 | Project | |
 |---|---|
 | `Rilica.IR` | The model of LLVM IR that the linker and the compiler work on |
-| `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp) |
+| `Rilica.Llvm` | Reads bitcode into that model (libLLVM, through LLVMSharp), and has LLVM make machine code of assembly in C |
 | `Rilica.Wasm` | Reads objects of WebAssembly (a kernel port's few files of assembly, a library's member that is no bitcode) into the same model |
-| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and decodes their instructions. They are not translated yet: a link leaves them out and says so |
+| `Rilica.AArch64` | Reads ELF objects for AArch64, which a library's files of assembly are built as, and translates those that calculate with integers, in vectors too, and those of ciphers to IR (`--machine-code lift`); assembly in C goes the same way |
 | `Rilica.Linker` | Symbols, linker scripts, the layout of data, the image of the initial memory |
 | `Rilica.Compiler` | IR to CIL, written with System.Reflection.Metadata |
 | `Rilica.Runtime` | The memory, the function table and the helpers that generated code calls |
@@ -297,8 +309,11 @@ dotnet build
 dotnet test
 ```
 
-It needs the .NET 10 SDK or later. The tests compile C with the host's clang (`clang` on PATH, or `RILICA_CLANG`),
-which must have the WebAssembly and AArch64 targets. On Linux, the libLLVM of NuGet needs `libz3.so.4` (`apt-get install libz3-4`).
+It needs the .NET 10 SDK or later. Run the tests with .NET 11.0.1 or 10.0.16, or later: with 11.0.0 and 10.0.0 to
+10.0.15 a test may fail now and then with "was called on another thread", by
+[a fault of the runtime](docs/design.md#addresses-of-the-host). The tests compile C with the host's clang (`clang` on
+PATH, or `RILICA_CLANG`), which must have the WebAssembly and AArch64 targets. On Linux, the libLLVM of NuGet needs
+`libz3.so.4` (`apt-get install libz3-4`).
 On macOS that libLLVM does not load and Apple's clang has no WebAssembly target: `brew install llvm@22` has both, and
 `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` names its clang.
 The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and musl's, which

@@ -1,3 +1,4 @@
+using System.Numerics;
 using ILOpCode = System.Reflection.Metadata.ILOpCode;
 using Rilica.Compiler.Emit;
 using Rilica.IR;
@@ -850,6 +851,12 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
+            if (EmitScaledBits(index, size))
+            {
+                _il.Emit(ILOpCode.Add);
+                continue;
+            }
+
             // The offset is computed in the width of a pointer, whatever the width of the index
             EmitValue(index, Extension.Sign);
             EmitConvert(CilTypes.Of(index.Type), _module.PointerType, signed: true);
@@ -869,6 +876,54 @@ internal sealed partial class FunctionCompiler
             EmitPointerConstant(constant);
             _il.Emit(ILOpCode.Add);
         }
+    }
+
+    /// <summary>
+    /// Emits an index that is some of the bits of a value, times the size of an element, by taking the bits to where the size
+    /// puts them, or returns false if it is none.
+    /// </summary>
+    /// <remarks>
+    /// The instructions of an interpreter name their variables so: <c>&amp;base[(code >> 16) &amp; 0xff]</c>, where a variable has 16
+    /// bytes, is <c>base + ((code >> 12) &amp; 0xff0)</c>. The JIT makes neither one of the other nor what LLVM has for it on Arm64
+    /// (an extended register, shifted), and shifts twice. A size of up to 8 bytes is left alone: it is a part of an access.
+    /// </remarks>
+    private bool EmitScaledBits(Value index, long size)
+    {
+        if (size <= 8 || !long.IsPow2(size))
+        {
+            return false;
+        }
+
+        var bits = index is Instruction { Op: Opcode.ZExt, Type: IntType { Bits: 64 }, Operands: [{ Type: IntType { Bits: 32 } } narrow] } cast && IsInlined(cast) ? narrow : index;
+        int scale = BitOperations.Log2((ulong)size);
+        if (bits is not Instruction { Op: Opcode.And, Type: IntType { Bits: 32 or 64 } type, Operands: [Instruction { Op: Opcode.LShr, Operands: [var value, ConstantInt by] } shifted, ConstantInt mask] } masked ||
+            !IsInlined(masked) || !IsInlined(shifted) || by.ZExtValue < (ulong)scale || by.ZExtValue >= (ulong)type.Bits)
+        {
+            return false;
+        }
+
+        // (no bit of the mask is lost by its shift, once those are gone that the value has no bits for)
+        var kind = CilTypes.Of(type);
+        ulong kept = (mask.ZExtValue & (ulong.MaxValue >> (64 - type.Bits + (int)by.ZExtValue))) << scale;
+        EmitValue(value);
+        if ((int)by.ZExtValue != scale)
+        {
+            _il.LoadConstant((int)by.ZExtValue - scale);
+            _il.Emit(ILOpCode.Shr_un);
+        }
+
+        if (kind == CilType.I8)
+        {
+            _il.LoadConstant((long)kept);
+        }
+        else
+        {
+            _il.LoadConstant((int)(uint)kept);
+        }
+
+        _il.Emit(ILOpCode.And);
+        EmitConvert(kind, _module.PointerType, signed: false);
+        return true;
     }
 
     // ---- Memory ----
@@ -945,6 +1000,10 @@ internal sealed partial class FunctionCompiler
                     _il.Emit(ILOpCode.Conv_i4);
                 }
 
+                break;
+            case > 8 and < 16:
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("LoadBytes128", _module.Sig(CilType.I128), SigType.NativeInt, SigType.Int32), 2, 1);
                 break;
             case 16:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Load128", _module.Sig(CilType.I128), SigType.NativeInt), 1, 1);
@@ -1044,6 +1103,10 @@ internal sealed partial class FunctionCompiler
 
                 _il.LoadConstant((int)size);
                 _il.EmitToken(ILOpCode.Call, _module.Ops("StoreBytes", SigType.Void, SigType.NativeInt, SigType.Int64, SigType.Int32), 3, 0);
+                break;
+            case > 8 and < 16:
+                _il.LoadConstant((int)size);
+                _il.EmitToken(ILOpCode.Call, _module.Ops("StoreBytes128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128), SigType.Int32), 3, 0);
                 break;
             case 16:
                 _il.EmitToken(ILOpCode.Call, _module.Ops("Store128", SigType.Void, SigType.NativeInt, _module.Sig(CilType.I128)), 2, 0);
