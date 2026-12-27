@@ -1180,6 +1180,65 @@ public class LinkerTests
     private static LinkOptions WithHostAddresses => new() { AddressModel = AddressModel.Host };
 
     [Fact]
+    public void PutsWhatLoopsUseFirstWithAddressesOfTheHost()
+    {
+        const string Source =
+            """
+            const int table[2000] = { 1 };
+            const char rare[16] = { 2 };
+            const char often[64] = { 3 };
+            const char oftener[64] = { 4 };
+            const char unused[8] = { 5 };
+            const char own[8] __attribute__((section("own"))) = { 6 };
+            int zeroed[4];
+            int sum(const unsigned char *p, long n)
+            {
+                int all = rare[n & 15] + own[n & 7];
+                for (long i = 0; i < n; i++)
+                {
+                    zeroed[p[i] & 3]++;
+                    all += table[p[i]] + often[p[i] & 63];
+                    for (long j = 0; j < p[i]; j++) { all ^= oftener[p[j] & 63]; }
+                }
+                return all;
+            }
+            """;
+        string[] InOrder(LinkOptions options, string more = "")
+        {
+            var program = Link(options, Source + more);
+            Assert.Equal([1, 0, 0, 0], Memory(program, Address(program, "table"), 4));
+            Assert.Equal(new byte[16], Memory(program, Address(program, "zeroed"), 16));
+            string[] names = ["table", "rare", "often", "oftener", "unused", "own", "zeroed"];
+            return [.. names.OrderBy(name => Address(program, name))];
+        }
+
+        // What is used in more loops, for its size, is before others: the counters are smaller than either table. The
+        // large table would take their room, what nothing uses gains nothing there, and a section's variables stay in it
+        Assert.Equal(["oftener", "zeroed", "often", "rare", "table", "unused", "own"], InOrder(WithHostAddresses));
+
+        // Where a program asks for the start of what is zeroed at first, all of that is behind it
+        Assert.Equal(["oftener", "often", "rare", "table", "unused", "zeroed", "own"], InOrder(WithHostAddresses, "extern char edata[]; char *data(void) { return edata; }"));
+
+        // In a memory of its own the program's data keeps the order of the link: its stack is before it at any rate
+        Assert.Equal(["table", "rare", "often", "oftener", "unused", "zeroed", "own"], InOrder(new LinkOptions()));
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData(0x2000L, 0x2000)]
+    public void BeginsTheDataAtTheStartWithAddressesOfTheHost(long? start, long expected)
+    {
+        var options = WithHostAddresses;
+        options.DefaultBase = start;
+        var program = Link(options, "char first = 1; char read(void) { return first; } char *const pointers[] = { &first, 0 };");
+
+        // No pointer is an offset, so nothing has to be left unused for null; and an offset of 0 is an address all the same
+        Assert.Equal(expected, Address(program, "first"));
+        Assert.Equal([".near.data.first", ".rodata.pointers"], program.Chunks.Select(static chunk => chunk.Section));
+        Assert.Equal([Address(program, "pointers")], program.Relocations);
+    }
+
+    [Fact]
     public void ListsWhereTheImageHasAddressesForAProgramOfHostAddresses()
     {
         const string Source =
@@ -1212,8 +1271,8 @@ public class LinkerTests
         Assert.Equal(target + 4, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, loose + 10, 8)));
         Assert.Equal(target + 12, BinaryPrimitives.ReadInt64LittleEndian(Memory(program, expected[5], 8)));
 
-        // (and is the same as in a memory of the program's own, but for the stack that is before it there)
-        var isolated = Link(new LinkOptions { DefaultStackSize = 0 }, Source);
+        // (and is the same as in a memory of the program's own, but for where that begins and the stack that is before it there)
+        var isolated = Link(new LinkOptions { DefaultBase = 0, DefaultStackSize = 0 }, Source);
         Assert.Equal(AddressModel.Isolated, isolated.AddressModel);
         Assert.Empty(isolated.Relocations);
         Assert.Equal(program.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))), isolated.DataSegments.Select(static s => (s.Address, Convert.ToHexString(s.Bytes))));
