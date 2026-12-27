@@ -15,7 +15,7 @@ internal static class VectorArithmeticInstructions
 
     public static IReadOnlyList<string> All { get; } =
     [
-        .. AsWide(), .. OfOne(), .. OtherWidths(), .. WithElement(), .. Shifts(), .. ShiftsToOtherWidths(), .. OfAllElements(), .. Tables(), .. Together(),
+        .. AsWide(), .. OfOne(), .. OtherWidths(), .. WithElement(), .. Shifts(), .. ShiftsToOtherWidths(), .. SumsOfProducts(), .. OfAllElements(), .. Tables(), .. Together(),
     ];
 
     private static int BitsOf(string elements) => elements[^1] switch { 'b' => 8, 'h' => 16, 's' => 32, _ => 64 };
@@ -301,6 +301,52 @@ internal static class VectorArithmeticInstructions
                 yield return $"{op} {number}0, {WiderNumber(number)}1, #8";
             }
         }
+    }
+
+    /// <summary>What came after Armv8.0: products with a sum that is rounded once, and sums of products of bytes.</summary>
+    private static IEnumerable<string> SumsOfProducts()
+    {
+        foreach (string op in (string[])["sqrdmlah", "sqrdmlsh"])
+        {
+            foreach (string of in (string[])[.. s_halfwords, .. s_words])
+            {
+                char element = of[^1];
+                yield return $"{op} v0.{of}, v1.{of}, v2.{of}";
+                yield return $"{op} v0.{of}, v0.{of}, v0.{of}";
+                yield return $"{op} v0.{of}, v1.{of}, v2.{element}[1]";
+                yield return $"{op} v0.{of}, v1.{of}, v2.{element}[{(element == 'h' ? 6 : 2)}]";
+            }
+
+            yield return $"{op} h0, h1, h2";
+            yield return $"{op} s0, s1, s2";
+            yield return $"{op} h0, h1, v2.h[7]";
+            yield return $"{op} s0, s1, v2.s[3]";
+        }
+
+        foreach (string op in (string[])["sdot", "udot", "usdot", "sudot"])
+        {
+            foreach (var (sums, of) in ((string, string)[])[("2s", "8b"), ("4s", "16b")])
+            {
+                if (op != "sudot")
+                {
+                    yield return $"{op} v0.{sums}, v1.{of}, v2.{of}";
+                }
+
+                yield return $"{op} v0.{sums}, v1.{of}, v2.4b[0]";
+                yield return $"{op} v0.{sums}, v1.{of}, v2.4b[3]";
+            }
+
+            yield return $"mov v18.16b, v2.16b; {op} v0.4s, v1.16b, v18.4b[1]; {op} v0.4s, v3.16b, v18.4b[2]";
+        }
+
+        foreach (string op in (string[])["smmla", "ummla", "usmmla"])
+        {
+            yield return $"{op} v0.4s, v1.16b, v2.16b";
+            yield return $"{op} v0.4s, v0.16b, v0.16b";
+        }
+
+        // A filter as dav1d has one
+        yield return "ext v16.16b, v0.16b, v1.16b, #1; movi v17.4s, #0; usdot v17.4s, v16.16b, v2.4b[0]; ext v16.16b, v0.16b, v1.16b, #5; usdot v17.4s, v16.16b, v2.4b[1]; sqrshrn v17.4h, v17.4s, #6; sqxtun v0.8b, v17.8h";
     }
 
     private static IEnumerable<string> OfAllElements()

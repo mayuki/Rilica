@@ -2,7 +2,7 @@
 // manual says it computes, written for one element with integers of 128 bits. `failures` tells the names of those that
 // computed something else. On an AArch64 machine it finds none either, which is how the right-hand sides were checked:
 //
-//   clang --target=aarch64-linux-gnu -march=armv8-a+fp16 -O2 -ffreestanding -nostdlib -static -DMAIN neon.c -fuse-ld=lld && qemu-aarch64 a.out
+//   clang --target=aarch64-linux-gnu -march=armv8.1-a+fp16+dotprod+i8mm -O2 -ffreestanding -nostdlib -static -DMAIN neon.c -fuse-ld=lld && qemu-aarch64 a.out
 #include <arm_neon.h>
 #include <arm_fp16.h>
 
@@ -546,6 +546,39 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     TEST2N(v##f##_lane_##s, 1, d, e, d, e, d, e, expected(e, a[i], b[1])) \
     TEST2N(v##f##q_laneq_##s, 2, q, e, q, e, q, e, expected(e, a[i], b[2]))
 
+// Sums of four products of bytes added to what an element has, and of eight: the rows of one matrix by the columns of another
+#define DOT(x, y) ((x)[0] * (y)[0] + (x)[1] * (y)[1] + (x)[2] * (y)[2] + (x)[3] * (y)[3])
+#define SUMS_OF_FOUR(f, s, r, x, y) \
+    TEST3(v##f##_##s, r##32x2_t, r##32_t, r##32x2_t, r##32_t, x##8x8_t, x##8_t, y##8x8_t, y##8_t, a[i] + DOT(b + 4 * i, c + 4 * i)) \
+    TEST3(v##f##q_##s, r##32x4_t, r##32_t, r##32x4_t, r##32_t, x##8x16_t, x##8_t, y##8x16_t, y##8_t, a[i] + DOT(b + 4 * i, c + 4 * i))
+#define SUM_BY(name, n, r, count, x, bytes, y, all) \
+    TEST(name##_##n, r##32x##count##_t, r##32_t, r##32x##count##_t, r##32_t, x##8x##bytes##_t, x##8_t, y##8x##all##_t, y##8_t, \
+        name(va, vb, vc, n), a[i] + DOT(b + 4 * i, c + 4 * n))
+#define SUMS_BY_FOUR(f, s, r, x, y) \
+    SUM_BY(v##f##_lane_##s, 1, r, 2, x, 8, y, 8) SUM_BY(v##f##_laneq_##s, 3, r, 2, x, 8, y, 16) \
+    SUM_BY(v##f##q_lane_##s, 0, r, 4, x, 16, y, 8) SUM_BY(v##f##q_laneq_##s, 2, r, 4, x, 16, y, 16)
+#define MATRICES(name, r, x, y) \
+    TEST3(name, r##32x4_t, r##32_t, r##32x4_t, r##32_t, x##8x16_t, x##8_t, y##8x16_t, y##8_t, \
+        a[i] + DOT(b + i / 2 * 8, c + i % 2 * 8) + DOT(b + i / 2 * 8 + 4, c + i % 2 * 8 + 4))
+
+// The higher half of twice a product, rounded once it is added to a number or taken from it
+#define QRDMLAH(e, x, y, z) SATURATED(e, (((wide)(x) << BITS(e)) + 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
+#define QRDMLSH(e, x, y, z) SATURATED(e, (((wide)(x) << BITS(e)) - 2 * (wide)(y) * (z) + ((wide)1 << (BITS(e) - 1))) >> BITS(e))
+#define ADDED(s, e, d, q, f, expected) \
+    TEST3(v##f##_##s, d, e, d, e, d, e, d, e, expected(e, a[i], b[i], c[i])) TEST3(v##f##q_##s, q, e, q, e, q, e, q, e, expected(e, a[i], b[i], c[i])) \
+    TEST(v##f##_lane_##s##_1, d, e, d, e, d, e, d, e, v##f##_lane_##s(va, vb, vc, 1), expected(e, a[i], b[i], c[1])) \
+    TEST(v##f##q_laneq_##s##_3, q, e, q, e, q, e, q, e, v##f##q_laneq_##s(va, vb, vc, 3), expected(e, a[i], b[i], c[3]))
+#define SCALAR3(f, e, expected) TEST3(f, e, e, e, e, e, e, e, e, expected(e, a[i], b[i], c[i]))
+
+#define TESTS_OF_SUMS_OF_PRODUCTS \
+    SUMS_OF_FOUR(dot, s32, int, int, int) SUMS_OF_FOUR(dot, u32, uint, uint, uint) SUMS_OF_FOUR(usdot, s32, int, uint, int) \
+    SUMS_BY_FOUR(dot, s32, int, int, int) SUMS_BY_FOUR(dot, u32, uint, uint, uint) \
+    SUMS_BY_FOUR(usdot, s32, int, uint, int) SUMS_BY_FOUR(sudot, s32, int, int, uint) \
+    MATRICES(vmmlaq_s32, int, int, int) MATRICES(vmmlaq_u32, uint, uint, uint) MATRICES(vusmmlaq_s32, int, uint, int) \
+    S16(ADDED, qrdmlah, QRDMLAH) S32(ADDED, qrdmlah, QRDMLAH) S16(ADDED, qrdmlsh, QRDMLSH) S32(ADDED, qrdmlsh, QRDMLSH) \
+    SCALAR3(vqrdmlahh_s16, int16_t, QRDMLAH) SCALAR3(vqrdmlahs_s32, int32_t, QRDMLAH) \
+    SCALAR3(vqrdmlshh_s16, int16_t, QRDMLSH) SCALAR3(vqrdmlshs_s32, int32_t, QRDMLSH)
+
 #define TESTS_OF_TABLES \
     TABLES(1, uint8x16_t) TABLES(2, uint8x16x2_t) TABLES(3, uint8x16x3_t) TABLES(4, uint8x16x4_t) \
     SHORT_TABLES(1, uint8x8_t) SHORT_TABLES(2, uint8x8x2_t) SHORT_TABLES(3, uint8x8x3_t) SHORT_TABLES(4, uint8x8x4_t)
@@ -662,7 +695,7 @@ enum { INTEGERS, SINGLES, DOUBLES_, HALVES_, PLACES, ANY_SINGLES, ANY_DOUBLES, A
     FIXED(1, 1) FIXED(15, 30) FIXED(32, 64)
 
 #define TESTS \
-    TESTS_OF_INTEGERS TESTS_OF_PAIRS TESTS_OF_SHIFTS TESTS_OF_HALVES TESTS_OF_PRODUCTS TESTS_OF_TABLES TESTS_OF_MEMORY TESTS_OF_FLOATS TESTS_OF_CONVERSIONS \
+    TESTS_OF_INTEGERS TESTS_OF_PAIRS TESTS_OF_SHIFTS TESTS_OF_HALVES TESTS_OF_PRODUCTS TESTS_OF_SUMS_OF_PRODUCTS TESTS_OF_TABLES TESTS_OF_MEMORY TESTS_OF_FLOATS TESTS_OF_CONVERSIONS \
     TESTS_OF_ANY_FLOATS TESTS_OF_HALF_PRECISION
 
 TESTS

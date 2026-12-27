@@ -20,9 +20,9 @@ internal sealed partial class FunctionLifter
     private Value Neon(string name, IRType result, params Value[] arguments)
     {
         string types = IRTypes.NameOf(result);
-        if (!IRTypes.AreSame(arguments[0].Type, result))
+        if (Array.Find(arguments, argument => argument.Type is VectorType && !IRTypes.AreSame(argument.Type, result)) is { } other)
         {
-            types += $".{IRTypes.NameOf(arguments[0].Type)}";
+            types += $".{IRTypes.NameOf(other.Type)}";
         }
 
         return _build.Call($"llvm.aarch64.neon.{name}.{types}", result, arguments);
@@ -33,7 +33,8 @@ internal sealed partial class FunctionLifter
 
     /// <summary>Whether an instruction is for a number by itself, which is the lowest element of its registers.</summary>
     private static bool IsOfOneNumber(A64Instruction instruction) =>
-        instruction.Group is A64Group.asisdsame or A64Group.asisdmisc or A64Group.asisdshf or A64Group.asisdelem or A64Group.asisddiff or A64Group.asisdpair;
+        instruction.Group is A64Group.asisdsame or A64Group.asisdmisc or A64Group.asisdshf or A64Group.asisdelem or A64Group.asisddiff or A64Group.asisdsame2 or
+            A64Group.asisdpair;
 
     /// <summary>Writes what was computed: all of it, or the lowest element where the instruction is for one.</summary>
     private void WriteComputed(A64Instruction instruction, Value value)
@@ -54,11 +55,11 @@ internal sealed partial class FunctionLifter
     /// <summary>The element of the second register that an instruction takes for all of the first's, in each place of a vector.</summary>
     private Value ReadForAll(A64Instruction instruction, VectorType type)
     {
-        const uint halfwords = 1;
-        (uint register, int index) = instruction.size == halfwords
+        int bits = type.Element.IntegerBits;
+        (uint register, int index) = bits == 16
             ? (instruction.Rm, (int)((instruction.H << 2) | (instruction.L << 1) | instruction.M))
             : ((instruction.M << 4) | instruction.Rm, (int)((instruction.H << 1) | instruction.L));
-        return _build.Shuffle(ReadVector(register, IRTypes.VectorOf(type.Element.IntegerBits, 16)), null, [.. Enumerable.Repeat(index, type.Count)]);
+        return _build.Shuffle(ReadVector(register, IRTypes.VectorOf(bits, 16)), null, [.. Enumerable.Repeat(index, type.Count)]);
     }
 
     // ---- As wide as what it is computed from ----
@@ -84,6 +85,7 @@ internal sealed partial class FunctionLifter
             "cmtst" => (a, b) => _build.CompareElements(IntPredicate.Ne, _build.And(a, b), InstructionBuilder.Zero(a.Type)),
             "saba" => (a, b) => _build.Add(Before(a), Neon("sabd", a.Type, a, b)),
             "uaba" => (a, b) => _build.Add(Before(a), Neon("uabd", a.Type, a, b)),
+            "sqrdmlah" or "sqrdmlsh" => (a, b) => Neon(name, a.Type, Before(a), a, b),
             "sqadd" or "uqadd" or "sqsub" or "uqsub" or "shadd" or "uhadd" or "srhadd" or "urhadd" or "shsub" or "uhsub" or
             "sshl" or "ushl" or "srshl" or "urshl" or "sqshl" or "uqshl" or "sqrshl" or "uqrshl" or
             "smax" or "smin" or "umax" or "umin" or "sabd" or "uabd" or "pmul" or "sqdmulh" or "sqrdmulh" or
@@ -306,6 +308,12 @@ internal sealed partial class FunctionLifter
             var type = TypeOfElements(instruction);
             WriteComputed(instruction, compute(ReadVector(instruction.Rn, type), ReadForAll(instruction, type)));
         }
+        else if (instruction.Mnemonic is "sdot" or "udot" or "usdot" or "sudot")
+        {
+            // (four bytes are an element here)
+            var sum = IRTypes.VectorOf(32, instruction.Q != 0 ? 16 : 8);
+            AddProductsOfBytes(instruction, ReadForAll(instruction, sum));
+        }
         else if (OfTwoHalves(instruction.Mnemonic, Before) is { } widen)
         {
             var half = IRTypes.VectorOf(8 << (int)instruction.size, 8);
@@ -315,6 +323,44 @@ internal sealed partial class FunctionLifter
         {
             Missing(instruction);
         }
+    }
+
+    // ---- Sums of products of bytes ----
+
+    /// <summary>
+    /// Instructions of three registers that came after Armv8.0: products added with the rounding of their sum, and sums of
+    /// four or eight products of bytes.
+    /// </summary>
+    private void ComputeWithSum(A64Instruction instruction)
+    {
+        switch (instruction.Mnemonic)
+        {
+            case "sqrdmlah" or "sqrdmlsh":
+                ComputeVector(instruction);
+                break;
+            case "sdot" or "udot" or "usdot" or "smmla" or "ummla" or "usmmla":
+                AddProductsOfBytes(instruction, ReadVector(instruction.Rm, BytesOf(instruction)));
+                break;
+            default:
+                Missing(instruction);
+                break;
+        }
+    }
+
+    /// <summary>The bytes that such sums are of: of a whole register for matrices.</summary>
+    private static VectorType BytesOf(A64Instruction instruction) =>
+        IRTypes.VectorOf(8, instruction.Mnemonic.EndsWith("mmla", StringComparison.Ordinal) || instruction.Q != 0 ? 16 : 8);
+
+    /// <summary>Adds the sums of the products of a register's bytes with others to elements of 32 bits.</summary>
+    private void AddProductsOfBytes(A64Instruction instruction, Value factors)
+    {
+        var bytes = BytesOf(instruction);
+        var sum = IRTypes.VectorOf(32, bytes.Size);
+        Value first = ReadVector(instruction.Rn, bytes), second = _build.Reinterpret(factors, bytes);
+
+        // The bytes without a sign are the intrinsic's first ones
+        (string name, first, second) = instruction.Mnemonic == "sudot" ? ("usdot", second, first) : (instruction.Mnemonic, first, second);
+        WriteVector(instruction.Rd, Neon(name, sum, ReadVector(instruction.Rd, sum), first, second));
     }
 
     // ---- Shifts by a number in the instruction ----

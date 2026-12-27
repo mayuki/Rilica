@@ -66,6 +66,11 @@ internal sealed class FusedOperations : FunctionRewriting
         s_methods[Neon + "rshrn"] = new("VectorShiftRightRoundedNarrowed");
         s_methods[Neon + "addp"] = new("VectorAddPairs");
         s_methods[Neon + "tbl2"] = new("VectorLookUp");
+        s_methods[Neon + "sdot"] = new("VectorDotProductAndAdd", true, true);
+        s_methods[Neon + "udot"] = new("VectorDotProductAndAdd");
+        s_methods[Neon + "usdot"] = new("VectorMixedDotProductAndAdd", true, true);
+        s_methods[Neon + "sqrdmlah"] = new("VectorMultiplyRoundedHighAndAdd", true, true);
+        s_methods[Neon + "sqrdmlsh"] = new("VectorMultiplyRoundedHighAndSubtract", true, true);
         s_methods[HighOfFour + VectorIdioms.SignedHigh] = new("VectorMultiplyHighOfFour", true, true);
         s_methods[HighOfFour + VectorIdioms.UnsignedHigh] = new("VectorMultiplyHighOfFour");
         s_methods[HighByTwice] = new("VectorMultiplyHighByTwice", true, true);

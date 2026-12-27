@@ -111,8 +111,9 @@ What a processor does for the instructions of machine code is recorded in
 `test/Rilica.AArch64.Tests/Instructions/*.expected`, which the hosts compare with that cannot run code for AArch64.
 After a change of the pieces (`IntegerInstructions.cs`, `VectorInstructions.cs` and the others there) write the record
 again: run `InstructionTests` with `RILICA_RECORD` set to that directory, on Linux with `aarch64-linux-gnu-gcc` and
-`qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on a host with such a processor. A
-test that runs where it can compares the record with it.
+`qemu-aarch64-static` (`apt-get install gcc-aarch64-linux-gnu qemu-user-static`) or on a host with such a processor, which
+needs the sums of products of bytes (I8MM: an Apple M2 has them, an M1 has not). A test that runs where it can compares
+the record with it.
 
 The tests that publish a program (`ExecutableTests.Publish.cs`) have the .NET SDK fetch what it needs for a single file and
 for Native AOT from NuGet the first time, and fail without a network until it has done so (NU1301).
