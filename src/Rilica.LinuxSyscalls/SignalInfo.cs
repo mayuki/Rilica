@@ -74,22 +74,20 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
 }
 
 /// <summary>What a program does about a signal (<c>struct sigaction</c> as the kernel has it).</summary>
-/// <param name="IsCallable">Whether the program's C library calls the handler when it is told to.</param>
-internal readonly record struct SignalAction(long Handler, long Flags, long Restorer, ulong Mask, bool IsCallable)
+internal readonly record struct SignalAction(long Handler, long Flags, long Restorer, ulong Mask)
 {
     public const int Size = 32;
 
     private const long Default = 0, Ignore = 1;
     private const long RestartsCalls = 0x10000000, TakesItself = 0x40000000, IsForOnce = 0x80000000;
 
-    public static SignalAction OfIgnored { get; } = new(Ignore, 0, 0, 0, IsCallable: false);
+    public static SignalAction OfIgnored { get; } = new(Ignore, 0, 0, 0);
 
-    public static SignalAction Read(ReadOnlySpan<byte> from, bool isCallable) => new(
+    public static SignalAction Read(ReadOnlySpan<byte> from) => new(
         BinaryPrimitives.ReadInt64LittleEndian(from),
         BinaryPrimitives.ReadInt64LittleEndian(from[8..]),
         BinaryPrimitives.ReadInt64LittleEndian(from[16..]),
-        BinaryPrimitives.ReadUInt64LittleEndian(from[24..]) & ~SignalSet.Unblockable,
-        isCallable);
+        BinaryPrimitives.ReadUInt64LittleEndian(from[24..]) & ~SignalSet.Unblockable);
 
     public void Write(Span<byte> to)
     {

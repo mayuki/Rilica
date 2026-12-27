@@ -3187,8 +3187,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **A standard stream that is a file** (`program < file > other`) is a file for the program, with its length, its number
   and its place (`lseek`), and can be mapped and locked. It is so where the process's own stream is one; a stream that
   the caller sets (`StandardInput` and the like) is only read or written, one byte after the other. The process's own
-  stays open when the program closes it. Of a terminal or a pipe `fstat` tells what the system does; on Windows it says
-  no more than which of the two it is.
+  stays open when the program closes it. Output and errors that go to one open file (`> out 2>&1`) have its place and
+  `O_APPEND` in common, on Windows too, where the host asks whether they are one. Of a terminal or a pipe `fstat` tells
+  what the system does; on Windows it says no more than which of the two it is.
 - **Several descriptors of one open file** (`dup`, `dup2`, `dup3`, `fcntl` with `F_DUPFD`) are several numbers of one
   thing of the host's: they have the place in the file and `O_APPEND` in common, the system knows one descriptor of
   them, and that is closed with the last. The standard streams are such things too, so a program can put a file in the
@@ -3454,9 +3455,12 @@ that is new to a library does not look before its first system call: it has no s
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
 no answer (`RILICA_SIGNAL`), and musl's side (`eng/musl/src/signal/sigaction.c`) asks which handler it is, calls it with
 `rilica.call.by.registers`, says that it has returned, and then answers what the system call gave, or makes it once more.
-A program that never names `sigaction` has nothing of this but one comparison in each system call. The library says in
-`rt_sigaction` that it can do this (a fifth argument): a program that makes its system calls without musl never gets that
-answer, and a signal that it has a handler for is refused (`ENOSYS`).
+A program that never names `sigaction` has nothing of this but two comparisons in each system call. The library says in
+`rt_sigaction` that it can do this (a fifth argument), also where a program makes that call itself (`syscall`, `svc`), so
+its handler is called as well. The host takes a handler from nobody else (`ENOSYS`): a program without musl never gets that
+answer, and one that has musl but not `sigaction` has nothing that would call the handler. Naming `sigaction` anywhere is
+enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
+for signals where it is.
 
 **What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
 takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
