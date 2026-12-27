@@ -19,6 +19,7 @@ and experiments with word width, see [Native AOT and clang](native-aot-compariso
 | bzip2 | 1.0.8 | compression in blocks of 900 kB, decompression |
 | SQLite | 3.53.0 | a database in memory: rows inserted, an index built, rows looked up by key and by index, a table read through with a condition, groups and an order, a join, rows changed and deleted |
 | libwebp | 1.6.0 | an image of 1,024 by 768 points compressed with loss and decompressed, a quarter of it without loss, and the image made smaller |
+| Lua | 5.4.8 | its interpreter over programs of its own language: calls, loops of integers, a sort, strings, floating point in tables, objects for the collector |
 | Loops over arrays (`vector`) | the driver's own | bytes summed, counted and made upper case, the greatest of numbers, samples of sound mixed with saturation, the points of an image blended and made gray, a scaled sum and the lengths of `float`, a product of matrices of `double` |
 | What is done to an image (`image`) | the driver's own | plain loops over the points of 1,280 by 960: a blur, the edges (Sobel), the mean and the middle one of nine points, another size, an even histogram, to YCbCr and back, turned by a quarter |
 
@@ -963,6 +964,27 @@ What is left:
   code by the counts of its first runs weighs more. Without them (`DOTNET_TieredPGO=0`) it takes 0.89 of the time, before
   and now.
 
+### An interpreter
+
+Lua's `luaV_execute` is one function with the code of all 83 instructions, each of which ends with a jump by a table of
+addresses to the next (`goto *`), as the interpreters of many languages are written. Rilica compared the address with that of
+each block in turn, so that an instruction in the middle of the table was forty comparisons away. It is one jump by a table
+of the JIT's now ([design.md](design.md#a-jump-to-the-address-of-a-block)). On Arm64 `lua.calls` and
+`lua.loops` run 0.40 of the instructions, `lua.nbody` 0.58, and the others 0.76 to 0.87. Times on a Xeon of 2.3 GHz with .NET 11.0.1 (the
+least of five runs, and by `native`'s; `node` runs the module for WASI):
+
+| | `native` | WASI before | WASI | `node` | `musl` before | `musl` | Native AOT before | Native AOT |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `lua.calls` | 9.3 ms | 3.26 | 1.25 | 1.30 | 3.21 | 1.13 | 5.96 | 1.17 |
+| `lua.loops` | 2.4 ms | 4.32 | 1.51 | 1.46 | 4.32 | 1.26 | 8.18 | 1.41 |
+| `lua.sort` | 4.7 ms | 1.15 | 1.01 | 1.32 | 0.86 | 0.70 | 1.44 | 1.07 |
+| `lua.strings` | 2.0 ms | 1.26 | 1.08 | 1.66 | 1.09 | 0.93 | 1.75 | 1.29 |
+| `lua.nbody` | 3.4 ms | 2.64 | 1.64 | 1.57 | 2.44 | 1.24 | 3.92 | 1.15 |
+| `lua.objects` | 4.2 ms | 1.39 | 1.04 | 1.31 | 1.62 | 1.23 | 2.25 | 1.23 |
+| Geometric mean | | 2.05 | 1.23 | 1.43 | 1.93 | 1.06 | 3.20 | 1.22 |
+
+`musl` and Native AOT are with addresses of the host.
+
 ### Compiled ahead with a measured profile
 
 Native AOT takes counts of an earlier run (`<MibcFile Include="..." />` in the project that publishes the program), by which
@@ -991,5 +1013,4 @@ of the time and zlib 0.97, and Zstandard is between 0.93 and 1.02. It is not a p
   under it the JIT gives up optimizing some methods and compiles them without (its listing has the method twice,
   the second time as `MinOpts`; `handle_compress` and `BZ2_compressBlock` were such), so an assembly ran twice the
   instructions of the module on Wasmtime there, which it does not on a processor.
-- **Other kinds of program**: C++, floating point, and an interpreter (Lua runs, with `longjmp` as an exception
-  of .NET, and is not measured here). Every path here is in memory: what a file costs through the host of WASI is not measured.
+- **Other kinds of program**: C++, floating point, and an error in Lua (`longjmp`, an exception of .NET). Every path here is in memory: what a file costs through the host of WASI is not measured.
