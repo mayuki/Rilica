@@ -43,7 +43,8 @@ internal sealed class ValuesAtUses
     private readonly Dominators _dominators;
     private List<int>[]? _predecessors;
 
-    // By the block: the last of the casts whose pointer it is entered with. And how many blocks may be looked at for that in all
+    // By the block: the last of the casts whose pointer it is entered with. And how many blocks and uses may be looked at for that in
+    // all: a pointer may have as many uses as there are casts of it
     private int[] _enteredFor = [];
     private int _casts, _left = 1_000_000;
 
@@ -182,7 +183,7 @@ internal sealed class ValuesAtUses
         var predecessors = _predecessors ??= FindPredecessors();
         _casts++;
         int definedIn = (from as Instruction)?.Parent.Index ?? 0;
-        foreach (var other in _users.GetValueOrDefault(from) ?? [])
+        foreach (var other in (_users.GetValueOrDefault(from) ?? []).Distinct())
         {
             if (other == step)
             {
@@ -191,6 +192,11 @@ internal sealed class ValuesAtUses
 
             foreach (var (block, position) in PlacesOf(other, from))
             {
+                if (--_left < 0)
+                {
+                    return false;
+                }
+
                 lastRead[block] = Math.Max(lastRead.GetValueOrDefault(block, -1), position);
                 if (block != definedIn)
                 {
@@ -215,8 +221,9 @@ internal sealed class ValuesAtUses
             }
         }
 
-        return users.TrueForAll(user => PlacesOf(user, cast).All(place =>
-            lastRead.GetValueOrDefault(place.Block, -1) >= place.Position || Array.Exists(_dominators.Successors[place.Block], successor => _enteredFor[successor] == _casts)));
+        return users.Distinct().All(user => PlacesOf(user, cast).All(place =>
+            --_left >= 0 && (lastRead.GetValueOrDefault(place.Block, -1) >= place.Position ||
+                Array.Exists(_dominators.Successors[place.Block], successor => _enteredFor[successor] == _casts))));
 
         void Enter(int block)
         {

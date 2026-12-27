@@ -315,6 +315,52 @@ public unsafe class ValuesAtUsesTests
         }
     }
 
+    /// <summary>
+    /// One pointer with tens of thousands of uses: to look at all of them for each number that is made of it would take minutes.
+    /// </summary>
+    [Fact]
+    public void APointerMayHaveAnyNumberOfUses()
+    {
+        const int Numbers = 20_000, Ways = 4_000;
+        var text = new StringBuilder("""
+            target datalayout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+            target triple = "aarch64-unknown-linux-musl"
+
+            define i64 @numbers(ptr %p) {
+              %s0 = add i64 0, 0
+
+            """);
+        for (int i = 0; i < Numbers; i++)
+        {
+            text.Append($"  %q{i} = getelementptr i8, ptr %p, i64 {i}\n  %n{i} = ptrtoint ptr %q{i} to i64\n");
+            text.Append($"  %t{i} = mul i64 %s{i}, %n{i}\n  %s{i + 1} = xor i64 %t{i}, %n{i}\n");
+        }
+
+        // A phi that takes the pointer from thousands of blocks, each of which makes a number of it as well
+        text.Append($"  ret i64 %s{Numbers}\n}}\ndefine i64 @ways(ptr %p, i32 %w) {{\n  switch i32 %w, label %none [ ");
+        text.AppendJoin(' ', Enumerable.Range(0, Ways).Select(static i => $"i32 {i}, label %b{i}")).Append(" ]\nnone:\n  ret i64 0\n");
+        for (int i = 0; i < Ways; i++)
+        {
+            text.Append($"b{i}:\n  %n{i} = ptrtoint ptr %p to i64\n  %a{i} = add i64 %n{i}, {i}\n  %x{i} = mul i64 %a{i}, %n{i}\n  br label %end\n");
+        }
+
+        text.Append("end:\n  %q = phi ptr [ ").AppendJoin(" ], [ ", Enumerable.Range(0, Ways).Select(static i => $"%p, %b{i}")).Append(" ]\n  %x = phi i64 [ ");
+        text.AppendJoin(" ], [ ", Enumerable.Range(0, Ways).Select(static i => $"%x{i}, %b{i}")).Append(" ]\n  %n = ptrtoint ptr %q to i64\n  %r = xor i64 %x, %n\n  ret i64 %r\n}\n");
+
+        using var program = CompiledProgram.Build([ModuleLoader.Load(Encoding.UTF8.GetBytes(text.ToString()), "uses.ll")], new CompiledProgram.Options
+        {
+            Link = static options => options.AddressModel = AddressModel.Host,
+        });
+        long pointer = 0x1234_5678, all = 0;
+        for (int i = 0; i < Numbers; i++)
+        {
+            all = unchecked((all * (pointer + i)) ^ (pointer + i));
+        }
+
+        Assert.Equal(all, program.Call<long>("numbers", (nint)pointer));
+        Assert.Equal(((pointer + 3_999) * pointer) ^ pointer, program.Call<long>("ways", (nint)pointer, 3_999));
+    }
+
     [Fact]
     public void AnAddressThatAnIndexIsAddedToIsKept()
     {

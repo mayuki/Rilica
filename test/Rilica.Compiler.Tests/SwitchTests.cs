@@ -102,19 +102,22 @@ public class SwitchTests
         }
     }
 
-    /// <summary>A jump table from ten runs of values on. Two comparisons find one of four cases, and the last one is not asked for if there is no other value.</summary>
+    /// <summary>A jump table from ten runs of values on, long ones as well. Two comparisons find one of four cases, and the last one is not asked for if there is no other value.</summary>
     [Fact]
     public void FewCasesAreComparisons()
     {
         static (ulong, int)[] Cases(int count, int each) => [.. Enumerable.Range(0, count * each).Select(i => ((ulong)i + 5, 1 + (i / each)))];
         using var program = Build(
             Function("four", 32, Cases(4, 1), isWhole: true) + Function("nine", 32, Cases(9, 1), isWhole: false) + Function("runs", 32, Cases(9, 8), isWhole: false) +
-            Function("ten", 32, Cases(10, 1), isWhole: false));
+            Function("ten", 32, Cases(10, 1), isWhole: false) + Function("long", 32, Cases(12, 20), isWhole: false));
         OpCode[] Jumps(string name) => [.. MethodCode.Of(program, name).Where(static code => code.FlowControl is FlowControl.Cond_Branch)];
 
         Assert.Equal(3, Jumps("four").Length);
         Assert.DoesNotContain(OpCodes.Switch, Jumps("four").Concat(Jumps("nine")).Concat(Jumps("runs")));
         Assert.Equal([OpCodes.Switch], Jumps("ten"));
+
+        // (few of the table's places are none's, however long the runs are)
+        Assert.Equal([OpCodes.Switch], Jumps("long"));
         Assert.InRange(Jumps("nine").Length, 9, 12);
         Assert.InRange(Jumps("runs").Length, 9, 12);
     }

@@ -2024,7 +2024,13 @@ internal sealed partial class FunctionCompiler
 
         ulong low = runs[from].Low, high = runs[to - 1].High;
         ulong span = high - low;
-        if (count >= LeastOfTable && span < (ulong)count * 4 + 8)
+        ulong values = 0;
+        for (int i = from; i < to; i++)
+        {
+            values += runs[i].High - runs[i].Low + 1;
+        }
+
+        if (count >= LeastOfTable && span < values * 4 + 8)
         {
             var targets = new ILLabel[span + 1];
             Array.Fill(targets, defaultLabel);
