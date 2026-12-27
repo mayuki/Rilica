@@ -825,6 +825,55 @@ name of the assembly written into it. But on macOS it then has to be signed anew
 (console or window) and resources, there is one for each system, and all of it would be a second way to what the
 SDK does. For the other rows the SDK is needed anyway.
 
+### A program that an application runs
+
+An application of .NET starts a command such as `ffmpeg` as a process, talks to it by pipes and reads its exit code.
+`rilica compile --hosted NAMESPACE.CLASS` makes a class of such a program, whose methods run it inside of the
+application's own process, as often as it likes and several times at once:
+
+```sh
+rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
+```
+
+```csharp
+int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
+```
+
+- **What is written** is one assembly that shows one class and nothing else:
+
+  ```csharp
+  public static class Tool
+  {
+      public static HostedProgram Program { get; }
+      public static Task<int> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
+      public static Task<int> RunAsync(ProgramOptions options, CancellationToken cancellationToken = default);
+      public static RunningProgram Start(ProgramOptions options);
+  }
+  ```
+
+  The methods are those of `HostedProgram`, by which an application passes a program on that it does not name. All
+  that they do is C# in `Rilica.LinuxSyscalls` ([A program inside of an
+  application](#a-program-inside-of-an-application)), and none of it is generated, as with [a program that starts by
+  itself](#a-program-that-starts-by-itself).
+- **Each run has a state of its own** (`StateMode.Instance`), with its data and its function table. The class of the
+  state is derived from the host's `ProgramInstance`, so the object that the program passes to all of its functions is
+  what the host knows a run by: the functions that the C library imports are those of `HostedImports`, which take it
+  as one more parameter at the end. So a system call or a `malloc` looks for no host by its thread. That a program's
+  data is in an object and not in static fields costs no time that could be measured (zlib, LZ4, SQLite, Lua).
+- **The assembly refers to `Rilica.LinuxSyscalls`**, and so does the application: its types are what several programs
+  and their application have in common, such as the options that a method of the application's makes for either of two
+  programs. What the program uses of `Rilica.Runtime` is in the assembly itself ([One assembly with all that it
+  uses](#one-assembly-with-all-that-it-uses)), since nobody outside has to do with it, and what is written for a
+  program by the compiler and what it calls there have to be of one version. What the assembly asks of
+  `Rilica.LinuxSyscalls` is little (`HostedProgram`, `ProgramInstance`, `HostedImports`), and stays as it is, so that
+  a program that was compiled before runs with a newer host.
+- **The program's pointers are addresses of the process**: a buffer is read and written where it is, and a memory of
+  its own would protect the application from little, since a recursion without an end or an access past that memory
+  ends the process in either case.
+- **It can be compiled ahead** (Native AOT) with the application, and trimmed: nothing looks for a type by its name.
+- **What is refused**: what `--executable` refuses, that option itself, `--static-link`, callbacks, a program with a
+  memory of its own, and one of WebAssembly.
+
 ### An assembly for Rulidot's host
 
 `CompilerOptions.Host` (`rilica compile --host rulidot`) says which host starts the assembly. The functions are
@@ -936,7 +985,8 @@ rilica: error: 1 function has what is not supported (1 kind):
 - An address that is taken is no call: what a program calls through a pointer or a table is not told.
 - A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
   that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
-  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`).
+  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`). [A program that an application
+  runs](#a-program-that-an-application-runs) is one of the latter.
 - A [call that must be a tail call](#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
   told in the same way, without a mark, once for each function.
 - Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
@@ -3414,6 +3464,58 @@ What is not as natively:
 - **Debuggers** find a process of .NET's by files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which are
   removed before the call. If the other program does not begin after all, they do not find this one any more.
 
+### A program inside of an application
+
+`HostedProgram` runs a program that is compiled for it ([A program that an application
+runs](#a-program-that-an-application-runs)) in the process of the application. `RunAsync` is all that most need;
+`Start` returns a `RunningProgram`, to which signals can be sent. Such a program has a host of its own for each run,
+and is like one that is run by `LinuxSyscallHost.Run` but for the following.
+
+- **What it has** is what a child process would have: the files of the process by their own paths, its environment
+  variables, its current directory, its network. `ProgramOptions` says otherwise. Its variables and its directory are
+  its own, whatever it does to them. Two things are not as with a child: its standard input is empty unless one is
+  given, since the console's is the application's to read, and it may start no other programs unless `StartsProcesses`
+  says so.
+- **It runs on a thread of its own**, which has 256 MiB of stack as a program's that starts by itself, or 8 MiB where
+  the system refuses that. `Completion` never goes on on that thread, so what the application does next cannot keep
+  the program's stack.
+- **Its standard streams are any `Stream`** of the application's (`LinuxSyscallHost.Streams.cs`). Only the
+  asynchronous methods of these are called: the bodies of a request and a response in ASP.NET Core have no others, and
+  a thread that waits for a task can be woken by a signal or by the end of the program, as nothing can wake one from
+  `Stream.Read`. Every write is followed by a flush, for the C library has done the buffering, and whoever is at the
+  other end is to see what the program says. No more is read from the standard input than the program asks for, so the
+  rest is there for the next reader. Where the program waits for its input beside other things (`poll`, `epoll`),
+  nothing can ask a `Stream` whether it has something: up to 64 KiB are read then, and kept for the program. An output
+  is always said to have room, and a write then waits, as one to a pipe does that has room for a part. An exception of
+  a stream's is the end of the program and is told to the application, for C knows no error that would say it. Streams
+  that are not given are the process's own.
+- **How it ends.** `Completion` has the exit code: what `main` returned or `exit` was given, or 128 and the number of
+  the signal that ended the program, as a shell says it. A program that writes to a pipe that nobody reads ends so
+  (`SIGPIPE`, 141). Where it cannot go on (an access near null, a division by zero, a function that is not there), it
+  ends with a `ProgramFailedException`.
+- **How it is stopped.** `StopAsync`, `DisposeAsync` and the cancellation of `RunAsync` send it `StopSignal`
+  (`SIGTERM`, by which a server closes what it has open), and end it after `StopTimeout` at its next system call,
+  whatever it does about signals. A wait of its own is no obstacle to either. A program that computes and makes no
+  system call goes on, for .NET cannot stop a thread: `StopAsync` throws a `TimeoutException` after 5 seconds more,
+  and the program's memory stays, since its code still uses it.
+- **What it leaves behind** is given back before `Completion` ends: its data, the pages that it mapped, its files and
+  sockets, and every block of `malloc`. A program leaves those to its process, and ffmpeg run a thousand times would
+  take the application's memory. So its `malloc` keeps lists of them (`ProgramBlocks`, 13 ns more for a `malloc` and
+  its `free`): 32 bytes before each block, and 16 lists with a lock each, so that threads seldom meet.
+- **Its number** (`getpid`) is one of its own for each run, above all that Linux gives (4,194,304): programs make
+  names of it for files that nobody else is to have. `kill` with that number reaches the program itself.
+- **What it does to the process** is what it can do by its files. `umask` and the signals that it ignores are its own.
+  `execve` is refused (`ENOSYS`), since the application would end with it.
+
+What is not as with a process:
+
+- **Nothing protects the application.** A wrong pointer writes into its memory. An access where no memory is ends the
+  process, but for one near null, which .NET makes an exception of. So does a recursion without an end. A program that
+  is given what strangers send it belongs into a process of its own.
+- **There are no threads**: `pthread_create` answers `EAGAIN`.
+- **Locks on a file** (`fcntl`) are the process's on Linux and macOS: two runs that lock the same file do not keep
+  each other out, and one that closes the file ends the other's locks. Those of `flock` are each run's own.
+
 ### Where the system is not Linux
 
 Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
@@ -3478,6 +3580,9 @@ What is not as on Linux there:
   machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
+
+- **For a program that an application runs**: threads (`pthread_create` fails with `EAGAIN`), and locks on files
+  (`fcntl`) that two runs of one process have against each other.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.
