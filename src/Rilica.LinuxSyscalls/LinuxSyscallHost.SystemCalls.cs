@@ -101,25 +101,29 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>
-    /// The calls that are for a descriptor of the system's own, or make one, or wait for some, and those that read the
-    /// standard input: null for any other. They too may wait, for another thread or for the other end of a socket.
+    /// The calls that read or write what is open, or are for a descriptor of the system's own, or make one, or wait for
+    /// some: null for any other. They too may wait, for another thread or for the other end of a socket.
     /// </summary>
     private long? AnswerOfTheSystem(long number, long a, long b, long c, long d, long e, long f)
     {
         switch (number)
         {
-            case 63 when GetStandardStream(a) is { } standard: // read
-                return Read(standard, b, c);
-            case 65 when GetStandardStream(a) is { } standard: // readv
-                return ReadVector(standard, b, c);
-            case 63 when GetSystemDescriptor(a) is { } open: // read
-                return Transfer(open, b, c, write: false);
-            case 64 when GetSystemDescriptor(a) is { } open: // write
-                return Transfer(open, b, c, write: true);
-            case 65 when GetSystemDescriptor(a) is { } open: // readv
-                return TransferVector(open, b, c, write: false);
-            case 66 when GetSystemDescriptor(a) is { } open: // writev
-                return TransferVector(open, b, c, write: true);
+            case 63: // read
+                return Transfer(Find(a), b, c, at: null, write: false);
+            case 64: // write
+                return Transfer(Find(a), b, c, at: null, write: true);
+            case 65: // readv
+                return TransferVector(Find(a), b, c, at: null, write: false);
+            case 66: // writev
+                return TransferVector(Find(a), b, c, at: null, write: true);
+            case 67: // pread64
+                return Transfer(Find(a), b, c, at: d, write: false);
+            case 68: // pwrite64
+                return Transfer(Find(a), b, c, at: d, write: true);
+            case 69: // preadv
+                return TransferVector(Find(a), b, c, at: d, write: false);
+            case 70: // pwritev
+                return TransferVector(Find(a), b, c, at: d, write: true);
 
             case 25 when b is SetLockAndWait or SetOpenFileLockAndWait: // fcntl
             case 32 or 71 or 202 or 203 or 206 or 207 or 211 or 212 or 242 or 243:
@@ -243,22 +247,6 @@ public sealed partial class LinuxSyscallHost
                 return ReadDirectory(a, b, c);
             case 62: // lseek
                 return Seek(a, b, c);
-            case 63: // read
-                return Transfer(a, [(b, c)], null, write: false);
-            case 64: // write
-                return Transfer(a, [(b, c)], null, write: true);
-            case 65: // readv
-                return TransferVector(a, b, c, write: false);
-            case 66: // writev
-                return TransferVector(a, b, c, write: true);
-            case 67: // pread64
-                return Transfer(a, [(b, c)], d, write: false);
-            case 68: // pwrite64
-                return Transfer(a, [(b, c)], d, write: true);
-            case 69: // preadv
-                return TransferVector(a, b, c, write: false, at: d);
-            case 70: // pwritev
-                return TransferVector(a, b, c, write: true, at: d);
             case 78: // readlinkat
                 return ReadLink(a, b, c, d);
             case 79: // newfstatat

@@ -143,12 +143,22 @@ internal static unsafe partial class HostKernel
             }
         }
 
-        /// <summary>The range that a program means: from the start or the end of the file, without an end, or before a place.</summary>
+        /// <summary>The range that a program means: from the start, the end or the place of the file, without an end, or before there.</summary>
         private static long RangeOf(SafeFileHandle file, in FileLock asked, out long start, out long end)
         {
-            const short FromStart = 0, FromEnd = 2;
+            const short AtStart = 0, AtPlace = 1, AtEnd = 2;
             (start, end) = (asked.Start, long.MaxValue);
-            if (asked.Whence == FromEnd)
+            if (asked.Whence == AtPlace)
+            {
+                long place = Seek(file, 0, FromHere);
+                if (start > long.MaxValue - place)
+                {
+                    return -(long)LinuxErrno.Overflow;
+                }
+
+                start += Math.Max(place, 0);
+            }
+            else if (asked.Whence == AtEnd)
             {
                 if (!GetFileInformation(file, StandardInformation, out Standard standard, (uint)sizeof(Standard)))
                 {
@@ -157,7 +167,7 @@ internal static unsafe partial class HostKernel
 
                 start = unchecked(start + standard.Size);
             }
-            else if (asked.Whence != FromStart)
+            else if (asked.Whence != AtStart)
             {
                 return -(long)LinuxErrno.Invalid;
             }
@@ -530,7 +540,7 @@ internal static unsafe partial class HostKernel
 
         private static (Overlapped, long Length) PlaceOf(Range range) => (new Overlapped { Offset = range.Start }, range.End - range.Start);
 
-        /// <summary><c>OVERLAPPED</c>, of which a lock has its place.</summary>
+        /// <summary><c>OVERLAPPED</c>, of which a lock or a write has its place.</summary>
         [StructLayout(LayoutKind.Sequential)]
         private struct Overlapped
         {
