@@ -2784,6 +2784,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   `getpid` tells the process's number, on Windows too. For any other, and on Windows, there is one user (1000), who
   may not do everything and whose is all that there is: `chown` to that one works, and to another is refused
   (`EPERM`). The number of its process is 1. No program changes its user (`setuid` fails).
+- **The machine's name** (`gethostname`, `uname`) is the system's to such a program as well, and `rilica` to any other.
+  Nobody else knows a machine by that name, but servers look for the address of their own as they start; so the host
+  answers it itself, with 127.0.0.1 (`::1` where only IPv6 is asked for), also to a program without the network.
 - **The times of a file** (`utimensat`, and `utimes` and `touch` by it) are set as finely as the file system keeps them,
   100 nanoseconds on Windows.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts

@@ -10,6 +10,9 @@ namespace Rilica.LinuxSyscalls;
 /// </summary>
 internal class SystemNames
 {
+    /// <summary>The name of this machine.</summary>
+    public virtual string MachineName => Dns.GetHostName();
+
     /// <summary>The addresses that a name stands for, in the order in which the system would try them.</summary>
     /// <param name="family">The family of the addresses, or <see cref="AddressFamily.Unspecified"/> for any.</param>
     public virtual IPAddress[] FindAddresses(string name, AddressFamily family) => Dns.GetHostAddresses(name, family);
