@@ -17,15 +17,24 @@ namespace Rilica.LinuxSyscalls;
 internal static class WindowsPaths
 {
     /// <summary>
-    /// What the program's root is as a directory of the host. Windows has none that all drives are in; this is what it
-    /// puts before a path to take it as it is, which names no directory.
+    /// What the program's root is as a directory of the host. Windows has none that all drives are in; this is what is
+    /// put before a path for Windows to take it as it is, which names no directory.
     /// </summary>
+    /// <remarks>
+    /// All paths of the host's begin so. Windows would leave out a <c>.</c> and spaces at the end of any other, and take
+    /// <c>con</c> for a device (before Windows 11, in any directory): a file would have names that a program does not know
+    /// for the file's.
+    /// </remarks>
     public const string Root = @"\\?\";
 
     /// <summary>The directory in the program's root that holds the shares of other machines.</summary>
     public const string Shares = "UNC";
 
-    private const string Temporary = "tmp";
+    private const string Temporary = "tmp", Devices = "dev", Null = "null";
+    private const string ShareRoot = Root + Shares;
+
+    /// <summary>What takes all that is written to it, <c>/dev/null</c>, which users of Windows call <c>nul</c>.</summary>
+    public static readonly string[] NullDevice = [Devices, Null];
 
     /// <summary>What no name of a file has in it: Windows would read more into the path, or a pattern.</summary>
     private static readonly SearchValues<char> s_notInNames = SearchValues.Create(
@@ -137,7 +146,7 @@ internal static class WindowsPaths
             }
         }
 
-        if (names.Count > 0 && !IsDrive(names[0]) && names[0] is not (Shares or Temporary))
+        if (names.Count > 0 && !IsDrive(names[0]) && names[0] is not (Shares or Temporary) && names is not [Devices, Null])
         {
             return LinuxErrno.NoEntry;
         }
@@ -156,22 +165,44 @@ internal static class WindowsPaths
     }
 
     /// <summary>The host's path of a directory's or a file's, whose names <see cref="Follow"/> gave.</summary>
+    /// <remarks>
+    /// Windows takes <c>\\?\UNC\server\share</c> for a share. A server and its shares (<c>\\?\UNC\server</c>) are no
+    /// directory of its, but the program finds one on the way to a share.
+    /// </remarks>
     public static string HostPathOf(string[] parts, string temporary) => parts switch
     {
-        [] => Root,
-        [Temporary, .. var names] => Path.Join(temporary, string.Join('\\', names)),
-
-        // (a server and its shares are no directory of Windows, but the program finds one on the way to a share)
-        [Shares] or [Shares, _] => Root + string.Join('\\', parts),
-        [Shares, .. var names] => @"\\" + string.Join('\\', names),
+        [Temporary, .. var names] => AsItIs(temporary).TrimEnd('\\') + '\\' + string.Join('\\', names),
+        [Devices, ..] => @"\\.\NUL",
 
         // (the drive alone would be the directory that the process is in there)
-        [var drive] => drive + "\\",
-        _ => string.Join('\\', parts),
+        [var drive] when IsDrive(drive) => Root + drive + "\\",
+        _ => Root + string.Join('\\', parts),
     };
 
     /// <summary>Whether a host's path is that of a directory which only the program has (<see cref="HostPathOf"/>).</summary>
-    public static bool IsOfTheProgramAlone(string hostPath) => hostPath.StartsWith(Root, StringComparison.Ordinal);
+    public static bool IsOfTheProgramAlone(string hostPath) =>
+        hostPath == Root || (hostPath.StartsWith(ShareRoot, StringComparison.Ordinal) && hostPath.AsSpan(Root.Length).Count('\\') < 2);
+
+    /// <summary>A whole path of the host's for Windows to take as it is.</summary>
+    public static string AsItIs(string path) =>
+        path.StartsWith(Root, StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal) ? path
+        : path.StartsWith(@"\\", StringComparison.Ordinal) ? ShareRoot + path[1..]
+        : Root + path;
+
+    /// <summary>
+    /// The path by which other programs know what is at one of the host's (<c>C:\data</c>), or null where Windows would
+    /// take that for another: they could not open a file by such a name, nor delete it.
+    /// </summary>
+    public static string? OfOtherPrograms(string hostPath)
+    {
+        string path = hostPath.StartsWith(ShareRoot + "\\", StringComparison.Ordinal) ? "\\" + hostPath[ShareRoot.Length..]
+            : hostPath.StartsWith(Root, StringComparison.Ordinal) ? hostPath[Root.Length..]
+            : hostPath;
+
+        // (.NET would put long names in place of short ones, which other programs know as well)
+        string asked = path.Replace('~', '-');
+        return asked.Length > 0 && Path.GetFullPath(asked) == asked ? path : null;
+    }
 
     /// <summary>What is in such a directory, as far as that can be told.</summary>
     public static IEnumerable<string> EntriesOf(string hostPath) =>

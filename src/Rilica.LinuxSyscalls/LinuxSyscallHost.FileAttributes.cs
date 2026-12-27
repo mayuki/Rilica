@@ -256,7 +256,7 @@ public sealed partial class LinuxSyscallHost
             return Error(text.Length == 0 ? LinuxErrno.NoEntry : LinuxErrno.NameTooLong);
         }
 
-        var errno = ResolveName(directory, path, out _, out string hostPath, out var end);
+        var errno = ResolveName(directory, path, out string[] names, out string hostPath, out var end);
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
@@ -279,6 +279,7 @@ public sealed partial class LinuxSyscallHost
 
         if (OperatingSystem.IsWindows())
         {
+            bool isDirectory;
             if (text[0] == '/')
             {
                 errno = Follow([], text, out string[] parts);
@@ -287,17 +288,22 @@ public sealed partial class LinuxSyscallHost
                     return Error(errno);
                 }
 
-                text = HostPathOf(parts);
+                (text, isDirectory) = (HostPathOf(parts), IsDirectory(HostPathOf(parts)));
+                text = IsOfTheProgramAlone(text) ? text : WindowsPaths.OfOtherPrograms(text) ?? text;
             }
             else if (text.Split('/').Any(static name => name is not ("" or "." or "..") && WindowsPaths.IsNoName(name)))
             {
                 // (it comes from anywhere, an archive for one, and Windows would read it as it writes paths)
                 return Error(LinuxErrno.Invalid);
             }
+            else
+            {
+                isDirectory = Follow(names[..^1], text, out string[] parts) == LinuxErrno.None && IsDirectory(HostPathOf(parts));
+            }
 
             // (Windows has two kinds of links, for files and for directories)
             text = text.Replace('/', '\\');
-            if (Directory.Exists(Path.Combine(Path.GetDirectoryName(hostPath)!, text)))
+            if (isDirectory)
             {
                 Directory.CreateSymbolicLink(hostPath, text);
                 return 0;

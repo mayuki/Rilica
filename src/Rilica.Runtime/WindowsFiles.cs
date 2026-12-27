@@ -82,6 +82,27 @@ internal static unsafe partial class WindowsFiles
     }
 
     /// <summary>
+    /// The name of what is at a path as the directory has it, where it may be written there by the one that the file system
+    /// makes for it (<c>LONGNA~1</c>). Null where nothing is there, or the directory does not tell. Nothing is opened for
+    /// it, which somebody may not be allowed to do.
+    /// </summary>
+    public static string? LongNameOf(string path)
+    {
+        // (WIN32_FIND_DATA)
+        const int NameAt = 44, NameLength = 260, Size = 592;
+        byte* found = stackalloc byte[Size];
+        nint search = FindFirstFile(Extended(path), found);
+        if (search == -1)
+        {
+            return null;
+        }
+
+        FindClose(search);
+        var name = new ReadOnlySpan<char>(found + NameAt, NameLength);
+        return new string(name[..name.IndexOf('\0')]);
+    }
+
+    /// <summary>
     /// Takes away the name of a file, of a link or of an empty directory, also where it may not be written: that is no
     /// matter of the file's own on Linux. False where the file system cannot do this.
     /// </summary>
@@ -109,6 +130,13 @@ internal static unsafe partial class WindowsFiles
 
     [LibraryImport("kernel32", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial SafeFileHandle CreateFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [LibraryImport("kernel32", EntryPoint = "FindFirstFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint FindFirstFile(string path, void* found);
+
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindClose(nint search);
 
     [LibraryImport("kernel32", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true)]
     private static partial uint GetFinalPathNameByHandle(SafeFileHandle file, char* path, uint length, uint flags);
