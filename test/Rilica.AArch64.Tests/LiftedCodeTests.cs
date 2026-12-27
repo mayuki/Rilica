@@ -484,6 +484,10 @@ public sealed class LiftedCodeTests
 
     [InlineData("mov w3, #0\n1: ldr w2, [x0]\ncmp w2, w3\nb.ne 2f\nmov w2, w3\nb 3f\n2: cbz x4, 4f\nsub x4, x4, #1\n3: mov w3, w2\nstr x1, [x0, #8]\nadd x1, x1, #1\nb 1b\n4: ret", new[] { true })]
 
+    // (a loop that is entered in two places, and one in another)
+    [InlineData("cbz x1, 2f\n1: str x1, [x0, #8]\nadd x1, x1, #1\n2: str x1, [x0, #16]\nldr x2, [x0]\ncbz x2, 1b\nret", new[] { true })]
+    [InlineData("1: mov x3, #9\n2: str x1, [x0, #8]\nldr x2, [x0]\ncbnz x2, 3f\nsubs x3, x3, #1\nb.ne 2b\nldr x4, [x0, x1]\nadd x1, x1, x4\nb 1b\n3: ret", new[] { true, false })]
+
     // (it waits, but not longer than some rounds, or until an element says so)
     [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncbnz x2, 2f\nsubs x1, x1, #1\nb.ne 1b\n2: ret", new[] { true })]
     [InlineData("1: str x1, [x0]\nldr x2, [x0, #8]\ncmp x2, #0\nccmp x1, #9, #4, eq\nadd x1, x1, #1\nb.ne 1b\nret", new[] { true })]
@@ -501,6 +505,8 @@ public sealed class LiftedCodeTests
     [InlineData("1: ldp x2, x3, [x0]\ncmp x2, x3\nb.hs 2f\nstr xzr, [x1, x2, lsl #3]\nadd x2, x2, #1\nstr x2, [x0]\nb 1b\n2: ret", new[] { false, false })]
     [InlineData("1: ldr x2, [x0]\nldrb w3, [x1, x2]\nadd x2, x2, #1\nstr x2, [x0]\ncbnz w3, 1b\nret", new[] { false, false })]
     [InlineData("1: ldr x2, [x1], #8\ncbz x2, 1b\nldp x3, x4, [x0]\ncmp x3, x4\nb.hs 2f\nadd x3, x3, #1\nstr x3, [x0]\nb 1b\n2: ret", new[] { false, false, false })]
+
+    [InlineData("1: ldr x2, [x1], #8\ncbz x2, 1b\nldp x3, x4, [x0]\ncmp x3, x4\nb.hs 2f\nstr x2, [x1, x2]\nldr x3, [x0]\nadd x3, x3, #1\nstr x3, [x0]\nb 1b\n2: ret", new[] { false, false, false, false })]
 
     // (without optimization the values are in the frame: one waits, one computes, and one stores nowhere else, so that the JIT
     // could do the load that is neither before the loop)

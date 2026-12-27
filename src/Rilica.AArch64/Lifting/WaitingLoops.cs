@@ -54,19 +54,19 @@ internal sealed class WaitingLoops
 
     private void KeepLoads(Function function)
     {
-        var predecessors = function.Blocks.ToDictionary(static block => block, static _ => new List<BasicBlock>());
         var storing = function.Blocks.Where(block => block.Instructions.Exists(i => Stores(i) && !IsOwn(i))).ToHashSet();
-        foreach (var ways in WaysBack(function.Blocks[0], predecessors).GroupBy(static way => way.To, static way => way.From))
+        foreach (var loop in LoopsOf(function))
         {
-            var loop = LoopOf(ways.Key, ways, predecessors);
             var stored = StoredInTheFrame(loop);
             var loads = LoadsAtTheSame(loop, stored);
             if (loads.Count > 0 && loop.Overlaps(storing))
             {
-                var counted = LoadsToCount(loop, ways.Key, predecessors, loads, stored);
-                loads.RemoveAll(load => counted.Contains(load) || PartsOf([load.Operands[0]], loop, stored).Overlaps(counted));
-                var deciding = WhatDecides(loop, loads, stored);
-                loads.RemoveAll(load => !deciding.Contains(load));
+                LeaveThoseThatDecide(loads, loop, stored);
+                if (LoadsToCount(loop, loads, stored) is { Count: > 0 } counted)
+                {
+                    loads.RemoveAll(load => counted.Contains(load) || PartsOf([load.Operands[0]], loop, stored).Overlaps(counted));
+                    LeaveThoseThatDecide(loads, loop, stored);
+                }
             }
 
             loads.ForEach(static load => load.IsVolatile = true);
@@ -134,36 +134,43 @@ internal sealed class WaitingLoops
         [.. loop.SelectMany(static block => block.Instructions).OfType<LoadInst>().Where(load => !IsOwn(load) && IsTheSame(load.Operands[0], loop, stored))];
 
     /// <summary>
-    /// The branches that lead back to a block on the way to them, from the block and to it. Notes for each block those that
-    /// lead to it.
+    /// The loops of a function, those within others after them. One is all the blocks from each of which there is a way to all
+    /// others. What is left of it without the blocks where it is entered has those within it.
     /// </summary>
-    private static List<(BasicBlock From, BasicBlock To)> WaysBack(BasicBlock entry, Dictionary<BasicBlock, List<BasicBlock>> predecessors)
+    /// <remarks>
+    /// Most have one such block. The jumps of an interpreter, each of which may lead to the code of any instruction, are one
+    /// loop that is entered everywhere.
+    /// </remarks>
+    private static IEnumerable<HashSet<BasicBlock>> LoopsOf(Function function)
     {
-        var found = new List<(BasicBlock, BasicBlock)>();
-        var isOnTheWay = new Dictionary<BasicBlock, bool> { [entry] = true };
-        var way = new Stack<(BasicBlock Block, IEnumerator<BasicBlock> Next)>([(entry, Successors(entry).GetEnumerator())]);
-        while (way.TryPeek(out var at))
+        var pending = new Stack<(HashSet<BasicBlock> Blocks, HashSet<BasicBlock> Entries)>([([.. function.Blocks], [])]);
+        while (pending.TryPop(out var outer))
         {
-            if (!at.Next.MoveNext())
+            var loops = CyclesIn([.. outer.Blocks.Except(outer.Entries)]).Select(static loop => (Blocks: loop.ToHashSet(), Entries: new HashSet<BasicBlock>())).ToList();
+            var loopOf = loops.SelectMany(static loop => loop.Blocks.Select(block => (block, loop))).ToDictionary();
+            foreach (var block in outer.Blocks)
             {
-                isOnTheWay[way.Pop().Block] = false;
-                continue;
+                foreach (var next in Successors(block))
+                {
+                    if (loopOf.TryGetValue(next, out var loop) && !loop.Blocks.Contains(block))
+                    {
+                        loop.Entries.Add(next);
+                    }
+                }
             }
 
-            var next = at.Next.Current;
-            predecessors[next].Add(at.Block);
-            if (isOnTheWay.TryAdd(next, true))
+            // (one that is not entered at all is not run)
+            foreach (var loop in loops.Where(static loop => loop.Entries.Count > 0))
             {
-                way.Push((next, Successors(next).GetEnumerator()));
-            }
-            else if (isOnTheWay[next])
-            {
-                found.Add((at.Block, next));
+                yield return loop.Blocks;
+                pending.Push(loop);
             }
         }
-
-        return found;
     }
+
+    /// <summary>The groups of blocks from each of which there is a way to all others of its group, and back, among some blocks.</summary>
+    private static IEnumerable<BasicBlock[]> CyclesIn(HashSet<BasicBlock> blocks) =>
+        Cycles.Of(blocks, block => Successors(block).Where(blocks.Contains)).Where(static group => group.Length > 1 || Successors(group[0]).Contains(group[0]));
 
     public static IEnumerable<BasicBlock> Successors(BasicBlock block) => block.Terminator switch
     {
@@ -173,52 +180,41 @@ internal sealed class WaitingLoops
         _ => [],
     };
 
-    /// <summary>The blocks of a loop, by its first and those that lead back there.</summary>
-    private static HashSet<BasicBlock> LoopOf(BasicBlock first, IEnumerable<BasicBlock> last, Dictionary<BasicBlock, List<BasicBlock>> predecessors) =>
-        Reach([first, .. last], null, block => block == first ? [] : predecessors[block]);
-
-    /// <summary>The blocks that some lead to, step by step.</summary>
-    /// <param name="from">These, which count as well.</param>
-    /// <param name="among">The blocks to stay in, if not all.</param>
-    /// <param name="next">Where a block leads.</param>
-    private static HashSet<BasicBlock> Reach(IEnumerable<BasicBlock> from, HashSet<BasicBlock>? among, Func<BasicBlock, IEnumerable<BasicBlock>> next)
-    {
-        var found = from.ToHashSet();
-        var pending = new Stack<BasicBlock>(found);
-        while (pending.TryPop(out var block))
-        {
-            foreach (var other in next(block))
-            {
-                if (among?.Contains(other) != false && found.Add(other))
-                {
-                    pending.Push(other);
-                }
-            }
-        }
-
-        return found;
-    }
-
     /// <summary>
-    /// The loads of a loop from places where it counts itself in each round in which it has looked:
-    /// <c>b-&gt;data[b-&gt;position++]</c>. One that has rounds in which it looks and does not count may wait in these:
+    /// The loads of a loop from places where it counts itself each time before it looks there again:
+    /// <c>b-&gt;data[b-&gt;position++]</c>. One that can look again and has not counted may wait there:
     /// <c>if (pending) pending--;</c>
     /// </summary>
-    private HashSet<Value> LoadsToCount(
-        HashSet<BasicBlock> loop, BasicBlock first, Dictionary<BasicBlock, List<BasicBlock>> predecessors, List<LoadInst> loads, ILookup<long, Value> stored)
+    private HashSet<Value> LoadsToCount(HashSet<BasicBlock> loop, List<LoadInst> loads, ILookup<long, Value> stored)
     {
         var found = new HashSet<Value>(ReferenceEqualityComparer.Instance);
         var stores = loop.SelectMany(static block => block.Instructions).OfType<StoreInst>().ToLookup(static store => PlaceOf(store.Operands[1]));
+
+        // (it may load the number once more before it adds to it)
+        var all = loop.SelectMany(static block => block.Instructions).OfType<LoadInst>().ToLookup(static load => PlaceOf(load.Operands[0]));
+        var users = new Lazy<ILookup<Value, Value>>(() => loop.SelectMany(static block => block.Instructions)
+            .SelectMany(instruction => MadeOf(instruction, stored).Select(part => (Part: part, User: instruction)))
+            .ToLookup(static use => use.Part, static use => (Value)use.User));
         foreach (var place in loads.GroupBy(static load => PlaceOf(load.Operands[0])).Where(place => stores.Contains(place.Key)))
         {
-            var numbers = Grow([.. place], loop, (instruction, before) => MadeOf(instruction, stored).Any(before.Contains));
+            var numbers = new HashSet<Value>(all[place.Key], ReferenceEqualityComparer.Instance);
+            var pending = new Stack<Value>(numbers);
+            while (pending.TryPop(out var number))
+            {
+                foreach (var user in users.Value[number])
+                {
+                    if (numbers.Add(user))
+                    {
+                        pending.Push(user);
+                    }
+                }
+            }
+
             var counting = stores[place.Key].Where(store => numbers.Contains(store.Operands[0])).Select(static store => store.Parent).ToHashSet();
             if (counting.Count > 0)
             {
-                var others = loop.Except(counting).ToHashSet();
-                var rounds = Reach(predecessors[first].Where(others.Contains), others, block => block == first ? [] : predecessors[block]);
-                rounds.IntersectWith(Reach(others.Contains(first) ? [first] : [], others, Successors));
-                found.UnionWith(place.Where(load => !rounds.Contains(load.Parent)));
+                var others = CyclesIn([.. loop.Except(counting)]).SelectMany(static blocks => blocks).ToHashSet();
+                found.UnionWith(place.Where(load => !others.Contains(load.Parent)));
             }
         }
 
@@ -226,73 +222,63 @@ internal sealed class WaitingLoops
     }
 
     /// <summary>
-    /// The instructions of a loop by which its branches go, without the comparisons with something else that changes in it.
+    /// Leaves those of some loads of a loop by which its branches go, without the comparisons with something else that changes
+    /// in it.
     /// </summary>
+    /// <param name="loads">The loads, from addresses that are the same in each round.</param>
     /// <param name="loop">The loop.</param>
-    /// <param name="loads">The loads of the loop from an address that is the same in each round.</param>
     /// <param name="stored">What the loop stores in the frame.</param>
-    private HashSet<Value> WhatDecides(HashSet<BasicBlock> loop, List<LoadInst> loads, ILookup<long, Value> stored)
+    private void LeaveThoseThatDecide(List<LoadInst> loads, HashSet<BasicBlock> loop, ILookup<long, Value> stored)
     {
         var settled = WhatFollowsFrom(loads, loop, stored);
 
         // (what a branch goes by is a comparison, or several that are put together, or the number of a switch)
         var comparisons = PartsOf(loop.SelectMany(static block => block.Terminator.Operands), loop, stored)
             .Where(part => settled.Contains(part) && (part is ICmpInst or FCmpInst || (part is Instruction { Parent.Terminator: SwitchInst @switch } && @switch.Operands[0] == part)));
-        return PartsOf(comparisons, loop, stored);
+        var deciding = PartsOf(comparisons, loop, stored);
+        loads.RemoveAll(load => !deciding.Contains(load));
     }
 
     /// <summary>
     /// The instructions of a loop whose results come from some loads and from what is the same in each round. A number that
     /// counts the rounds comes from itself, and so is not among them. What was loaded in a round before is.
     /// </summary>
-    private HashSet<Value> WhatFollowsFrom(List<LoadInst> loads, HashSet<BasicBlock> loop, ILookup<long, Value> stored) =>
-        Grow([.. loads], loop, (instruction, before) =>
-            instruction is not CallInst && !Stores(instruction) && (instruction is not LoadInst load || IsInTheFrame(load))
-            && WhatGoesInto(instruction, loop, stored).All(part => part is not Instruction made || !loop.Contains(made.Parent) || before.Contains(made)));
-
-    /// <summary>
-    /// What an instruction computes its result of, or what it only hands on. That is found through others that do so as well,
-    /// of which one may come from the other: a register that is moved to a second one, and back in the next round.
-    /// </summary>
-    private IEnumerable<Value> WhatGoesInto(Instruction instruction, HashSet<BasicBlock> loop, ILookup<long, Value> stored)
+    private HashSet<Value> WhatFollowsFrom(List<LoadInst> loads, HashSet<BasicBlock> loop, ILookup<long, Value> stored)
     {
-        var seen = new HashSet<Instruction> { instruction };
-        var pending = new Stack<Instruction>(seen);
-        while (pending.TryPop(out var at))
+        var found = new HashSet<Value>(loads, ReferenceEqualityComparer.Instance);
+        foreach (var group in Cycles.Of(loop.SelectMany(static block => block.Instructions), instruction => found.Contains(instruction) ? [] : SourcesOf(instruction)))
         {
-            foreach (var value in MadeOf(at, stored))
+            if (found.Contains(group[0]))
             {
-                if (!HandsOn(instruction) || value is not Instruction before || !loop.Contains(before.Parent) || !HandsOn(before))
-                {
-                    yield return value;
-                }
-                else if (seen.Add(before))
-                {
-                    pending.Push(before);
-                }
+                continue;
+            }
+
+            // (those that come from each other, and only hand on, have what the others are given)
+            if (Array.TrueForAll(group, HandsOn))
+            {
+                found.UnionWith(group);
+            }
+
+            if (Array.TrueForAll(group, one => IsComputed(one) && SourcesOf(one).All(found.Contains)))
+            {
+                found.UnionWith(group);
+            }
+            else
+            {
+                found.ExceptWith(group);
             }
         }
 
-        // (a move of 32 bits is one that cuts the others off)
+        return found;
+
+        IEnumerable<Instruction> SourcesOf(Instruction instruction) => MadeOf(instruction, stored).OfType<Instruction>().Where(source => loop.Contains(source.Parent));
+
+        bool IsComputed(Instruction instruction) => instruction is not CallInst && !Stores(instruction) && (instruction is not LoadInst load || IsInTheFrame(load));
+
+        // Whether it computes nothing: a register that is moved to a second one, and back in the next round, is no number that
+        // the loop counts (a move of 32 bits is one that cuts the others off)
         bool HandsOn(Instruction instruction) =>
             instruction.Op is Opcode.Phi or Opcode.Trunc or Opcode.ZExt or Opcode.SExt or Opcode.BitCast || (instruction is LoadInst load && IsInTheFrame(load));
-    }
-
-    /// <summary>Adds instructions of a loop to some values, as long as there are any that belong to them for those that are there.</summary>
-    private static HashSet<Value> Grow(HashSet<Value> values, HashSet<BasicBlock> loop, Func<Instruction, HashSet<Value>, bool> belongs)
-    {
-        bool isMore;
-        do
-        {
-            isMore = false;
-            foreach (var instruction in loop.SelectMany(static block => block.Instructions))
-            {
-                isMore |= !values.Contains(instruction) && belongs(instruction, values) && values.Add(instruction);
-            }
-        }
-        while (isMore);
-
-        return values;
     }
 
     /// <summary>
