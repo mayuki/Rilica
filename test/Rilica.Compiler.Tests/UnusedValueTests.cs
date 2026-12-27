@@ -75,6 +75,26 @@ public class UnusedValueTests
           ret i32 %same
         }
 
+        ; The number of a structure's field may be a vector with the same number throughout. The last index is one of numbers, and
+        ; then one of elements that have no size
+        define i64 @of_fields_of_vectors() {
+          %index = call i32 @called()
+          %places = getelementptr { i32, [8 x i32] }, ptr @word, i64 0, <2 x i32> <i32 1, i32 1>, i32 %index
+          %place = extractelement <2 x ptr> %places, i32 1
+          %to = ptrtoint ptr %place to i64
+          %distance = sub i64 %to, ptrtoint (ptr @word to i64)
+          ret i64 %distance
+        }
+
+        define i64 @of_fields_of_no_size() {
+          %index = call i32 @called()
+          %places = getelementptr { [8 x {}], i32 }, ptr @word, i64 0, <2 x i32> zeroinitializer, i32 %index
+          %place = extractelement <2 x ptr> %places, i32 1
+          %to = ptrtoint ptr %place to i64
+          %distance = sub i64 %to, ptrtoint (ptr @word to i64)
+          ret i64 %distance
+        }
+
         define void @of_a_volatile_load() {
           %value = load volatile i32, ptr @word
           %more = add i32 %value, 1
@@ -152,6 +172,18 @@ public class UnusedValueTests
         using var program = Build(model);
         Assert.Equal(40, program.Call<int>("of_what_is_expected", 40));
         Assert.Equal(2, program.Call<int>("called"));
+    }
+
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void ACallIsMadeForAnIndexAfterAFieldOfSeveralPointers(AddressModel model)
+    {
+        using var program = Build(model);
+        Assert.Equal(4 + (1 * 4), program.Call<long>("of_fields_of_vectors"));
+        Assert.Equal(2, program.Call<int>("called"));
+        Assert.Equal(0, program.Call<long>("of_fields_of_no_size"));
+        Assert.Equal(4, program.Call<int>("called"));
     }
 
     [Theory]

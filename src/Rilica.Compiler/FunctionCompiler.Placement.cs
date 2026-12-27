@@ -255,7 +255,7 @@ internal sealed partial class FunctionCompiler
         {
             type = type switch
             {
-                StructType structure => structure.Elements[(int)((ConstantInt)gep.Operands[i]).ZExtValue],
+                StructType structure => structure.Elements[FieldOf(gep.Operands[i])],
                 ArrayType array => array.Element,
                 VectorType vector => vector.Element,
                 _ => throw new CompileException($"getelementptr steps into {type}, which has no elements"),
