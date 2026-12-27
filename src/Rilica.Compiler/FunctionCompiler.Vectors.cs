@@ -241,7 +241,7 @@ internal sealed partial class FunctionCompiler
     }
 
     private int RentExposed(CilType type) =>
-        _freeExposed.TryGetValue(type, out var free) && free.Count > 0 ? free.Pop() : NewLocal(type);
+        _freeExposed.TryGetValue(type, out var free) && free.Count > 0 ? free.Pop() : NewScratch(type);
 
     private void ReturnExposed(CilType type, int local)
     {

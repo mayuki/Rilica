@@ -860,7 +860,7 @@ internal sealed partial class FunctionCompiler
                 throw Unsupported(call.IntrinsicName!);
             }
 
-            int wide = NewLocal(CilType.I8);
+            int wide = NewScratch(CilType.I8);
             var extension = unsigned ? Extension.Zero : Extension.Sign;
             EmitValue(left, extension);
             _il.Emit(unsigned ? ILOpCode.Conv_u8 : ILOpCode.Conv_i8);

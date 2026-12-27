@@ -2352,34 +2352,43 @@ bytes of CIL, 20,000 instructions, 2,000 blocks, 8,000 instructions that name a 
 several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-functions` leaves it one):
 
 - **A part is what one block dominates**: the blocks that every way reaches through that block, the part's
-  entry. So a part is entered at one place, and it is a method that the function's method calls there. Of the
-  blocks whose parts fit a method (three quarters of each limit), those that no larger such part contains are
-  taken, the largest first, until what is left fits as well; a part of fewer than 96 instructions is not worth
-  its call. An interpreter keeps its loop and its short instructions, and the long ones are methods. Where no
-  choice makes every method fit (a function that is one long block), the function stays one method.
-- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the
-  function's arguments and, after them, the locals that its code touches and that hold something where it is
-  entered. It returns a number: 0 where the function returned, and otherwise which block outside it the code goes
-  on at. Before it returns it writes the locals that it wrote, and that hold something at that block, to a place
-  in the function's frame (so the value the function returns), and the function's method reads them after the
-  call and jumps to the block, or calls the part that the block is the entry of. Nothing is in memory but on the
-  way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other without
-  gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is split:
-  a part's own memory is gone when the part returns.
+  entry. So a part is entered at one place, and it is a method that the function's method calls there. An interpreter keeps its loop
+  and what is short or likely, and what is long and less likely are methods. Where no choice makes every method fit (a function that is
+  one long block), the function stays one method.
+- **A part costs a call as often as it runs**, and takes its size off the function's method. How often is estimated from the function
+  alone (`BlockFrequencies`): a branch goes each way half of the time, one that leaves a loop does that once in eight, one to where
+  the program only ends never, a `switch` goes to each case as often as to another, and `__builtin_expect` or a profile says more
+  (`!prof`). Then size is given a worth, the least at which what is left fits (19 twentieths of each limit): of a block's part and of
+  the parts in it together those are taken that are worth more, for their size less what they cost. So where a likely
+  instruction of an interpreter has an unlikely way, that way is the part and not the instruction. A part of fewer than 96
+  instructions is not worth its call, and those that turn out to be needless stay in the function's method, the likeliest first.
+- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the arguments of the
+  function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
+  before it has written them. It returns a number: 0 where the function returned, and otherwise in which way it did. A way is a block
+  outside it that the code goes on at, with the locals that the part wrote before it came there and that hold something at that
+  block. It writes those to a place in the function's frame (so the value the function returns), and the function's method reads
+  them after the call and jumps to the block, or calls the part that the block is the entry of. The phis of that block whose values the
+  function's method has too, constants and values from before the call, are assigned there, and not handed over. Where the
+  code leaves for one block in more than three ways, the two likeliest stay as they are, and the others are one, which hands over what
+  any of them wrote. The likeliest way of all is asked for first, by a comparison, and the others by a `switch`. Nothing is in memory
+  but on the way between two methods: inside a method a local is a register wherever the JIT has one. The places follow each other
+  without gaps, so that the frame has room for all of them. `__builtin_frame_address(0)` is such a place as well in a function that is
+  split: a part's own memory is gone when the part returns.
 - **What a local holds at a block** is known of the locals that values share (the values live into the block, and
   its phis), and of the offsets that are kept (those that the code of a block reads again, whatever takes the address: a load,
   an atomic instruction, `memset`). Of any other local (the frame's address, a
-  temporary) it is not, and such a one is handed over wherever it is touched.
+  temporary) it is not, and such a one is handed over wherever it was written or may be read; but one that only the code of a
+  single instruction writes and reads never is.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
-  again with smaller methods, and at last left whole. The parts are methods of the assembly's last class, named
-  as the function with `$` and a number, and are not inlined.
+  again with smaller methods, by as much as that one was too large, and at last left whole. The parts are methods of the
+  assembly's last class, named as the function with `$` and a number, and are not inlined.
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
 memory is the method's own (`localloc`) and gone when that returns, while the function may go on to use it. So a block that
 allocates, and each block that dominates one, stays in the function's method. The loop of QuickJS's interpreter needs this
-(`JS_CallInternal`, whose stack is an `alloca` at its start): it is one method of 15,954 instructions and 37 parts, and a script of
-calls runs 2.2 times the instructions of native code on Arm64, not 26 times as many, together with
+(`JS_CallInternal`, whose stack is an `alloca` at its start): without its parts a script of calls runs 26 times the instructions of
+native code on Arm64, and 1.7 times with them, together with
 [what is done for an interpreter's loop](#from-one-instruction-of-an-interpreter-to-the-next).
 
 A function that [calls `setjmp`](#going-back-to-a-place-setjmp-and-longjmp) is not split, and neither is any function of an
@@ -2469,7 +2478,8 @@ ten integers and pointers live through:
 - **What changes with each instruction is set aside around calls**: it is stored to a place in memory before a call, and loaded
   from there after it. The local itself is needed after no call then, and may be in any register. It is not stored
   again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
-  part (A function as several methods, below) is such a call too, unless the part hands the value back.
+  part (A function as several methods, below) is such a call too, unless the part hands the value back. So is what was computed for
+  the one instruction before the `switch`, its number above all, where one needs it after a call.
 - **What the loop only carries along is at rest in memory**: each use loads it.
 
 A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
