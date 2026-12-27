@@ -1407,8 +1407,29 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   too (`Ops.VectorSignedShifts.cs`). x64 shifts to one side, and leaves nothing of an element where the count is more than
   its bits: so it is two shifts, one of which leaves nothing, and no limits for the counts. It has a shift of all elements by
   one count for each size, which is taken where the counts are seen to be the same.
-  (.NET 11.0.1 compiles `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
+  (.NET 11.0.0 and 11.0.1 compile `AdvSimd.AddWideningLower` of two `Vector64` that `GetLower` makes as `uaddw` for `uaddl`. The
   helper widens the first by itself.)
+- **What only NEON has** (`FusedOperations.OnArm.cs`, `ArmInstructions`, `FunctionCompiler.OnArm.cs`). A product by one element of a
+  vector (`mla v0.8h, v1.8h, v2.h[3]`), a rounded shift that is added (`ursra`), a choice of bits (`bsl`), elements that are cut into
+  the upper half of a register (`xtn2`, `addhn2`, `sqrshrun2`), `rev64`, `uzp1` and `ins`, or the shifts that saturate are
+  two to twenty steps elsewhere, and too many different ones for a helper of each. For them the code asks where it stands which of
+  the two it is:
+
+  ```
+  call AdvSimd.get_IsSupported; brtrue arm
+  ...the steps, as for any other processor...; stloc result; br end
+  arm: ...the operands...; call AdvSimd.ShiftRightLogicalRoundedAdd; stloc result
+  end:
+  ```
+
+  The JIT and Native AOT know the answer and compile one of the two. In the IR it is an intrinsic of the compiler's own,
+  `llvm.rilica.vector.arm.u.ShiftRightLogicalRoundedAdd`, with the operands of the method of .NET and, last, the value of the steps.
+  The method is found by its name and the types of the operands in `System.Runtime.Intrinsics.Arm`, so there is no list of
+  them. What only computes the steps stands behind the question too (`PlanSteps`): the JIT would drop most of it on Arm64 by
+  itself, but no call that it does not inline. Each such place has three blocks, and the JIT optimizes no method with more than
+  2,000, so a block of the program of which no parts can be made has a sixth as many of them at most, and computes the rest by the steps.
+  Of the 3,512 functions of `arm_neon.h` that take and give vectors, each by itself, Arm64 runs 7,423 instructions for 14,204
+  before, and 3,921 in machine code.
 - **What is asked of all elements** (`Ops.VectorTests.cs`): whether each is other than zero, or has a bit in common with
   another's (`cmtst`), and the least and the greatest of them (`umaxv`), are one instruction on Arm64 as well.
 - **Points of three or four elements** (`VectorGroups`, before the lowering, while the vectors are whole). A loop over an
