@@ -85,7 +85,7 @@ static __attribute__((noinline)) long long sum_of(const char *kinds, ...)
         switch (*kinds) {
         case 'i': sum = sum * 3 + va_arg(list, int); break;
         case 'l': sum = sum * 3 + va_arg(list, long long); break;
-        case 'x': { s128 x = va_arg(list, s128); sum = sum * 3 + (long long)(x >> 64) + (long long)x; break; }
+        case 'x': { s128 x = va_arg(list, s128); sum = sum * 3 + (long long)(x >> 64) * 5 + (long long)x; break; }
         }
     }
     va_end(list);

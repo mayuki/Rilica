@@ -282,6 +282,194 @@ public abstract unsafe class WideIntegerTests(int widest)
         }
     }
 
+    /// <summary>What LLVM has intrinsics for: clang makes them of plain C (a number that is read byte by byte), at any width.</summary>
+    [Theory]
+    [InlineData(8)]
+    [InlineData(12)]
+    [InlineData(16)]
+    [InlineData(24)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(40)]
+    [InlineData(48)]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(80)]
+    [InlineData(96)]
+    [InlineData(112)]
+    [InlineData(127)]
+    [InlineData(128)]
+    public void CountsAndTurnsTheBitsOfAnyWidth(int bits)
+    {
+        string[] ofOne = ["bitreverse", "ctpop", "ctlz", "cttz", "abs"], shifts = ["fshl", "fshr"];
+        string[] ofTwo = ["umin", "umax", "smin", "smax", "uadd.sat", "usub.sat", "sadd.sat", "ssub.sat"];
+        string[] withOverflow = ["uadd", "usub", "umul", "sadd", "ssub", "smul"];
+        ofOne = bits % 16 == 0 ? [.. ofOne, "bswap"] : ofOne;
+        int[] counts = [0, 1, bits / 2, bits - 1, bits, bits + 3];
+        counts = [.. counts.Where(count => count < 1L << Math.Min(bits, 32))];
+        string type = $"i{bits}";
+        var ir = new StringBuilder();
+
+        // (what is loaded has nothing above its width in a register; what one less than it leaves there is not to be seen)
+        string Taken(params ReadOnlySpan<string> names)
+        {
+            var taken = new StringBuilder();
+            foreach (string name in names)
+            {
+                taken.Append($"  %next.{name} = load {type}, ptr %p.{name}, align 1\n  %{name} = sub {type} %next.{name}, 1\n");
+            }
+
+            return taken.ToString();
+        }
+
+        foreach (string operation in ofOne)
+        {
+            string flag = operation is "ctlz" or "cttz" or "abs" ? ", i1 false" : "";
+            ir.Append(
+                $$"""
+                declare {{type}} @llvm.{{operation}}.{{type}}({{type}}{{(flag == "" ? "" : ", i1")}})
+                define void @{{operation}}(ptr %to, ptr %p.a) {
+                {{Taken("a")}}  %c = call {{type}} @llvm.{{operation}}.{{type}}({{type}} %a{{flag}})
+                  store {{type}} %c, ptr %to, align 1
+                  ret void
+                }
+
+                """);
+        }
+
+        foreach (string operation in ofTwo)
+        {
+            ir.Append(
+                $$"""
+                declare {{type}} @llvm.{{operation}}.{{type}}({{type}}, {{type}})
+                define void @{{operation}}(ptr %to, ptr %p.a, ptr %p.b) {
+                {{Taken("a", "b")}}  %c = call {{type}} @llvm.{{operation}}.{{type}}({{type}} %a, {{type}} %b)
+                  store {{type}} %c, ptr %to, align 1
+                  ret void
+                }
+
+                """);
+        }
+
+        foreach (string operation in withOverflow)
+        {
+            ir.Append(
+                $$"""
+                declare { {{type}}, i1 } @llvm.{{operation}}.with.overflow.{{type}}({{type}}, {{type}})
+                define void @{{operation}}(ptr %to, ptr %p.a, ptr %p.b) {
+                {{Taken("a", "b")}}  %c = call { {{type}}, i1 } @llvm.{{operation}}.with.overflow.{{type}}({{type}} %a, {{type}} %b)
+                  %value = extractvalue { {{type}}, i1 } %c, 0
+                  %over = extractvalue { {{type}}, i1 } %c, 1
+                  store {{type}} %value, ptr %to, align 1
+                  %byte = zext i1 %over to i8
+                  %at = getelementptr i8, ptr %to, i64 {{SizeOf(bits)}}
+                  store i8 %byte, ptr %at
+                  ret void
+                }
+
+                """);
+        }
+
+        foreach (string shift in shifts)
+        {
+            ir.Append($"declare {type} @llvm.{shift}.{type}({type}, {type}, {type})\n");
+            foreach (string by in (string[])["any", .. counts.Select(static count => $"{count}")])
+            {
+                foreach (string low in (string[])["b", "a"])
+                {
+                    ir.Append(
+                        $$"""
+                        define void @{{shift}}_{{by}}_{{low}}(ptr %to, ptr %p.a, ptr %p.b, ptr %p.n) {
+                        {{Taken("a", "b", "n")}}  %c = call {{type}} @llvm.{{shift}}.{{type}}({{type}} %a, {{type}} %{{low}}, {{type}} {{(by == "any" ? "%n" : by)}})
+                          store {{type}} %c, ptr %to, align 1
+                          ret void
+                        }
+
+                        """);
+                }
+            }
+        }
+
+        using var program = Build(ir.ToString());
+        int size = SizeOf(bits);
+        BigInteger most = (BigInteger.One << bits) - 1, highest = most >> 1, lowest = -(most >> 1) - 1;
+        byte[] Next(BigInteger value) => BytesOf(value + 1, bits);
+        BigInteger Turned(BigInteger value, int each) => Enumerable.Range(0, bits / each)
+            .Aggregate(BigInteger.Zero, (made, i) => (made << each) | ((value >> (i * each)) & ((BigInteger.One << each) - 1)));
+        var numbers = Numbers(bits);
+        foreach (var a in numbers)
+        {
+            foreach (string operation in ofOne)
+            {
+                int length = (int)a.GetBitLength();
+                var expected = operation switch
+                {
+                    "bswap" => Turned(a, 8),
+                    "bitreverse" => Turned(a, 1),
+                    "ctpop" => Enumerable.Range(0, bits).Count(i => !((a >> i) & 1).IsZero),
+                    "ctlz" => bits - length,
+                    "cttz" => a == 0 ? bits : (int)(a & -a).GetBitLength() - 1,
+                    _ => BigInteger.Abs(Signed(a, bits)),
+                };
+                Assert.Equal(BytesOf(expected, bits), Made(program, operation, size, Next(a)));
+            }
+
+            foreach (var b in numbers)
+            {
+                var (left, right) = (Signed(a, bits), Signed(b, bits));
+                foreach (string operation in ofTwo)
+                {
+                    var expected = operation switch
+                    {
+                        "umin" => BigInteger.Min(a, b),
+                        "umax" => BigInteger.Max(a, b),
+                        "smin" => BigInteger.Min(left, right),
+                        "smax" => BigInteger.Max(left, right),
+                        "uadd.sat" => BigInteger.Min(a + b, most),
+                        "usub.sat" => BigInteger.Max(a - b, 0),
+                        "sadd.sat" => BigInteger.Clamp(left + right, lowest, highest),
+                        _ => BigInteger.Clamp(left - right, lowest, highest),
+                    };
+                    Assert.Equal(BytesOf(expected, bits), Made(program, operation, size, Next(a), Next(b)));
+                }
+
+                foreach (string operation in withOverflow)
+                {
+                    var exact = operation switch
+                    {
+                        "uadd" => a + b,
+                        "usub" => a - b,
+                        "umul" => a * b,
+                        "sadd" => left + right,
+                        "ssub" => left - right,
+                        _ => left * right,
+                    };
+                    bool fits = operation[0] == 'u' ? exact >= 0 && exact <= most : exact >= lowest && exact <= highest;
+                    Assert.Equal([.. BytesOf(exact, bits), (byte)(fits ? 0 : 1)], Made(program, operation, size + 1, Next(a), Next(b)));
+                }
+
+                foreach (string shift in shifts)
+                {
+                    BigInteger Moved(BigInteger low, int count) => shift == "fshl"
+                        ? ((((a << bits) | low) << (count % bits)) >> bits) & most
+                        : (((a << bits) | low) >> (count % bits)) & most;
+                    foreach (int count in counts)
+                    {
+                        Assert.Equal(BytesOf(Moved(b, count), bits), Made(program, $"{shift}_any_b", size, Next(a), Next(b), Next(count)));
+                        Assert.Equal(BytesOf(Moved(a, count), bits), Made(program, $"{shift}_any_a", size, Next(a), Next(b), Next(count)));
+                        Assert.Equal(BytesOf(Moved(b, count), bits), Made(program, $"{shift}_{count}_b", size, Next(a), Next(b), Next(0)));
+                        Assert.Equal(BytesOf(Moved(a, count), bits), Made(program, $"{shift}_{count}_a", size, Next(a), Next(b), Next(0)));
+                    }
+
+                    // (a count is that number without a sign, whatever it is)
+                    int rest = (int)(b % bits);
+                    Assert.Equal(BytesOf(Moved(b, rest), bits), Made(program, $"{shift}_any_b", size, Next(a), Next(b), Next(b)));
+                }
+            }
+        }
+    }
+
     /// <summary>What instcombine makes of the shuffles in Zstandard's ZSTD_rescaleFreqs once it is inlined.</summary>
     [Fact]
     public void TakesPartsOfAVectorAsLLVMDoes()

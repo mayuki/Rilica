@@ -14,6 +14,9 @@ internal static unsafe partial class HostKernel
     /// <summary>Whether the system keeps for an open file that it is written behind its end (<see cref="SetFileFlags"/>).</summary>
     public static bool HasFileFlags => !OperatingSystem.IsWindows();
 
+    /// <summary>Whether the system writes behind the end of a file with <c>O_APPEND</c> even if a call names a place (<see cref="TransferAt"/>).</summary>
+    public static bool AppendsAtAnyPlace => OperatingSystem.IsLinux();
+
     /// <summary>The numbers of <c>O_APPEND</c> and <c>O_NONBLOCK</c>, which are of the system and not of the processor.</summary>
     private static readonly (int Append, int NonBlocking) s_fileFlags = OperatingSystem.IsLinux() ? (0x400, NonBlocking) : (8, 4);
 
@@ -45,6 +48,13 @@ internal static unsafe partial class HostKernel
         var file = new SafeFileHandle(handle, ownsHandle: false);
         return Seek(file, 0, FromHere) >= 0 && GetStatus(file, out var status) == 0 && (status.Mode & Kind) == RegularFile ? file : null;
     }
+
+    /// <summary>
+    /// Whether two descriptors of the process are of one open file. That is asked on Windows alone: elsewhere the system
+    /// keeps all that they have in common, and the host need not know.
+    /// </summary>
+    public static bool AreOfOneOpenFile(SafeFileHandle first, SafeFileHandle second) =>
+        OperatingSystem.IsWindows() && Windows.AreOfOneOpenFile(first, second);
 
     /// <summary>What an open file can be used for.</summary>
     public static FileAccess GetAccess(SafeFileHandle file)
@@ -78,6 +88,10 @@ internal static unsafe partial class HostKernel
         return Answer(s_isMacOS ? MacOS.SetFlags(file, SetStatusFlags, flags) : fcntl(file, SetStatusFlags, flags));
     }
 
+    /// <summary>The path of what a descriptor of the process's is of, as the system has it now, or null for what has none.</summary>
+    public static string? PathOf(int descriptor) =>
+        OperatingSystem.IsLinux() ? new FileInfo($"/proc/self/fd/{descriptor}").LinkTarget : s_isMacOS ? MacOS.PathOf(descriptor) : null;
+
     /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
     public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Read(file, buffers) : Read(file, buffers);
@@ -90,6 +104,27 @@ internal static unsafe partial class HostKernel
     /// <summary>Reads or writes at a place of the call's own, and leaves the file's where it is.</summary>
     public static long TransferAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.TransferAt(file, buffers, place, write) : AskAt(file, buffers, place, write);
+
+    /// <summary>
+    /// Writes behind the end of a file that has <c>O_APPEND</c>, and leaves its place where it is. That is put back after a
+    /// write that moves it, since only such a write finds the end by itself: to ask for the end and to write there would
+    /// lose what others write in between.
+    /// </summary>
+    public static long WriteBehindEnd(SafeFileHandle file, ReadOnlySpan<Buffer> buffers)
+    {
+        lock (file)
+        {
+            long before = Seek(file, 0, FromHere);
+            if (before < 0)
+            {
+                return before;
+            }
+
+            long result = WriteFile(file, buffers, append: true);
+            Seek(file, before, FromStart);
+            return result;
+        }
+    }
 
     private static long AskAt(SafeFileHandle file, ReadOnlySpan<Buffer> buffers, long place, bool write)
     {
