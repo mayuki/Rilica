@@ -22,6 +22,7 @@ internal sealed partial class FunctionLifter
     private const int MostElements = 1 << 14;
 
     private const string ReturnOrJump = "a return of machine code to a place that is one of the function's own, or its caller's";
+    private const string ReturnToUnknown = "a return of machine code by a register of which it is not known that it has the way back";
 
     /// <summary>The jumps, with what the register has.</summary>
     private readonly List<(CodePlace Place, Value Value)> _jumps = [];
@@ -63,8 +64,9 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>
-    /// <c>br</c> and <c>ret</c>. A return goes to the caller whatever the register is, since assembly that keeps the way back
-    /// in another one does it so, but for one where the function itself has put a place of its code.
+    /// <c>br</c> and <c>ret</c>. A return goes to the caller, by <c>x30</c> whatever that has, but for a place of its code
+    /// that the function itself has put there: what is loaded into it from memory is what was saved before. Assembly that
+    /// keeps the way back in another register returns by that one, which has to have it (<see cref="FindProblems"/>).
     /// </summary>
     private void Jump(A64Instruction instruction, CodeBlock block)
     {
@@ -77,7 +79,7 @@ internal sealed partial class FunctionLifter
         }
         else if (isReturn || IsWayBack(value))
         {
-            _waysBack.Add((_place, value));
+            _waysBack.Add((_place, value, IsOwn: isReturn && instruction.Rn == LinkRegister));
             Return();
         }
         else if (ReferenceOf(value) is { } known)
@@ -197,8 +199,12 @@ internal sealed partial class FunctionLifter
 
             var choice = (Instruction)of;
             var (one, other) = (Number(choice.Operands[1]), Number(choice.Operands[2]));
-            number = After(choice, () => _build.Select(choice.Operands[0], one, other));
-            numbers.Add(of, number);
+            if (!numbers.TryGetValue(of, out number))
+            {
+                // (else it is one of those that a loop has joined, and was met on the way through that)
+                numbers.Add(of, number = After(choice, () => _build.Select(choice.Operands[0], one, other)));
+            }
+
             return number;
         }
 
@@ -282,12 +288,19 @@ internal sealed partial class FunctionLifter
         }
 
         var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
-        foreach (var (place, value) in _waysBack)
+        foreach (var (place, value, isOwn) in _waysBack)
         {
             seen.Clear();
             if (MayBeCode(value))
             {
                 problems.TryAdd(place, ReturnOrJump);
+                continue;
+            }
+
+            seen.Clear();
+            if (!isOwn && !HasWayBack(value))
+            {
+                problems.TryAdd(place, ReturnToUnknown);
             }
         }
 
@@ -301,6 +314,19 @@ internal sealed partial class FunctionLifter
                 PhiInst phi => Array.Exists(phi.Operands, MayBeCode),
                 Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeCode(one) || MayBeCode(other),
                 _ => ReferenceOf(value) is { IsCode: true },
+            };
+        }
+
+        // (a call that may change every register mostly does not)
+        bool HasWayBack(Value value)
+        {
+            value = Known(value);
+            return !seen.Add(value) || value switch
+            {
+                _ when _beforeCall.TryGetValue(value, out var before) => HasWayBack(before),
+                PhiInst phi => Array.TrueForAll(phi.Operands, HasWayBack),
+                Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => HasWayBack(one) && HasWayBack(other),
+                _ => IsWayBack(value),
             };
         }
     }

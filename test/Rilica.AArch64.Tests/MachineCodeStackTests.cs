@@ -312,4 +312,73 @@ public sealed class MachineCodeStackTests
         }
         """,
         model);
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionWithoutUseForTheStackLeavesItAsItIs(AddressModel model) => Check(
+        """
+            .globl calls, by_c, twice
+        calls:
+            // By a pointer to a function that C has a type of, and by C itself
+            stp x29, x30, [sp, #-16]!
+            stp x0, x1, [sp, #-16]!
+            ldr x0, [sp, #8]
+            blr x2
+            bl keeps
+            str x0, [sp, #8]
+            bl by_c
+            bl keeps
+            ldp x1, x2, [sp], #16
+            ldp x29, x30, [sp], #16
+            str x2, [x1]
+            ret
+        keeps:
+            str x0, [sp, #-16]!
+            ldr x0, [sp], #16
+            ret
+        twice:
+            mov x4, x30
+            bl once
+            bl once
+            ret x4
+        once:
+            add x0, x0, x0
+            ret
+        """,
+        """
+        long calls(long *, long, long (*)(long)), twice(long);
+        long by_c(long x) { return twice(x) + 1; }
+        int check(void)
+        {
+            long kept = 0;
+            CHECK(calls(&kept, 3, twice) == 49 && kept == 12);
+            return 0;
+        }
+        """,
+        model);
+
+    /// <summary>A short function that only goes on to one of C, which has variables on the stack.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionThatGoesOnToCLeavesTheStackAsItIs(AddressModel model) => Check(
+        """
+            .globl via
+        via:
+            add x1, x1, #1
+            b apply
+        """,
+        """
+        long via(long *, long);
+        static void __attribute__((noinline)) fill(long *a, long n) { for (long i = 0; i < 16; i++) a[i] = n + i; }
+        long apply(long *sum, long n) { long a[16]; fill(a, n); for (int i = 0; i < 16; i++) *sum += a[i]; return n; }
+        int check(void)
+        {
+            long sum = 0, after[16];
+            CHECK(via(&sum, 4) == 5 && sum == 16 * 5 + 120);
+            fill(after, 7);
+            CHECK(after[0] == 7 && after[15] == 22 && sum == 200);
+            return 0;
+        }
+        """,
+        model);
 }
