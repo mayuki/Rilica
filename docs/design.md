@@ -1884,6 +1884,11 @@ its ordering:
 | `fence seq_cst` | An atomic operation that changes nothing, on a word of the state (`Ops.FullBarrier`): each instance has its own | 5 ns |
 | `fence acquire`, `release`, `acq_rel` | `Volatile.ReadBarrier()`, `WriteBarrier()` or both: loads stay before it, stores after it | nothing: the processor orders them so itself |
 
+An atomic load is a volatile one of CIL. One whose value nothing uses is there for its order alone (a program that has read
+a number without an order reads it once more with one, in place of a fence), and the JIT does not keep that: on Arm64 it makes
+the plain `ldr wzr` of it, and not `ldapr`. So a load with an order whose value is dropped has the barrier of `fence acquire`
+after it (`StoreResult`).
+
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
 
@@ -1903,6 +1908,11 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
 - **On the stack.** A value used once, by an instruction of its own block, is computed where it is used, unless
   something between the two could change it: a load does not move across a write, a call not across a read or a
   write, a barrier lets nothing across.
+- **Nowhere.** An instruction that nothing uses and that only computes a value is not emitted, nor is what is computed in
+  its place. That must not be a call, a volatile load or an atomic one, which are there for more than their value: it stays
+  where it is, and its value is dropped. The same goes for the few operands that an instruction has no use for (`LeavesOut`):
+  the condition of a branch whose two ways are one, an index of elements that have no size. Optimized IR has next to none
+  of them. Clang's `-O0` has many: `(void)!write(…)` is a comparison that nothing uses.
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
   of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
   number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
@@ -2443,8 +2453,10 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   program is told. There is no break: it would be one for all the libraries of the host, and each one's C library would
   take it for its own. musl's allocator maps pages where it is refused. In both there are pages of the program's alone and
   shared ones, and none at an address the program names, nor huge ones (`MAP_HUGETLB`: `ENOMEM`, as from a system that
-  has none set aside). `mprotect` counts for a file's pages, and with addresses of the host for shared ones that are the
-  system's; for all others it says yes and changes nothing. `mremap` says that it has no memory, for which musl copies.
+  has none set aside). `mprotect` counts for pages that are the system's own mapping, of a file or shared; for all others,
+  and on Windows for shared ones without a file, it says yes and changes nothing. With addresses of the host it finds a
+  hole in a range (`ENOMEM`) only where it is in what the host gave at once. `mremap` says that it has no memory, for which
+  musl copies.
 - **Shared pages without a file** (`mmap` with `MAP_SHARED | MAP_ANONYMOUS`) are for a program and the processes that it
   makes, and are the system's own such pages on Linux (x64 and Arm64) and on macOS with Apple silicon, so that a process
   made of this one has them in common with it. A program with a memory of its own has them in it: the system puts them in
@@ -2454,26 +2466,32 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   nobody else has them. What the program does not need for now (`MADV_DONTNEED`) stays in them, as on Linux, since
   another process may read it yet. The host knows which addresses are shared (`ProgramMemory.IsShared`); a futex at one of
   them is still for the threads of this process alone.
-- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that has
-  what is around its process (one that starts by itself, a library that does): any process that knows the key and may do so
-  has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end. PostgreSQL
-  relies on just that to find out whether another server still uses its directory. For any other program, which is to know
-  nothing of other processes, and on Windows and macOS (which has 4 MB of them in all as it is delivered) the host keeps
-  them itself (`OwnSegments`), and they end with it. A segment that such a program asks for twice is at one address,
-  where Linux has it at two, and is given back as often as it was asked for, by `shmdt` or by `munmap` of all of it. Its
-  mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written to. In
-  neither can the program say where it is to be (`EINVAL`).
-- **A file in memory** (`mmap` of a descriptor) is for programs with addresses of the host, on Linux, on Windows and
-  on macOS with Apple silicon: the operating system's own mapping, shared (`MAP_SHARED`) or private. What the program
+- **Segments of memory with a key** (`shmget`, `shmat`, `shmctl`, `shmdt`) are the system's on Linux for a program that
+  has what is around its process (one that starts by itself, a library that does): any process that knows the key and
+  may do so has them too, `ipcs` lists them, and one that is not removed (`IPC_RMID`) is there after the program's end.
+  PostgreSQL relies on just that to find out whether another server still uses its directory. Where a program unmaps the
+  middle of one, Linux counts what is left as attached twice (`shm_nattch`), and here the part stays until all of it is
+  given back. For any other program, which is to know nothing of other processes, and on Windows and macOS (which has 4
+  MB of them in all as it is delivered) the host keeps them itself (`OwnSegments`), and they end with it. A segment that
+  such a program asks for twice is at one address, where Linux has it at two, and is given back as often as it was asked
+  for, by `shmdt` or by `munmap` of all of it. What `mprotect` said of its pages is over when it is asked for the next
+  time. Its mode is asked as Linux does, but one that the program asks for only to read it (`SHM_RDONLY`) can be written
+  to. In neither can the program say where it is to be (`EINVAL`), and `SHM_EXEC` changes nothing.
+- **A file in memory** (`mmap` of a descriptor) is there on Linux, on macOS with Apple silicon and, for programs with
+  addresses of the host, on Windows: the operating system's own mapping, shared (`MAP_SHARED`) or private. A program with a
+  memory of its own has it in that, in place of the memory's own pages, as it has shared pages. What the program
   writes to a shared one is in the file and in every process that maps it at once, as with a native program, which
   SQLite's write-ahead log is built on. It may go beyond the file's end, and what is there can be used when the file
-  has grown (`ftruncate`); an access before that ends the process (`SIGBUS`), as it ends a native one. `msync`,
-  `mprotect` and `madvise` of its pages are the system's. A place in the file that is no multiple of 4 KiB is refused
+  has grown (`ftruncate`); an access before that, after the last of the system's pages that the file has a part of, ends the
+  process (`SIGBUS`), as it ends a native one. `msync`, `mprotect` and `madvise` of its pages are the system's; where those are
+  larger than the program's, `MADV_DONTNEED` of a part of one in a private mapping is refused (`EINVAL`), for the system
+  would drop what was written beside it too. A place in the file that is no multiple of 4 KiB is refused
   (`EINVAL`), as is one to be written of a file that was opened to be read (`EACCES`). `mremap` stays refused: SQLite
-  then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. A program with a memory of
-  its own is refused (`ENODEV`), and so is any program on another system than those three.
+  then goes on with reads and writes where `PRAGMA mmap_size` is set and the file grows. Any other program is refused
+  (`ENODEV`): on Windows one with a memory of its own, since a file is put there only into room that was set aside for just
+  that, at multiples of 64 KiB, and anywhere one whose memory is not guarded, which is no matter of pages.
 - **What macOS does otherwise with such a file**, and what becomes of it here. Its pages are of 16 KiB and the program's
-  of 4: a page of the system's allows what any of the program's pages in it is to allow (`FilePages`), so a write to a
+  of 4: a page of the system's allows what any of the program's pages in it is to allow (`SystemPages`), so a write to a
   page that `mprotect` made one to be read only goes through where one beside it may be written. To read a file into a page that maps
   the same place of it, or to write it from there, never returns there, and the process cannot be ended any more: a
   transfer to or from mapped pages goes through a buffer. And `madvise` with `MADV_DONTNEED` does not drop what the
@@ -2489,8 +2507,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   mapping that is private, or of a file that was opened to be read, reaches no further than the file does at the time, and
   is refused (`EINVAL`) where it begins after that; so is any of an empty file; and a file cannot be made shorter while
   any process has it mapped (`EBUSY`).
+- **Where a range of a file is kept** is asked of Linux alone. `fallocate` gives a range its place there, so that a later
+  write finds one; elsewhere the file is made as long, which is all that a program sees of it until the disk is full, and
+  what else can be asked for (`FALLOC_FL_PUNCH_HOLE` and so on) is refused (`EOPNOTSUPP`), as by a file system that has
+  none of it. `sync_file_range` has a range begin to be written there; elsewhere it does nothing, but for one who
+  waits for the end of it, for whom all of the file is written.
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
+  In both the host knows which of the pages that are the system's own mapping the program may not write to, or not read
+  either (`mmap`, `mprotect`): what it does there itself would end the process, so each call says whether it reads
+  (`ProgramMemory.GetSpan`) or writes (`GetWritableSpan`), and answers `EFAULT` for those. A call that transfers as much as it
+  can does so up to such a page (`CountAccessible`). It does not know which pages are after a mapped file's end:
+  what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
   thread, and since a program starts some. The host answers one at a time, files among them: two threads that read two
   files take turns for as long as each read lasts. What is there to wait is answered beside the others: a sleep,
@@ -2744,11 +2772,11 @@ What is not as on Linux there:
 ## What is not there yet
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, `mmap` of a file for a program with a memory
-  of its own, exceptions of C++ and a libc++ that comes with the sysroot, and functions in assembly, whose machine code is
-  read and not translated ([Machine code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call
-  of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end,
-  which the linker warns of; those of `atexit` are.
+  `EAGAIN`), signals, `fork` and `exec`, `timerfd`, `signalfd` and `inotify`, dynamic loading, exceptions of C++ and a
+  libc++ that comes with the sysroot, and functions in assembly, whose machine code is read and not translated ([Machine
+  code for AArch64](#machine-code-for-aarch64-rilicaaarch64)). The compiler tells a call of what is not there ([Calls that
+  cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not called at the end, which the linker
+  warns of; those of `atexit` are.
 
 - **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
   as they are pressed, and names of files that are not UTF-8.

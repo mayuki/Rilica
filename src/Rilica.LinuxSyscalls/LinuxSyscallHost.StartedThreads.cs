@@ -288,7 +288,7 @@ public sealed unsafe partial class LinuxSyscallHost
     private long GetThreadName(long name)
     {
         byte[] text = CurrentThread?.Name ?? Encoding.UTF8.GetBytes(Thread.CurrentThread.Name ?? Path.GetFileName(Arguments.Count > 0 ? Arguments[0] : ""));
-        var bytes = _memory.GetSpan(name, NameSize);
+        var bytes = _memory.GetWritableSpan(name, NameSize);
         bytes.Clear();
         text.AsSpan(0, Math.Min(text.Length, NameSize - 1)).CopyTo(bytes);
         return 0;
@@ -306,7 +306,7 @@ public sealed unsafe partial class LinuxSyscallHost
             return Error(LinuxErrno.Invalid);
         }
 
-        var bits = _memory.GetSpan(mask, bytes);
+        var bits = _memory.GetWritableSpan(mask, bytes);
         bits.Clear();
         for (int i = 0; i < count; i++)
         {
