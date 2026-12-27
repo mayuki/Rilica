@@ -283,8 +283,11 @@ public sealed class GlobalVariable : GlobalValue
     /// <summary>The variable is never written (<c>constant</c>).</summary>
     public bool IsConstant { get; init; }
 
-    /// <summary>The alignment in bytes the object file gives the variable (explicit, or from its type).</summary>
-    public int Align { get; init; } = 1;
+    /// <summary>
+    /// The alignment in bytes the object file gives the variable (explicit, or from its type). The linker raises that of a
+    /// common variable to the largest of its definitions.
+    /// </summary>
+    public int Align { get; set; } = 1;
 
     /// <summary>The section named in the IR, or null.</summary>
     public string? Section { get; init; }

@@ -59,6 +59,50 @@ public class LinkerTests
         Assert.Same(program.Modules[1].Globals.Single(g => g.Name == "shared"), declaration.Resolved);
     }
 
+    /// <summary>
+    /// What C defines without a value in several files (<c>-fcommon</c>) is one variable with room for the largest, at the
+    /// largest alignment. Such a definition goes before a weak one and after any other, as with lld.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACommonVariableHasRoomForTheLargestDefinition(bool isReversed)
+    {
+        string[] sources =
+        [
+            """
+            char larger[4];
+            __attribute__((aligned(64))) char aligned[4];
+            __attribute__((weak)) char weak[2] = { 1, 1 };
+            char defined[2] = { 7, 8 };
+            char *in_first(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+            """
+            char larger[64], aligned[8], weak[16], defined[32];
+            char *in_second(int i) { return i == 0 ? larger : i == 1 ? aligned : i == 2 ? weak : defined; }
+            """,
+        ];
+        var linker = new Linker();
+        foreach (string source in isReversed ? sources.Reverse() : sources)
+        {
+            linker.Add(Clang.CompileToModule(source, "-fcommon"));
+        }
+
+        var program = linker.Link();
+        Assert.Equal(64, SizeOf("larger"));
+        Assert.Equal(8, SizeOf("aligned"));
+        Assert.Equal(0, Address(program, "aligned") % 64);
+        Assert.Equal(16, SizeOf("weak"));
+        Assert.Equal([7, 8], Memory(program, Address(program, "defined"), 2));
+        Assert.Equal(2, SizeOf("defined"));
+
+        long SizeOf(string name) => Assert.IsType<GlobalVariable>(Assert.Single(program.Modules
+            .SelectMany(static module => module.Globals)
+            .Where(variable => variable.Name == name)
+            .Select(static variable => variable.Resolved)
+            .Distinct())).ValueType.Size;
+    }
+
     [Fact]
     public void ReportsDuplicateAndUndefinedSymbols()
     {

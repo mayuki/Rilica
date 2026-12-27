@@ -184,6 +184,8 @@ below.)
   An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
   What a member needs of those before it in the archives is taken before anything after it. The order decides where several
   members define a name weakly: the first that is taken has it, and it is the same one as with lld.
+  A variable that several files define without a value (`-fcommon`) has the largest size and the largest alignment of these
+  definitions. One with a value takes its place, whatever its size, but a weak one does not.
 - **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
   `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
   for either: a member for another model is left out, and one for the program's is found before those for any. An object

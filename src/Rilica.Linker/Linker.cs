@@ -484,8 +484,18 @@ public sealed class Linker
                 continue;
             }
 
+            if (symbol.Definition is GlobalVariable { Linkage: Linkage.Common } one && value is GlobalVariable { Linkage: Linkage.Common } other)
+            {
+                // Each file may know another size of the variable (int f[]; char f[64];), which has room for all
+                var (most, least) = other.ValueType.Size > one.ValueType.Size ? (other, one) : (one, other);
+                most.Align = Math.Max(most.Align, least.Align);
+                symbol.Definition = most;
+                continue;
+            }
+
+            // (a common variable goes before a weak one, as with linkers of objects)
             bool isWeak = value.IsWeakDefinition;
-            if (symbol.Definition is null || (symbol.IsWeak && !isWeak))
+            if (symbol.Definition is null || (symbol.IsWeak && (!isWeak || (value.Linkage == Linkage.Common))))
             {
                 symbol.Definition = value;
                 symbol.IsWeak = isWeak;
