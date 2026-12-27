@@ -2667,10 +2667,13 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   as little as it can (`ConsoleEscapes`): with the first text that has the escape character, so that a program without such
   sequences leaves the console alone, and until it ends, by itself, by a .NET exception that nobody catches or by Ctrl+C.
   Whether it is still set is looked at with each text that has one, because the program of a pipe that ends first
-  (`a | b`) puts back what the other needs yet. A process that is killed, or
-  that .NET ends at once (`Environment.FailFast`, a fault in memory), leaves the console as it is then. In a process that is
+  (`a | b`) puts back what the other needs yet; a sequence that the other has written in two parts is shown as characters
+  where that comes in between. What another program has changed of the console meanwhile stays. A process that is killed, or
+  that .NET ends at once (`Environment.FailFast`, an access violation), leaves the console as it is then. In a process that is
   not the program's, a library's host or one that a caller makes, the console is the caller's, and nothing would tell when
-  to put it back: there the caller sets it. Consoles before Windows 10 do not know the setting, and show the characters.
+  to put it back: there the caller sets it. A host of one's own (`--main`) that keeps the process alive at Ctrl+C registers
+  its handler where `ProgramStart` gives it the host. One from before that is called when the console was put back
+  already, and sequences are characters from then on. Consoles before Windows 10 do not know the setting, and show the characters.
 - **The standard streams, the clocks, the random bytes and how to sleep** are the process's until they are set. A
   standard stream is a terminal to the program where it is one of the process's, so that musl writes line by line, and
   has the terminal's size (`TIOCGWINSZ`); nothing else of a terminal can be asked or set. What is written to a pipe
