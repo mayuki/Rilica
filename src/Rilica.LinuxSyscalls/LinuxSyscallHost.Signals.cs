@@ -16,7 +16,8 @@ public sealed partial class LinuxSyscallHost
     /// What a system call answers when there is a handler to be called first, and by what the library asks for it, says
     /// that it has returned, and has a signal come that an instruction of the program is the cause of.
     /// </summary>
-    private const long SignalAnswer = long.MinValue + 4, TakeSignal = long.MinValue + 5, EndSignal = long.MinValue + 6, Fault = long.MinValue + 7;
+    private const long SignalAnswer = long.MinValue + 4, TakeSignal = long.MinValue + 5, EndSignal = long.MinValue + 6, Fault = long.MinValue + 7,
+        LookForSignals = long.MinValue + 8;
 
     /// <summary>
     /// The library's word in <c>rt_sigaction</c> that it knows the answer <see cref="SignalAnswer"/>: a program that makes
@@ -130,6 +131,10 @@ public sealed partial class LinuxSyscallHost
 
             _signals++;
             endsProgram = effect == SignalEffect.End && isTaken;
+            if (isTaken && taker != CurrentThread?.Signals)
+            {
+                group.HaveProgramLook();
+            }
         }
 
         TellSignalQueues(SignalSet.Of(signal.Number));
@@ -156,12 +161,35 @@ public sealed partial class LinuxSyscallHost
                     takers.Add(taker);
                 }
             }
+
+            if (takers.Count > 0)
+            {
+                group.HaveProgramLook();
+            }
         }
 
         foreach (var taker in takers)
         {
             taker.Waits.Request();
         }
+    }
+
+    /// <summary>
+    /// Is asked by a thread that looked for signals as it computed, after any of its own were taken. It may not have been
+    /// the one that they are for: the program is to go on looking then, until that thread has.
+    /// </summary>
+    private long TellOthers()
+    {
+        var group = CurrentSignals.Group;
+        lock (_signalLock)
+        {
+            if (group.IsAnyDeliverable)
+            {
+                group.HaveProgramLook();
+            }
+        }
+
+        return 0;
     }
 
     /// <summary>
@@ -378,7 +406,7 @@ public sealed partial class LinuxSyscallHost
     /// Whether a number is a system call of the program's, at which a signal can be taken: not what the library asks for
     /// besides, and not what it makes itself known by as a thread is new to it (<c>gettid</c>).
     /// </summary>
-    private static bool IsSystemCall(long number) => number is >= 0 and not 178;
+    private static bool IsSystemCall(long number) => number is (>= 0 and not 178) or LookForSignals;
 
     /// <summary>
     /// Whether a call waits until a signal comes, or may do so for ever: a program that waits so for what a handler does
@@ -644,7 +672,9 @@ public sealed partial class LinuxSyscallHost
 
     // ---- What a program says of its signals ----
 
-    private long SetSignalAction(long signal, long action, long previous, long maskSize, long caller)
+    /// <param name="caller">Whether the library calls handlers (<see cref="CallsHandlers"/>).</param>
+    /// <param name="lookedAt">Where such a library looks whether a signal has come.</param>
+    private long SetSignalAction(long signal, long action, long previous, long maskSize, long caller, long lookedAt)
     {
         if (signal is < 1 or > SignalSet.Count || maskSize != 8 || (action != 0 && signal is SignalSet.Kill or SignalSet.Stop))
         {
@@ -654,6 +684,12 @@ public sealed partial class LinuxSyscallHost
         var thread = CurrentSignals;
         int number = (int)signal;
         SignalAction? changed = action != 0 ? SignalAction.Read(_memory.GetSpan(action, SignalAction.Size), caller == CallsHandlers) : null;
+        if (lookedAt != 0 && changed is { IsCallable: true })
+        {
+            // (it is written to when a signal comes, on a thread that has no program to answer EFAULT to)
+            _memory.GetWritableSpan(lookedAt, sizeof(int));
+        }
+
         if (previous != 0)
         {
             thread.Actions[number].Write(_memory.GetWritableSpan(previous, SignalAction.Size));
@@ -665,6 +701,11 @@ public sealed partial class LinuxSyscallHost
             lock (_signalLock)
             {
                 thread.Actions[number] = set;
+                if (set.IsCallable && lookedAt != 0)
+                {
+                    thread.Group.AddLookedAt(lookedAt);
+                }
+
                 if (set.EffectOf(number) == SignalEffect.None)
                 {
                     // (what has come and is ignored now is not told of either, if there is a handler later)

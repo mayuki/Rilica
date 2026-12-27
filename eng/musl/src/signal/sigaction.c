@@ -1,6 +1,7 @@
 /* musl's, and how a handler is called. The host has no way to call one. It notes a signal that comes, and answers a
  * system call with RILICA_SIGNAL (syscall_arch.h) when the thread is to call a handler: before the call is made, as it
- * waits, or when it is done. So a handler runs where the program makes a system call, and nowhere else.
+ * waits, or when it is done. So a handler runs where the program makes a system call, and where it reads a variable that
+ * a handler may have written (__rilica_look_for_signals).
  *
  * All of this is one object with sigaction: a program without it has no handler, and needs none of it. */
 #define _GNU_SOURCE
@@ -22,6 +23,22 @@ void __get_handler_set(sigset_t *set)
 }
 
 volatile int __eintr_valid_flag;
+
+static volatile int signals_come;
+
+static __attribute__((__noinline__, __cold__)) void take_signals(void)
+{
+	/* (0 first: one that comes from here on makes it 1 again) */
+	signals_come = 0;
+	__syscall(RILICA_LOOK);
+}
+
+/* The compiler has this called before each read of a variable that is volatile or atomic, by its name, in a program that
+ * has it. A loop that waits for what a handler writes there makes no system call. */
+hidden void __rilica_look_for_signals(void)
+{
+	if (__builtin_expect(signals_come, 0)) take_signals();
+}
 
 int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigaction *restrict old)
 {
@@ -57,7 +74,9 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
 #endif
 		memcpy(&ksa.mask, &sa->sa_mask, _NSIG/8);
 	}
-	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8, RILICA_CALLS_HANDLERS);
+	int r = __syscall(SYS_rt_sigaction, sig, sa?&ksa:0, old?&ksa_old:0, _NSIG/8, RILICA_CALLS_HANDLERS, &signals_come);
+	/* (this call is what the function is in the program for) */
+	__rilica_look_for_signals();
 	if (old && !r) {
 		old->sa_handler = ksa_old.handler;
 		old->sa_flags = ksa_old.flags;

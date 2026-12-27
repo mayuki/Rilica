@@ -1249,9 +1249,10 @@ library, that exception is what the caller gets, and its thread goes on.
 **How the program ends.** `exit`, by whichever thread, ends all of it: `Run` returns the code. So does the return of
 `main`. Where the first thread calls `pthread_exit` the others go on, and the program ends with the last of them. A
 thread of .NET's cannot be stopped from outside: one that waits for another thread, or for a time to pass, is woken
-and ends at once, and any other at its next system call. One that waits in a read or for a connection ends when that
-is over, and a loop that calls nothing never does; what the program had is there for them until the last is gone
-(`LinuxSyscallHost._users`), also when the host is disposed. In a program that is the process (`--executable`) none of
+and ends at once, and any other at its next system call, or where a program with handlers looks for
+[signals](#signals). One that waits in a read or for a connection ends when that is over, and a loop that does neither
+never does; what the program had is there for them until the last is gone (`LinuxSyscallHost._users`), also when the
+host is disposed. In a program that is the process (`--executable`) none of
 that is seen, since the process ends. What goes wrong in a thread (a trap, an access to null) is an exception of
 `Run`, and there ends the process, with the stack trace of that thread.
 
@@ -1265,7 +1266,7 @@ what it waits in. musl's handler looks whether the thread was at a call where PO
 the instruction; here the library calls the handler itself, and tells it so in place of an address (`syscall_cp.c`). Any
 other call goes on (that of `fread`, and all while cancelling is off), and so does one that has given something by then:
 what it has read would be lost. The thread's next call ends it. Cancelling at any place (`PTHREAD_CANCEL_ASYNCHRONOUS`)
-is done at the thread's next system call, since no signal can interrupt a method.
+is done where the thread next takes a signal, since none can interrupt a method.
 
 **What a thread is to the program.** Its number (`gettid`) is made of .NET's own (`ManagedThreadId`); the first thread
 of a program that is the process has the number of the process, by which programs tell it. A name (`prctl`,
@@ -2670,8 +2671,20 @@ outside goes to .NET as before.
 
 **A handler runs where the program makes a system call**: before the call is made, while it waits, or when it is done.
 Nothing can interrupt a method of .NET's in its middle and have it call another. A signal that comes is noted
-(`LinuxSyscallHost.Raise`), a thread that waits is woken, and one that computes finds it at its next system call. A
-program that waits in a loop for what a handler sets (`while (!flag);`) and calls nothing there waits for ever.
+(`LinuxSyscallHost.Raise`), a thread that waits is woken, and one that computes finds it at its next system call.
+
+**And where it reads what a handler may have written.** A loop that computes until a handler says stop (`while (!stop)
+step();`, a database's check for a time limit) makes no system call. C has a handler write to variables that are
+`volatile sig_atomic_t` or atomic, and to no others that the program reads elsewhere. So the compiler puts a call
+before each read of a volatile or atomic variable, whatever its type (`SignalLooks`; not of the function's own, unless
+its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
+library's, whose address the host got with the first handler and which it makes 1 when a signal has come that another
+thread than the one that sent it may take. Only then it makes a system call, one that does nothing. The library has
+one such variable for all threads. The one that sees it first may not be the one that the signal is for: the host
+makes it 1 again for as long as there is such a one. Without `sigaction` in the program nothing is put anywhere. With
+it, the method is small enough for the JIT to put it in line, a load and a jump that is not taken: PostgreSQL's
+queries take the time that they took without. There is no look in every loop: it would cost the short ones, and only a
+program that is wrong by C's rules needs it.
 
 **The library calls it.** The host cannot: the address of a handler is a number of the program's, and the types of the
 functions behind such numbers are known to the compiler alone. So the host answers the system call with a number that is
@@ -2729,6 +2742,8 @@ an address that is not there stays an exception of .NET's.
 
 **What is not so.**
 
+- A loop that neither makes a system call nor reads a volatile or atomic variable is not interrupted, be it by a handler
+  that jumps out of it (`siglongjmp`).
 - Signals from other processes, and `SIGCHLD`; `kill` of another process is refused (`ESRCH`).
 - Timers of the processor's time (`ITIMER_VIRTUAL`, `ITIMER_PROF`) and `timer_create` (`ENOSYS`).
 - On Windows a timer goes off with a tick of the system's clock, which is every 15.6 ms unless the process asked for

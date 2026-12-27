@@ -1080,6 +1080,231 @@ public sealed class SignalTests : IDisposable
 
         """;
 
+    private const string Computes =
+        """
+        #include <errno.h>
+        #include <setjmp.h>
+        #include <signal.h>
+        #include <stdatomic.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <sys/time.h>
+        #include <unistd.h>
+
+        static volatile sig_atomic_t stop, calls;
+        static volatile char stop_as_char;
+        static atomic_int stop_as_atomic;
+        static volatile double stop_as_double;
+        static volatile struct several { long unused[8], stop; } stop_as_one_of;
+        static volatile int *given;
+        static struct work { int unused; volatile int stop; } *work;
+        static sigjmp_buf back;
+        static int jumps;
+
+        // Has the timer end after so many milliseconds, and then as often
+        static void timer(int first, int then)
+        {
+            struct itimerval time = { { 0, then * 1000 }, { 0, first * 1000 } };
+            setitimer(ITIMER_REAL, &time, 0);
+        }
+
+        static void handler(int signal)
+        {
+            calls++;
+            if (jumps) siglongjmp(back, signal);
+            stop = 1;
+            stop_as_char = 1;
+            atomic_store(&stop_as_atomic, 1);
+            work->stop = 1;
+            stop_as_double = 1;
+            stop_as_one_of.stop = 1;
+            if (given) *given = 1;
+        }
+
+        static void reset(void)
+        {
+            calls = 0; stop = 0; stop_as_char = 0; atomic_store(&stop_as_atomic, 0); work->stop = 0;
+            stop_as_double = 0; stop_as_one_of.stop = 0;
+        }
+
+        __attribute__((noinline)) static int is_stopped(void) { return stop; }
+
+        __attribute__((noinline)) static unsigned until_own(unsigned x)
+        {
+            volatile int own = 0;
+            given = &own;
+            timer(20, 0);
+            while (!own) x = x * 5 + 1;
+            given = 0;
+            return x;
+        }
+
+        static unsigned step(unsigned x) { return x * 1664525 + 1013904223; }
+
+        // Every loop here ends by what the handler writes, and makes no system call
+        int main(void)
+        {
+            work = calloc(1, sizeof *work);
+            signal(SIGALRM, handler);
+            signal(SIGUSR1, handler);
+            unsigned x = 1;
+            timer(20, 0);
+            while (!stop) x = step(x);
+            printf("variable %d\n", calls);
+            reset(); timer(20, 0);
+            while (!stop_as_char) x = step(x);
+            printf("of a byte %d\n", calls);
+            reset(); timer(20, 0);
+            while (!atomic_load_explicit(&stop_as_atomic, memory_order_relaxed)) x = step(x);
+            printf("atomic %d\n", calls);
+            reset(); timer(20, 0);
+            while (!work->stop) x = step(x);
+            printf("by its address %d\n", calls);
+            reset(); timer(20, 0);
+            while (!is_stopped()) x = step(x);
+            printf("in a function %d\n", calls);
+            reset(); timer(20, 0);
+            while (stop_as_double == 0) x = step(x);
+            printf("of a double %d\n", calls);
+            reset(); timer(20, 0);
+            for (struct several copy = { 0 }; !copy.stop; copy = stop_as_one_of) x = step(x);
+            printf("of a whole structure %d\n", calls);
+            reset(); x = until_own(x);
+            printf("of the function's own %d\n", calls);
+            reset(); timer(2, 2);
+            while (calls < 20) x = step(x);
+            timer(0, 0);
+            printf("many %d\n", calls >= 20);
+
+            // The error of a call stays through a handler
+            reset(); errno = 0; close(-1); timer(20, 0);
+            while (!stop) x = step(x);
+            printf("error %d\n", errno == EBADF);
+
+            // A handler that jumps out of the loop
+            reset(); jumps = 1;
+            int jumped = sigsetjmp(back, 1);
+            if (!jumped) {
+                timer(20, 0);
+                for (;;) if (stop) break;
+            }
+
+            jumps = 0;
+            printf("jumped %d %d %d\n", jumped == SIGALRM, calls, stop);
+
+            // One that is blocked does not come, however often the program looks
+            sigset_t set, none, come;
+            sigemptyset(&none);
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR1);
+            sigaddset(&set, SIGALRM);
+            sigprocmask(SIG_BLOCK, &set, 0);
+            reset();
+            raise(SIGUSR1);
+            timer(5, 0);
+            do sigpending(&come); while (!sigismember(&come, SIGALRM));
+            for (int i = 0; i < 1000; i++) if (stop) break;
+            printf("blocked %d", calls);
+            sigprocmask(SIG_SETMASK, &none, 0);
+            printf(" %d\n", calls);
+            return x == 0;
+        }
+        """;
+
+    private const string ComputesOutput =
+        """
+        variable 1
+        of a byte 1
+        atomic 1
+        by its address 1
+        in a function 1
+        of a double 1
+        of a whole structure 1
+        of the function's own 1
+        many 1
+        error 1
+        jumped 1 1 0
+        blocked 0 2
+
+        """;
+
+    private const string Computers =
+        """
+        #include <pthread.h>
+        #include <signal.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <unistd.h>
+
+        static volatile sig_atomic_t calls, by_worker, never;
+        static pthread_t worker;
+
+        static void handler(int signal)
+        {
+            calls++;
+            if (pthread_equal(pthread_self(), worker)) by_worker++;
+        }
+
+        // Makes no system call until the handler has run in this thread
+        static void *compute(void *unused)
+        {
+            unsigned x = 1;
+            while (!by_worker) x = x * 1664525 + 1013904223;
+            return 0;
+        }
+
+        static void *leave(void *unused)
+        {
+            usleep(2000);
+            exit(0);
+        }
+
+        int main(void)
+        {
+            signal(SIGUSR1, handler);
+            signal(SIGUSR2, handler);
+            for (int i = 0; i < 100; i++) {
+                by_worker = calls = 0;
+                pthread_create(&worker, 0, compute, 0);
+                if (i % 10 == 0) usleep(2000);
+                pthread_kill(worker, SIGUSR1);
+                pthread_join(worker, 0);
+                if (by_worker != 1 || calls != 1) return 1;
+            }
+
+            printf("to a thread\n");
+
+            // One that this thread does not take, though it looks for it as well, is the other's
+            sigset_t set;
+            sigemptyset(&set);
+            sigaddset(&set, SIGUSR2);
+            for (int i = 0; i < 100; i++) {
+                by_worker = calls = 0;
+                pthread_create(&worker, 0, compute, 0);
+                pthread_sigmask(SIG_BLOCK, &set, 0);
+                kill(getpid(), SIGUSR2);
+                while (!by_worker) { }
+                pthread_join(worker, 0);
+                if (by_worker != 1 || calls != 1) return 2;
+                pthread_sigmask(SIG_UNBLOCK, &set, 0);
+            }
+
+            printf("to the program\n");
+
+            // The program ends by another thread while this one computes
+            pthread_create(&worker, 0, leave, 0);
+            while (!never) { }
+            return 3;
+        }
+        """;
+
+    private const string ComputersOutput =
+        """
+        to a thread
+        to the program
+
+        """;
+
     /// <summary>The descriptors of Linux, and the host's own as they are over the sockets of the other systems.</summary>
     private const string Reads =
         """
@@ -1584,6 +1809,9 @@ public sealed class SignalTests : IDisposable
     [InlineData(Readers, ReadersOutput, AddressModel.Host)]
     [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnMacOS)]
     [InlineData(Readers, ReadersOutput, AddressModel.Host, Descriptors.OnWindows)]
+    [InlineData(Computes, ComputesOutput, AddressModel.Isolated)]
+    [InlineData(Computes, ComputesOutput, AddressModel.Host)]
+    [InlineData(Computers, ComputersOutput, AddressModel.Host)]
     public void AProgramHasItsSignalsAsOnLinux(string source, string output, AddressModel model, Descriptors descriptors = Descriptors.OfTheSystem)
     {
         Assert.SkipWhen(descriptors != Descriptors.OfTheSystem && !OperatingSystem.IsLinux(), "The sockets of other systems are imitated by those of Linux.");

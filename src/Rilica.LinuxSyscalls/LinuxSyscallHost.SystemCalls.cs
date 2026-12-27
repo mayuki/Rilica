@@ -54,7 +54,7 @@ public sealed partial class LinuxSyscallHost
             case 133: // rt_sigsuspend
                 return SuspendForSignal(a, b);
             case 134: // rt_sigaction
-                return SetSignalAction(a, b, c, d, e);
+                return SetSignalAction(a, b, c, d, e, f);
             case 135: // rt_sigprocmask
                 return SetSignalMask(a, b, c, d);
             case 136: // rt_sigpending
@@ -69,6 +69,8 @@ public sealed partial class LinuxSyscallHost
                 return FinishHandler(a);
             case Fault:
                 return TakeFault(a, b, c);
+            case LookForSignals:
+                return TellOthers();
 
             case StackBounds:
                 return GetStackBounds(a);
