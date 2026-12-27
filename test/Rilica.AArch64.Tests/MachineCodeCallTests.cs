@@ -717,7 +717,7 @@ public sealed class MachineCodeCallTests
     {
         var error = Problems(
             """
-                .globl variadic, twice, data, inside, nowhere, table, coroutine, own, around, either, kept, others
+                .globl variadic, twice, data, inside, nowhere, table, coroutine, own, by_table, around, either, kept, others
                 .macro framed target
                 stp x29, x30, [sp, #-16]!
                 bl \target
@@ -734,10 +734,16 @@ public sealed class MachineCodeCallTests
                 mov sp, x9
                 ret
             own:
-                ldr x9, [x0]
-                cbz x9, 1f
-                br x9
+                ldr x30, [x0]
+                cbz x30, 1f
+                br x30
             1:  ret
+            by_table:
+                // (of numbers, and not of places)
+                adrp x9, numbers
+                add x9, x9, :lo12:numbers
+                ldr x9, [x9, x0, lsl #3]
+                br x9
             around:
                 // (the other function would go on here, and not where this one was called)
                 mov x15, x30
@@ -762,6 +768,9 @@ public sealed class MachineCodeCallTests
             by_itself:
                 cbz x0, by_itself
                 b nothing
+                .section .rodata
+            numbers: .quad 1, 2, 3
+                .text
             after_the_end:
             """,
             """
@@ -770,17 +779,17 @@ public sealed class MachineCodeCallTests
             int setjmp(u64 *);
             int number;
             void nothing(void) { }
-            void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), inside(void), around(void), either(void *), kept(void), others(void);
-            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); inside(); around(); either(b); kept(); others(); }
+            void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), by_table(long), inside(void), around(void), either(void *), kept(void), others(void);
+            void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); by_table(1); inside(); around(); either(b); kept(); others(); }
             """);
         Assert.Contains("a call from machine code of a function that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
         Assert.Contains("a call from machine code of a function that returns twice\n      in twice (test.o, twice+0x4: of setjmp)", error.Message);
         Assert.Contains("a call from machine code of what is no function\n      in data (test.o, data+0x4: of number), nowhere (test.o, nowhere+0x4: at after_the_end), inside (test.o, inside+0x4: of sine)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in coroutine (test.o, coroutine+0x4)", error.Message);
-        Assert.Contains("a jump of machine code through a register that no table explains\n      in own (test.o, own+0x8: x9 is loaded from memory)", error.Message);
+        Assert.Contains("a jump of machine code through a register that no table explains\n      in own (test.o, own+0x8: x30 is loaded from memory), by_table (test.o, by_table+0xc: x9 is loaded from memory)", error.Message);
         Assert.Contains("a return of machine code to a place that is one of the function's own, or its caller's\n      in either (test.o, either+0xc), around (test.o, by_itself+0x4)", error.Message);
         Assert.Contains("a return of machine code by a register of which it is not known that it has the way back\n      in either (test.o, either+0x10), kept (test.o, kept+0xc), others (test.o, others)", error.Message);
-        Assert.Equal(12, error.Problems.Count);
+        Assert.Equal(13, error.Problems.Count);
     }
 
     // ---- Signals ----

@@ -271,6 +271,76 @@ public sealed class MachineCodeJumpTests
         """,
         model);
 
+    /// <summary>A branch to a function that only the program knows is a call and a return, with the arguments as they are.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AJumpGoesToAFunctionByItsAddress(AddressModel model) => Check(
+        """
+            .globl by_argument, by_table, by_variable, by_choice, with_a_frame, hook, triple
+        by_argument:
+            mov x16, x0
+            mov x0, x1
+            br x16
+        by_table:
+            // (with the ninth argument on the stack, where it stays)
+            ldr x16, [x0, #8]
+            br x16
+        by_variable:
+            adrp x16, hook
+            ldr x16, [x16, :lo12:hook]
+            cbz x16, 1f
+            br x16
+        1:  mov x0, #-1
+            ret
+        by_choice:
+            cmp x2, #0
+            csel x9, x0, x1, eq
+            mov x0, x2
+            br x9
+        with_a_frame:
+            stp x29, x30, [sp, #-32]!
+            str x1, [sp, #16]
+            bl triple
+            ldr x9, [sp, #16]
+            ldp x29, x30, [sp], #32
+            br x9
+        triple:
+            add x0, x0, x0, lsl #1
+            ret
+            .data
+            .p2align 3
+        hook: .quad 0
+        """,
+        """
+        typedef long function(long);
+        long by_argument(function *, long), by_variable(long), by_choice(function *, function *, long), with_a_frame(long, function *), triple(long);
+        extern function *hook;
+        struct object { long value; long (*sum)(struct object *, long, long, long, long, long, long, long, long); };
+        long by_table(struct object *, long, long, long, long, long, long, long, long);
+        static long sum(struct object *o, long a, long b, long c, long d, long e, long f, long g, long h)
+        {
+            return o->value + a + b + c + d + e + f + g * h;
+        }
+
+        static long negative(long x) { return -x; }
+        static long goes_on(long x) { return x > 0 ? by_argument(goes_on, x - 1) + 1 : 0; }
+
+        int check(void)
+        {
+            struct object object = { 100, sum };
+            CHECK(by_argument(negative, 5) == -5 && by_argument(triple, 5) == 15);
+            CHECK(by_table(&object, 1, 2, 3, 4, 5, 6, 7, 8) == 177);
+            CHECK(by_variable(4) == -1);
+            hook = triple;
+            CHECK(by_variable(4) == 12);
+            CHECK(by_choice(negative, triple, 0) == 0 && by_choice(negative, triple, 7) == 21);
+            CHECK(with_a_frame(4, negative) == -12 && with_a_frame(4, triple) == 36);
+            CHECK(goes_on(50) == 50);
+            return 0;
+        }
+        """,
+        model);
+
     [Fact]
     public void AJumpToNoneOfSeveralPlacesEndsTheProgram()
     {

@@ -33,6 +33,9 @@ internal sealed partial class FunctionLifter
     /// <summary>The jumps, with what the register has.</summary>
     private readonly List<(CodePlace Place, Value Value)> _jumps = [];
 
+    /// <summary>The jumps to what is taken for the address of a function, with the register.</summary>
+    private readonly List<(CodePlace Place, Value Value, uint Register)> _jumpsToOthers = [];
+
     /// <summary>What the constants stand for that this function has the address of.</summary>
     private readonly Dictionary<Constant, Reference> _references = new(ReferenceEqualityComparer.Instance);
 
@@ -122,8 +125,11 @@ internal sealed partial class FunctionLifter
         }
         else
         {
-            Missing("a jump of machine code through a register that no table explains", OriginOf(instruction.Rn, value));
-            _build.Trap();
+            // (it has to be another function's: whether it can be shows once all of this one is there)
+            _jumpsToOthers.Add((_place, value, instruction.Rn));
+            _waysBack.Add((_place, Read64(LinkRegister), IsOwn: true));
+            CallPointer(value);
+            Return();
         }
     }
 
@@ -332,15 +338,15 @@ internal sealed partial class FunctionLifter
     }
 
     /// <summary>What shows only when all of the function is there.</summary>
-    private Dictionary<CodePlace, string> FindProblems()
+    private Dictionary<CodePlace, (string Text, string? Note)> FindProblems()
     {
-        var problems = new Dictionary<CodePlace, string>();
+        var problems = new Dictionary<CodePlace, (string, string?)>();
         var known = new Dictionary<Value, bool>(ReferenceEqualityComparer.Instance);
         foreach (var (place, value) in _stackWrites)
         {
             if (!IsOfStack(value, known))
             {
-                problems.TryAdd(place, "a switch of machine code to another stack");
+                problems.TryAdd(place, ("a switch of machine code to another stack", null));
             }
         }
 
@@ -350,18 +356,51 @@ internal sealed partial class FunctionLifter
             seen.Clear();
             if (MayBeCode(value))
             {
-                problems.TryAdd(place, ReturnOrJump);
+                problems.TryAdd(place, (ReturnOrJump, null));
                 continue;
             }
 
             seen.Clear();
             if (!isOwn && !HasWayBack(value))
             {
-                problems.TryAdd(place, ReturnToUnknown);
+                problems.TryAdd(place, (ReturnToUnknown, null));
+            }
+        }
+
+        foreach (var (place, value, register) in _jumpsToOthers)
+        {
+            seen.Clear();
+            if (register == LinkRegister || !MayBeFunction(value))
+            {
+                problems.TryAdd(place, ("a jump of machine code through a register that no table explains", OriginOf(register, value)));
             }
         }
 
         return problems;
+
+        // Something that was not computed here: from the caller, a function, or a variable. (A table that is not understood
+        // is one that nothing writes)
+        bool MayBeFunction(Value value)
+        {
+            value = Known(value);
+            return !seen.Add(value) || value switch
+            {
+                PhiInst phi => Array.TrueForAll(phi.Operands, MayBeFunction),
+                Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeFunction(one) && MayBeFunction(other),
+                LoadInst { Operands: [var place] } => !IsOfConstants(place),
+                CallInst or Argument => true,
+                Instruction { Op: Opcode.PtrToInt, Operands: [Argument] } => true,
+                _ => ReferenceOf(value) is { IsCode: false },
+            };
+        }
+
+        bool IsOfConstants(Value value)
+        {
+            value = Known(value);
+            return seen.Add(value) && (ReferenceOf(value) is { } reference
+                ? _source.AddressOf(reference).In is ElfSection
+                : value is Instruction { Operands: var operands } and not LoadInst && Array.Exists(operands, IsOfConstants));
+        }
 
         bool MayBeCode(Value value)
         {

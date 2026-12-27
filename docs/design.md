@@ -292,8 +292,11 @@ larger.
 - The table itself has zeros in the place of what jumps go by, as code has no place in memory. So has other data with a
   distance to code, of which a warning tells.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- A jump that is not understood is an error. In twelve libraries (dav1d's 169 tables among them) there is none but
-  musl's `longjmp`, which is [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
+- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
+  function or from a variable: as with a branch, the arguments stay where they are, also those on the stack.
+- A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
+  twelve libraries (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
+  [another matter here](#going-back-to-a-place-setjmp-and-longjmp).
 
 **An instruction that the processor does not have** tells the program, if it can be told: a function `void
 __rilica_fault(int signal, int code)` that the program defines is called with `SIGILL` and `ILL_ILLOPC`. Libraries find

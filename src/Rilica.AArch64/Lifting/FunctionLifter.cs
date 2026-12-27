@@ -85,9 +85,9 @@ internal sealed partial class FunctionLifter
     /// <param name="JoinsNothing">The places where all that lead there have the same in a register (<see cref="Registers"/>).</param>
     /// <param name="Stack">What the function does with the machine's stack; null for the first, which is to show it.</param>
     /// <param name="Problems">What is not translated and shows only when all of the function is looked at.</param>
-    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, string> Problems)
+    private sealed record Findings(IReadOnlySet<(int Block, int Register)> JoinsNothing, StackUse? Stack, IReadOnlyDictionary<CodePlace, (string Text, string? Note)> Problems)
     {
-        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, string>());
+        public static readonly Findings None = new(new HashSet<(int, int)>(), Stack: null, new Dictionary<CodePlace, (string, string?)>());
     }
 
     private FunctionLifter(ILiftingContext context, MachineCodeObject source, CodeGraph graph, Function function, Findings findings)
@@ -212,9 +212,9 @@ internal sealed partial class FunctionLifter
             {
                 _place = block.PlaceOf(n);
                 _relocation = _source.RelocationAt(_place);
-                if (_findings.Problems.TryGetValue(_place, out string? problem))
+                if (_findings.Problems.TryGetValue(_place, out var problem))
                 {
-                    Missing(problem);
+                    Missing(problem.Text, problem.Note);
                 }
 
                 Translate(block.Instructions[n], block);

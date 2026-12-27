@@ -167,6 +167,12 @@ internal sealed partial class FunctionLifter
         }
 
         _callsOfAny.Add((_place, address));
+        CallPointer(address);
+    }
+
+    /// <summary>A call of whatever an address is, by the program's table of functions.</summary>
+    private void CallPointer(Value address)
+    {
         var function = _context.PointerCall;
         CallWithRegisters(CallSummary.Anything, block => _build.Call(function, function.FunctionType, [], [block, address]));
     }
