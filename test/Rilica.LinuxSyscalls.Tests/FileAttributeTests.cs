@@ -67,11 +67,21 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
                 if (write_to(fd, "text") != 4 || rename("file", "renamed") || create("other", 0, 0644) || rename("other", "renamed")) return 4;
                 if (chmod("renamed", 0444) || unlink("renamed") || access("renamed", 0) != -2) return 5;
 
-                if (chmod("none", 0644) != -2 || CALL(52, 77, 0644, 0, 0, 0) != -9 || make_directory("inner", 0755) || chmod("inner", 0755)) return 6;
-                return 0;
+                return make_directory("inner", 0755) || chmod("inner", 0755) ? 6 : 0;
             }
             """);
         Assert.Equal(0, program.Call<long>("check"));
+    }
+
+    [Fact]
+    public void SaysWhyThereIsNoModeToChange()
+    {
+        using var program = Build(
+            """
+            long of(long none) { return chmod(none ? "none" : "none/file", 0644); }
+            long of_descriptor(void) { return CALL(52, 77, 0644, 0, 0, 0); }
+            """);
+        Assert.Equal((-2, -2, -9), (program.Call<long>("of", 1L), program.Call<long>("of", 0L), program.Call<long>("of_descriptor")));
     }
 
     [Fact]

@@ -59,8 +59,10 @@ internal static unsafe partial class HostKernel
             const int AnyoneMayWrite = 0x92;
             if (file.IsInvalid)
             {
-                // (.NET itself has exceptions of other types for some of them, which tell a program nothing)
-                throw new IOException(Marshal.GetLastPInvokeErrorMessage(), Marshal.GetHRForLastWin32Error());
+                // (.NET itself has exceptions of other types for some of them, which tell a program nothing. To ask for the message
+                // takes the last error away)
+                int error = Marshal.GetHRForLastWin32Error();
+                throw new IOException(Marshal.GetPInvokeErrorMessage(error & 0xffff), error);
             }
 
             // (what is in a directory has nothing to do with this attribute of it)

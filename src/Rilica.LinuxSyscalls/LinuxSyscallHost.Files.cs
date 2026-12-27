@@ -874,9 +874,14 @@ public sealed partial class LinuxSyscallHost
                 HostKernel.CompleteMode(handle, modeOfNew);
             }
         }
-        else if (HostKernel.OpenByRuntime(hostPath, mode, access, out handle) is < 0 and var error)
+        else if (!HostKernel.TryOpenByRuntime(hostPath, mode, access, out handle))
         {
-            return error;
+            // (it may be that another thread is just deleting the file, which has the name until it is done with that)
+            using var name = Use(hostPath);
+            if (HostKernel.OpenByRuntime(hostPath, mode, access, out handle) is < 0 and var error)
+            {
+                return error;
+            }
         }
 
         var file = new FileDescriptor(this, handle, access, hostPath);
