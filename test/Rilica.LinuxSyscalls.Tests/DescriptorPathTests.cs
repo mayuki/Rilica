@@ -56,6 +56,7 @@ public sealed class DescriptorPathTests : IDisposable
             int errors = put("/dev/stdout", "output\n") | put(path(directory, 1), "by number\n") | put(path(directory, file), "own\n");
             int same = is("/dev/stdout", file) & is(path(directory, 1), file) & is(path(directory, file), file);
             dup2(before, 1);
+            same &= readlink("/dev/stdout", text, sizeof text) > 0 || errno == EINVAL;
             printf("%d %d %d", errors, same, is(path(directory, before), before));
             fflush(stdout);
             printf("%d\n", put("/dev/stdout", " to the stream "));
@@ -72,8 +73,8 @@ public sealed class DescriptorPathTests : IDisposable
             // A directory leads to what is in it
             sprintf(name, "%s/%d/inner", directory, folder);
             printf("%d %d", is(name, 0) >= 0, is(path(directory, folder), folder));
-            printf(" %s", strstr(realpath(path(directory, folder), text), "/folder"));
-            printf(" %s\n", strstr(realpath(path(directory, file), text), "/file"));
+            printf(" %s", strrchr(realpath(path(directory, folder), text), '/'));
+            printf(" %s\n", strrchr(realpath(path(directory, file), text), '/'));
 
             DIR *list = opendir(directory);
             for (struct dirent *entry; (entry = readdir(list));) {
