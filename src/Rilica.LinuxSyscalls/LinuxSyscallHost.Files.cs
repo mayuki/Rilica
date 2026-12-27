@@ -143,6 +143,15 @@ public sealed partial class LinuxSyscallHost
 
         public long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => HostKernel.WriteFile(Handle, buffers, _appends);
 
+        /// <summary>
+        /// Reads or writes at a place of the call's own, and leaves the file's where it is. But what is opened to be written
+        /// behind its end is written there, as Linux has it and POSIX has not.
+        /// </summary>
+        public long TransferAt(ReadOnlySpan<HostKernel.Buffer> buffers, long place, bool write) =>
+            write && !HostKernel.AppendsAtAnyPlace && GetFlags() is >= 0 and var flags && (flags & OpenAppend) != 0
+                ? HostKernel.WriteBehindEnd(Handle, buffers)
+                : HostKernel.TransferAt(Handle, buffers, place, write);
+
         public override void Dispose()
         {
             HostKernel.EndLocks(Handle, staysOpen: false, host.LockingProgram);
@@ -1110,7 +1119,7 @@ public sealed partial class LinuxSyscallHost
             SystemWait.LookBeforeCall();
         }
 
-        long result = at is { } place ? HostKernel.TransferAt(file.Handle, buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);
+        long result = at is { } place ? file.TransferAt(buffers, place, write) : write ? file.Write(buffers) : file.Read(buffers);
         if (write)
         {
             HostKernel.FollowGrowth(file.Handle);
@@ -1150,7 +1159,7 @@ public sealed partial class LinuxSyscallHost
             fixed (byte* start = copy)
             {
                 ReadOnlySpan<HostKernel.Buffer> one = [new HostKernel.Buffer(start, buffer.Length)];
-                done = at is { } place ? HostKernel.TransferAt(file.Handle, one, place + total, write) : write ? file.Write(one) : file.Read(one);
+                done = at is { } place ? file.TransferAt(one, place + total, write) : write ? file.Write(one) : file.Read(one);
             }
 
             if (done < 0)
