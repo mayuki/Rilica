@@ -20,8 +20,14 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Has the program read or write a stream of the application's as one of its standard streams.</summary>
     private void SetStream(int number, Stream stream)
     {
-        var channel = new StreamChannel(this, stream);
-        _channels.Add(channel);
+        // (one that is two of them is like a pipe that is: what the program writes to either comes one after the other)
+        var channel = _channels.Find(channel => channel.IsOf(stream));
+        if (channel is null)
+        {
+            channel = new StreamChannel(this, stream);
+            _channels.Add(channel);
+        }
+
         _descriptors[number] = new StreamDescriptor(number, stream, isTerminal: false) { Channel = channel };
     }
 
@@ -54,14 +60,31 @@ public sealed partial class LinuxSyscallHost
         /// <summary>Whether a read is over whose result the program has not seen: bytes, the end of the stream, or an error.</summary>
         private bool _hasResult;
 
-        /// <summary>Whether somebody waits for the stream all the time (<c>epoll</c>), so that it is read ahead of the program.</summary>
-        private bool _isWatched;
+        /// <summary>
+        /// Who waits for something to read all the time: an epoll, and the program's descriptor that it was told. While there is one,
+        /// the stream is read ahead of the program.
+        /// </summary>
+        private readonly HashSet<(HostDescriptor Epoll, StreamDescriptor Descriptor)> _watches = [];
+
+        /// <summary>
+        /// For each of the program's descriptors that is waited for beside others, one that has something for as long as
+        /// <see cref="_hasResult"/> says so. An epoll tells by these which descriptor it is, and that it was closed.
+        /// </summary>
+        private readonly Dictionary<StreamDescriptor, HostDescriptor> _counters = [];
 
         private Task _reading = Task.CompletedTask, _writing = Task.CompletedTask;
+
+        /// <summary>
+        /// Held by the thread that writes, until the stream has taken what it writes. (It is not the stream itself, which may lock that
+        /// where it goes on, on another thread.)
+        /// </summary>
+        private readonly Lock _writes = new();
         private byte[] _outgoing = [];
 
-        /// <summary>Has something for as long as <see cref="_hasResult"/> says so, for whoever waits for several descriptors.</summary>
-        private HostDescriptor? _counter;
+        public bool IsOf(Stream other) => other == stream;
+
+        /// <summary>Whether the program would not wait for something to read, by any of its descriptors of the stream.</summary>
+        public bool IsNonBlocking { get; set; }
 
         // ---- Reading ----
 
@@ -125,17 +148,17 @@ public sealed partial class LinuxSyscallHost
                     return true;
                 }
 
-                (error, _error, _hasResult) = (_error, null, false);
-                readsAhead = _isWatched && error is null;
-                Tell(hasResult: false);
+                (error, _error) = (_error, null);
+                readsAhead = _watches.Count > 0;
+                SetHasResult(false);
             }
 
-            error?.Throw();
             if (readsAhead)
             {
                 ReadAhead(LargestPiece);
             }
 
+            error?.Throw();
             return true;
         }
 
@@ -189,59 +212,103 @@ public sealed partial class LinuxSyscallHost
 
             lock (_lock)
             {
-                (_start, _count, _error, _hasResult) = (0, count, error, true);
-                Tell(hasResult: true);
+                // (the read is over before anybody knows of the result: who takes that at once begins the next one)
+                (_start, _count, _error) = (0, count, error);
+                ended.SetResult();
+                SetHasResult(true);
             }
-
-            ended.SetResult();
         }
 
         // ---- Waiting for one of several ----
 
         /// <summary>
-        /// What the system waits for in place of the stream. It has room at all times, and so the program is told that it may
-        /// write: the write then waits, as one to a pipe does that has not room for all.
+        /// What the system waits for in place of a descriptor of the stream. It has room at all times, and so the program is told that
+        /// it may write: the write then waits, as one to a pipe does that has not room for all.
         /// </summary>
         /// <param name="counter">A descriptor that has something once something can be read.</param>
         /// <returns>0, or an error.</returns>
-        public long GetCounter(out HostDescriptor? counter)
+        public long GetCounter(StreamDescriptor descriptor, out HostDescriptor? counter)
         {
             lock (_lock)
             {
-                long result = _counter is null ? host.SystemDescriptors.CreateCounter(0, 0, out _counter) : 0;
-                counter = _counter;
-                if (result >= 0 && _hasResult)
+                if (descriptor.IsClosed)
                 {
-                    Tell(hasResult: true);
+                    counter = null;
+                    return Error(LinuxErrno.BadDescriptor);
+                }
+
+                if (_counters.TryGetValue(descriptor, out counter))
+                {
+                    return 0;
+                }
+
+                long result = host.SystemDescriptors.CreateCounter(_hasResult ? 1u : 0, 0, out counter);
+                if (result >= 0)
+                {
+                    _counters.Add(descriptor, counter!);
                 }
 
                 return Math.Min(result, 0);
             }
         }
 
-        private bool _isTold;
-
-        private unsafe void Tell(bool hasResult)
+        private unsafe void SetHasResult(bool hasResult)
         {
-            if (_counter is null || hasResult == _isTold)
-            {
-                return;
-            }
-
+            _hasResult = hasResult;
             ulong value = 1;
             HostKernel.Buffer buffer = new(&value, sizeof(ulong));
-            _ = hasResult ? _counter.Write([buffer]) : _counter.Read([buffer]);
-            _isTold = hasResult;
+            foreach (var counter in _counters.Values)
+            {
+                _ = hasResult ? counter.Write([buffer]) : counter.Read([buffer]);
+            }
         }
 
-        /// <summary>Has the counter say whether something can be read, for one that waits for it now.</summary>
-        /// <param name="always">Whether that one goes on waiting for whatever comes later.</param>
-        public void Watch(bool always)
+        /// <summary>Has the counters say whether something can be read, for one that waits for it now.</summary>
+        public void Look()
         {
             if (stream.CanRead)
             {
-                _isWatched |= always;
                 ReadAhead(LargestPiece);
+            }
+        }
+
+        /// <summary>Has the counters say so from now on, for an epoll, or no more.</summary>
+        public void Watch(HostDescriptor epoll, StreamDescriptor descriptor, bool watches)
+        {
+            lock (_lock)
+            {
+                if (!watches || descriptor.IsClosed)
+                {
+                    _watches.Remove((epoll, descriptor));
+                    return;
+                }
+
+                _watches.Add((epoll, descriptor));
+            }
+
+            Look();
+        }
+
+        /// <summary>The program has closed all of its epolls.</summary>
+        public void EndWatches()
+        {
+            lock (_lock)
+            {
+                _watches.Clear();
+            }
+        }
+
+        /// <summary>The program has closed one of its descriptors of the stream, which itself stays open.</summary>
+        public void Close(StreamDescriptor descriptor)
+        {
+            lock (_lock)
+            {
+                descriptor.IsClosed = true;
+                _watches.RemoveWhere(watch => watch.Descriptor == descriptor);
+                if (_counters.Remove(descriptor, out var counter))
+                {
+                    counter.Close();
+                }
             }
         }
 
@@ -253,37 +320,47 @@ public sealed partial class LinuxSyscallHost
         /// </summary>
         public unsafe long Write(ReadOnlySpan<HostKernel.Buffer> buffers)
         {
-            if (host.CurrentSignals.Group.HasEnded)
+            lock (_writes)
             {
-                // (while the thread waited for another one's write)
-                return Error(LinuxErrno.Interrupted);
-            }
-
-            long total = 0;
-            foreach (var buffer in buffers)
-            {
-                for (long done = 0; done < (long)buffer.Length;)
+                if (host.CurrentSignals.Group.HasEnded)
                 {
-                    int size = (int)Math.Min((long)buffer.Length - done, LargestPiece);
-                    if (_outgoing.Length < size)
-                    {
-                        _outgoing = new byte[size];
-                    }
-
-                    new ReadOnlySpan<byte>((byte*)buffer.Start + done, size).CopyTo(_outgoing);
-                    if (!Finish(WriteAsync(size)))
-                    {
-                        return Error(LinuxErrno.Interrupted);
-                    }
-
-                    done += size;
+                    // (while the thread waited for another one's write)
+                    return Error(LinuxErrno.Interrupted);
                 }
 
-                total += (long)buffer.Length;
-            }
+                long total = 0;
+                foreach (var buffer in buffers)
+                {
+                    for (long done = 0; done < (long)buffer.Length;)
+                    {
+                        int size = (int)Math.Min((long)buffer.Length - done, LargestPiece);
+                        if (_outgoing.Length < size)
+                        {
+                            _outgoing = new byte[size];
+                        }
 
-            // What the program says is seen when it says it: its C library has done the buffering
-            return Finish(FlushAsync()) ? total : Error(LinuxErrno.Interrupted);
+                        new ReadOnlySpan<byte>((byte*)buffer.Start + done, size).CopyTo(_outgoing);
+                        try
+                        {
+                            if (!Finish(WriteAsync(size)))
+                            {
+                                return Error(LinuxErrno.Interrupted);
+                            }
+                        }
+                        catch (Exception exception) when (total > 0 && ErrnoOf(exception) is not null)
+                        {
+                            // (as on Linux: what was written before counts, and the next write has the error)
+                            return total;
+                        }
+
+                        done += size;
+                        total += size;
+                    }
+                }
+
+                // What the program says is seen when it says it: its C library has done the buffering
+                return Finish(FlushAsync()) ? total : Error(LinuxErrno.Interrupted);
+            }
         }
 
         private Task WriteAsync(int size)
@@ -329,10 +406,11 @@ public sealed partial class LinuxSyscallHost
         /// <summary>Has the stream leave off what it does for the program, and waits for a time until it has: its owner goes on with it.</summary>
         public void End(TimeSpan patience)
         {
-            _hasEnded.Cancel();
+            // (what the stream does as it is told may take long as well, or fail)
+            var cancelling = _hasEnded.CancelAsync();
             try
             {
-                Task.WaitAll([_reading, _writing], patience);
+                Task.WaitAll([cancelling, _reading, _writing], patience);
             }
             catch (AggregateException)
             {
@@ -341,8 +419,13 @@ public sealed partial class LinuxSyscallHost
 
             lock (_lock)
             {
-                _counter?.Close();
-                _counter = null;
+                foreach (var counter in _counters.Values)
+                {
+                    counter.Close();
+                }
+
+                _counters.Clear();
+                _watches.Clear();
             }
         }
     }

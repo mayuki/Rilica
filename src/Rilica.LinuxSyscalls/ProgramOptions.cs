@@ -42,7 +42,11 @@ public sealed class ProgramOptions
     public bool StartsProcesses { get; init; }
 
     /// <summary>The signal that a program is asked to end by (<see cref="RunningProgram.StopAsync"/>).</summary>
-    public ProgramSignal StopSignal { get; init; } = ProgramSignal.Terminate;
+    public ProgramSignal StopSignal
+    {
+        get;
+        init => field = Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value), value, null);
+    } = ProgramSignal.Terminate;
 
     /// <summary>For how long a program may go on after <see cref="StopSignal"/>, before it is ended.</summary>
     public TimeSpan StopTimeout

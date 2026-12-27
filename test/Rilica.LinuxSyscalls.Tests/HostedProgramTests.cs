@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO.Pipelines;
 using System.Text;
 using Rilica.TestSupport;
@@ -80,6 +81,63 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 return 0;
             }
 
+            static int epoll;
+            static int watch(int operation, int descriptor)
+            {
+                struct epoll_event event = { EPOLLIN, { .fd = descriptor } };
+                return epoll_ctl(epoll, operation, descriptor, &event);
+            }
+
+            /* Returns what the program got for each byte that it has had: one at a time, and each as soon as it is there */
+            static int answers(void)
+            {
+                char c;
+                struct epoll_event got;
+                epoll = epoll_create1(0);
+                CHECK(watch(EPOLL_CTL_ADD, 0) == 0 && fcntl(0, F_SETFL, O_NONBLOCK) == 0);
+                for (;;)
+                {
+                    CHECK(epoll_wait(epoll, &got, 1, -1) == 1);
+                    ssize_t n;
+                    while ((n = read(0, &c, 1)) == 1) CHECK(write(1, &c, 1) == 1);
+                    if (n == 0) return 0;
+                    CHECK(errno == EAGAIN);
+                }
+            }
+
+            static int watches(void)
+            {
+                char c;
+                struct epoll_event got[3];
+                epoll = epoll_create1(0);
+                int second = dup(0);
+                CHECK(watch(EPOLL_CTL_ADD, 0) == 0 && watch(EPOLL_CTL_ADD, second) == 0);
+                CHECK(watch(EPOLL_CTL_ADD, 0) == -1 && errno == EEXIST);
+
+                /* an error is told as anything is that a read does not wait for, and so is what comes after it */
+                CHECK(epoll_wait(epoll, got, 3, -1) == 2 && read(0, &c, 1) == -1 && errno == EIO);
+                CHECK(epoll_wait(epoll, got, 3, -1) == 2 && read(second, &c, 1) == 1 && c == 'a');
+
+                /* one that is closed is watched no more, and the other one still is */
+                CHECK(close(0) == 0);
+                CHECK(epoll_wait(epoll, got, 3, -1) == 1 && got[0].data.fd == second && read(second, &c, 1) == 1 && c == 'b');
+                CHECK(dup2(second, 0) == 0 && watch(EPOLL_CTL_DEL, second) == 0 && watch(EPOLL_CTL_ADD, 0) == 0);
+                CHECK(epoll_wait(epoll, got, 3, -1) == 1 && got[0].data.fd == 0 && read(0, &c, 1) == 1 && c == 'c');
+                return 0;
+            }
+
+            /* Reads what an epoll told of, after it is no longer watched for that reason */
+            static int leaves(const char *how)
+            {
+                static char buffer[1 << 16];
+                struct epoll_event got, none = { EPOLLOUT };
+                epoll = epoll_create1(0);
+                CHECK(watch(EPOLL_CTL_ADD, 0) == 0 && epoll_wait(epoll, &got, 1, -1) == 1);
+                CHECK((!strcmp(how, "remove") ? watch(EPOLL_CTL_DEL, 0) : !strcmp(how, "change") ? epoll_ctl(epoll, EPOLL_CTL_MOD, 0, &none) : close(epoll)) == 0);
+                CHECK(read(0, buffer, sizeof buffer) == sizeof buffer);
+                return 0;
+            }
+
             int main(int count_of_arguments, char **arguments)
             {
                 const char *command = count_of_arguments > 1 ? arguments[1] : "";
@@ -104,6 +162,17 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 if (!strcmp(command, "null")) return *(volatile int *)0;
                 if (!strcmp(command, "memory")) return memory();
                 if (!strcmp(command, "waits")) return waits();
+                if (!strcmp(command, "answers")) return answers();
+                if (!strcmp(command, "watches")) return watches();
+                if (!strcmp(command, "leaves")) return leaves(arguments[2]);
+                if (!strcmp(command, "large"))
+                {
+                    static char buffer[1 << 17];
+                    CHECK(write(1, buffer, sizeof buffer) == 1 << 16);
+                    CHECK(write(1, buffer, sizeof buffer) == -1 && errno == EIO);
+                    return 0;
+                }
+
                 if (!strcmp(command, "copy"))
                 {
                     char buffer[1000];
@@ -342,6 +411,9 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         public MemoryStream Written { get; } = new();
         public Func<Memory<byte>, CancellationToken, ValueTask<int>> OnRead { get; init; } = static (_, _) => new(0);
         public Exception? WriteError { get; init; }
+
+        /// <summary>How many writes succeed before that.</summary>
+        public int WritesBeforeError { get; set; }
         public int Closed { get; private set; }
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => OnRead(buffer, cancellationToken);
@@ -349,12 +421,16 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             await Task.Yield();
-            if (WriteError is not null)
+            if (WriteError is not null && WritesBeforeError-- <= 0)
             {
                 throw WriteError;
             }
 
-            Written.Write(buffer.Span);
+            // (as many streams do, which nobody else is to lock)
+            lock (this)
+            {
+                Written.Write(buffer.Span);
+            }
         }
 
         public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -437,6 +513,91 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         var failure = await Assert.ThrowsAsync<ProgramFailedException>(() => _program.RunAsync(
             new ProgramOptions { Arguments = ["fresh"], StandardOutput = new AsynchronousStream { WriteError = error } }, Cancellation));
         Assert.Same(error, failure.InnerException);
+    }
+
+    [Fact]
+    public async Task IsToldOfAllThatComesWhileItReads()
+    {
+        // (many, so that a read of the program's is at every point of one of the stream's)
+        const int Programs = 8, Bytes = 3000;
+        await Task.WhenAll(Enumerable.Range(0, Programs).Select(async _ =>
+        {
+            Pipe input = new(), output = new();
+            var run = _program.RunAsync(new ProgramOptions { Arguments = ["answers"], StandardInput = input.Reader.AsStream(), StandardOutput = output.Writer.AsStream() }, Cancellation);
+            for (int i = 0; i < Bytes; i++)
+            {
+                await input.Writer.WriteAsync(new[] { (byte)i }, Cancellation);
+                var answer = await output.Reader.ReadAsync(Cancellation).AsTask().WaitAsync(s_patience, Cancellation);
+                Assert.Equal((byte)i, Assert.Single(answer.Buffer.ToArray()));
+                output.Reader.AdvanceTo(answer.Buffer.End);
+            }
+
+            await input.Writer.CompleteAsync();
+            Assert.Equal(0, await run.WaitAsync(s_patience, Cancellation));
+        }));
+    }
+
+    [Fact]
+    public async Task WatchesEachOfItsDescriptorsOfAStream()
+    {
+        int reads = 0;
+        var input = new AsynchronousStream
+        {
+            OnRead = async (buffer, _) =>
+            {
+                await Task.Yield();
+                if (reads++ == 0)
+                {
+                    throw new IOException("the line is cut");
+                }
+
+                buffer.Span[0] = (byte)('a' + reads - 2);
+                return 1;
+            },
+        };
+        using var error = new MemoryStream();
+        int exitCode = await _program.RunAsync(new ProgramOptions { Arguments = ["watches"], StandardInput = input, StandardError = error }, Cancellation).WaitAsync(s_patience, Cancellation);
+        Assert.Equal((0, ""), (exitCode, TextOf(error)));
+    }
+
+    [Theory]
+    [InlineData("remove")]
+    [InlineData("change")]
+    [InlineData("close")]
+    public async Task LeavesWhatItNoLongerWaitsFor(string how)
+    {
+        using MemoryStream input = new(new byte[1 << 18]), error = new();
+        int exitCode = await _program.RunAsync(new ProgramOptions { Arguments = ["leaves", how], StandardInput = input, StandardError = error }, Cancellation).WaitAsync(s_patience, Cancellation);
+        Assert.Equal((0, ""), (exitCode, TextOf(error)));
+        Assert.Equal(1 << 16, input.Position);
+    }
+
+    [Fact]
+    public async Task IsToldHowMuchAStreamHasTakenBeforeAnError()
+    {
+        var output = new AsynchronousStream { WriteError = new IOException("the disk is full"), WritesBeforeError = 1 };
+        using var error = new MemoryStream();
+        int exitCode = await _program.RunAsync(new ProgramOptions { Arguments = ["large"], StandardOutput = output, StandardError = error }, Cancellation).WaitAsync(s_patience, Cancellation);
+        Assert.Equal((0, "", 1 << 16), (exitCode, TextOf(error), output.Written.Length));
+    }
+
+    [Fact]
+    public async Task EndsWhateverAStreamDoesAsItIsToLeaveOff()
+    {
+        // (.NET hands on what is thrown there to whoever has cancelled)
+        var begun = new TaskCompletionSource();
+        var input = new AsynchronousStream
+        {
+            OnRead = (_, cancellation) =>
+            {
+                cancellation.Register(static () => throw new InvalidOperationException("not now"));
+                begun.SetResult();
+                return new(Task.Delay(Timeout.Infinite, cancellation).ContinueWith(static _ => 0, TaskScheduler.Default));
+            },
+        };
+        await using var program = _program.Start(new ProgramOptions { Arguments = ["copy"], StandardInput = input });
+        await begun.Task.WaitAsync(s_patience, Cancellation);
+        Assert.Equal(128 + 15, await program.StopAsync().WaitAsync(s_patience, Cancellation));
     }
 
     [Fact]
@@ -562,6 +723,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
     public void OptionsAreChecked()
     {
         Assert.Throws<ArgumentOutOfRangeException>(static () => new ProgramOptions { StopTimeout = TimeSpan.FromSeconds(-2) });
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new ProgramOptions { StopSignal = (ProgramSignal)11 });
         Assert.Throws<ArgumentNullException>(() => _program.Start(null!));
         Assert.Equal(Timeout.InfiniteTimeSpan, new ProgramOptions { StopTimeout = Timeout.InfiniteTimeSpan }.StopTimeout);
     }
