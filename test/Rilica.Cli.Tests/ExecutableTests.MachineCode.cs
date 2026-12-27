@@ -325,6 +325,62 @@ public sealed partial class ExecutableTests
         Assert.Equal((0, "200000 200000 -200000 200000 200000 200000", ""), Run());
     }
 
+    // (Nothing in these loops is a system call. Where nobody looks for signals, those that count end after some seconds.)
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void ALoopThatWaitsForTheHandlerOfASignalEnds(string model)
+    {
+        const string assembly =
+            """
+                .globl wait_loading, wait_counting, wait_storing_first
+            wait_loading:
+            1:  ldr w1, [x0]
+                cbz w1, 1b
+                mov w0, w1
+                ret
+            wait_counting:
+            1:  ldr w1, [x0]
+                cbnz w1, 2f
+                ldr x2, [x0, #8]
+                add x2, x2, #1
+                str x2, [x0, #8]
+                tbz x2, #33, 1b
+            2:  mov w0, w1
+                ret
+            wait_storing_first:
+                mov x2, #0
+            1:  str x2, [x0, #8]
+                add x2, x2, #1
+                ldr w1, [x0]
+                cmp w1, #0
+                b.ne 2f
+                tbz x2, #33, 1b
+            2:  mov w0, w1
+                ret
+            """;
+        const string source =
+            """
+            #include <signal.h>
+            #include <stdio.h>
+            #include <sys/time.h>
+            struct place { volatile sig_atomic_t stop; volatile long rounds; } place;
+            int wait_loading(struct place *), wait_counting(struct place *), wait_storing_first(struct place *);
+            static void stop(int signal) { place.stop = 1; }
+            static void after(int milliseconds) { place.stop = place.rounds = 0; setitimer(ITIMER_REAL, &(struct itimerval) { { 0, 0 }, { 0, milliseconds * 1000 } }, 0); }
+            int main(void)
+            {
+                struct sigaction action = { .sa_handler = stop };
+                sigaction(SIGALRM, &action, 0);
+                after(100); printf("%d", wait_loading(&place));
+                after(100); printf("%d", wait_counting(&place));
+                after(100); printf("%d", wait_storing_first(&place));
+            }
+            """;
+        Assert.Equal(0, CompileWithAssembly(["--executable", "--address-model", model], source, assembly));
+        Assert.Equal((0, "111", ""), Run());
+    }
+
     // (each of the threads looks at the place for some time before the value is there, so that its loop is optimized then)
     [Fact]
     public void ALoopThatWaitsForAnotherThreadSeesWhatItStores()

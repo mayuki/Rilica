@@ -3,15 +3,22 @@ using Rilica.IR;
 namespace Rilica.AArch64.Lifting;
 
 /// <summary>
-/// The loops of a function that wait for another thread by looking at a place in memory again and again. A processor
-/// comes to see what is stored there, whichever load the machine code has. .NET's JIT may do such a load once, before the
-/// loop, unless it is a volatile one; and then the loop does not end.
+/// The loops of a function that wait for another thread, or for the handler of a signal, by looking at a place in memory
+/// again and again. A processor comes to see what is stored there, whichever load the machine code has. Here it takes a
+/// volatile one, for two reasons: .NET's JIT may do any other once, before the loop, and before a volatile one the compiler
+/// looks for signals (<c>SignalLooks</c>), whose handlers run nowhere else in a loop without system calls.
 /// </summary>
 /// <remarks>
 /// <para>
-/// It does so where the address stays the same in the loop and the loop stores nothing, wherever that would be. So only the
-/// loads of such loops are made volatile. Where another thread has no part in it, that is one more load in each round, which
-/// the machine code has as well.
+/// The JIT does so where the address stays the same in the loop and the loop stores nothing, wherever that would be. So all
+/// such loads of such loops are made volatile. Where another thread has no part in it, that is one more load in each round,
+/// which the machine code has as well.
+/// </para>
+/// <para>
+/// In a loop that does store something, and counts its rounds while it waits, the load is done in each round as it is, and
+/// only the signal would be missing. There it is made volatile if a branch of the loop depends on what it loads: one that ends
+/// the loop, or one to what is done about the signal. The branches of a loop that computes go by registers, so it has no such
+/// load, and would be slower with one.
 /// </para>
 /// <para>
 /// The loop may be one of the caller too, with a function in it that is a load and little else, which the JIT puts in place of
@@ -34,10 +41,15 @@ internal static class WaitingLoops
         var storing = function.Blocks.Where(static block => block.Instructions.Exists(Stores)).ToHashSet();
         foreach (var (last, first) in WaysBack(function.Blocks[0], predecessors))
         {
-            if (LoopOf(first, last, predecessors, storing) is { } loop)
+            var loop = LoopOf(first, last, predecessors);
+            var inLoop = LoadsAtTheSame(loop, own);
+            if (inLoop.Count > 0 && loop.Overlaps(storing))
             {
-                LoadsAtTheSame(loop, own).ForEach(static load => load.IsVolatile = true);
+                var deciding = WhatDecides(loop);
+                inLoop.RemoveAll(load => !deciding.Contains(load));
             }
+
+            inLoop.ForEach(static load => load.IsVolatile = true);
         }
 
         if (storing.Count == 0 && LoadsAtTheSame([.. function.Blocks], own) is { Count: <= Few } loads)
@@ -101,19 +113,13 @@ internal static class WaitingLoops
         _ => [],
     };
 
-    /// <summary>The blocks of a loop, by its first and its last; null where one of them stores something.</summary>
-    private static HashSet<BasicBlock>? LoopOf(
-        BasicBlock first, BasicBlock last, Dictionary<BasicBlock, List<BasicBlock>> predecessors, HashSet<BasicBlock> storing)
+    /// <summary>The blocks of a loop, by its first and its last.</summary>
+    private static HashSet<BasicBlock> LoopOf(BasicBlock first, BasicBlock last, Dictionary<BasicBlock, List<BasicBlock>> predecessors)
     {
         var loop = new HashSet<BasicBlock> { first, last };
         var pending = new Stack<BasicBlock>(loop);
         while (pending.TryPop(out var block))
         {
-            if (storing.Contains(block))
-            {
-                return null;
-            }
-
             foreach (var before in block == first ? [] : predecessors[block])
             {
                 if (loop.Add(before))
@@ -124,6 +130,22 @@ internal static class WaitingLoops
         }
 
         return loop;
+    }
+
+    /// <summary>The instructions of a loop that have a part in where its branches go.</summary>
+    private static HashSet<Value> WhatDecides(HashSet<BasicBlock> loop)
+    {
+        var found = new HashSet<Value>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<Value>(loop.SelectMany(static block => block.Terminator.Operands));
+        while (pending.TryPop(out var part))
+        {
+            if (part is Instruction made && loop.Contains(made.Parent) && found.Add(made))
+            {
+                Array.ForEach(made.Operands, pending.Push);
+            }
+        }
+
+        return found;
     }
 
     /// <summary>

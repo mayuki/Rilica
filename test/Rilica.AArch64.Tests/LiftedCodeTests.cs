@@ -439,5 +439,30 @@ public sealed class LiftedCodeTests
         Assert.Equal(isVolatile, Assert.Single(loads).IsVolatile);
     }
 
+    // Before a volatile load the program looks for signals. A loop that stores something needs that only of the loads by which
+    // it branches.
+    [Theory]
+    [InlineData("1: ldr x3, [x0]\nadd x3, x3, #1\nstr x3, [x0]\nldr x2, [x0, #8]\ncbz x2, 1b\nret", new[] { false, true })]
+    [InlineData("b 2f\n1: str x3, [x0]\nadd x3, x3, #1\n2: ldr x2, [x0, #8]\ncmp x2, #0\nb.eq 1b\nret", new[] { true })]
+    [InlineData("1: ldr x2, [x0, #8]\ncbnz x2, 2f\nstr x1, [x0]\nb 1b\n2: ret", new[] { true })]
+    [InlineData("1: ldr x2, [x0, #8]\nldr x2, [x2]\nstr x2, [x0]\ncbz x2, 1b\nret", new[] { true, true })]
+
+    // (it does something about it and goes on)
+    [InlineData("1: ldr x2, [x0, #8]\ncbz x2, 2f\nstr xzr, [x0, #8]\nmov x1, #1\n2: add x1, x1, #1\nstr x1, [x0]\nb 1b", new[] { true })]
+    [InlineData("1: ldr x2, [x0, #8]\nadd x1, x1, #1\nstr x1, [x0]\ncbz x2, 2f\nmov x3, #1\n2: cbz x3, 1b\nret", new[] { true })]
+
+    // (one that computes: a number that stays the same, and the elements, which are at another place each time)
+    [InlineData("1: ldr x2, [x0]\nadd x2, x2, x1\nstr x2, [x0, x1, lsl #3]\nsubs x1, x1, #1\nb.ne 1b\nret", new[] { false })]
+    [InlineData("1: ldr x2, [x0], #8\nstr x2, [x1], #8\ncbnz x2, 1b\nret", new[] { false })]
+
+    // (the loop outside goes on by the load, and the one inside, which stores, does not)
+    [InlineData("1: mov x3, #9\n2: str x3, [x0, x3, lsl #3]\nsubs x3, x3, #1\nb.ne 2b\nldr x2, [x0]\nldr x4, [x1]\nstr x2, [x0, #8]\ncbz x4, 1b\nret", new[] { false, true })]
+    public void ALoadByWhichALoopWithAStoreBranchesIsVolatile(string body, bool[] areVolatile)
+    {
+        var loads = InstructionsOf(Lift(body, "void f(long *, long *)")).OfType<LoadInst>();
+
+        Assert.Equal(areVolatile, loads.Select(static load => load.IsVolatile));
+    }
+
     private static int CountOf(Function function, Opcode op) => InstructionsOf(function).Count(i => i.Op == op);
 }

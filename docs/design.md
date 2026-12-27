@@ -476,6 +476,9 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
   volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
   more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
+  A loop may wait for the handler of a [signal](#signals) as well, for which the program looks before volatile loads. So where
+  a loop stores something, a load is volatile if a branch of the loop depends on it. That finds the loops which wait in a
+  function of machine code, and not a loop in C around one that stores something and gives back what the handler has written.
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
   C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.
@@ -3433,6 +3436,9 @@ has come that another thread than the one that sent it may take. Only then it ma
 nothing. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the JIT
 to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
 There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+
+Machine code does not say what is volatile. There it is before the loads by which a loop waits
+([Other threads and the system in machine code](#other-threads-and-the-system-in-machine-code)).
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
