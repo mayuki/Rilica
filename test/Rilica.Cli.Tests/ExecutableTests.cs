@@ -705,6 +705,36 @@ public sealed partial class ExecutableTests : IDisposable
         Assert.Equal("before\nprogram\ntwo\nthree\n", File.ReadAllText(At("out")));
     }
 
+    [Theory]
+    [InlineData("host")]
+    [InlineData("isolated")]
+    public void FindsWhatIsInADirectoryThatIsItsInput(string model)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no shell that gives a program a directory for its input.");
+        Assert.Equal(0, Compile(
+            Library.Musl,
+            """
+            #include <fcntl.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <unistd.h>
+            int main(void)
+            {
+                static char path[4096];
+                if (access("/dev/stdin/inner", F_OK) || !realpath("/dev/stdin", path) || strcmp(strrchr(path, '/'), "/folder")) return 1;
+
+                /* The directory is not to be the one that the number is of from here on, which is itself */
+                int folder = open("/dev/stdin", O_RDONLY | O_DIRECTORY);
+                if (folder < 0 || dup2(folder, 0) || faccessat(0, "inner", F_OK, 0) || access("/dev/stdin/inner", F_OK)) return 2;
+                return close(folder) || faccessat(0, "inner", F_OK, 0) || !access("/dev/stdin/outer", F_OK) ? 3 : 0;
+            }
+            """,
+            "--executable", "--address-model", model));
+
+        Directory.CreateDirectory(At("folder/inner"));
+        Assert.Equal((0, "", ""), RunCommand("/bin/sh", "", "-c", $"exec {Dotnet} program.dll <folder"));
+    }
+
     [Fact]
     public void IsOfTheUserAndHasTheNumberOfTheProcess()
     {
@@ -849,6 +879,166 @@ public sealed partial class ExecutableTests : IDisposable
         File.Delete(At("Own.dll"));
         Assert.Equal((7, "own;inside.txt;outside.txt;changed;typed;inside;none", "told"), Run("typed", "inside.txt", "outside.txt"));
         Assert.Equal("made", File.ReadAllText(At("files/made.txt")));
+    }
+
+    /// <summary>
+    /// The threads of a program read each other's variables, and natively all of them are there until the process ends,
+    /// which stops all threads at once. The host is one of one's own that takes its time once the program is over.
+    /// </summary>
+    [Theory]
+    [InlineData("return", 7)]
+    [InlineData("exit", 7)]
+    [InlineData("exit of another", 7)]
+    [InlineData("signal", 128 + 15)]
+    [InlineData("signal to another", 128 + 15)]
+    [InlineData("signal of a timer", 128 + 14)]
+    public void LeavesWhatItsThreadsHaveUntilTheProcessEnds(string end, int exitCode)
+    {
+        const string Host =
+            """
+            using System.IO;
+            using System.Threading;
+            namespace Own;
+            public static unsafe class Host
+            {
+                public static int Run(string[] arguments, delegate*<void*, void> start)
+                {
+                    int exitCode = Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start);
+                    Thread.Sleep(300);
+                    File.WriteAllText("ended.txt", exitCode.ToString());
+                    return exitCode;
+                }
+            }
+            """;
+        const string Source =
+            """
+            #include <pthread.h>
+            #include <signal.h>
+            #include <stdlib.h>
+            #include <string.h>
+            #include <sys/time.h>
+            #include <unistd.h>
+            #define SIZE 5000
+            static volatile int running, sum;
+            struct data { volatile int items[SIZE]; };
+
+            // (these make no system call, by which the host would hold them)
+            static void *checks(void *argument)
+            {
+                struct data *data = argument;
+                __atomic_fetch_add(&running, 1, __ATOMIC_SEQ_CST);
+                for (;;) for (int i = 0; i < SIZE; i++) if (data->items[i] != i) __builtin_trap();
+            }
+
+            static void *reads(void *argument)
+            {
+                struct data *data = argument;
+                __atomic_fetch_add(&running, 1, __ATOMIC_SEQ_CST);
+                for (;;) for (int i = 0; i < SIZE; i += 100) sum += data->items[i];
+            }
+
+            static void have(struct data *data, void *(*use)(void *))
+            {
+                pthread_t thread;
+                int before = running;
+                for (int i = 0; i < SIZE; i++) data->items[i] = i;
+                pthread_create(&thread, 0, use, data);
+                while (running == before) { }
+            }
+
+            static void *worker(void *end)
+            {
+                struct data data;
+                have(&data, checks);
+                if (end) exit(7);
+                running++;
+                for (;;) usleep(100);
+            }
+
+            int main(int argc, char **argv)
+            {
+                struct data data;
+                pthread_t thread;
+                int ends = !strcmp(argv[1], "exit of another");
+                pthread_create(&thread, 0, worker, ends ? argv : 0);
+                if (ends) for (;;) pause();
+                while (running < 2) { }
+
+                // (what main had is no longer its own once it has returned, but there is still something)
+                int returns = !strcmp(argv[1], "return");
+                have(&data, returns ? reads : checks);
+                if (returns) return 7;
+                if (!strcmp(argv[1], "exit")) exit(7);
+                if (!strcmp(argv[1], "signal")) kill(getpid(), SIGTERM);
+
+                // (another thread takes it, and this one does nothing after it, as one that checks would see)
+                if (!strcmp(argv[1], "signal to another")) {
+                    sigset_t set;
+                    sigemptyset(&set);
+                    sigaddset(&set, SIGTERM);
+                    pthread_sigmask(SIG_BLOCK, &set, 0);
+                    kill(getpid(), SIGTERM);
+                    data.items[0] = 1;
+                }
+
+                ualarm(1000, 0);
+                for (;;) { }
+            }
+            """;
+        File.WriteAllBytes(At("Own.dll"), CSharp.CompileLibrary("Own", Host, File.ReadAllBytes(typeof(LinuxSyscallHost).Assembly.Location)));
+        Assert.Equal(0, Compile(Library.Musl, Source, "--main", "Own.Host,Own", "--reference", At("Own.dll")));
+        Assert.Equal((exitCode, "", ""), Run("", end));
+        Assert.Equal(exitCode.ToString(CultureInfo.InvariantCulture), File.ReadAllText(At("ended.txt")));
+    }
+
+    /// <summary>What goes wrong as a program ends, of which the last output is written then, is for the host to see.</summary>
+    [Theory]
+    [InlineData("exit(7);")]
+    [InlineData("pthread_t thread; pthread_create(&thread, 0, ends, 0); for (;;) pause();")]
+    [InlineData("alarm(1); for (;;) { }")]
+    public void EndsWhereItsOutputCannotBeWritten(string end)
+    {
+        const string Host =
+            """
+            using System.IO;
+            namespace Own;
+            public static unsafe class Host
+            {
+                private sealed class Full : MemoryStream
+                {
+                    public override void Flush() => throw new IOException("There is no room.");
+                }
+
+                public static int Run(string[] arguments, delegate*<void*, void> start)
+                {
+                    try
+                    {
+                        return Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start, static host => host.StandardOutput = new Full());
+                    }
+                    catch (IOException exception)
+                    {
+                        File.WriteAllText(Path.Combine(Path.GetDirectoryName(System.Environment.GetCommandLineArgs()[0])!, "error.txt"), exception.Message);
+                        return 5;
+                    }
+                }
+            }
+            """;
+        File.WriteAllBytes(At("Own.dll"), CSharp.CompileLibrary("Own", Host, File.ReadAllBytes(typeof(LinuxSyscallHost).Assembly.Location)));
+        string source =
+            $$"""
+            #include <pthread.h>
+            #include <stdlib.h>
+            #include <unistd.h>
+            static void *ends(void *argument) { exit(7); }
+            int main(void)
+            {
+                write(1, "text", 4);
+                {{end}}
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, source, "--main", "Own.Host,Own", "--reference", At("Own.dll")));
+        Assert.Equal((5, ""), RunWithoutAWord());
+        Assert.Equal("There is no room.", File.ReadAllText(At("error.txt")));
     }
 
     [Fact]

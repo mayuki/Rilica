@@ -293,7 +293,7 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                     type = array.Element;
                     break;
                 case VectorType vector:
-                    offset += index * vector.Element.Size;
+                    offset += index * vector.Element.StoreSize;
                     type = vector.Element;
                     break;
                 default:
@@ -373,7 +373,8 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                     words.Add(Bits(constant.Type) == 64 ? offset : throw NoRelocation(constant));
                 }
 
-                for (int i = 0; i < size; i++)
+                // (a shift by 128 bits is one by none: what is above them stays zero)
+                for (int i = 0; i < Math.Min(size, 16); i++)
                 {
                     destination[i] = (byte)(value.Number >> (8 * i));
                 }
@@ -385,6 +386,12 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
 
     private void WriteAggregate(ConstantAggregate aggregate, Span<byte> destination, int offset, ICollection<int> addresses, ICollection<int>? ofThread)
     {
+        if (aggregate.Type is VectorType { Element: IntType { Bits: var bits } } && bits % 8 != 0)
+        {
+            WriteBitByBit(aggregate, bits, destination);
+            return;
+        }
+
         for (int i = 0; i < aggregate.Elements.Length; i++)
         {
             long at = aggregate.Type switch
@@ -395,6 +402,26 @@ internal sealed class ConstantEvaluator(LinkedProgram program)
                 _ => throw new LinkException($"an aggregate constant of type {aggregate.Type}"),
             };
             Write(aggregate.Elements[i], destination[(int)at..], offset + (int)at, addresses, ofThread);
+        }
+    }
+
+    /// <summary>
+    /// Writes a vector of integers that are no whole bytes. They have no places of their own in memory: each begins at
+    /// the bit after the one before it.
+    /// </summary>
+    private void WriteBitByBit(ConstantAggregate vector, int bits, Span<byte> destination)
+    {
+        byte[] element = new byte[(bits + 7) / 8];
+        int at = 0;
+        foreach (var constant in vector.Elements)
+        {
+            // (what is relocated is of 64 bits, so none of these is)
+            element.AsSpan().Clear();
+            Write(constant, element, 0, [], null);
+            for (int i = 0; i < bits; i++, at++)
+            {
+                destination[at / 8] |= (byte)(((element[i / 8] >> (i % 8)) & 1) << (at % 8));
+            }
         }
     }
 }

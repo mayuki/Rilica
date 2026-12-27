@@ -22,6 +22,10 @@ internal static class AtomicInstructions
         }
     }
 
+    /// <remarks>
+    /// A processor may let any of these stores fail, though no other thread is near, and a busy one does. So each is
+    /// tried until it does what is expected here.
+    /// </remarks>
     private static IEnumerable<string> Exclusive()
     {
         foreach (var (suffix, r, size) in s_sizes)
@@ -29,7 +33,7 @@ internal static class AtomicInstructions
             foreach (string order in (string[])["", "a"])
             {
                 string load = $"ld{order}xr{suffix}", store = $"st{(order == "" ? "" : "l")}xr{suffix}";
-                yield return $"{load} {r}0, [x8]; {store} w3, {r}1, [x8]";
+                yield return $"1: {load} {r}0, [x8]; {store} w3, {r}1, [x8]; cbnz w3, 1b";
 
                 // What a loop with them does: add, and store where a condition holds
                 yield return $"1: {load} {r}0, [x8]; add {r}4, {r}0, {r}1; {store} w3, {r}4, [x8]; cbnz w3, 1b";
@@ -37,14 +41,14 @@ internal static class AtomicInstructions
             }
 
             // One that has nothing to go by stores nothing: after another one, and after clrex. The last load counts
-            yield return $"ldxr{suffix} {r}0, [x8]; stxr{suffix} w3, {r}1, [x8]; stxr{suffix} w4, {r}2, [x8]";
-            yield return $"ldxr{suffix} {r}0, [x8]; tbz x1, #0, 1f; clrex; 1: stxr{suffix} w3, {r}2, [x8]";
-            yield return $"and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr{suffix} {r}0, [x9]; add x10, x8, #8; add x9, x8, #8; ldaxr{suffix} {r}4, [x9]; stlxr{suffix} w3, {r}2, [x10]";
+            yield return $"1: ldxr{suffix} {r}0, [x8]; stxr{suffix} w3, {r}1, [x8]; cbnz w3, 1b; stxr{suffix} w4, {r}2, [x8]";
+            yield return $"1: ldxr{suffix} {r}0, [x8]; tbz x1, #0, 2f; clrex; 2: stxr{suffix} w3, {r}2, [x8]; tbnz x1, #0, 3f; cbnz w3, 1b; 3: mov w9, wzr";
+            yield return $"and x9, x1, #7; add x9, x8, x9, lsl #3; ldaxr{suffix} {r}0, [x9]; add x10, x8, #8; add x9, x8, #8; 1: ldaxr{suffix} {r}4, [x9]; stlxr{suffix} w3, {r}2, [x10]; cbnz w3, 1b";
         }
 
-        yield return "ldxp w0, w3, [x8]; stxp w4, w1, w2, [x8]";
+        yield return "1: ldxp w0, w3, [x8]; stxp w4, w1, w2, [x8]; cbnz w4, 1b";
         yield return "1: ldaxp w0, w3, [x8]; stlxp w4, w3, w0, [x8]; cbnz w4, 1b";
-        yield return "ldxp w0, wzr, [x8]; stxp w4, wzr, w2, [x8]";
+        yield return "1: ldxp w0, wzr, [x8]; stxp w4, wzr, w2, [x8]; cbnz w4, 1b";
 
         // On the stack
         yield return "str x1, [sp, #-16]!; 1: ldxr x0, [sp]; add x0, x0, x2; stxr w3, x0, [sp]; cbnz w3, 1b; ldr x4, [sp], #16";
