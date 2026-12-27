@@ -50,6 +50,11 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.NoMemory);
         }
 
+        if (isFile && offset < 0)
+        {
+            return Error(LinuxErrno.Overflow);
+        }
+
         length = ProgramMemory.PageUp(length);
         return isFile
             ? _memory.MapFile(((FileDescriptor)Get(descriptor)!).Handle, length, (int)(protection & ProtectionReadWrite), kind == MapShared, offset)

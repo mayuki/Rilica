@@ -1886,8 +1886,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   step (`StrengthReductionContext`), and not where a loop reads the points of a row and writes those of a column. A variable
   takes a register for the whole loop. Doing it for every address, as `opt`'s `loop-reduce` does before Rilica sees the
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
-  where the loop calls a function. With addresses of the host only: in a memory of the program's own each access masks its
-  address anew.
+  where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
+  computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
   function's code, found by liveness over the blocks; locals are given out in one pass.
 - **A local for each value** instead, with addresses of the host. A local that several values share is written at several
@@ -2249,13 +2249,14 @@ Where musl has a function in C as well as in assembly (`sqrt`, `fma`), it is the
 above). The library is compiled without clang knowing its functions, so `fwrite` and the others call its own; the C of
 `memcpy` takes about 38 instructions for a few bytes, in jumps that a processor guesses wrong. `memcmp`, whose C
 compares byte by byte, calls `rilica.memory.compare`, a name that the compiler has a method of the runtime for
-(`Ops.CompareBlocks`): the first byte is compared where the call is, since most that differ do so in that, then eight at
-a time, and .NET's vectors compare more than 40. So a program that is linked with this library needs a Rilica that knows
-the name. All of the library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`, which
-musl has in assembly and [the linker makes](#going-back-to-a-place-setjmp-and-longjmp). A `long double` has 128 bits,
-and musl's `printf` and `strtod` compute every number as one, in software (Values, above): converting a `double` takes
-about ten microseconds. Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of
-a `double`, as in wasi-libc.
+(`Ops.CompareBlocks`): the first byte is compared where the call is, then up to 15 at once without a jump on what they
+are or how many, since those of a sort are predicted as badly as their order is, then 16 at a time, and .NET's vectors
+compare more than 64. So a program that is linked with this library needs a Rilica that knows the name. All of the
+library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`, which musl has in assembly
+and [the linker makes](#going-back-to-a-place-setjmp-and-longjmp). A `long double` has 128 bits, and musl's `printf` and
+`strtod` compute every number as one, in software (Values, above): converting a `double` takes about ten microseconds.
+Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
+wasi-libc.
 
 ### A `malloc` that is .NET's
 
@@ -2401,9 +2402,12 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   kernel's own calls (`NtCreateSection`, `NtMapViewOfSection`), and become the file's when these are told that it has
   grown (`NtExtendSection`): the host does so when the program writes to the file or sets its length, and when it asks
   for its length (`fstat`), as a program does that expects another process to have made the file longer. An access
-  before that ends the process there too. Three things cannot be had: a mapping that is private, or of a file that was
-  opened to be read, reaches no further than the file does at the time; one that begins after the file's end is refused
-  (`EINVAL`); and a file cannot be made shorter while any process has it mapped (`EBUSY`).
+  before that ends the process there too. What `mprotect` says of such pages the host keeps for each until they are the
+  file's, for Windows takes it of no page before that. A mapping may begin after the file's end: Windows has none from
+  there, so all from the last place on that it can map the file from is mapped with it. Three things cannot be had: a
+  mapping that is private, or of a file that was opened to be read, reaches no further than the file does at the time, and
+  is refused (`EINVAL`) where it begins after that; so is any of an empty file; and a file cannot be made shorter while
+  any process has it mapped (`EBUSY`).
 - **A wrong pointer** given to a system call answers `EFAULT` where it leaves the program's memory. With addresses of the
   host only one near null can be told (below 64 KiB); any other is read and written as the program's own access would.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
@@ -2501,7 +2505,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   there and not the process's, and is given back only as it was taken; so the host keeps what the process has locked,
   and changes that as POSIX says. What is left of the difference: to read or to write a range that another process has
   locked for writing is refused (`EBUSY`), and to write one that is locked for reading; a lock for reading that is to
-  be one for writing, or one for writing of which a part is given back, is not held for a moment; and of a lock that
+  be one for writing, or one for writing of which a part is given back, is not held for a moment, and where another
+  process is faster then, the call returns only when that one has given it back (other threads go on with their locks
+  meanwhile, and one that asks for the same range is refused it, `EAGAIN`); and of a lock that
   another process has `F_GETLK` tells that there is one, of the range that was asked for and nobody's (`l_pid` is -1).
   A wait is the host asking again, a millisecond apart after the first few times. And within the process, what opens
   the file without the host, C# code or a native SQLite, is one like another process: it is kept out, and ends no lock.
