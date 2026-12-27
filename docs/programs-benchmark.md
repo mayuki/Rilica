@@ -1136,6 +1136,19 @@ each of those was a call of the runtime's. They are computed in place now, as ar
 | `opus.speech.encode` | 1.80 | 1.37 |
 | `opus.speech.decode` | 1.75 | 1.36 |
 
+Times on the Xeon with .NET 11.0.1 (the least of three runs, and by `native`'s), where `musl` takes 0.88, 1.00, 0.85 and 0.94 of what it did:
+
+| | `native` | WASI | `node` | `musl` | Native AOT, x86-64-v3 |
+|---|---:|---:|---:|---:|---:|
+| `opus.music.encode` | 12.1 ms | 1.32 | 1.25 | 1.03 | 1.06 |
+| `opus.music.decode` | 3.4 ms | 1.29 | 1.27 | 1.06 | 1.23 |
+| `opus.speech.encode` | 32.5 ms | 1.63 | 1.42 | 1.14 | 1.17 |
+| `opus.speech.decode` | 2.3 ms | 1.69 | 1.77 | 1.13 | 1.37 |
+
+`musl` and Native AOT are with addresses of the host. For an x64 processor of any age, which is what Native AOT compiles for unless it is
+told, `opus.music.encode` takes 4.6 times native's time: `vfmaq_f32` of `arm_neon.h` rounds once, and without the instruction for that each
+is a call of the C library's `fmaf`. `-p:IlcInstructionSet=x86-64-v3` has it, and so has every Arm64 processor.
+
 The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
 two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with
 `-ffp-contract=off`, without which clang makes one operation of a product and a sum where the processor has it.
