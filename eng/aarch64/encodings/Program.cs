@@ -378,8 +378,17 @@ namespace Rilica.AArch64.Encodings
                                 return true;
                             });
                             break;
+                        case ["optional", string group, .. string[] mnemonics]:
+                            Apply(groups[group], fields: null, mnemonics, static (encoding, _) =>
+                            {
+                                bool hadRequirement = encoding.Requirement != Requirement.None;
+                                encoding.Requirement = Requirement.None;
+                                return hadRequirement;
+                            });
+                            break;
                         default:
-                            throw new FormatException("this is neither 'reserved GROUP FIELDS [MNEMONIC...]' nor 'requires FEATURE GROUP FIELDS [MNEMONIC...]'");
+                            throw new FormatException(
+                                "this is neither 'reserved GROUP FIELDS [MNEMONIC...]' nor 'requires FEATURE GROUP FIELDS [MNEMONIC...]' nor 'optional GROUP MNEMONIC...'");
                     }
                 }
                 catch (FormatException e)
@@ -389,7 +398,7 @@ namespace Rilica.AArch64.Encodings
             }
         }
 
-        private static void Apply(IEnumerable<Encoding> group, string fields, string[] mnemonics, Func<Encoding, Pattern, bool> apply)
+        private static void Apply(IEnumerable<Encoding> group, string? fields, string[] mnemonics, Func<Encoding, Pattern, bool> apply)
         {
             // What a line did for each of the instructions it names: an encoding of an instruction may have nothing to say it of
             var done = mnemonics.ToDictionary(static m => m, static _ => false, StringComparer.Ordinal);
@@ -418,10 +427,10 @@ namespace Rilica.AArch64.Encodings
         }
 
         /// <summary>The pattern of the fields, or null for an encoding that has other fields in their place.</summary>
-        private static Pattern? PatternOf(string fields, Encoding encoding)
+        private static Pattern? PatternOf(string? fields, Encoding encoding)
         {
             var pattern = default(Pattern);
-            foreach (string field in fields.Split('&'))
+            foreach (string field in fields?.Split('&') ?? [])
             {
                 if (field.Split('=') is not [string name, string bits])
                 {

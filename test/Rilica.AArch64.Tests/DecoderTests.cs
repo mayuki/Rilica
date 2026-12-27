@@ -205,8 +205,24 @@ public sealed class DecoderTests
     [InlineData(0x4F1FE420, "AdvSIMD and FP16")] // scvtf v0.8h, v1.8h, #1
     [InlineData(0x04A20020, "SVE or SME")] // add z0.s, z1.s, z2.s
     [InlineData(0xD503233F, "")] // paciasp, a hint: a processor without the feature does nothing for it
+    [InlineData(0xF8A24838, "")] // rprfm #0, x2, [x1], one of prfm's
+    [InlineData(0xD503477F, "SME")] // smstart
+    [InlineData(0xD503467F, "SME")] // smstop
+    [InlineData(0xD503415F, "DIT")] // msr dit, #1
+    [InlineData(0xD503413F, "SSBS")] // msr ssbs, #1
+    [InlineData(0xD503419F, "MTE")] // msr tco, #1
+    [InlineData(0xD50341DF, "")] // msr daifset, #1
     public void SaysWhatAProcessorHasToHave(uint word, string expected) =>
         Assert.Equal(expected, new A64Instruction(word).Requirement.ToString());
+
+    /// <summary>LLVM names a hint as the assembly does, so it does not tell one that has a name of its own from "hint".</summary>
+    [Theory]
+    [InlineData(0xD503201F, A64Encoding.NOP_HI_hints)]
+    [InlineData(0xD503203F, A64Encoding.YIELD_HI_hints)]
+    [InlineData(0xD503205F, A64Encoding.WFE_HI_hints)]
+    [InlineData(0xD503245F, A64Encoding.BTI_HB_hints)] // bti c
+    [InlineData(0xD5032FFF, A64Encoding.HINT_HM_hints)] // hint #127
+    public void KnowsTheHintsThatHaveNames(uint word, A64Encoding expected) => Assert.Equal(expected, new A64Instruction(word).Encoding);
 
     [Fact]
     public void ARequirementIsMetByAnyOfItsAlternatives()

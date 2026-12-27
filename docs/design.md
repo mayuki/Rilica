@@ -137,11 +137,12 @@ conditions are the assembler's work, which a build has done already.
 **The table of the encodings is made from Arm's own.** `eng/aarch64/encodings.sh` writes `A64Encodings.g.cs` from Arm's
 machine readable description of the instruction set (AARCHMRS, whose open source edition is under the BSD license; its
 notice is in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)). For each of the 4,485 encodings it has the bits that
-are fixed, the fields, and the features that a processor needs to have it. The description has 118 MB and is fetched by
-the script; what the script writes is in the repository, so a build needs neither it nor a network.
+are fixed and the features that a processor needs to have it, and for all but those of SVE and SME, which are only
+named, the fields. The description has 118 MB and is fetched by the script; what the script writes is in the repository,
+so a build needs neither it nor a network.
 
 That edition does not say what the instructions do, and so lacks what Arm says in those parts: which values of the fields
-are reserved, and which features only some values need (`scvtf` of half floats). `eng/aarch64/encodings/omitted.txt` has
+are reserved, and which features only some values need (`scvtf` of half floats, `smstart` as a value of `msr`). `eng/aarch64/encodings/omitted.txt` has
 these, written by hand, for the instructions of the processor that programs are to find:
 
 | | |

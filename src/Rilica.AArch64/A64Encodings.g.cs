@@ -5824,7 +5824,9 @@ public enum A64Feature : byte
     CRC32,
     CSSC,
     D128,
+    DIT,
     DotProd,
+    EBEP,
     F16F32DOT,
     F16F32MM,
     F16MM,
@@ -5869,11 +5871,12 @@ public enum A64Feature : byte
     MOPS_GO,
     MTE,
     MTE2,
+    NMI,
+    PAN,
     PAuth,
     PAuth_LR,
     PMULL,
     RDM,
-    RPRFM,
     S1POE2,
     SB,
     SHA1,
@@ -5897,6 +5900,7 @@ public enum A64Feature : byte
     SME_LUTv2,
     SME_MOP4,
     SME_TMOP,
+    SSBS,
     SSVE_FEXPA,
     SSVE_FP8DOT2,
     SSVE_FP8DOT4,
@@ -5922,6 +5926,7 @@ public enum A64Feature : byte
     SYSREG128,
     TEV,
     THE,
+    UAO,
     WFxT,
     XS,
 }
@@ -8500,40 +8505,40 @@ internal static partial class A64Table
         0xD50330FF, 0xFFFFFFFF, 0, 19, 84, // SB_only_barriers
         0xD503323F, 0xFFFFF3FF, 0, 20, 85, // DSB_BOn_barriers
         0xD500401F, 0xFFF8F01F, 6, 21, 0, // MSR_SI_pstate
-        0xD500401F, 0xFFFFFFFF, 0, 21, 86, // CFINV_M_pstate
-        0xD500403F, 0xFFFFFFFF, 0, 21, 87, // XAFLAG_M_pstate
-        0xD500405F, 0xFFFFFFFF, 0, 21, 87, // AXFLAG_M_pstate
+        0xD500401F, 0xFFFFFFFF, 0, 21, 92, // CFINV_M_pstate
+        0xD500403F, 0xFFFFFFFF, 0, 21, 93, // XAFLAG_M_pstate
+        0xD500405F, 0xFFFFFFFF, 0, 21, 93, // AXFLAG_M_pstate
         0xD5080000, 0xFFF80000, 0, 22, 0, // SYS_CR_systeminstrs
         0xD5280000, 0xFFF80000, 0, 22, 0, // SYSL_RC_systeminstrs
         0xD5100000, 0xFFF00000, 0, 23, 0, // MSR_SR_systemmove
         0xD5300000, 0xFFF00000, 0, 23, 0, // MRS_RS_systemmove
-        0xD5480000, 0xFFF80000, 0, 22, 88, // SYSP_CR_syspairinstrs
-        0xD5500000, 0xFFF00000, 0, 23, 89, // MSRR_SR_systemmovepr
-        0xD5700000, 0xFFF00000, 0, 23, 89, // MRRS_RS_systemmovepr
+        0xD5480000, 0xFFF80000, 0, 22, 94, // SYSP_CR_syspairinstrs
+        0xD5500000, 0xFFF00000, 0, 23, 95, // MSRR_SR_systemmovepr
+        0xD5700000, 0xFFF00000, 0, 23, 95, // MRRS_RS_systemmovepr
         0xD61F0000, 0xFFFFFC1F, 0, 24, 0, // BR_64_branch_reg
-        0xD61F081F, 0xFFFFFC1F, 0, 24, 90, // BRAAZ_64_branch_reg
-        0xD61F0C1F, 0xFFFFFC1F, 0, 24, 90, // BRABZ_64_branch_reg
+        0xD61F081F, 0xFFFFFC1F, 0, 24, 96, // BRAAZ_64_branch_reg
+        0xD61F0C1F, 0xFFFFFC1F, 0, 24, 96, // BRABZ_64_branch_reg
         0xD63F0000, 0xFFFFFC1F, 0, 24, 0, // BLR_64_branch_reg
-        0xD63F081F, 0xFFFFFC1F, 0, 24, 90, // BLRAAZ_64_branch_reg
-        0xD63F0C1F, 0xFFFFFC1F, 0, 24, 90, // BLRABZ_64_branch_reg
+        0xD63F081F, 0xFFFFFC1F, 0, 24, 96, // BLRAAZ_64_branch_reg
+        0xD63F0C1F, 0xFFFFFC1F, 0, 24, 96, // BLRABZ_64_branch_reg
         0xD65F0000, 0xFFFFFC1F, 0, 24, 0, // RET_64R_branch_reg
         0xD65F0BE0, 0xFFFFFFE0, 7, 25, 76, // RETAASPPCR_64M_branch_reg
-        0xD65F0BFF, 0xFFFFFFFF, 0, 24, 90, // RETAA_64E_branch_reg
+        0xD65F0BFF, 0xFFFFFFFF, 0, 24, 96, // RETAA_64E_branch_reg
         0xD65F0FE0, 0xFFFFFFE0, 7, 25, 76, // RETABSPPCR_64M_branch_reg
-        0xD65F0FFF, 0xFFFFFFFF, 0, 24, 90, // RETAB_64E_branch_reg
+        0xD65F0FFF, 0xFFFFFFFF, 0, 24, 96, // RETAB_64E_branch_reg
         0xD69F03E0, 0xFFFFFFFF, 0, 26, 0, // ERET_64E_branch_reg
-        0xD69F0BFF, 0xFFFFFFFF, 0, 26, 90, // ERETAA_64E_branch_reg
-        0xD69F0FFF, 0xFFFFFFFF, 0, 26, 90, // ERETAB_64E_branch_reg
+        0xD69F0BFF, 0xFFFFFFFF, 0, 26, 96, // ERETAA_64E_branch_reg
+        0xD69F0FFF, 0xFFFFFFFF, 0, 26, 96, // ERETAB_64E_branch_reg
         0xD6FF03E0, 0xFFFFFBFF, 0, 27, 82, // TEXIT_te_branch_reg
         0xD6BF03E0, 0xFFFFFFFF, 0, 28, 0, // DRPS_64E_branch_reg
-        0xD71F0800, 0xFFFFFC00, 0, 24, 90, // BRAA_64P_branch_reg
-        0xD71F0C00, 0xFFFFFC00, 0, 24, 90, // BRAB_64P_branch_reg
-        0xD73F0800, 0xFFFFFC00, 0, 24, 90, // BLRAA_64P_branch_reg
-        0xD73F0C00, 0xFFFFFC00, 0, 24, 90, // BLRAB_64P_branch_reg
-        0xD5840000, 0xFFFDFC00, 0, 29, 91, // TCHANGEB_tc_reg
-        0xD5800000, 0xFFFDFC00, 0, 29, 91, // TCHANGEF_tc_reg
-        0xD5940000, 0xFFFDF000, 0, 30, 91, // TCHANGEB_tc_imm
-        0xD5900000, 0xFFFDF000, 0, 30, 91, // TCHANGEF_tc_imm
+        0xD71F0800, 0xFFFFFC00, 0, 24, 96, // BRAA_64P_branch_reg
+        0xD71F0C00, 0xFFFFFC00, 0, 24, 96, // BRAB_64P_branch_reg
+        0xD73F0800, 0xFFFFFC00, 0, 24, 96, // BLRAA_64P_branch_reg
+        0xD73F0C00, 0xFFFFFC00, 0, 24, 96, // BLRAB_64P_branch_reg
+        0xD5840000, 0xFFFDFC00, 0, 29, 97, // TCHANGEB_tc_reg
+        0xD5800000, 0xFFFDFC00, 0, 29, 97, // TCHANGEF_tc_reg
+        0xD5940000, 0xFFFDF000, 0, 30, 97, // TCHANGEB_tc_imm
+        0xD5900000, 0xFFFDF000, 0, 30, 97, // TCHANGEF_tc_imm
         0x14000000, 0xFC000000, 0, 31, 0, // B_only_branch_imm
         0x94000000, 0xFC000000, 0, 31, 0, // BL_only_branch_imm
         0x34000000, 0xFF000000, 0, 32, 0, // CBZ_32_compbranch
@@ -8592,233 +8597,233 @@ internal static partial class A64Table
         0xF5E00000, 0xFFE04000, 0, 37, 80, // CBNE_64_imm
         0x36000000, 0x7F000000, 0, 38, 0, // TBZ_only_testbranch
         0x37000000, 0x7F000000, 0, 38, 0, // TBNZ_only_testbranch
-        0xD5002000, 0xFFD8F000, 8, 39, 92, // HINTE_extendedhint
-        0x08207C00, 0xFFE0FC00, 9, 40, 93, // CASP_CP32_comswappr
-        0x0820FC00, 0xFFE0FC00, 9, 40, 93, // CASPL_CP32_comswappr
-        0x08607C00, 0xFFE0FC00, 9, 40, 93, // CASPA_CP32_comswappr
-        0x0860FC00, 0xFFE0FC00, 9, 40, 93, // CASPAL_CP32_comswappr
-        0x48207C00, 0xFFE0FC00, 9, 40, 93, // CASP_CP64_comswappr
-        0x4820FC00, 0xFFE0FC00, 9, 40, 93, // CASPL_CP64_comswappr
-        0x48607C00, 0xFFE0FC00, 9, 40, 93, // CASPA_CP64_comswappr
-        0x4860FC00, 0xFFE0FC00, 9, 40, 93, // CASPAL_CP64_comswappr
-        0x0C000000, 0xBFFFF000, 10, 41, 94, // ST4_asisdlse_R4
-        0x0C002000, 0xBFFFF000, 0, 41, 94, // ST1_asisdlse_R4_4v
-        0x0C004000, 0xBFFFF000, 10, 41, 94, // ST3_asisdlse_R3
-        0x0C006000, 0xBFFFF000, 0, 41, 94, // ST1_asisdlse_R3_3v
-        0x0C007000, 0xBFFFF000, 0, 41, 94, // ST1_asisdlse_R1_1v
-        0x0C008000, 0xBFFFF000, 10, 41, 94, // ST2_asisdlse_R2
-        0x0C00A000, 0xBFFFF000, 0, 41, 94, // ST1_asisdlse_R2_2v
-        0x0C400000, 0xBFFFF000, 10, 41, 94, // LD4_asisdlse_R4
-        0x0C402000, 0xBFFFF000, 0, 41, 94, // LD1_asisdlse_R4_4v
-        0x0C404000, 0xBFFFF000, 10, 41, 94, // LD3_asisdlse_R3
-        0x0C406000, 0xBFFFF000, 0, 41, 94, // LD1_asisdlse_R3_3v
-        0x0C407000, 0xBFFFF000, 0, 41, 94, // LD1_asisdlse_R1_1v
-        0x0C408000, 0xBFFFF000, 10, 41, 94, // LD2_asisdlse_R2
-        0x0C40A000, 0xBFFFF000, 0, 41, 94, // LD1_asisdlse_R2_2v
-        0x0C800000, 0xBFE0F000, 11, 42, 94, // ST4_asisdlsep_R4_r
-        0x0C802000, 0xBFE0F000, 2, 42, 94, // ST1_asisdlsep_R4_r4
-        0x0C804000, 0xBFE0F000, 11, 42, 94, // ST3_asisdlsep_R3_r
-        0x0C806000, 0xBFE0F000, 2, 42, 94, // ST1_asisdlsep_R3_r3
-        0x0C807000, 0xBFE0F000, 2, 42, 94, // ST1_asisdlsep_R1_r1
-        0x0C808000, 0xBFE0F000, 11, 42, 94, // ST2_asisdlsep_R2_r
-        0x0C80A000, 0xBFE0F000, 2, 42, 94, // ST1_asisdlsep_R2_r2
-        0x0C9F0000, 0xBFFFF000, 10, 42, 94, // ST4_asisdlsep_I4_i
-        0x0C9F2000, 0xBFFFF000, 0, 42, 94, // ST1_asisdlsep_I4_i4
-        0x0C9F4000, 0xBFFFF000, 10, 42, 94, // ST3_asisdlsep_I3_i
-        0x0C9F6000, 0xBFFFF000, 0, 42, 94, // ST1_asisdlsep_I3_i3
-        0x0C9F7000, 0xBFFFF000, 0, 42, 94, // ST1_asisdlsep_I1_i1
-        0x0C9F8000, 0xBFFFF000, 10, 42, 94, // ST2_asisdlsep_I2_i
-        0x0C9FA000, 0xBFFFF000, 0, 42, 94, // ST1_asisdlsep_I2_i2
-        0x0CC00000, 0xBFE0F000, 11, 42, 94, // LD4_asisdlsep_R4_r
-        0x0CC02000, 0xBFE0F000, 2, 42, 94, // LD1_asisdlsep_R4_r4
-        0x0CC04000, 0xBFE0F000, 11, 42, 94, // LD3_asisdlsep_R3_r
-        0x0CC06000, 0xBFE0F000, 2, 42, 94, // LD1_asisdlsep_R3_r3
-        0x0CC07000, 0xBFE0F000, 2, 42, 94, // LD1_asisdlsep_R1_r1
-        0x0CC08000, 0xBFE0F000, 11, 42, 94, // LD2_asisdlsep_R2_r
-        0x0CC0A000, 0xBFE0F000, 2, 42, 94, // LD1_asisdlsep_R2_r2
-        0x0CDF0000, 0xBFFFF000, 10, 42, 94, // LD4_asisdlsep_I4_i
-        0x0CDF2000, 0xBFFFF000, 0, 42, 94, // LD1_asisdlsep_I4_i4
-        0x0CDF4000, 0xBFFFF000, 10, 42, 94, // LD3_asisdlsep_I3_i
-        0x0CDF6000, 0xBFFFF000, 0, 42, 94, // LD1_asisdlsep_I3_i3
-        0x0CDF7000, 0xBFFFF000, 0, 42, 94, // LD1_asisdlsep_I1_i1
-        0x0CDF8000, 0xBFFFF000, 10, 42, 94, // LD2_asisdlsep_I2_i
-        0x0CDFA000, 0xBFFFF000, 0, 42, 94, // LD1_asisdlsep_I2_i2
-        0x0D000000, 0xBFFFE000, 0, 43, 94, // ST1_asisdlso_B1_1b
-        0x0D002000, 0xBFFFE000, 0, 43, 94, // ST3_asisdlso_B3_3b
-        0x0D004000, 0xBFFFE400, 0, 43, 94, // ST1_asisdlso_H1_1h
-        0x0D006000, 0xBFFFE400, 0, 43, 94, // ST3_asisdlso_H3_3h
-        0x0D008000, 0xBFFFEC00, 0, 43, 94, // ST1_asisdlso_S1_1s
-        0x0D008400, 0xBFFFFC00, 0, 43, 94, // ST1_asisdlso_D1_1d
-        0x0D00A000, 0xBFFFEC00, 0, 43, 94, // ST3_asisdlso_S3_3s
-        0x0D00A400, 0xBFFFFC00, 0, 43, 94, // ST3_asisdlso_D3_3d
-        0x0D018400, 0xBFFFFC00, 0, 43, 95, // STL1_asisdlso_D1
-        0x0D200000, 0xBFFFE000, 0, 43, 94, // ST2_asisdlso_B2_2b
-        0x0D202000, 0xBFFFE000, 0, 43, 94, // ST4_asisdlso_B4_4b
-        0x0D204000, 0xBFFFE400, 0, 43, 94, // ST2_asisdlso_H2_2h
-        0x0D206000, 0xBFFFE400, 0, 43, 94, // ST4_asisdlso_H4_4h
-        0x0D208000, 0xBFFFEC00, 0, 43, 94, // ST2_asisdlso_S2_2s
-        0x0D208400, 0xBFFFFC00, 0, 43, 94, // ST2_asisdlso_D2_2d
-        0x0D20A000, 0xBFFFEC00, 0, 43, 94, // ST4_asisdlso_S4_4s
-        0x0D20A400, 0xBFFFFC00, 0, 43, 94, // ST4_asisdlso_D4_4d
-        0x0D400000, 0xBFFFE000, 0, 43, 94, // LD1_asisdlso_B1_1b
-        0x0D402000, 0xBFFFE000, 0, 43, 94, // LD3_asisdlso_B3_3b
-        0x0D404000, 0xBFFFE400, 0, 43, 94, // LD1_asisdlso_H1_1h
-        0x0D406000, 0xBFFFE400, 0, 43, 94, // LD3_asisdlso_H3_3h
-        0x0D408000, 0xBFFFEC00, 0, 43, 94, // LD1_asisdlso_S1_1s
-        0x0D408400, 0xBFFFFC00, 0, 43, 94, // LD1_asisdlso_D1_1d
-        0x0D40A000, 0xBFFFEC00, 0, 43, 94, // LD3_asisdlso_S3_3s
-        0x0D40A400, 0xBFFFFC00, 0, 43, 94, // LD3_asisdlso_D3_3d
-        0x0D40C000, 0xBFFFF000, 0, 43, 94, // LD1R_asisdlso_R1
-        0x0D40E000, 0xBFFFF000, 0, 43, 94, // LD3R_asisdlso_R3
-        0x0D418400, 0xBFFFFC00, 0, 43, 95, // LDAP1_asisdlso_D1
-        0x0D600000, 0xBFFFE000, 0, 43, 94, // LD2_asisdlso_B2_2b
-        0x0D602000, 0xBFFFE000, 0, 43, 94, // LD4_asisdlso_B4_4b
-        0x0D604000, 0xBFFFE400, 0, 43, 94, // LD2_asisdlso_H2_2h
-        0x0D606000, 0xBFFFE400, 0, 43, 94, // LD4_asisdlso_H4_4h
-        0x0D608000, 0xBFFFEC00, 0, 43, 94, // LD2_asisdlso_S2_2s
-        0x0D608400, 0xBFFFFC00, 0, 43, 94, // LD2_asisdlso_D2_2d
-        0x0D60A000, 0xBFFFEC00, 0, 43, 94, // LD4_asisdlso_S4_4s
-        0x0D60A400, 0xBFFFFC00, 0, 43, 94, // LD4_asisdlso_D4_4d
-        0x0D60C000, 0xBFFFF000, 0, 43, 94, // LD2R_asisdlso_R2
-        0x0D60E000, 0xBFFFF000, 0, 43, 94, // LD4R_asisdlso_R4
-        0x0D800000, 0xBFE0E000, 2, 44, 94, // ST1_asisdlsop_BX1_r1b
-        0x0D802000, 0xBFE0E000, 2, 44, 94, // ST3_asisdlsop_BX3_r3b
-        0x0D804000, 0xBFE0E400, 2, 44, 94, // ST1_asisdlsop_HX1_r1h
-        0x0D806000, 0xBFE0E400, 2, 44, 94, // ST3_asisdlsop_HX3_r3h
-        0x0D808000, 0xBFE0EC00, 2, 44, 94, // ST1_asisdlsop_SX1_r1s
-        0x0D808400, 0xBFE0FC00, 2, 44, 94, // ST1_asisdlsop_DX1_r1d
-        0x0D80A000, 0xBFE0EC00, 2, 44, 94, // ST3_asisdlsop_SX3_r3s
-        0x0D80A400, 0xBFE0FC00, 2, 44, 94, // ST3_asisdlsop_DX3_r3d
-        0x0D9F0000, 0xBFFFE000, 0, 44, 94, // ST1_asisdlsop_B1_i1b
-        0x0D9F2000, 0xBFFFE000, 0, 44, 94, // ST3_asisdlsop_B3_i3b
-        0x0D9F4000, 0xBFFFE400, 0, 44, 94, // ST1_asisdlsop_H1_i1h
-        0x0D9F6000, 0xBFFFE400, 0, 44, 94, // ST3_asisdlsop_H3_i3h
-        0x0D9F8000, 0xBFFFEC00, 0, 44, 94, // ST1_asisdlsop_S1_i1s
-        0x0D9F8400, 0xBFFFFC00, 0, 44, 94, // ST1_asisdlsop_D1_i1d
-        0x0D9FA000, 0xBFFFEC00, 0, 44, 94, // ST3_asisdlsop_S3_i3s
-        0x0D9FA400, 0xBFFFFC00, 0, 44, 94, // ST3_asisdlsop_D3_i3d
-        0x0DA00000, 0xBFE0E000, 2, 44, 94, // ST2_asisdlsop_BX2_r2b
-        0x0DA02000, 0xBFE0E000, 2, 44, 94, // ST4_asisdlsop_BX4_r4b
-        0x0DA04000, 0xBFE0E400, 2, 44, 94, // ST2_asisdlsop_HX2_r2h
-        0x0DA06000, 0xBFE0E400, 2, 44, 94, // ST4_asisdlsop_HX4_r4h
-        0x0DA08000, 0xBFE0EC00, 2, 44, 94, // ST2_asisdlsop_SX2_r2s
-        0x0DA08400, 0xBFE0FC00, 2, 44, 94, // ST2_asisdlsop_DX2_r2d
-        0x0DA0A000, 0xBFE0EC00, 2, 44, 94, // ST4_asisdlsop_SX4_r4s
-        0x0DA0A400, 0xBFE0FC00, 2, 44, 94, // ST4_asisdlsop_DX4_r4d
-        0x0DBF0000, 0xBFFFE000, 0, 44, 94, // ST2_asisdlsop_B2_i2b
-        0x0DBF2000, 0xBFFFE000, 0, 44, 94, // ST4_asisdlsop_B4_i4b
-        0x0DBF4000, 0xBFFFE400, 0, 44, 94, // ST2_asisdlsop_H2_i2h
-        0x0DBF6000, 0xBFFFE400, 0, 44, 94, // ST4_asisdlsop_H4_i4h
-        0x0DBF8000, 0xBFFFEC00, 0, 44, 94, // ST2_asisdlsop_S2_i2s
-        0x0DBF8400, 0xBFFFFC00, 0, 44, 94, // ST2_asisdlsop_D2_i2d
-        0x0DBFA000, 0xBFFFEC00, 0, 44, 94, // ST4_asisdlsop_S4_i4s
-        0x0DBFA400, 0xBFFFFC00, 0, 44, 94, // ST4_asisdlsop_D4_i4d
-        0x0DC00000, 0xBFE0E000, 2, 44, 94, // LD1_asisdlsop_BX1_r1b
-        0x0DC02000, 0xBFE0E000, 2, 44, 94, // LD3_asisdlsop_BX3_r3b
-        0x0DC04000, 0xBFE0E400, 2, 44, 94, // LD1_asisdlsop_HX1_r1h
-        0x0DC06000, 0xBFE0E400, 2, 44, 94, // LD3_asisdlsop_HX3_r3h
-        0x0DC08000, 0xBFE0EC00, 2, 44, 94, // LD1_asisdlsop_SX1_r1s
-        0x0DC08400, 0xBFE0FC00, 2, 44, 94, // LD1_asisdlsop_DX1_r1d
-        0x0DC0A000, 0xBFE0EC00, 2, 44, 94, // LD3_asisdlsop_SX3_r3s
-        0x0DC0A400, 0xBFE0FC00, 2, 44, 94, // LD3_asisdlsop_DX3_r3d
-        0x0DC0C000, 0xBFE0F000, 2, 44, 94, // LD1R_asisdlsop_RX1_r
-        0x0DC0E000, 0xBFE0F000, 2, 44, 94, // LD3R_asisdlsop_RX3_r
-        0x0DDF0000, 0xBFFFE000, 0, 44, 94, // LD1_asisdlsop_B1_i1b
-        0x0DDF2000, 0xBFFFE000, 0, 44, 94, // LD3_asisdlsop_B3_i3b
-        0x0DDF4000, 0xBFFFE400, 0, 44, 94, // LD1_asisdlsop_H1_i1h
-        0x0DDF6000, 0xBFFFE400, 0, 44, 94, // LD3_asisdlsop_H3_i3h
-        0x0DDF8000, 0xBFFFEC00, 0, 44, 94, // LD1_asisdlsop_S1_i1s
-        0x0DDF8400, 0xBFFFFC00, 0, 44, 94, // LD1_asisdlsop_D1_i1d
-        0x0DDFA000, 0xBFFFEC00, 0, 44, 94, // LD3_asisdlsop_S3_i3s
-        0x0DDFA400, 0xBFFFFC00, 0, 44, 94, // LD3_asisdlsop_D3_i3d
-        0x0DDFC000, 0xBFFFF000, 0, 44, 94, // LD1R_asisdlsop_R1_i
-        0x0DDFE000, 0xBFFFF000, 0, 44, 94, // LD3R_asisdlsop_R3_i
-        0x0DE00000, 0xBFE0E000, 2, 44, 94, // LD2_asisdlsop_BX2_r2b
-        0x0DE02000, 0xBFE0E000, 2, 44, 94, // LD4_asisdlsop_BX4_r4b
-        0x0DE04000, 0xBFE0E400, 2, 44, 94, // LD2_asisdlsop_HX2_r2h
-        0x0DE06000, 0xBFE0E400, 2, 44, 94, // LD4_asisdlsop_HX4_r4h
-        0x0DE08000, 0xBFE0EC00, 2, 44, 94, // LD2_asisdlsop_SX2_r2s
-        0x0DE08400, 0xBFE0FC00, 2, 44, 94, // LD2_asisdlsop_DX2_r2d
-        0x0DE0A000, 0xBFE0EC00, 2, 44, 94, // LD4_asisdlsop_SX4_r4s
-        0x0DE0A400, 0xBFE0FC00, 2, 44, 94, // LD4_asisdlsop_DX4_r4d
-        0x0DE0C000, 0xBFE0F000, 2, 44, 94, // LD2R_asisdlsop_RX2_r
-        0x0DE0E000, 0xBFE0F000, 2, 44, 94, // LD4R_asisdlsop_RX4_r
-        0x0DFF0000, 0xBFFFE000, 0, 44, 94, // LD2_asisdlsop_B2_i2b
-        0x0DFF2000, 0xBFFFE000, 0, 44, 94, // LD4_asisdlsop_B4_i4b
-        0x0DFF4000, 0xBFFFE400, 0, 44, 94, // LD2_asisdlsop_H2_i2h
-        0x0DFF6000, 0xBFFFE400, 0, 44, 94, // LD4_asisdlsop_H4_i4h
-        0x0DFF8000, 0xBFFFEC00, 0, 44, 94, // LD2_asisdlsop_S2_i2s
-        0x0DFF8400, 0xBFFFFC00, 0, 44, 94, // LD2_asisdlsop_D2_i2d
-        0x0DFFA000, 0xBFFFEC00, 0, 44, 94, // LD4_asisdlsop_S4_i4s
-        0x0DFFA400, 0xBFFFFC00, 0, 44, 94, // LD4_asisdlsop_D4_i4d
-        0x0DFFC000, 0xBFFFF000, 0, 44, 94, // LD2R_asisdlsop_R2_i
-        0x0DFFE000, 0xBFFFF000, 0, 44, 94, // LD4R_asisdlsop_R4_i
-        0x19200800, 0xFFE0FC00, 0, 45, 96, // RCWCAS_C64_rcwcomswap
-        0x19600800, 0xFFE0FC00, 0, 45, 96, // RCWCASL_C64_rcwcomswap
-        0x19A00800, 0xFFE0FC00, 0, 45, 96, // RCWCASA_C64_rcwcomswap
-        0x19E00800, 0xFFE0FC00, 0, 45, 96, // RCWCASAL_C64_rcwcomswap
-        0x59200800, 0xFFE0FC00, 0, 45, 96, // RCWSCAS_C64_rcwcomswap
-        0x59600800, 0xFFE0FC00, 0, 45, 96, // RCWSCASL_C64_rcwcomswap
-        0x59A00800, 0xFFE0FC00, 0, 45, 96, // RCWSCASA_C64_rcwcomswap
-        0x59E00800, 0xFFE0FC00, 0, 45, 96, // RCWSCASAL_C64_rcwcomswap
-        0x19200C00, 0xFFE0FC00, 0, 45, 97, // RCWCASP_C64_rcwcomswappr
-        0x19600C00, 0xFFE0FC00, 0, 45, 97, // RCWCASPL_C64_rcwcomswappr
-        0x19A00C00, 0xFFE0FC00, 0, 45, 97, // RCWCASPA_C64_rcwcomswappr
-        0x19E00C00, 0xFFE0FC00, 0, 45, 97, // RCWCASPAL_C64_rcwcomswappr
-        0x59200C00, 0xFFE0FC00, 0, 45, 97, // RCWSCASP_C64_rcwcomswappr
-        0x59600C00, 0xFFE0FC00, 0, 45, 97, // RCWSCASPL_C64_rcwcomswappr
-        0x59A00C00, 0xFFE0FC00, 0, 45, 97, // RCWSCASPA_C64_rcwcomswappr
-        0x59E00C00, 0xFFE0FC00, 0, 45, 97, // RCWSCASPAL_C64_rcwcomswappr
-        0x19201000, 0xFFE0FC00, 0, 46, 98, // LDCLRP_128_memop_128
-        0x19203000, 0xFFE0FC00, 0, 46, 98, // LDSETP_128_memop_128
-        0x19208000, 0xFFE0FC00, 0, 46, 98, // SWPP_128_memop_128
-        0x19209000, 0xFFE0FC00, 0, 46, 97, // RCWCLRP_128_memop_128
-        0x1920A000, 0xFFE0FC00, 0, 46, 97, // RCWSWPP_128_memop_128
-        0x1920B000, 0xFFE0FC00, 0, 46, 97, // RCWSETP_128_memop_128
-        0x19601000, 0xFFE0FC00, 0, 46, 98, // LDCLRPL_128_memop_128
-        0x19603000, 0xFFE0FC00, 0, 46, 98, // LDSETPL_128_memop_128
-        0x19608000, 0xFFE0FC00, 0, 46, 98, // SWPPL_128_memop_128
-        0x19609000, 0xFFE0FC00, 0, 46, 97, // RCWCLRPL_128_memop_128
-        0x1960A000, 0xFFE0FC00, 0, 46, 97, // RCWSWPPL_128_memop_128
-        0x1960B000, 0xFFE0FC00, 0, 46, 97, // RCWSETPL_128_memop_128
-        0x19A01000, 0xFFE0FC00, 0, 46, 98, // LDCLRPA_128_memop_128
-        0x19A03000, 0xFFE0FC00, 0, 46, 98, // LDSETPA_128_memop_128
-        0x19A08000, 0xFFE0FC00, 0, 46, 98, // SWPPA_128_memop_128
-        0x19A09000, 0xFFE0FC00, 0, 46, 97, // RCWCLRPA_128_memop_128
-        0x19A0A000, 0xFFE0FC00, 0, 46, 97, // RCWSWPPA_128_memop_128
-        0x19A0B000, 0xFFE0FC00, 0, 46, 97, // RCWSETPA_128_memop_128
-        0x19E01000, 0xFFE0FC00, 0, 46, 98, // LDCLRPAL_128_memop_128
-        0x19E03000, 0xFFE0FC00, 0, 46, 98, // LDSETPAL_128_memop_128
-        0x19E08000, 0xFFE0FC00, 0, 46, 98, // SWPPAL_128_memop_128
-        0x19E09000, 0xFFE0FC00, 0, 46, 97, // RCWCLRPAL_128_memop_128
-        0x19E0A000, 0xFFE0FC00, 0, 46, 97, // RCWSWPPAL_128_memop_128
-        0x19E0B000, 0xFFE0FC00, 0, 46, 97, // RCWSETPAL_128_memop_128
-        0x59209000, 0xFFE0FC00, 0, 46, 97, // RCWSCLRP_128_memop_128
-        0x5920A000, 0xFFE0FC00, 0, 46, 97, // RCWSSWPP_128_memop_128
-        0x5920B000, 0xFFE0FC00, 0, 46, 97, // RCWSSETP_128_memop_128
-        0x59609000, 0xFFE0FC00, 0, 46, 97, // RCWSCLRPL_128_memop_128
-        0x5960A000, 0xFFE0FC00, 0, 46, 97, // RCWSSWPPL_128_memop_128
-        0x5960B000, 0xFFE0FC00, 0, 46, 97, // RCWSSETPL_128_memop_128
-        0x59A09000, 0xFFE0FC00, 0, 46, 97, // RCWSCLRPA_128_memop_128
-        0x59A0A000, 0xFFE0FC00, 0, 46, 97, // RCWSSWPPA_128_memop_128
-        0x59A0B000, 0xFFE0FC00, 0, 46, 97, // RCWSSETPA_128_memop_128
-        0x59E09000, 0xFFE0FC00, 0, 46, 97, // RCWSCLRPAL_128_memop_128
-        0x59E0A000, 0xFFE0FC00, 0, 46, 97, // RCWSSWPPAL_128_memop_128
-        0x59E0B000, 0xFFE0FC00, 0, 46, 97, // RCWSSETPAL_128_memop_128
-        0x49807C00, 0xFFE0FC00, 0, 40, 99, // CASPT_CP64_comswappr_unpriv
-        0x4980FC00, 0xFFE0FC00, 0, 40, 99, // CASPLT_CP64_comswappr_unpriv
-        0x49C07C00, 0xFFE0FC00, 0, 40, 99, // CASPAT_CP64_comswappr_unpriv
-        0x49C0FC00, 0xFFE0FC00, 0, 40, 99, // CASPALT_CP64_comswappr_unpriv
-        0xC9807C00, 0xFFE0FC00, 0, 40, 99, // CAST_C64_comswap_unpriv
-        0xC980FC00, 0xFFE0FC00, 0, 40, 99, // CASLT_C64_comswap_unpriv
-        0xC9C07C00, 0xFFE0FC00, 0, 40, 99, // CASAT_C64_comswap_unpriv
-        0xC9C0FC00, 0xFFE0FC00, 0, 40, 99, // CASALT_C64_comswap_unpriv
-        0xD91F0C00, 0xFFFFFC00, 0, 47, 100, // GCSSTR_64_ldst_gcs
-        0xD91F1C00, 0xFFFFFC00, 0, 47, 100, // GCSSTTR_64_ldst_gcs
+        0xD5002000, 0xFFD8F000, 8, 39, 98, // HINTE_extendedhint
+        0x08207C00, 0xFFE0FC00, 9, 40, 99, // CASP_CP32_comswappr
+        0x0820FC00, 0xFFE0FC00, 9, 40, 99, // CASPL_CP32_comswappr
+        0x08607C00, 0xFFE0FC00, 9, 40, 99, // CASPA_CP32_comswappr
+        0x0860FC00, 0xFFE0FC00, 9, 40, 99, // CASPAL_CP32_comswappr
+        0x48207C00, 0xFFE0FC00, 9, 40, 99, // CASP_CP64_comswappr
+        0x4820FC00, 0xFFE0FC00, 9, 40, 99, // CASPL_CP64_comswappr
+        0x48607C00, 0xFFE0FC00, 9, 40, 99, // CASPA_CP64_comswappr
+        0x4860FC00, 0xFFE0FC00, 9, 40, 99, // CASPAL_CP64_comswappr
+        0x0C000000, 0xBFFFF000, 10, 41, 100, // ST4_asisdlse_R4
+        0x0C002000, 0xBFFFF000, 0, 41, 100, // ST1_asisdlse_R4_4v
+        0x0C004000, 0xBFFFF000, 10, 41, 100, // ST3_asisdlse_R3
+        0x0C006000, 0xBFFFF000, 0, 41, 100, // ST1_asisdlse_R3_3v
+        0x0C007000, 0xBFFFF000, 0, 41, 100, // ST1_asisdlse_R1_1v
+        0x0C008000, 0xBFFFF000, 10, 41, 100, // ST2_asisdlse_R2
+        0x0C00A000, 0xBFFFF000, 0, 41, 100, // ST1_asisdlse_R2_2v
+        0x0C400000, 0xBFFFF000, 10, 41, 100, // LD4_asisdlse_R4
+        0x0C402000, 0xBFFFF000, 0, 41, 100, // LD1_asisdlse_R4_4v
+        0x0C404000, 0xBFFFF000, 10, 41, 100, // LD3_asisdlse_R3
+        0x0C406000, 0xBFFFF000, 0, 41, 100, // LD1_asisdlse_R3_3v
+        0x0C407000, 0xBFFFF000, 0, 41, 100, // LD1_asisdlse_R1_1v
+        0x0C408000, 0xBFFFF000, 10, 41, 100, // LD2_asisdlse_R2
+        0x0C40A000, 0xBFFFF000, 0, 41, 100, // LD1_asisdlse_R2_2v
+        0x0C800000, 0xBFE0F000, 11, 42, 100, // ST4_asisdlsep_R4_r
+        0x0C802000, 0xBFE0F000, 2, 42, 100, // ST1_asisdlsep_R4_r4
+        0x0C804000, 0xBFE0F000, 11, 42, 100, // ST3_asisdlsep_R3_r
+        0x0C806000, 0xBFE0F000, 2, 42, 100, // ST1_asisdlsep_R3_r3
+        0x0C807000, 0xBFE0F000, 2, 42, 100, // ST1_asisdlsep_R1_r1
+        0x0C808000, 0xBFE0F000, 11, 42, 100, // ST2_asisdlsep_R2_r
+        0x0C80A000, 0xBFE0F000, 2, 42, 100, // ST1_asisdlsep_R2_r2
+        0x0C9F0000, 0xBFFFF000, 10, 42, 100, // ST4_asisdlsep_I4_i
+        0x0C9F2000, 0xBFFFF000, 0, 42, 100, // ST1_asisdlsep_I4_i4
+        0x0C9F4000, 0xBFFFF000, 10, 42, 100, // ST3_asisdlsep_I3_i
+        0x0C9F6000, 0xBFFFF000, 0, 42, 100, // ST1_asisdlsep_I3_i3
+        0x0C9F7000, 0xBFFFF000, 0, 42, 100, // ST1_asisdlsep_I1_i1
+        0x0C9F8000, 0xBFFFF000, 10, 42, 100, // ST2_asisdlsep_I2_i
+        0x0C9FA000, 0xBFFFF000, 0, 42, 100, // ST1_asisdlsep_I2_i2
+        0x0CC00000, 0xBFE0F000, 11, 42, 100, // LD4_asisdlsep_R4_r
+        0x0CC02000, 0xBFE0F000, 2, 42, 100, // LD1_asisdlsep_R4_r4
+        0x0CC04000, 0xBFE0F000, 11, 42, 100, // LD3_asisdlsep_R3_r
+        0x0CC06000, 0xBFE0F000, 2, 42, 100, // LD1_asisdlsep_R3_r3
+        0x0CC07000, 0xBFE0F000, 2, 42, 100, // LD1_asisdlsep_R1_r1
+        0x0CC08000, 0xBFE0F000, 11, 42, 100, // LD2_asisdlsep_R2_r
+        0x0CC0A000, 0xBFE0F000, 2, 42, 100, // LD1_asisdlsep_R2_r2
+        0x0CDF0000, 0xBFFFF000, 10, 42, 100, // LD4_asisdlsep_I4_i
+        0x0CDF2000, 0xBFFFF000, 0, 42, 100, // LD1_asisdlsep_I4_i4
+        0x0CDF4000, 0xBFFFF000, 10, 42, 100, // LD3_asisdlsep_I3_i
+        0x0CDF6000, 0xBFFFF000, 0, 42, 100, // LD1_asisdlsep_I3_i3
+        0x0CDF7000, 0xBFFFF000, 0, 42, 100, // LD1_asisdlsep_I1_i1
+        0x0CDF8000, 0xBFFFF000, 10, 42, 100, // LD2_asisdlsep_I2_i
+        0x0CDFA000, 0xBFFFF000, 0, 42, 100, // LD1_asisdlsep_I2_i2
+        0x0D000000, 0xBFFFE000, 0, 43, 100, // ST1_asisdlso_B1_1b
+        0x0D002000, 0xBFFFE000, 0, 43, 100, // ST3_asisdlso_B3_3b
+        0x0D004000, 0xBFFFE400, 0, 43, 100, // ST1_asisdlso_H1_1h
+        0x0D006000, 0xBFFFE400, 0, 43, 100, // ST3_asisdlso_H3_3h
+        0x0D008000, 0xBFFFEC00, 0, 43, 100, // ST1_asisdlso_S1_1s
+        0x0D008400, 0xBFFFFC00, 0, 43, 100, // ST1_asisdlso_D1_1d
+        0x0D00A000, 0xBFFFEC00, 0, 43, 100, // ST3_asisdlso_S3_3s
+        0x0D00A400, 0xBFFFFC00, 0, 43, 100, // ST3_asisdlso_D3_3d
+        0x0D018400, 0xBFFFFC00, 0, 43, 101, // STL1_asisdlso_D1
+        0x0D200000, 0xBFFFE000, 0, 43, 100, // ST2_asisdlso_B2_2b
+        0x0D202000, 0xBFFFE000, 0, 43, 100, // ST4_asisdlso_B4_4b
+        0x0D204000, 0xBFFFE400, 0, 43, 100, // ST2_asisdlso_H2_2h
+        0x0D206000, 0xBFFFE400, 0, 43, 100, // ST4_asisdlso_H4_4h
+        0x0D208000, 0xBFFFEC00, 0, 43, 100, // ST2_asisdlso_S2_2s
+        0x0D208400, 0xBFFFFC00, 0, 43, 100, // ST2_asisdlso_D2_2d
+        0x0D20A000, 0xBFFFEC00, 0, 43, 100, // ST4_asisdlso_S4_4s
+        0x0D20A400, 0xBFFFFC00, 0, 43, 100, // ST4_asisdlso_D4_4d
+        0x0D400000, 0xBFFFE000, 0, 43, 100, // LD1_asisdlso_B1_1b
+        0x0D402000, 0xBFFFE000, 0, 43, 100, // LD3_asisdlso_B3_3b
+        0x0D404000, 0xBFFFE400, 0, 43, 100, // LD1_asisdlso_H1_1h
+        0x0D406000, 0xBFFFE400, 0, 43, 100, // LD3_asisdlso_H3_3h
+        0x0D408000, 0xBFFFEC00, 0, 43, 100, // LD1_asisdlso_S1_1s
+        0x0D408400, 0xBFFFFC00, 0, 43, 100, // LD1_asisdlso_D1_1d
+        0x0D40A000, 0xBFFFEC00, 0, 43, 100, // LD3_asisdlso_S3_3s
+        0x0D40A400, 0xBFFFFC00, 0, 43, 100, // LD3_asisdlso_D3_3d
+        0x0D40C000, 0xBFFFF000, 0, 43, 100, // LD1R_asisdlso_R1
+        0x0D40E000, 0xBFFFF000, 0, 43, 100, // LD3R_asisdlso_R3
+        0x0D418400, 0xBFFFFC00, 0, 43, 101, // LDAP1_asisdlso_D1
+        0x0D600000, 0xBFFFE000, 0, 43, 100, // LD2_asisdlso_B2_2b
+        0x0D602000, 0xBFFFE000, 0, 43, 100, // LD4_asisdlso_B4_4b
+        0x0D604000, 0xBFFFE400, 0, 43, 100, // LD2_asisdlso_H2_2h
+        0x0D606000, 0xBFFFE400, 0, 43, 100, // LD4_asisdlso_H4_4h
+        0x0D608000, 0xBFFFEC00, 0, 43, 100, // LD2_asisdlso_S2_2s
+        0x0D608400, 0xBFFFFC00, 0, 43, 100, // LD2_asisdlso_D2_2d
+        0x0D60A000, 0xBFFFEC00, 0, 43, 100, // LD4_asisdlso_S4_4s
+        0x0D60A400, 0xBFFFFC00, 0, 43, 100, // LD4_asisdlso_D4_4d
+        0x0D60C000, 0xBFFFF000, 0, 43, 100, // LD2R_asisdlso_R2
+        0x0D60E000, 0xBFFFF000, 0, 43, 100, // LD4R_asisdlso_R4
+        0x0D800000, 0xBFE0E000, 2, 44, 100, // ST1_asisdlsop_BX1_r1b
+        0x0D802000, 0xBFE0E000, 2, 44, 100, // ST3_asisdlsop_BX3_r3b
+        0x0D804000, 0xBFE0E400, 2, 44, 100, // ST1_asisdlsop_HX1_r1h
+        0x0D806000, 0xBFE0E400, 2, 44, 100, // ST3_asisdlsop_HX3_r3h
+        0x0D808000, 0xBFE0EC00, 2, 44, 100, // ST1_asisdlsop_SX1_r1s
+        0x0D808400, 0xBFE0FC00, 2, 44, 100, // ST1_asisdlsop_DX1_r1d
+        0x0D80A000, 0xBFE0EC00, 2, 44, 100, // ST3_asisdlsop_SX3_r3s
+        0x0D80A400, 0xBFE0FC00, 2, 44, 100, // ST3_asisdlsop_DX3_r3d
+        0x0D9F0000, 0xBFFFE000, 0, 44, 100, // ST1_asisdlsop_B1_i1b
+        0x0D9F2000, 0xBFFFE000, 0, 44, 100, // ST3_asisdlsop_B3_i3b
+        0x0D9F4000, 0xBFFFE400, 0, 44, 100, // ST1_asisdlsop_H1_i1h
+        0x0D9F6000, 0xBFFFE400, 0, 44, 100, // ST3_asisdlsop_H3_i3h
+        0x0D9F8000, 0xBFFFEC00, 0, 44, 100, // ST1_asisdlsop_S1_i1s
+        0x0D9F8400, 0xBFFFFC00, 0, 44, 100, // ST1_asisdlsop_D1_i1d
+        0x0D9FA000, 0xBFFFEC00, 0, 44, 100, // ST3_asisdlsop_S3_i3s
+        0x0D9FA400, 0xBFFFFC00, 0, 44, 100, // ST3_asisdlsop_D3_i3d
+        0x0DA00000, 0xBFE0E000, 2, 44, 100, // ST2_asisdlsop_BX2_r2b
+        0x0DA02000, 0xBFE0E000, 2, 44, 100, // ST4_asisdlsop_BX4_r4b
+        0x0DA04000, 0xBFE0E400, 2, 44, 100, // ST2_asisdlsop_HX2_r2h
+        0x0DA06000, 0xBFE0E400, 2, 44, 100, // ST4_asisdlsop_HX4_r4h
+        0x0DA08000, 0xBFE0EC00, 2, 44, 100, // ST2_asisdlsop_SX2_r2s
+        0x0DA08400, 0xBFE0FC00, 2, 44, 100, // ST2_asisdlsop_DX2_r2d
+        0x0DA0A000, 0xBFE0EC00, 2, 44, 100, // ST4_asisdlsop_SX4_r4s
+        0x0DA0A400, 0xBFE0FC00, 2, 44, 100, // ST4_asisdlsop_DX4_r4d
+        0x0DBF0000, 0xBFFFE000, 0, 44, 100, // ST2_asisdlsop_B2_i2b
+        0x0DBF2000, 0xBFFFE000, 0, 44, 100, // ST4_asisdlsop_B4_i4b
+        0x0DBF4000, 0xBFFFE400, 0, 44, 100, // ST2_asisdlsop_H2_i2h
+        0x0DBF6000, 0xBFFFE400, 0, 44, 100, // ST4_asisdlsop_H4_i4h
+        0x0DBF8000, 0xBFFFEC00, 0, 44, 100, // ST2_asisdlsop_S2_i2s
+        0x0DBF8400, 0xBFFFFC00, 0, 44, 100, // ST2_asisdlsop_D2_i2d
+        0x0DBFA000, 0xBFFFEC00, 0, 44, 100, // ST4_asisdlsop_S4_i4s
+        0x0DBFA400, 0xBFFFFC00, 0, 44, 100, // ST4_asisdlsop_D4_i4d
+        0x0DC00000, 0xBFE0E000, 2, 44, 100, // LD1_asisdlsop_BX1_r1b
+        0x0DC02000, 0xBFE0E000, 2, 44, 100, // LD3_asisdlsop_BX3_r3b
+        0x0DC04000, 0xBFE0E400, 2, 44, 100, // LD1_asisdlsop_HX1_r1h
+        0x0DC06000, 0xBFE0E400, 2, 44, 100, // LD3_asisdlsop_HX3_r3h
+        0x0DC08000, 0xBFE0EC00, 2, 44, 100, // LD1_asisdlsop_SX1_r1s
+        0x0DC08400, 0xBFE0FC00, 2, 44, 100, // LD1_asisdlsop_DX1_r1d
+        0x0DC0A000, 0xBFE0EC00, 2, 44, 100, // LD3_asisdlsop_SX3_r3s
+        0x0DC0A400, 0xBFE0FC00, 2, 44, 100, // LD3_asisdlsop_DX3_r3d
+        0x0DC0C000, 0xBFE0F000, 2, 44, 100, // LD1R_asisdlsop_RX1_r
+        0x0DC0E000, 0xBFE0F000, 2, 44, 100, // LD3R_asisdlsop_RX3_r
+        0x0DDF0000, 0xBFFFE000, 0, 44, 100, // LD1_asisdlsop_B1_i1b
+        0x0DDF2000, 0xBFFFE000, 0, 44, 100, // LD3_asisdlsop_B3_i3b
+        0x0DDF4000, 0xBFFFE400, 0, 44, 100, // LD1_asisdlsop_H1_i1h
+        0x0DDF6000, 0xBFFFE400, 0, 44, 100, // LD3_asisdlsop_H3_i3h
+        0x0DDF8000, 0xBFFFEC00, 0, 44, 100, // LD1_asisdlsop_S1_i1s
+        0x0DDF8400, 0xBFFFFC00, 0, 44, 100, // LD1_asisdlsop_D1_i1d
+        0x0DDFA000, 0xBFFFEC00, 0, 44, 100, // LD3_asisdlsop_S3_i3s
+        0x0DDFA400, 0xBFFFFC00, 0, 44, 100, // LD3_asisdlsop_D3_i3d
+        0x0DDFC000, 0xBFFFF000, 0, 44, 100, // LD1R_asisdlsop_R1_i
+        0x0DDFE000, 0xBFFFF000, 0, 44, 100, // LD3R_asisdlsop_R3_i
+        0x0DE00000, 0xBFE0E000, 2, 44, 100, // LD2_asisdlsop_BX2_r2b
+        0x0DE02000, 0xBFE0E000, 2, 44, 100, // LD4_asisdlsop_BX4_r4b
+        0x0DE04000, 0xBFE0E400, 2, 44, 100, // LD2_asisdlsop_HX2_r2h
+        0x0DE06000, 0xBFE0E400, 2, 44, 100, // LD4_asisdlsop_HX4_r4h
+        0x0DE08000, 0xBFE0EC00, 2, 44, 100, // LD2_asisdlsop_SX2_r2s
+        0x0DE08400, 0xBFE0FC00, 2, 44, 100, // LD2_asisdlsop_DX2_r2d
+        0x0DE0A000, 0xBFE0EC00, 2, 44, 100, // LD4_asisdlsop_SX4_r4s
+        0x0DE0A400, 0xBFE0FC00, 2, 44, 100, // LD4_asisdlsop_DX4_r4d
+        0x0DE0C000, 0xBFE0F000, 2, 44, 100, // LD2R_asisdlsop_RX2_r
+        0x0DE0E000, 0xBFE0F000, 2, 44, 100, // LD4R_asisdlsop_RX4_r
+        0x0DFF0000, 0xBFFFE000, 0, 44, 100, // LD2_asisdlsop_B2_i2b
+        0x0DFF2000, 0xBFFFE000, 0, 44, 100, // LD4_asisdlsop_B4_i4b
+        0x0DFF4000, 0xBFFFE400, 0, 44, 100, // LD2_asisdlsop_H2_i2h
+        0x0DFF6000, 0xBFFFE400, 0, 44, 100, // LD4_asisdlsop_H4_i4h
+        0x0DFF8000, 0xBFFFEC00, 0, 44, 100, // LD2_asisdlsop_S2_i2s
+        0x0DFF8400, 0xBFFFFC00, 0, 44, 100, // LD2_asisdlsop_D2_i2d
+        0x0DFFA000, 0xBFFFEC00, 0, 44, 100, // LD4_asisdlsop_S4_i4s
+        0x0DFFA400, 0xBFFFFC00, 0, 44, 100, // LD4_asisdlsop_D4_i4d
+        0x0DFFC000, 0xBFFFF000, 0, 44, 100, // LD2R_asisdlsop_R2_i
+        0x0DFFE000, 0xBFFFF000, 0, 44, 100, // LD4R_asisdlsop_R4_i
+        0x19200800, 0xFFE0FC00, 0, 45, 102, // RCWCAS_C64_rcwcomswap
+        0x19600800, 0xFFE0FC00, 0, 45, 102, // RCWCASL_C64_rcwcomswap
+        0x19A00800, 0xFFE0FC00, 0, 45, 102, // RCWCASA_C64_rcwcomswap
+        0x19E00800, 0xFFE0FC00, 0, 45, 102, // RCWCASAL_C64_rcwcomswap
+        0x59200800, 0xFFE0FC00, 0, 45, 102, // RCWSCAS_C64_rcwcomswap
+        0x59600800, 0xFFE0FC00, 0, 45, 102, // RCWSCASL_C64_rcwcomswap
+        0x59A00800, 0xFFE0FC00, 0, 45, 102, // RCWSCASA_C64_rcwcomswap
+        0x59E00800, 0xFFE0FC00, 0, 45, 102, // RCWSCASAL_C64_rcwcomswap
+        0x19200C00, 0xFFE0FC00, 0, 45, 103, // RCWCASP_C64_rcwcomswappr
+        0x19600C00, 0xFFE0FC00, 0, 45, 103, // RCWCASPL_C64_rcwcomswappr
+        0x19A00C00, 0xFFE0FC00, 0, 45, 103, // RCWCASPA_C64_rcwcomswappr
+        0x19E00C00, 0xFFE0FC00, 0, 45, 103, // RCWCASPAL_C64_rcwcomswappr
+        0x59200C00, 0xFFE0FC00, 0, 45, 103, // RCWSCASP_C64_rcwcomswappr
+        0x59600C00, 0xFFE0FC00, 0, 45, 103, // RCWSCASPL_C64_rcwcomswappr
+        0x59A00C00, 0xFFE0FC00, 0, 45, 103, // RCWSCASPA_C64_rcwcomswappr
+        0x59E00C00, 0xFFE0FC00, 0, 45, 103, // RCWSCASPAL_C64_rcwcomswappr
+        0x19201000, 0xFFE0FC00, 0, 46, 104, // LDCLRP_128_memop_128
+        0x19203000, 0xFFE0FC00, 0, 46, 104, // LDSETP_128_memop_128
+        0x19208000, 0xFFE0FC00, 0, 46, 104, // SWPP_128_memop_128
+        0x19209000, 0xFFE0FC00, 0, 46, 103, // RCWCLRP_128_memop_128
+        0x1920A000, 0xFFE0FC00, 0, 46, 103, // RCWSWPP_128_memop_128
+        0x1920B000, 0xFFE0FC00, 0, 46, 103, // RCWSETP_128_memop_128
+        0x19601000, 0xFFE0FC00, 0, 46, 104, // LDCLRPL_128_memop_128
+        0x19603000, 0xFFE0FC00, 0, 46, 104, // LDSETPL_128_memop_128
+        0x19608000, 0xFFE0FC00, 0, 46, 104, // SWPPL_128_memop_128
+        0x19609000, 0xFFE0FC00, 0, 46, 103, // RCWCLRPL_128_memop_128
+        0x1960A000, 0xFFE0FC00, 0, 46, 103, // RCWSWPPL_128_memop_128
+        0x1960B000, 0xFFE0FC00, 0, 46, 103, // RCWSETPL_128_memop_128
+        0x19A01000, 0xFFE0FC00, 0, 46, 104, // LDCLRPA_128_memop_128
+        0x19A03000, 0xFFE0FC00, 0, 46, 104, // LDSETPA_128_memop_128
+        0x19A08000, 0xFFE0FC00, 0, 46, 104, // SWPPA_128_memop_128
+        0x19A09000, 0xFFE0FC00, 0, 46, 103, // RCWCLRPA_128_memop_128
+        0x19A0A000, 0xFFE0FC00, 0, 46, 103, // RCWSWPPA_128_memop_128
+        0x19A0B000, 0xFFE0FC00, 0, 46, 103, // RCWSETPA_128_memop_128
+        0x19E01000, 0xFFE0FC00, 0, 46, 104, // LDCLRPAL_128_memop_128
+        0x19E03000, 0xFFE0FC00, 0, 46, 104, // LDSETPAL_128_memop_128
+        0x19E08000, 0xFFE0FC00, 0, 46, 104, // SWPPAL_128_memop_128
+        0x19E09000, 0xFFE0FC00, 0, 46, 103, // RCWCLRPAL_128_memop_128
+        0x19E0A000, 0xFFE0FC00, 0, 46, 103, // RCWSWPPAL_128_memop_128
+        0x19E0B000, 0xFFE0FC00, 0, 46, 103, // RCWSETPAL_128_memop_128
+        0x59209000, 0xFFE0FC00, 0, 46, 103, // RCWSCLRP_128_memop_128
+        0x5920A000, 0xFFE0FC00, 0, 46, 103, // RCWSSWPP_128_memop_128
+        0x5920B000, 0xFFE0FC00, 0, 46, 103, // RCWSSETP_128_memop_128
+        0x59609000, 0xFFE0FC00, 0, 46, 103, // RCWSCLRPL_128_memop_128
+        0x5960A000, 0xFFE0FC00, 0, 46, 103, // RCWSSWPPL_128_memop_128
+        0x5960B000, 0xFFE0FC00, 0, 46, 103, // RCWSSETPL_128_memop_128
+        0x59A09000, 0xFFE0FC00, 0, 46, 103, // RCWSCLRPA_128_memop_128
+        0x59A0A000, 0xFFE0FC00, 0, 46, 103, // RCWSSWPPA_128_memop_128
+        0x59A0B000, 0xFFE0FC00, 0, 46, 103, // RCWSSETPA_128_memop_128
+        0x59E09000, 0xFFE0FC00, 0, 46, 103, // RCWSCLRPAL_128_memop_128
+        0x59E0A000, 0xFFE0FC00, 0, 46, 103, // RCWSSWPPAL_128_memop_128
+        0x59E0B000, 0xFFE0FC00, 0, 46, 103, // RCWSSETPAL_128_memop_128
+        0x49807C00, 0xFFE0FC00, 0, 40, 105, // CASPT_CP64_comswappr_unpriv
+        0x4980FC00, 0xFFE0FC00, 0, 40, 105, // CASPLT_CP64_comswappr_unpriv
+        0x49C07C00, 0xFFE0FC00, 0, 40, 105, // CASPAT_CP64_comswappr_unpriv
+        0x49C0FC00, 0xFFE0FC00, 0, 40, 105, // CASPALT_CP64_comswappr_unpriv
+        0xC9807C00, 0xFFE0FC00, 0, 40, 105, // CAST_C64_comswap_unpriv
+        0xC980FC00, 0xFFE0FC00, 0, 40, 105, // CASLT_C64_comswap_unpriv
+        0xC9C07C00, 0xFFE0FC00, 0, 40, 105, // CASAT_C64_comswap_unpriv
+        0xC9C0FC00, 0xFFE0FC00, 0, 40, 105, // CASALT_C64_comswap_unpriv
+        0xD91F0C00, 0xFFFFFC00, 0, 47, 106, // GCSSTR_64_ldst_gcs
+        0xD91F1C00, 0xFFFFFC00, 0, 47, 106, // GCSSTTR_64_ldst_gcs
         0xD9200400, 0xFFE00C00, 0, 48, 77, // STG_64Spost_ldsttags
         0xD9200800, 0xFFE00C00, 0, 48, 77, // STG_64Soffset_ldsttags
         0xD9200C00, 0xFFE00C00, 0, 48, 77, // STG_64Spre_ldsttags
-        0xD9200000, 0xFFFFFC00, 0, 48, 101, // STZGM_64bulk_ldsttags
+        0xD9200000, 0xFFFFFC00, 0, 48, 107, // STZGM_64bulk_ldsttags
         0xD9600000, 0xFFE00C00, 0, 48, 77, // LDG_64Loffset_ldsttags
         0xD9600400, 0xFFE00C00, 0, 48, 77, // STZG_64Spost_ldsttags
         0xD9600800, 0xFFE00C00, 0, 48, 77, // STZG_64Soffset_ldsttags
@@ -8826,11 +8831,11 @@ internal static partial class A64Table
         0xD9A00400, 0xFFE00C00, 0, 48, 77, // ST2G_64Spost_ldsttags
         0xD9A00800, 0xFFE00C00, 0, 48, 77, // ST2G_64Soffset_ldsttags
         0xD9A00C00, 0xFFE00C00, 0, 48, 77, // ST2G_64Spre_ldsttags
-        0xD9A00000, 0xFFFFFC00, 0, 48, 101, // STGM_64bulk_ldsttags
+        0xD9A00000, 0xFFFFFC00, 0, 48, 107, // STGM_64bulk_ldsttags
         0xD9E00400, 0xFFE00C00, 0, 48, 77, // STZ2G_64Spost_ldsttags
         0xD9E00800, 0xFFE00C00, 0, 48, 77, // STZ2G_64Soffset_ldsttags
         0xD9E00C00, 0xFFE00C00, 0, 48, 77, // STZ2G_64Spre_ldsttags
-        0xD9E00000, 0xFFFFFC00, 0, 48, 101, // LDGM_64bulk_ldsttags
+        0xD9E00000, 0xFFFFFC00, 0, 48, 107, // LDGM_64bulk_ldsttags
         0x88200000, 0xFFE08000, 0, 49, 0, // STXP_SP32_ldstexclp
         0x88208000, 0xFFE08000, 0, 49, 0, // STLXP_SP32_ldstexclp
         0x887F0000, 0xFFFF8000, 0, 49, 0, // LDXP_LP32_ldstexclp
@@ -8839,14 +8844,14 @@ internal static partial class A64Table
         0xC8208000, 0xFFE08000, 0, 49, 0, // STLXP_SP64_ldstexclp
         0xC87F0000, 0xFFFF8000, 0, 49, 0, // LDXP_LP64_ldstexclp
         0xC87F8000, 0xFFFF8000, 0, 49, 0, // LDAXP_LP64_ldstexclp
-        0x89007C00, 0xFFE0FC00, 0, 49, 99, // STTXR_SR32_ldstexclr_unpriv
-        0x8900FC00, 0xFFE0FC00, 0, 49, 99, // STLTXR_SR32_ldstexclr_unpriv
-        0x895F7C00, 0xFFFFFC00, 0, 49, 99, // LDTXR_LR32_ldstexclr_unpriv
-        0x895FFC00, 0xFFFFFC00, 0, 49, 99, // LDATXR_LR32_ldstexclr_unpriv
-        0xC9007C00, 0xFFE0FC00, 0, 49, 99, // STTXR_SR64_ldstexclr_unpriv
-        0xC900FC00, 0xFFE0FC00, 0, 49, 99, // STLTXR_SR64_ldstexclr_unpriv
-        0xC95F7C00, 0xFFFFFC00, 0, 49, 99, // LDTXR_LR64_ldstexclr_unpriv
-        0xC95FFC00, 0xFFFFFC00, 0, 49, 99, // LDATXR_LR64_ldstexclr_unpriv
+        0x89007C00, 0xFFE0FC00, 0, 49, 105, // STTXR_SR32_ldstexclr_unpriv
+        0x8900FC00, 0xFFE0FC00, 0, 49, 105, // STLTXR_SR32_ldstexclr_unpriv
+        0x895F7C00, 0xFFFFFC00, 0, 49, 105, // LDTXR_LR32_ldstexclr_unpriv
+        0x895FFC00, 0xFFFFFC00, 0, 49, 105, // LDATXR_LR32_ldstexclr_unpriv
+        0xC9007C00, 0xFFE0FC00, 0, 49, 105, // STTXR_SR64_ldstexclr_unpriv
+        0xC900FC00, 0xFFE0FC00, 0, 49, 105, // STLTXR_SR64_ldstexclr_unpriv
+        0xC95F7C00, 0xFFFFFC00, 0, 49, 105, // LDTXR_LR64_ldstexclr_unpriv
+        0xC95FFC00, 0xFFFFFC00, 0, 49, 105, // LDATXR_LR64_ldstexclr_unpriv
         0x08007C00, 0xFFE0FC00, 0, 50, 0, // STXRB_SR32_ldstexclr
         0x0800FC00, 0xFFE0FC00, 0, 50, 0, // STLXRB_SR32_ldstexclr
         0x085F7C00, 0xFFFFFC00, 0, 50, 0, // LDXRB_LR32_ldstexclr
@@ -8863,356 +8868,356 @@ internal static partial class A64Table
         0xC800FC00, 0xFFE0FC00, 0, 50, 0, // STLXR_SR64_ldstexclr
         0xC85F7C00, 0xFFFFFC00, 0, 50, 0, // LDXR_LR64_ldstexclr
         0xC85FFC00, 0xFFFFFC00, 0, 50, 0, // LDAXR_LR64_ldstexclr
-        0x089F7C00, 0xFFFFFC00, 0, 50, 102, // STLLRB_SL32_ldstord
+        0x089F7C00, 0xFFFFFC00, 0, 50, 108, // STLLRB_SL32_ldstord
         0x089FFC00, 0xFFFFFC00, 0, 50, 0, // STLRB_SL32_ldstord
-        0x08DF7C00, 0xFFFFFC00, 0, 50, 102, // LDLARB_LR32_ldstord
+        0x08DF7C00, 0xFFFFFC00, 0, 50, 108, // LDLARB_LR32_ldstord
         0x08DFFC00, 0xFFFFFC00, 0, 50, 0, // LDARB_LR32_ldstord
-        0x489F7C00, 0xFFFFFC00, 0, 50, 102, // STLLRH_SL32_ldstord
+        0x489F7C00, 0xFFFFFC00, 0, 50, 108, // STLLRH_SL32_ldstord
         0x489FFC00, 0xFFFFFC00, 0, 50, 0, // STLRH_SL32_ldstord
-        0x48DF7C00, 0xFFFFFC00, 0, 50, 102, // LDLARH_LR32_ldstord
+        0x48DF7C00, 0xFFFFFC00, 0, 50, 108, // LDLARH_LR32_ldstord
         0x48DFFC00, 0xFFFFFC00, 0, 50, 0, // LDARH_LR32_ldstord
-        0x889F7C00, 0xFFFFFC00, 0, 50, 102, // STLLR_SL32_ldstord
+        0x889F7C00, 0xFFFFFC00, 0, 50, 108, // STLLR_SL32_ldstord
         0x889FFC00, 0xFFFFFC00, 0, 50, 0, // STLR_SL32_ldstord
-        0x88DF7C00, 0xFFFFFC00, 0, 50, 102, // LDLAR_LR32_ldstord
+        0x88DF7C00, 0xFFFFFC00, 0, 50, 108, // LDLAR_LR32_ldstord
         0x88DFFC00, 0xFFFFFC00, 0, 50, 0, // LDAR_LR32_ldstord
-        0xC89F7C00, 0xFFFFFC00, 0, 50, 102, // STLLR_SL64_ldstord
+        0xC89F7C00, 0xFFFFFC00, 0, 50, 108, // STLLR_SL64_ldstord
         0xC89FFC00, 0xFFFFFC00, 0, 50, 0, // STLR_SL64_ldstord
-        0xC8DF7C00, 0xFFFFFC00, 0, 50, 102, // LDLAR_LR64_ldstord
+        0xC8DF7C00, 0xFFFFFC00, 0, 50, 108, // LDLAR_LR64_ldstord
         0xC8DFFC00, 0xFFFFFC00, 0, 50, 0, // LDAR_LR64_ldstord
-        0x08A07C00, 0xFFE0FC00, 0, 51, 93, // CASB_C32_comswap
-        0x08A0FC00, 0xFFE0FC00, 0, 51, 93, // CASLB_C32_comswap
-        0x08E07C00, 0xFFE0FC00, 0, 51, 93, // CASAB_C32_comswap
-        0x08E0FC00, 0xFFE0FC00, 0, 51, 93, // CASALB_C32_comswap
-        0x48A07C00, 0xFFE0FC00, 0, 51, 93, // CASH_C32_comswap
-        0x48A0FC00, 0xFFE0FC00, 0, 51, 93, // CASLH_C32_comswap
-        0x48E07C00, 0xFFE0FC00, 0, 51, 93, // CASAH_C32_comswap
-        0x48E0FC00, 0xFFE0FC00, 0, 51, 93, // CASALH_C32_comswap
-        0x88A07C00, 0xFFE0FC00, 0, 51, 93, // CAS_C32_comswap
-        0x88A0FC00, 0xFFE0FC00, 0, 51, 93, // CASL_C32_comswap
-        0x88E07C00, 0xFFE0FC00, 0, 51, 93, // CASA_C32_comswap
-        0x88E0FC00, 0xFFE0FC00, 0, 51, 93, // CASAL_C32_comswap
-        0xC8A07C00, 0xFFE0FC00, 0, 51, 93, // CAS_C64_comswap
-        0xC8A0FC00, 0xFFE0FC00, 0, 51, 93, // CASL_C64_comswap
-        0xC8E07C00, 0xFFE0FC00, 0, 51, 93, // CASA_C64_comswap
-        0xC8E0FC00, 0xFFE0FC00, 0, 51, 93, // CASAL_C64_comswap
-        0x99000800, 0xFFE0FC00, 0, 52, 103, // STILP_32SE_ldiappstilp
-        0x99001800, 0xFFE0FC00, 0, 52, 103, // STILP_32S_ldiappstilp
-        0x99400800, 0xFFE0FC00, 0, 52, 103, // LDIAPP_32LE_ldiappstilp
-        0x99401800, 0xFFE0FC00, 0, 52, 103, // LDIAPP_32L_ldiappstilp
-        0xD9000800, 0xFFE0FC00, 0, 52, 103, // STILP_64SS_ldiappstilp
-        0xD9001800, 0xFFE0FC00, 0, 52, 103, // STILP_64S_ldiappstilp
-        0xD9005800, 0xFFE0FC00, 0, 52, 104, // STLP_64_ldiappstilp
-        0xD9400800, 0xFFE0FC00, 0, 52, 103, // LDIAPP_64LS_ldiappstilp
-        0xD9401800, 0xFFE0FC00, 0, 52, 103, // LDIAPP_64L_ldiappstilp
-        0xD9405800, 0xFFE0FC00, 0, 52, 104, // LDAP_64_ldiappstilp
-        0xD9407800, 0xFFE0FC00, 0, 52, 104, // LDAPP_64_ldiappstilp
-        0x99800800, 0xFFFFFC00, 0, 53, 103, // STLR_32S_ldapstl_writeback
-        0x99C00800, 0xFFFFFC00, 0, 53, 103, // LDAPR_32L_ldapstl_writeback
-        0xD9800800, 0xFFFFFC00, 0, 53, 103, // STLR_64S_ldapstl_writeback
-        0xD9C00800, 0xFFFFFC00, 0, 53, 103, // LDAPR_64L_ldapstl_writeback
-        0x19000000, 0xFFE00C00, 0, 54, 105, // STLURB_32_ldapstl_unscaled
-        0x19400000, 0xFFE00C00, 0, 54, 105, // LDAPURB_32_ldapstl_unscaled
-        0x19800000, 0xFFE00C00, 0, 54, 105, // LDAPURSB_64_ldapstl_unscaled
-        0x19C00000, 0xFFE00C00, 0, 54, 105, // LDAPURSB_32_ldapstl_unscaled
-        0x59000000, 0xFFE00C00, 0, 54, 105, // STLURH_32_ldapstl_unscaled
-        0x59400000, 0xFFE00C00, 0, 54, 105, // LDAPURH_32_ldapstl_unscaled
-        0x59800000, 0xFFE00C00, 0, 54, 105, // LDAPURSH_64_ldapstl_unscaled
-        0x59C00000, 0xFFE00C00, 0, 54, 105, // LDAPURSH_32_ldapstl_unscaled
-        0x99000000, 0xFFE00C00, 0, 54, 105, // STLUR_32_ldapstl_unscaled
-        0x99400000, 0xFFE00C00, 0, 54, 105, // LDAPUR_32_ldapstl_unscaled
-        0x99800000, 0xFFE00C00, 0, 54, 105, // LDAPURSW_64_ldapstl_unscaled
-        0xD9000000, 0xFFE00C00, 0, 54, 105, // STLUR_64_ldapstl_unscaled
-        0xD9400000, 0xFFE00C00, 0, 54, 105, // LDAPUR_64_ldapstl_unscaled
-        0x1DDF0000, 0x3FFFFC00, 0, 55, 106, // SETGOP_memset_go
-        0x1DDF1000, 0x3FFFFC00, 0, 55, 106, // SETGOPT_memset_go
-        0x1DDF2000, 0x3FFFFC00, 0, 55, 106, // SETGOPN_memset_go
-        0x1DDF3000, 0x3FFFFC00, 0, 55, 106, // SETGOPTN_memset_go
-        0x1DDF4000, 0x3FFFFC00, 0, 55, 106, // SETGOM_memset_go
-        0x1DDF5000, 0x3FFFFC00, 0, 55, 106, // SETGOMT_memset_go
-        0x1DDF6000, 0x3FFFFC00, 0, 55, 106, // SETGOMN_memset_go
-        0x1DDF7000, 0x3FFFFC00, 0, 55, 106, // SETGOMTN_memset_go
-        0x1DDF8000, 0x3FFFFC00, 0, 55, 106, // SETGOE_memset_go
-        0x1DDF9000, 0x3FFFFC00, 0, 55, 106, // SETGOET_memset_go
-        0x1DDFA000, 0x3FFFFC00, 0, 55, 106, // SETGOEN_memset_go
-        0x1DDFB000, 0x3FFFFC00, 0, 55, 106, // SETGOETN_memset_go
-        0x1D000800, 0xFFE00C00, 0, 54, 107, // STLUR_B_ldapstl_simd
-        0x1D400800, 0xFFE00C00, 0, 54, 107, // LDAPUR_B_ldapstl_simd
-        0x1D800800, 0xFFE00C00, 0, 54, 107, // STLUR_Q_ldapstl_simd
-        0x1DC00800, 0xFFE00C00, 0, 54, 107, // LDAPUR_Q_ldapstl_simd
-        0x5D000800, 0xFFE00C00, 0, 54, 107, // STLUR_H_ldapstl_simd
-        0x5D400800, 0xFFE00C00, 0, 54, 107, // LDAPUR_H_ldapstl_simd
-        0x9D000800, 0xFFE00C00, 0, 54, 107, // STLUR_S_ldapstl_simd
-        0x9D400800, 0xFFE00C00, 0, 54, 107, // LDAPUR_S_ldapstl_simd
-        0xDD000800, 0xFFE00C00, 0, 54, 107, // STLUR_D_ldapstl_simd
-        0xDD400800, 0xFFE00C00, 0, 54, 107, // LDAPUR_D_ldapstl_simd
+        0x08A07C00, 0xFFE0FC00, 0, 51, 99, // CASB_C32_comswap
+        0x08A0FC00, 0xFFE0FC00, 0, 51, 99, // CASLB_C32_comswap
+        0x08E07C00, 0xFFE0FC00, 0, 51, 99, // CASAB_C32_comswap
+        0x08E0FC00, 0xFFE0FC00, 0, 51, 99, // CASALB_C32_comswap
+        0x48A07C00, 0xFFE0FC00, 0, 51, 99, // CASH_C32_comswap
+        0x48A0FC00, 0xFFE0FC00, 0, 51, 99, // CASLH_C32_comswap
+        0x48E07C00, 0xFFE0FC00, 0, 51, 99, // CASAH_C32_comswap
+        0x48E0FC00, 0xFFE0FC00, 0, 51, 99, // CASALH_C32_comswap
+        0x88A07C00, 0xFFE0FC00, 0, 51, 99, // CAS_C32_comswap
+        0x88A0FC00, 0xFFE0FC00, 0, 51, 99, // CASL_C32_comswap
+        0x88E07C00, 0xFFE0FC00, 0, 51, 99, // CASA_C32_comswap
+        0x88E0FC00, 0xFFE0FC00, 0, 51, 99, // CASAL_C32_comswap
+        0xC8A07C00, 0xFFE0FC00, 0, 51, 99, // CAS_C64_comswap
+        0xC8A0FC00, 0xFFE0FC00, 0, 51, 99, // CASL_C64_comswap
+        0xC8E07C00, 0xFFE0FC00, 0, 51, 99, // CASA_C64_comswap
+        0xC8E0FC00, 0xFFE0FC00, 0, 51, 99, // CASAL_C64_comswap
+        0x99000800, 0xFFE0FC00, 0, 52, 109, // STILP_32SE_ldiappstilp
+        0x99001800, 0xFFE0FC00, 0, 52, 109, // STILP_32S_ldiappstilp
+        0x99400800, 0xFFE0FC00, 0, 52, 109, // LDIAPP_32LE_ldiappstilp
+        0x99401800, 0xFFE0FC00, 0, 52, 109, // LDIAPP_32L_ldiappstilp
+        0xD9000800, 0xFFE0FC00, 0, 52, 109, // STILP_64SS_ldiappstilp
+        0xD9001800, 0xFFE0FC00, 0, 52, 109, // STILP_64S_ldiappstilp
+        0xD9005800, 0xFFE0FC00, 0, 52, 110, // STLP_64_ldiappstilp
+        0xD9400800, 0xFFE0FC00, 0, 52, 109, // LDIAPP_64LS_ldiappstilp
+        0xD9401800, 0xFFE0FC00, 0, 52, 109, // LDIAPP_64L_ldiappstilp
+        0xD9405800, 0xFFE0FC00, 0, 52, 110, // LDAP_64_ldiappstilp
+        0xD9407800, 0xFFE0FC00, 0, 52, 110, // LDAPP_64_ldiappstilp
+        0x99800800, 0xFFFFFC00, 0, 53, 109, // STLR_32S_ldapstl_writeback
+        0x99C00800, 0xFFFFFC00, 0, 53, 109, // LDAPR_32L_ldapstl_writeback
+        0xD9800800, 0xFFFFFC00, 0, 53, 109, // STLR_64S_ldapstl_writeback
+        0xD9C00800, 0xFFFFFC00, 0, 53, 109, // LDAPR_64L_ldapstl_writeback
+        0x19000000, 0xFFE00C00, 0, 54, 111, // STLURB_32_ldapstl_unscaled
+        0x19400000, 0xFFE00C00, 0, 54, 111, // LDAPURB_32_ldapstl_unscaled
+        0x19800000, 0xFFE00C00, 0, 54, 111, // LDAPURSB_64_ldapstl_unscaled
+        0x19C00000, 0xFFE00C00, 0, 54, 111, // LDAPURSB_32_ldapstl_unscaled
+        0x59000000, 0xFFE00C00, 0, 54, 111, // STLURH_32_ldapstl_unscaled
+        0x59400000, 0xFFE00C00, 0, 54, 111, // LDAPURH_32_ldapstl_unscaled
+        0x59800000, 0xFFE00C00, 0, 54, 111, // LDAPURSH_64_ldapstl_unscaled
+        0x59C00000, 0xFFE00C00, 0, 54, 111, // LDAPURSH_32_ldapstl_unscaled
+        0x99000000, 0xFFE00C00, 0, 54, 111, // STLUR_32_ldapstl_unscaled
+        0x99400000, 0xFFE00C00, 0, 54, 111, // LDAPUR_32_ldapstl_unscaled
+        0x99800000, 0xFFE00C00, 0, 54, 111, // LDAPURSW_64_ldapstl_unscaled
+        0xD9000000, 0xFFE00C00, 0, 54, 111, // STLUR_64_ldapstl_unscaled
+        0xD9400000, 0xFFE00C00, 0, 54, 111, // LDAPUR_64_ldapstl_unscaled
+        0x1DDF0000, 0x3FFFFC00, 0, 55, 112, // SETGOP_memset_go
+        0x1DDF1000, 0x3FFFFC00, 0, 55, 112, // SETGOPT_memset_go
+        0x1DDF2000, 0x3FFFFC00, 0, 55, 112, // SETGOPN_memset_go
+        0x1DDF3000, 0x3FFFFC00, 0, 55, 112, // SETGOPTN_memset_go
+        0x1DDF4000, 0x3FFFFC00, 0, 55, 112, // SETGOM_memset_go
+        0x1DDF5000, 0x3FFFFC00, 0, 55, 112, // SETGOMT_memset_go
+        0x1DDF6000, 0x3FFFFC00, 0, 55, 112, // SETGOMN_memset_go
+        0x1DDF7000, 0x3FFFFC00, 0, 55, 112, // SETGOMTN_memset_go
+        0x1DDF8000, 0x3FFFFC00, 0, 55, 112, // SETGOE_memset_go
+        0x1DDF9000, 0x3FFFFC00, 0, 55, 112, // SETGOET_memset_go
+        0x1DDFA000, 0x3FFFFC00, 0, 55, 112, // SETGOEN_memset_go
+        0x1DDFB000, 0x3FFFFC00, 0, 55, 112, // SETGOETN_memset_go
+        0x1D000800, 0xFFE00C00, 0, 54, 113, // STLUR_B_ldapstl_simd
+        0x1D400800, 0xFFE00C00, 0, 54, 113, // LDAPUR_B_ldapstl_simd
+        0x1D800800, 0xFFE00C00, 0, 54, 113, // STLUR_Q_ldapstl_simd
+        0x1DC00800, 0xFFE00C00, 0, 54, 113, // LDAPUR_Q_ldapstl_simd
+        0x5D000800, 0xFFE00C00, 0, 54, 113, // STLUR_H_ldapstl_simd
+        0x5D400800, 0xFFE00C00, 0, 54, 113, // LDAPUR_H_ldapstl_simd
+        0x9D000800, 0xFFE00C00, 0, 54, 113, // STLUR_S_ldapstl_simd
+        0x9D400800, 0xFFE00C00, 0, 54, 113, // LDAPUR_S_ldapstl_simd
+        0xDD000800, 0xFFE00C00, 0, 54, 113, // STLUR_D_ldapstl_simd
+        0xDD400800, 0xFFE00C00, 0, 54, 113, // LDAPUR_D_ldapstl_simd
         0x18000000, 0xFF000000, 0, 56, 0, // LDR_32_loadlit
-        0x1C000000, 0xFF000000, 0, 56, 108, // LDR_S_loadlit
+        0x1C000000, 0xFF000000, 0, 56, 114, // LDR_S_loadlit
         0x58000000, 0xFF000000, 0, 56, 0, // LDR_64_loadlit
-        0x5C000000, 0xFF000000, 0, 56, 108, // LDR_D_loadlit
+        0x5C000000, 0xFF000000, 0, 56, 114, // LDR_D_loadlit
         0x98000000, 0xFF000000, 0, 56, 0, // LDRSW_64_loadlit
-        0x9C000000, 0xFF000000, 0, 56, 108, // LDR_Q_loadlit
+        0x9C000000, 0xFF000000, 0, 56, 114, // LDR_Q_loadlit
         0xD8000000, 0xFF000000, 0, 56, 0, // PRFM_P_loadlit
-        0x19000400, 0x3FE0FC00, 0, 57, 109, // CPYFP_CPY_memcms
-        0x19001400, 0x3FE0FC00, 0, 57, 109, // CPYFPWT_CPY_memcms
-        0x19002400, 0x3FE0FC00, 0, 57, 109, // CPYFPRT_CPY_memcms
-        0x19003400, 0x3FE0FC00, 0, 57, 109, // CPYFPT_CPY_memcms
-        0x19004400, 0x3FE0FC00, 0, 57, 109, // CPYFPWN_CPY_memcms
-        0x19005400, 0x3FE0FC00, 0, 57, 109, // CPYFPWTWN_CPY_memcms
-        0x19006400, 0x3FE0FC00, 0, 57, 109, // CPYFPRTWN_CPY_memcms
-        0x19007400, 0x3FE0FC00, 0, 57, 109, // CPYFPTWN_CPY_memcms
-        0x19008400, 0x3FE0FC00, 0, 57, 109, // CPYFPRN_CPY_memcms
-        0x19009400, 0x3FE0FC00, 0, 57, 109, // CPYFPWTRN_CPY_memcms
-        0x1900A400, 0x3FE0FC00, 0, 57, 109, // CPYFPRTRN_CPY_memcms
-        0x1900B400, 0x3FE0FC00, 0, 57, 109, // CPYFPTRN_CPY_memcms
-        0x1900C400, 0x3FE0FC00, 0, 57, 109, // CPYFPN_CPY_memcms
-        0x1900D400, 0x3FE0FC00, 0, 57, 109, // CPYFPWTN_CPY_memcms
-        0x1900E400, 0x3FE0FC00, 0, 57, 109, // CPYFPRTN_CPY_memcms
-        0x1900F400, 0x3FE0FC00, 0, 57, 109, // CPYFPTN_CPY_memcms
-        0x19400400, 0x3FE0FC00, 0, 57, 109, // CPYFM_CPY_memcms
-        0x19401400, 0x3FE0FC00, 0, 57, 109, // CPYFMWT_CPY_memcms
-        0x19402400, 0x3FE0FC00, 0, 57, 109, // CPYFMRT_CPY_memcms
-        0x19403400, 0x3FE0FC00, 0, 57, 109, // CPYFMT_CPY_memcms
-        0x19404400, 0x3FE0FC00, 0, 57, 109, // CPYFMWN_CPY_memcms
-        0x19405400, 0x3FE0FC00, 0, 57, 109, // CPYFMWTWN_CPY_memcms
-        0x19406400, 0x3FE0FC00, 0, 57, 109, // CPYFMRTWN_CPY_memcms
-        0x19407400, 0x3FE0FC00, 0, 57, 109, // CPYFMTWN_CPY_memcms
-        0x19408400, 0x3FE0FC00, 0, 57, 109, // CPYFMRN_CPY_memcms
-        0x19409400, 0x3FE0FC00, 0, 57, 109, // CPYFMWTRN_CPY_memcms
-        0x1940A400, 0x3FE0FC00, 0, 57, 109, // CPYFMRTRN_CPY_memcms
-        0x1940B400, 0x3FE0FC00, 0, 57, 109, // CPYFMTRN_CPY_memcms
-        0x1940C400, 0x3FE0FC00, 0, 57, 109, // CPYFMN_CPY_memcms
-        0x1940D400, 0x3FE0FC00, 0, 57, 109, // CPYFMWTN_CPY_memcms
-        0x1940E400, 0x3FE0FC00, 0, 57, 109, // CPYFMRTN_CPY_memcms
-        0x1940F400, 0x3FE0FC00, 0, 57, 109, // CPYFMTN_CPY_memcms
-        0x19800400, 0x3FE0FC00, 0, 57, 109, // CPYFE_CPY_memcms
-        0x19801400, 0x3FE0FC00, 0, 57, 109, // CPYFEWT_CPY_memcms
-        0x19802400, 0x3FE0FC00, 0, 57, 109, // CPYFERT_CPY_memcms
-        0x19803400, 0x3FE0FC00, 0, 57, 109, // CPYFET_CPY_memcms
-        0x19804400, 0x3FE0FC00, 0, 57, 109, // CPYFEWN_CPY_memcms
-        0x19805400, 0x3FE0FC00, 0, 57, 109, // CPYFEWTWN_CPY_memcms
-        0x19806400, 0x3FE0FC00, 0, 57, 109, // CPYFERTWN_CPY_memcms
-        0x19807400, 0x3FE0FC00, 0, 57, 109, // CPYFETWN_CPY_memcms
-        0x19808400, 0x3FE0FC00, 0, 57, 109, // CPYFERN_CPY_memcms
-        0x19809400, 0x3FE0FC00, 0, 57, 109, // CPYFEWTRN_CPY_memcms
-        0x1980A400, 0x3FE0FC00, 0, 57, 109, // CPYFERTRN_CPY_memcms
-        0x1980B400, 0x3FE0FC00, 0, 57, 109, // CPYFETRN_CPY_memcms
-        0x1980C400, 0x3FE0FC00, 0, 57, 109, // CPYFEN_CPY_memcms
-        0x1980D400, 0x3FE0FC00, 0, 57, 109, // CPYFEWTN_CPY_memcms
-        0x1980E400, 0x3FE0FC00, 0, 57, 109, // CPYFERTN_CPY_memcms
-        0x1980F400, 0x3FE0FC00, 0, 57, 109, // CPYFETN_CPY_memcms
-        0x19C00400, 0x3FE0FC00, 0, 57, 109, // SETP_SET_memcms
-        0x19C01400, 0x3FE0FC00, 0, 57, 109, // SETPT_SET_memcms
-        0x19C02400, 0x3FE0FC00, 0, 57, 109, // SETPN_SET_memcms
-        0x19C03400, 0x3FE0FC00, 0, 57, 109, // SETPTN_SET_memcms
-        0x19C04400, 0x3FE0FC00, 0, 57, 109, // SETM_SET_memcms
-        0x19C05400, 0x3FE0FC00, 0, 57, 109, // SETMT_SET_memcms
-        0x19C06400, 0x3FE0FC00, 0, 57, 109, // SETMN_SET_memcms
-        0x19C07400, 0x3FE0FC00, 0, 57, 109, // SETMTN_SET_memcms
-        0x19C08400, 0x3FE0FC00, 0, 57, 109, // SETE_SET_memcms
-        0x19C09400, 0x3FE0FC00, 0, 57, 109, // SETET_SET_memcms
-        0x19C0A400, 0x3FE0FC00, 0, 57, 109, // SETEN_SET_memcms
-        0x19C0B400, 0x3FE0FC00, 0, 57, 109, // SETETN_SET_memcms
-        0x1D000400, 0x3FE0FC00, 0, 57, 109, // CPYP_CPY_memcms
-        0x1D001400, 0x3FE0FC00, 0, 57, 109, // CPYPWT_CPY_memcms
-        0x1D002400, 0x3FE0FC00, 0, 57, 109, // CPYPRT_CPY_memcms
-        0x1D003400, 0x3FE0FC00, 0, 57, 109, // CPYPT_CPY_memcms
-        0x1D004400, 0x3FE0FC00, 0, 57, 109, // CPYPWN_CPY_memcms
-        0x1D005400, 0x3FE0FC00, 0, 57, 109, // CPYPWTWN_CPY_memcms
-        0x1D006400, 0x3FE0FC00, 0, 57, 109, // CPYPRTWN_CPY_memcms
-        0x1D007400, 0x3FE0FC00, 0, 57, 109, // CPYPTWN_CPY_memcms
-        0x1D008400, 0x3FE0FC00, 0, 57, 109, // CPYPRN_CPY_memcms
-        0x1D009400, 0x3FE0FC00, 0, 57, 109, // CPYPWTRN_CPY_memcms
-        0x1D00A400, 0x3FE0FC00, 0, 57, 109, // CPYPRTRN_CPY_memcms
-        0x1D00B400, 0x3FE0FC00, 0, 57, 109, // CPYPTRN_CPY_memcms
-        0x1D00C400, 0x3FE0FC00, 0, 57, 109, // CPYPN_CPY_memcms
-        0x1D00D400, 0x3FE0FC00, 0, 57, 109, // CPYPWTN_CPY_memcms
-        0x1D00E400, 0x3FE0FC00, 0, 57, 109, // CPYPRTN_CPY_memcms
-        0x1D00F400, 0x3FE0FC00, 0, 57, 109, // CPYPTN_CPY_memcms
-        0x1D400400, 0x3FE0FC00, 0, 57, 109, // CPYM_CPY_memcms
-        0x1D401400, 0x3FE0FC00, 0, 57, 109, // CPYMWT_CPY_memcms
-        0x1D402400, 0x3FE0FC00, 0, 57, 109, // CPYMRT_CPY_memcms
-        0x1D403400, 0x3FE0FC00, 0, 57, 109, // CPYMT_CPY_memcms
-        0x1D404400, 0x3FE0FC00, 0, 57, 109, // CPYMWN_CPY_memcms
-        0x1D405400, 0x3FE0FC00, 0, 57, 109, // CPYMWTWN_CPY_memcms
-        0x1D406400, 0x3FE0FC00, 0, 57, 109, // CPYMRTWN_CPY_memcms
-        0x1D407400, 0x3FE0FC00, 0, 57, 109, // CPYMTWN_CPY_memcms
-        0x1D408400, 0x3FE0FC00, 0, 57, 109, // CPYMRN_CPY_memcms
-        0x1D409400, 0x3FE0FC00, 0, 57, 109, // CPYMWTRN_CPY_memcms
-        0x1D40A400, 0x3FE0FC00, 0, 57, 109, // CPYMRTRN_CPY_memcms
-        0x1D40B400, 0x3FE0FC00, 0, 57, 109, // CPYMTRN_CPY_memcms
-        0x1D40C400, 0x3FE0FC00, 0, 57, 109, // CPYMN_CPY_memcms
-        0x1D40D400, 0x3FE0FC00, 0, 57, 109, // CPYMWTN_CPY_memcms
-        0x1D40E400, 0x3FE0FC00, 0, 57, 109, // CPYMRTN_CPY_memcms
-        0x1D40F400, 0x3FE0FC00, 0, 57, 109, // CPYMTN_CPY_memcms
-        0x1D800400, 0x3FE0FC00, 0, 57, 109, // CPYE_CPY_memcms
-        0x1D801400, 0x3FE0FC00, 0, 57, 109, // CPYEWT_CPY_memcms
-        0x1D802400, 0x3FE0FC00, 0, 57, 109, // CPYERT_CPY_memcms
-        0x1D803400, 0x3FE0FC00, 0, 57, 109, // CPYET_CPY_memcms
-        0x1D804400, 0x3FE0FC00, 0, 57, 109, // CPYEWN_CPY_memcms
-        0x1D805400, 0x3FE0FC00, 0, 57, 109, // CPYEWTWN_CPY_memcms
-        0x1D806400, 0x3FE0FC00, 0, 57, 109, // CPYERTWN_CPY_memcms
-        0x1D807400, 0x3FE0FC00, 0, 57, 109, // CPYETWN_CPY_memcms
-        0x1D808400, 0x3FE0FC00, 0, 57, 109, // CPYERN_CPY_memcms
-        0x1D809400, 0x3FE0FC00, 0, 57, 109, // CPYEWTRN_CPY_memcms
-        0x1D80A400, 0x3FE0FC00, 0, 57, 109, // CPYERTRN_CPY_memcms
-        0x1D80B400, 0x3FE0FC00, 0, 57, 109, // CPYETRN_CPY_memcms
-        0x1D80C400, 0x3FE0FC00, 0, 57, 109, // CPYEN_CPY_memcms
-        0x1D80D400, 0x3FE0FC00, 0, 57, 109, // CPYEWTN_CPY_memcms
-        0x1D80E400, 0x3FE0FC00, 0, 57, 109, // CPYERTN_CPY_memcms
-        0x1D80F400, 0x3FE0FC00, 0, 57, 109, // CPYETN_CPY_memcms
-        0x1DC00400, 0x3FE0FC00, 0, 57, 110, // SETGP_SET_memcms
-        0x1DC01400, 0x3FE0FC00, 0, 57, 110, // SETGPT_SET_memcms
-        0x1DC02400, 0x3FE0FC00, 0, 57, 110, // SETGPN_SET_memcms
-        0x1DC03400, 0x3FE0FC00, 0, 57, 110, // SETGPTN_SET_memcms
-        0x1DC04400, 0x3FE0FC00, 0, 57, 110, // SETGM_SET_memcms
-        0x1DC05400, 0x3FE0FC00, 0, 57, 110, // SETGMT_SET_memcms
-        0x1DC06400, 0x3FE0FC00, 0, 57, 110, // SETGMN_SET_memcms
-        0x1DC07400, 0x3FE0FC00, 0, 57, 110, // SETGMTN_SET_memcms
-        0x1DC08400, 0x3FE0FC00, 0, 57, 110, // SETGE_SET_memcms
-        0x1DC09400, 0x3FE0FC00, 0, 57, 110, // SETGET_SET_memcms
-        0x1DC0A400, 0x3FE0FC00, 0, 57, 110, // SETGEN_SET_memcms
-        0x1DC0B400, 0x3FE0FC00, 0, 57, 110, // SETGETN_SET_memcms
-        0x19200400, 0xFFE0FC00, 0, 58, 99, // LDTADD_32_memop_unpriv
-        0x19201400, 0xFFE0FC00, 0, 58, 99, // LDTCLR_32_memop_unpriv
-        0x19203400, 0xFFE0FC00, 0, 58, 99, // LDTSET_32_memop_unpriv
-        0x19208400, 0xFFE0FC00, 0, 58, 99, // SWPT_32_memop_unpriv
-        0x19600400, 0xFFE0FC00, 0, 58, 99, // LDTADDL_32_memop_unpriv
-        0x19601400, 0xFFE0FC00, 0, 58, 99, // LDTCLRL_32_memop_unpriv
-        0x19603400, 0xFFE0FC00, 0, 58, 99, // LDTSETL_32_memop_unpriv
-        0x19608400, 0xFFE0FC00, 0, 58, 99, // SWPTL_32_memop_unpriv
-        0x19A00400, 0xFFE0FC00, 0, 58, 99, // LDTADDA_32_memop_unpriv
-        0x19A01400, 0xFFE0FC00, 0, 58, 99, // LDTCLRA_32_memop_unpriv
-        0x19A03400, 0xFFE0FC00, 0, 58, 99, // LDTSETA_32_memop_unpriv
-        0x19A08400, 0xFFE0FC00, 0, 58, 99, // SWPTA_32_memop_unpriv
-        0x19E00400, 0xFFE0FC00, 0, 58, 99, // LDTADDAL_32_memop_unpriv
-        0x19E01400, 0xFFE0FC00, 0, 58, 99, // LDTCLRAL_32_memop_unpriv
-        0x19E03400, 0xFFE0FC00, 0, 58, 99, // LDTSETAL_32_memop_unpriv
-        0x19E08400, 0xFFE0FC00, 0, 58, 99, // SWPTAL_32_memop_unpriv
-        0x59200400, 0xFFE0FC00, 0, 58, 99, // LDTADD_64_memop_unpriv
-        0x59201400, 0xFFE0FC00, 0, 58, 99, // LDTCLR_64_memop_unpriv
-        0x59203400, 0xFFE0FC00, 0, 58, 99, // LDTSET_64_memop_unpriv
-        0x59208400, 0xFFE0FC00, 0, 58, 99, // SWPT_64_memop_unpriv
-        0x59600400, 0xFFE0FC00, 0, 58, 99, // LDTADDL_64_memop_unpriv
-        0x59601400, 0xFFE0FC00, 0, 58, 99, // LDTCLRL_64_memop_unpriv
-        0x59603400, 0xFFE0FC00, 0, 58, 99, // LDTSETL_64_memop_unpriv
-        0x59608400, 0xFFE0FC00, 0, 58, 99, // SWPTL_64_memop_unpriv
-        0x59A00400, 0xFFE0FC00, 0, 58, 99, // LDTADDA_64_memop_unpriv
-        0x59A01400, 0xFFE0FC00, 0, 58, 99, // LDTCLRA_64_memop_unpriv
-        0x59A03400, 0xFFE0FC00, 0, 58, 99, // LDTSETA_64_memop_unpriv
-        0x59A08400, 0xFFE0FC00, 0, 58, 99, // SWPTA_64_memop_unpriv
-        0x59E00400, 0xFFE0FC00, 0, 58, 99, // LDTADDAL_64_memop_unpriv
-        0x59E01400, 0xFFE0FC00, 0, 58, 99, // LDTCLRAL_64_memop_unpriv
-        0x59E03400, 0xFFE0FC00, 0, 58, 99, // LDTSETAL_64_memop_unpriv
-        0x59E08400, 0xFFE0FC00, 0, 58, 99, // SWPTAL_64_memop_unpriv
+        0x19000400, 0x3FE0FC00, 0, 57, 115, // CPYFP_CPY_memcms
+        0x19001400, 0x3FE0FC00, 0, 57, 115, // CPYFPWT_CPY_memcms
+        0x19002400, 0x3FE0FC00, 0, 57, 115, // CPYFPRT_CPY_memcms
+        0x19003400, 0x3FE0FC00, 0, 57, 115, // CPYFPT_CPY_memcms
+        0x19004400, 0x3FE0FC00, 0, 57, 115, // CPYFPWN_CPY_memcms
+        0x19005400, 0x3FE0FC00, 0, 57, 115, // CPYFPWTWN_CPY_memcms
+        0x19006400, 0x3FE0FC00, 0, 57, 115, // CPYFPRTWN_CPY_memcms
+        0x19007400, 0x3FE0FC00, 0, 57, 115, // CPYFPTWN_CPY_memcms
+        0x19008400, 0x3FE0FC00, 0, 57, 115, // CPYFPRN_CPY_memcms
+        0x19009400, 0x3FE0FC00, 0, 57, 115, // CPYFPWTRN_CPY_memcms
+        0x1900A400, 0x3FE0FC00, 0, 57, 115, // CPYFPRTRN_CPY_memcms
+        0x1900B400, 0x3FE0FC00, 0, 57, 115, // CPYFPTRN_CPY_memcms
+        0x1900C400, 0x3FE0FC00, 0, 57, 115, // CPYFPN_CPY_memcms
+        0x1900D400, 0x3FE0FC00, 0, 57, 115, // CPYFPWTN_CPY_memcms
+        0x1900E400, 0x3FE0FC00, 0, 57, 115, // CPYFPRTN_CPY_memcms
+        0x1900F400, 0x3FE0FC00, 0, 57, 115, // CPYFPTN_CPY_memcms
+        0x19400400, 0x3FE0FC00, 0, 57, 115, // CPYFM_CPY_memcms
+        0x19401400, 0x3FE0FC00, 0, 57, 115, // CPYFMWT_CPY_memcms
+        0x19402400, 0x3FE0FC00, 0, 57, 115, // CPYFMRT_CPY_memcms
+        0x19403400, 0x3FE0FC00, 0, 57, 115, // CPYFMT_CPY_memcms
+        0x19404400, 0x3FE0FC00, 0, 57, 115, // CPYFMWN_CPY_memcms
+        0x19405400, 0x3FE0FC00, 0, 57, 115, // CPYFMWTWN_CPY_memcms
+        0x19406400, 0x3FE0FC00, 0, 57, 115, // CPYFMRTWN_CPY_memcms
+        0x19407400, 0x3FE0FC00, 0, 57, 115, // CPYFMTWN_CPY_memcms
+        0x19408400, 0x3FE0FC00, 0, 57, 115, // CPYFMRN_CPY_memcms
+        0x19409400, 0x3FE0FC00, 0, 57, 115, // CPYFMWTRN_CPY_memcms
+        0x1940A400, 0x3FE0FC00, 0, 57, 115, // CPYFMRTRN_CPY_memcms
+        0x1940B400, 0x3FE0FC00, 0, 57, 115, // CPYFMTRN_CPY_memcms
+        0x1940C400, 0x3FE0FC00, 0, 57, 115, // CPYFMN_CPY_memcms
+        0x1940D400, 0x3FE0FC00, 0, 57, 115, // CPYFMWTN_CPY_memcms
+        0x1940E400, 0x3FE0FC00, 0, 57, 115, // CPYFMRTN_CPY_memcms
+        0x1940F400, 0x3FE0FC00, 0, 57, 115, // CPYFMTN_CPY_memcms
+        0x19800400, 0x3FE0FC00, 0, 57, 115, // CPYFE_CPY_memcms
+        0x19801400, 0x3FE0FC00, 0, 57, 115, // CPYFEWT_CPY_memcms
+        0x19802400, 0x3FE0FC00, 0, 57, 115, // CPYFERT_CPY_memcms
+        0x19803400, 0x3FE0FC00, 0, 57, 115, // CPYFET_CPY_memcms
+        0x19804400, 0x3FE0FC00, 0, 57, 115, // CPYFEWN_CPY_memcms
+        0x19805400, 0x3FE0FC00, 0, 57, 115, // CPYFEWTWN_CPY_memcms
+        0x19806400, 0x3FE0FC00, 0, 57, 115, // CPYFERTWN_CPY_memcms
+        0x19807400, 0x3FE0FC00, 0, 57, 115, // CPYFETWN_CPY_memcms
+        0x19808400, 0x3FE0FC00, 0, 57, 115, // CPYFERN_CPY_memcms
+        0x19809400, 0x3FE0FC00, 0, 57, 115, // CPYFEWTRN_CPY_memcms
+        0x1980A400, 0x3FE0FC00, 0, 57, 115, // CPYFERTRN_CPY_memcms
+        0x1980B400, 0x3FE0FC00, 0, 57, 115, // CPYFETRN_CPY_memcms
+        0x1980C400, 0x3FE0FC00, 0, 57, 115, // CPYFEN_CPY_memcms
+        0x1980D400, 0x3FE0FC00, 0, 57, 115, // CPYFEWTN_CPY_memcms
+        0x1980E400, 0x3FE0FC00, 0, 57, 115, // CPYFERTN_CPY_memcms
+        0x1980F400, 0x3FE0FC00, 0, 57, 115, // CPYFETN_CPY_memcms
+        0x19C00400, 0x3FE0FC00, 0, 57, 115, // SETP_SET_memcms
+        0x19C01400, 0x3FE0FC00, 0, 57, 115, // SETPT_SET_memcms
+        0x19C02400, 0x3FE0FC00, 0, 57, 115, // SETPN_SET_memcms
+        0x19C03400, 0x3FE0FC00, 0, 57, 115, // SETPTN_SET_memcms
+        0x19C04400, 0x3FE0FC00, 0, 57, 115, // SETM_SET_memcms
+        0x19C05400, 0x3FE0FC00, 0, 57, 115, // SETMT_SET_memcms
+        0x19C06400, 0x3FE0FC00, 0, 57, 115, // SETMN_SET_memcms
+        0x19C07400, 0x3FE0FC00, 0, 57, 115, // SETMTN_SET_memcms
+        0x19C08400, 0x3FE0FC00, 0, 57, 115, // SETE_SET_memcms
+        0x19C09400, 0x3FE0FC00, 0, 57, 115, // SETET_SET_memcms
+        0x19C0A400, 0x3FE0FC00, 0, 57, 115, // SETEN_SET_memcms
+        0x19C0B400, 0x3FE0FC00, 0, 57, 115, // SETETN_SET_memcms
+        0x1D000400, 0x3FE0FC00, 0, 57, 115, // CPYP_CPY_memcms
+        0x1D001400, 0x3FE0FC00, 0, 57, 115, // CPYPWT_CPY_memcms
+        0x1D002400, 0x3FE0FC00, 0, 57, 115, // CPYPRT_CPY_memcms
+        0x1D003400, 0x3FE0FC00, 0, 57, 115, // CPYPT_CPY_memcms
+        0x1D004400, 0x3FE0FC00, 0, 57, 115, // CPYPWN_CPY_memcms
+        0x1D005400, 0x3FE0FC00, 0, 57, 115, // CPYPWTWN_CPY_memcms
+        0x1D006400, 0x3FE0FC00, 0, 57, 115, // CPYPRTWN_CPY_memcms
+        0x1D007400, 0x3FE0FC00, 0, 57, 115, // CPYPTWN_CPY_memcms
+        0x1D008400, 0x3FE0FC00, 0, 57, 115, // CPYPRN_CPY_memcms
+        0x1D009400, 0x3FE0FC00, 0, 57, 115, // CPYPWTRN_CPY_memcms
+        0x1D00A400, 0x3FE0FC00, 0, 57, 115, // CPYPRTRN_CPY_memcms
+        0x1D00B400, 0x3FE0FC00, 0, 57, 115, // CPYPTRN_CPY_memcms
+        0x1D00C400, 0x3FE0FC00, 0, 57, 115, // CPYPN_CPY_memcms
+        0x1D00D400, 0x3FE0FC00, 0, 57, 115, // CPYPWTN_CPY_memcms
+        0x1D00E400, 0x3FE0FC00, 0, 57, 115, // CPYPRTN_CPY_memcms
+        0x1D00F400, 0x3FE0FC00, 0, 57, 115, // CPYPTN_CPY_memcms
+        0x1D400400, 0x3FE0FC00, 0, 57, 115, // CPYM_CPY_memcms
+        0x1D401400, 0x3FE0FC00, 0, 57, 115, // CPYMWT_CPY_memcms
+        0x1D402400, 0x3FE0FC00, 0, 57, 115, // CPYMRT_CPY_memcms
+        0x1D403400, 0x3FE0FC00, 0, 57, 115, // CPYMT_CPY_memcms
+        0x1D404400, 0x3FE0FC00, 0, 57, 115, // CPYMWN_CPY_memcms
+        0x1D405400, 0x3FE0FC00, 0, 57, 115, // CPYMWTWN_CPY_memcms
+        0x1D406400, 0x3FE0FC00, 0, 57, 115, // CPYMRTWN_CPY_memcms
+        0x1D407400, 0x3FE0FC00, 0, 57, 115, // CPYMTWN_CPY_memcms
+        0x1D408400, 0x3FE0FC00, 0, 57, 115, // CPYMRN_CPY_memcms
+        0x1D409400, 0x3FE0FC00, 0, 57, 115, // CPYMWTRN_CPY_memcms
+        0x1D40A400, 0x3FE0FC00, 0, 57, 115, // CPYMRTRN_CPY_memcms
+        0x1D40B400, 0x3FE0FC00, 0, 57, 115, // CPYMTRN_CPY_memcms
+        0x1D40C400, 0x3FE0FC00, 0, 57, 115, // CPYMN_CPY_memcms
+        0x1D40D400, 0x3FE0FC00, 0, 57, 115, // CPYMWTN_CPY_memcms
+        0x1D40E400, 0x3FE0FC00, 0, 57, 115, // CPYMRTN_CPY_memcms
+        0x1D40F400, 0x3FE0FC00, 0, 57, 115, // CPYMTN_CPY_memcms
+        0x1D800400, 0x3FE0FC00, 0, 57, 115, // CPYE_CPY_memcms
+        0x1D801400, 0x3FE0FC00, 0, 57, 115, // CPYEWT_CPY_memcms
+        0x1D802400, 0x3FE0FC00, 0, 57, 115, // CPYERT_CPY_memcms
+        0x1D803400, 0x3FE0FC00, 0, 57, 115, // CPYET_CPY_memcms
+        0x1D804400, 0x3FE0FC00, 0, 57, 115, // CPYEWN_CPY_memcms
+        0x1D805400, 0x3FE0FC00, 0, 57, 115, // CPYEWTWN_CPY_memcms
+        0x1D806400, 0x3FE0FC00, 0, 57, 115, // CPYERTWN_CPY_memcms
+        0x1D807400, 0x3FE0FC00, 0, 57, 115, // CPYETWN_CPY_memcms
+        0x1D808400, 0x3FE0FC00, 0, 57, 115, // CPYERN_CPY_memcms
+        0x1D809400, 0x3FE0FC00, 0, 57, 115, // CPYEWTRN_CPY_memcms
+        0x1D80A400, 0x3FE0FC00, 0, 57, 115, // CPYERTRN_CPY_memcms
+        0x1D80B400, 0x3FE0FC00, 0, 57, 115, // CPYETRN_CPY_memcms
+        0x1D80C400, 0x3FE0FC00, 0, 57, 115, // CPYEN_CPY_memcms
+        0x1D80D400, 0x3FE0FC00, 0, 57, 115, // CPYEWTN_CPY_memcms
+        0x1D80E400, 0x3FE0FC00, 0, 57, 115, // CPYERTN_CPY_memcms
+        0x1D80F400, 0x3FE0FC00, 0, 57, 115, // CPYETN_CPY_memcms
+        0x1DC00400, 0x3FE0FC00, 0, 57, 116, // SETGP_SET_memcms
+        0x1DC01400, 0x3FE0FC00, 0, 57, 116, // SETGPT_SET_memcms
+        0x1DC02400, 0x3FE0FC00, 0, 57, 116, // SETGPN_SET_memcms
+        0x1DC03400, 0x3FE0FC00, 0, 57, 116, // SETGPTN_SET_memcms
+        0x1DC04400, 0x3FE0FC00, 0, 57, 116, // SETGM_SET_memcms
+        0x1DC05400, 0x3FE0FC00, 0, 57, 116, // SETGMT_SET_memcms
+        0x1DC06400, 0x3FE0FC00, 0, 57, 116, // SETGMN_SET_memcms
+        0x1DC07400, 0x3FE0FC00, 0, 57, 116, // SETGMTN_SET_memcms
+        0x1DC08400, 0x3FE0FC00, 0, 57, 116, // SETGE_SET_memcms
+        0x1DC09400, 0x3FE0FC00, 0, 57, 116, // SETGET_SET_memcms
+        0x1DC0A400, 0x3FE0FC00, 0, 57, 116, // SETGEN_SET_memcms
+        0x1DC0B400, 0x3FE0FC00, 0, 57, 116, // SETGETN_SET_memcms
+        0x19200400, 0xFFE0FC00, 0, 58, 105, // LDTADD_32_memop_unpriv
+        0x19201400, 0xFFE0FC00, 0, 58, 105, // LDTCLR_32_memop_unpriv
+        0x19203400, 0xFFE0FC00, 0, 58, 105, // LDTSET_32_memop_unpriv
+        0x19208400, 0xFFE0FC00, 0, 58, 105, // SWPT_32_memop_unpriv
+        0x19600400, 0xFFE0FC00, 0, 58, 105, // LDTADDL_32_memop_unpriv
+        0x19601400, 0xFFE0FC00, 0, 58, 105, // LDTCLRL_32_memop_unpriv
+        0x19603400, 0xFFE0FC00, 0, 58, 105, // LDTSETL_32_memop_unpriv
+        0x19608400, 0xFFE0FC00, 0, 58, 105, // SWPTL_32_memop_unpriv
+        0x19A00400, 0xFFE0FC00, 0, 58, 105, // LDTADDA_32_memop_unpriv
+        0x19A01400, 0xFFE0FC00, 0, 58, 105, // LDTCLRA_32_memop_unpriv
+        0x19A03400, 0xFFE0FC00, 0, 58, 105, // LDTSETA_32_memop_unpriv
+        0x19A08400, 0xFFE0FC00, 0, 58, 105, // SWPTA_32_memop_unpriv
+        0x19E00400, 0xFFE0FC00, 0, 58, 105, // LDTADDAL_32_memop_unpriv
+        0x19E01400, 0xFFE0FC00, 0, 58, 105, // LDTCLRAL_32_memop_unpriv
+        0x19E03400, 0xFFE0FC00, 0, 58, 105, // LDTSETAL_32_memop_unpriv
+        0x19E08400, 0xFFE0FC00, 0, 58, 105, // SWPTAL_32_memop_unpriv
+        0x59200400, 0xFFE0FC00, 0, 58, 105, // LDTADD_64_memop_unpriv
+        0x59201400, 0xFFE0FC00, 0, 58, 105, // LDTCLR_64_memop_unpriv
+        0x59203400, 0xFFE0FC00, 0, 58, 105, // LDTSET_64_memop_unpriv
+        0x59208400, 0xFFE0FC00, 0, 58, 105, // SWPT_64_memop_unpriv
+        0x59600400, 0xFFE0FC00, 0, 58, 105, // LDTADDL_64_memop_unpriv
+        0x59601400, 0xFFE0FC00, 0, 58, 105, // LDTCLRL_64_memop_unpriv
+        0x59603400, 0xFFE0FC00, 0, 58, 105, // LDTSETL_64_memop_unpriv
+        0x59608400, 0xFFE0FC00, 0, 58, 105, // SWPTL_64_memop_unpriv
+        0x59A00400, 0xFFE0FC00, 0, 58, 105, // LDTADDA_64_memop_unpriv
+        0x59A01400, 0xFFE0FC00, 0, 58, 105, // LDTCLRA_64_memop_unpriv
+        0x59A03400, 0xFFE0FC00, 0, 58, 105, // LDTSETA_64_memop_unpriv
+        0x59A08400, 0xFFE0FC00, 0, 58, 105, // SWPTA_64_memop_unpriv
+        0x59E00400, 0xFFE0FC00, 0, 58, 105, // LDTADDAL_64_memop_unpriv
+        0x59E01400, 0xFFE0FC00, 0, 58, 105, // LDTCLRAL_64_memop_unpriv
+        0x59E03400, 0xFFE0FC00, 0, 58, 105, // LDTSETAL_64_memop_unpriv
+        0x59E08400, 0xFFE0FC00, 0, 58, 105, // SWPTAL_64_memop_unpriv
         0x28000000, 0xFFC00000, 0, 59, 0, // STNP_32_ldstnapair_offs
         0x28400000, 0xFFC00000, 0, 59, 0, // LDNP_32_ldstnapair_offs
-        0x2C000000, 0xFFC00000, 0, 59, 108, // STNP_S_ldstnapair_offs
-        0x2C400000, 0xFFC00000, 0, 59, 108, // LDNP_S_ldstnapair_offs
-        0x6C000000, 0xFFC00000, 0, 59, 108, // STNP_D_ldstnapair_offs
-        0x6C400000, 0xFFC00000, 0, 59, 108, // LDNP_D_ldstnapair_offs
+        0x2C000000, 0xFFC00000, 0, 59, 114, // STNP_S_ldstnapair_offs
+        0x2C400000, 0xFFC00000, 0, 59, 114, // LDNP_S_ldstnapair_offs
+        0x6C000000, 0xFFC00000, 0, 59, 114, // STNP_D_ldstnapair_offs
+        0x6C400000, 0xFFC00000, 0, 59, 114, // LDNP_D_ldstnapair_offs
         0xA8000000, 0xFFC00000, 0, 59, 0, // STNP_64_ldstnapair_offs
         0xA8400000, 0xFFC00000, 0, 59, 0, // LDNP_64_ldstnapair_offs
-        0xAC000000, 0xFFC00000, 0, 59, 108, // STNP_Q_ldstnapair_offs
-        0xAC400000, 0xFFC00000, 0, 59, 108, // LDNP_Q_ldstnapair_offs
-        0xE8000000, 0xFFC00000, 0, 59, 99, // STTNP_64_ldstnapair_offs
-        0xE8400000, 0xFFC00000, 0, 59, 99, // LDTNP_64_ldstnapair_offs
-        0xEC000000, 0xFFC00000, 0, 59, 111, // STTNP_Q_ldstnapair_offs
-        0xEC400000, 0xFFC00000, 0, 59, 111, // LDTNP_Q_ldstnapair_offs
+        0xAC000000, 0xFFC00000, 0, 59, 114, // STNP_Q_ldstnapair_offs
+        0xAC400000, 0xFFC00000, 0, 59, 114, // LDNP_Q_ldstnapair_offs
+        0xE8000000, 0xFFC00000, 0, 59, 105, // STTNP_64_ldstnapair_offs
+        0xE8400000, 0xFFC00000, 0, 59, 105, // LDTNP_64_ldstnapair_offs
+        0xEC000000, 0xFFC00000, 0, 59, 117, // STTNP_Q_ldstnapair_offs
+        0xEC400000, 0xFFC00000, 0, 59, 117, // LDTNP_Q_ldstnapair_offs
         0x28800000, 0xFFC00000, 0, 59, 0, // STP_32_ldstpair_post
         0x28C00000, 0xFFC00000, 0, 59, 0, // LDP_32_ldstpair_post
-        0x2C800000, 0xFFC00000, 0, 59, 108, // STP_S_ldstpair_post
-        0x2CC00000, 0xFFC00000, 0, 59, 108, // LDP_S_ldstpair_post
+        0x2C800000, 0xFFC00000, 0, 59, 114, // STP_S_ldstpair_post
+        0x2CC00000, 0xFFC00000, 0, 59, 114, // LDP_S_ldstpair_post
         0x68800000, 0xFFC00000, 0, 60, 77, // STGP_64_ldstpair_post
         0x68C00000, 0xFFC00000, 0, 59, 0, // LDPSW_64_ldstpair_post
-        0x6C800000, 0xFFC00000, 0, 59, 108, // STP_D_ldstpair_post
-        0x6CC00000, 0xFFC00000, 0, 59, 108, // LDP_D_ldstpair_post
+        0x6C800000, 0xFFC00000, 0, 59, 114, // STP_D_ldstpair_post
+        0x6CC00000, 0xFFC00000, 0, 59, 114, // LDP_D_ldstpair_post
         0xA8800000, 0xFFC00000, 0, 59, 0, // STP_64_ldstpair_post
         0xA8C00000, 0xFFC00000, 0, 59, 0, // LDP_64_ldstpair_post
-        0xAC800000, 0xFFC00000, 0, 59, 108, // STP_Q_ldstpair_post
-        0xACC00000, 0xFFC00000, 0, 59, 108, // LDP_Q_ldstpair_post
-        0xE8800000, 0xFFC00000, 0, 59, 99, // STTP_64_ldstpair_post
-        0xE8C00000, 0xFFC00000, 0, 59, 99, // LDTP_64_ldstpair_post
-        0xEC800000, 0xFFC00000, 0, 59, 111, // STTP_Q_ldstpair_post
-        0xECC00000, 0xFFC00000, 0, 59, 111, // LDTP_Q_ldstpair_post
+        0xAC800000, 0xFFC00000, 0, 59, 114, // STP_Q_ldstpair_post
+        0xACC00000, 0xFFC00000, 0, 59, 114, // LDP_Q_ldstpair_post
+        0xE8800000, 0xFFC00000, 0, 59, 105, // STTP_64_ldstpair_post
+        0xE8C00000, 0xFFC00000, 0, 59, 105, // LDTP_64_ldstpair_post
+        0xEC800000, 0xFFC00000, 0, 59, 117, // STTP_Q_ldstpair_post
+        0xECC00000, 0xFFC00000, 0, 59, 117, // LDTP_Q_ldstpair_post
         0x29000000, 0xFFC00000, 0, 59, 0, // STP_32_ldstpair_off
         0x29400000, 0xFFC00000, 0, 59, 0, // LDP_32_ldstpair_off
-        0x2D000000, 0xFFC00000, 0, 59, 108, // STP_S_ldstpair_off
-        0x2D400000, 0xFFC00000, 0, 59, 108, // LDP_S_ldstpair_off
+        0x2D000000, 0xFFC00000, 0, 59, 114, // STP_S_ldstpair_off
+        0x2D400000, 0xFFC00000, 0, 59, 114, // LDP_S_ldstpair_off
         0x69000000, 0xFFC00000, 0, 60, 77, // STGP_64_ldstpair_off
         0x69400000, 0xFFC00000, 0, 59, 0, // LDPSW_64_ldstpair_off
-        0x6D000000, 0xFFC00000, 0, 59, 108, // STP_D_ldstpair_off
-        0x6D400000, 0xFFC00000, 0, 59, 108, // LDP_D_ldstpair_off
+        0x6D000000, 0xFFC00000, 0, 59, 114, // STP_D_ldstpair_off
+        0x6D400000, 0xFFC00000, 0, 59, 114, // LDP_D_ldstpair_off
         0xA9000000, 0xFFC00000, 0, 59, 0, // STP_64_ldstpair_off
         0xA9400000, 0xFFC00000, 0, 59, 0, // LDP_64_ldstpair_off
-        0xAD000000, 0xFFC00000, 0, 59, 108, // STP_Q_ldstpair_off
-        0xAD400000, 0xFFC00000, 0, 59, 108, // LDP_Q_ldstpair_off
-        0xE9000000, 0xFFC00000, 0, 59, 99, // STTP_64_ldstpair_off
-        0xE9400000, 0xFFC00000, 0, 59, 99, // LDTP_64_ldstpair_off
-        0xED000000, 0xFFC00000, 0, 59, 111, // STTP_Q_ldstpair_off
-        0xED400000, 0xFFC00000, 0, 59, 111, // LDTP_Q_ldstpair_off
+        0xAD000000, 0xFFC00000, 0, 59, 114, // STP_Q_ldstpair_off
+        0xAD400000, 0xFFC00000, 0, 59, 114, // LDP_Q_ldstpair_off
+        0xE9000000, 0xFFC00000, 0, 59, 105, // STTP_64_ldstpair_off
+        0xE9400000, 0xFFC00000, 0, 59, 105, // LDTP_64_ldstpair_off
+        0xED000000, 0xFFC00000, 0, 59, 117, // STTP_Q_ldstpair_off
+        0xED400000, 0xFFC00000, 0, 59, 117, // LDTP_Q_ldstpair_off
         0x29800000, 0xFFC00000, 0, 59, 0, // STP_32_ldstpair_pre
         0x29C00000, 0xFFC00000, 0, 59, 0, // LDP_32_ldstpair_pre
-        0x2D800000, 0xFFC00000, 0, 59, 108, // STP_S_ldstpair_pre
-        0x2DC00000, 0xFFC00000, 0, 59, 108, // LDP_S_ldstpair_pre
+        0x2D800000, 0xFFC00000, 0, 59, 114, // STP_S_ldstpair_pre
+        0x2DC00000, 0xFFC00000, 0, 59, 114, // LDP_S_ldstpair_pre
         0x69800000, 0xFFC00000, 0, 60, 77, // STGP_64_ldstpair_pre
         0x69C00000, 0xFFC00000, 0, 59, 0, // LDPSW_64_ldstpair_pre
-        0x6D800000, 0xFFC00000, 0, 59, 108, // STP_D_ldstpair_pre
-        0x6DC00000, 0xFFC00000, 0, 59, 108, // LDP_D_ldstpair_pre
+        0x6D800000, 0xFFC00000, 0, 59, 114, // STP_D_ldstpair_pre
+        0x6DC00000, 0xFFC00000, 0, 59, 114, // LDP_D_ldstpair_pre
         0xA9800000, 0xFFC00000, 0, 59, 0, // STP_64_ldstpair_pre
         0xA9C00000, 0xFFC00000, 0, 59, 0, // LDP_64_ldstpair_pre
-        0xAD800000, 0xFFC00000, 0, 59, 108, // STP_Q_ldstpair_pre
-        0xADC00000, 0xFFC00000, 0, 59, 108, // LDP_Q_ldstpair_pre
-        0xE9800000, 0xFFC00000, 0, 59, 99, // STTP_64_ldstpair_pre
-        0xE9C00000, 0xFFC00000, 0, 59, 99, // LDTP_64_ldstpair_pre
-        0xED800000, 0xFFC00000, 0, 59, 111, // STTP_Q_ldstpair_pre
-        0xEDC00000, 0xFFC00000, 0, 59, 111, // LDTP_Q_ldstpair_pre
+        0xAD800000, 0xFFC00000, 0, 59, 114, // STP_Q_ldstpair_pre
+        0xADC00000, 0xFFC00000, 0, 59, 114, // LDP_Q_ldstpair_pre
+        0xE9800000, 0xFFC00000, 0, 59, 105, // STTP_64_ldstpair_pre
+        0xE9C00000, 0xFFC00000, 0, 59, 105, // LDTP_64_ldstpair_pre
+        0xED800000, 0xFFC00000, 0, 59, 117, // STTP_Q_ldstpair_pre
+        0xEDC00000, 0xFFC00000, 0, 59, 117, // LDTP_Q_ldstpair_pre
         0x38000000, 0xFFE00C00, 0, 61, 0, // STURB_32_ldst_unscaled
         0x38400000, 0xFFE00C00, 0, 61, 0, // LDURB_32_ldst_unscaled
         0x38800000, 0xFFE00C00, 0, 61, 0, // LDURSB_64_ldst_unscaled
         0x38C00000, 0xFFE00C00, 0, 61, 0, // LDURSB_32_ldst_unscaled
-        0x3C000000, 0xFFE00C00, 0, 61, 108, // STUR_B_ldst_unscaled
-        0x3C400000, 0xFFE00C00, 0, 61, 108, // LDUR_B_ldst_unscaled
-        0x3C800000, 0xFFE00C00, 0, 61, 108, // STUR_Q_ldst_unscaled
-        0x3CC00000, 0xFFE00C00, 0, 61, 108, // LDUR_Q_ldst_unscaled
+        0x3C000000, 0xFFE00C00, 0, 61, 114, // STUR_B_ldst_unscaled
+        0x3C400000, 0xFFE00C00, 0, 61, 114, // LDUR_B_ldst_unscaled
+        0x3C800000, 0xFFE00C00, 0, 61, 114, // STUR_Q_ldst_unscaled
+        0x3CC00000, 0xFFE00C00, 0, 61, 114, // LDUR_Q_ldst_unscaled
         0x78000000, 0xFFE00C00, 0, 61, 0, // STURH_32_ldst_unscaled
         0x78400000, 0xFFE00C00, 0, 61, 0, // LDURH_32_ldst_unscaled
         0x78800000, 0xFFE00C00, 0, 61, 0, // LDURSH_64_ldst_unscaled
         0x78C00000, 0xFFE00C00, 0, 61, 0, // LDURSH_32_ldst_unscaled
-        0x7C000000, 0xFFE00C00, 0, 61, 108, // STUR_H_ldst_unscaled
-        0x7C400000, 0xFFE00C00, 0, 61, 108, // LDUR_H_ldst_unscaled
+        0x7C000000, 0xFFE00C00, 0, 61, 114, // STUR_H_ldst_unscaled
+        0x7C400000, 0xFFE00C00, 0, 61, 114, // LDUR_H_ldst_unscaled
         0xB8000000, 0xFFE00C00, 0, 61, 0, // STUR_32_ldst_unscaled
         0xB8400000, 0xFFE00C00, 0, 61, 0, // LDUR_32_ldst_unscaled
         0xB8800000, 0xFFE00C00, 0, 61, 0, // LDURSW_64_ldst_unscaled
-        0xBC000000, 0xFFE00C00, 0, 61, 108, // STUR_S_ldst_unscaled
-        0xBC400000, 0xFFE00C00, 0, 61, 108, // LDUR_S_ldst_unscaled
+        0xBC000000, 0xFFE00C00, 0, 61, 114, // STUR_S_ldst_unscaled
+        0xBC400000, 0xFFE00C00, 0, 61, 114, // LDUR_S_ldst_unscaled
         0xF8000000, 0xFFE00C00, 0, 61, 0, // STUR_64_ldst_unscaled
         0xF8400000, 0xFFE00C00, 0, 61, 0, // LDUR_64_ldst_unscaled
         0xF8800000, 0xFFE00C00, 0, 61, 0, // PRFUM_P_ldst_unscaled
-        0xFC000000, 0xFFE00C00, 0, 61, 108, // STUR_D_ldst_unscaled
-        0xFC400000, 0xFFE00C00, 0, 61, 108, // LDUR_D_ldst_unscaled
+        0xFC000000, 0xFFE00C00, 0, 61, 114, // STUR_D_ldst_unscaled
+        0xFC400000, 0xFFE00C00, 0, 61, 114, // LDUR_D_ldst_unscaled
         0x38000400, 0xFFE00C00, 0, 61, 0, // STRB_32_ldst_immpost
         0x38400400, 0xFFE00C00, 0, 61, 0, // LDRB_32_ldst_immpost
         0x38800400, 0xFFE00C00, 0, 61, 0, // LDRSB_64_ldst_immpost
         0x38C00400, 0xFFE00C00, 0, 61, 0, // LDRSB_32_ldst_immpost
-        0x3C000400, 0xFFE00C00, 0, 61, 108, // STR_B_ldst_immpost
-        0x3C400400, 0xFFE00C00, 0, 61, 108, // LDR_B_ldst_immpost
-        0x3C800400, 0xFFE00C00, 0, 61, 108, // STR_Q_ldst_immpost
-        0x3CC00400, 0xFFE00C00, 0, 61, 108, // LDR_Q_ldst_immpost
+        0x3C000400, 0xFFE00C00, 0, 61, 114, // STR_B_ldst_immpost
+        0x3C400400, 0xFFE00C00, 0, 61, 114, // LDR_B_ldst_immpost
+        0x3C800400, 0xFFE00C00, 0, 61, 114, // STR_Q_ldst_immpost
+        0x3CC00400, 0xFFE00C00, 0, 61, 114, // LDR_Q_ldst_immpost
         0x78000400, 0xFFE00C00, 0, 61, 0, // STRH_32_ldst_immpost
         0x78400400, 0xFFE00C00, 0, 61, 0, // LDRH_32_ldst_immpost
         0x78800400, 0xFFE00C00, 0, 61, 0, // LDRSH_64_ldst_immpost
         0x78C00400, 0xFFE00C00, 0, 61, 0, // LDRSH_32_ldst_immpost
-        0x7C000400, 0xFFE00C00, 0, 61, 108, // STR_H_ldst_immpost
-        0x7C400400, 0xFFE00C00, 0, 61, 108, // LDR_H_ldst_immpost
+        0x7C000400, 0xFFE00C00, 0, 61, 114, // STR_H_ldst_immpost
+        0x7C400400, 0xFFE00C00, 0, 61, 114, // LDR_H_ldst_immpost
         0xB8000400, 0xFFE00C00, 0, 61, 0, // STR_32_ldst_immpost
         0xB8400400, 0xFFE00C00, 0, 61, 0, // LDR_32_ldst_immpost
         0xB8800400, 0xFFE00C00, 0, 61, 0, // LDRSW_64_ldst_immpost
-        0xBC000400, 0xFFE00C00, 0, 61, 108, // STR_S_ldst_immpost
-        0xBC400400, 0xFFE00C00, 0, 61, 108, // LDR_S_ldst_immpost
+        0xBC000400, 0xFFE00C00, 0, 61, 114, // STR_S_ldst_immpost
+        0xBC400400, 0xFFE00C00, 0, 61, 114, // LDR_S_ldst_immpost
         0xF8000400, 0xFFE00C00, 0, 61, 0, // STR_64_ldst_immpost
         0xF8400400, 0xFFE00C00, 0, 61, 0, // LDR_64_ldst_immpost
-        0xFC000400, 0xFFE00C00, 0, 61, 108, // STR_D_ldst_immpost
-        0xFC400400, 0xFFE00C00, 0, 61, 108, // LDR_D_ldst_immpost
+        0xFC000400, 0xFFE00C00, 0, 61, 114, // STR_D_ldst_immpost
+        0xFC400400, 0xFFE00C00, 0, 61, 114, // LDR_D_ldst_immpost
         0x38000800, 0xFFE00C00, 0, 61, 0, // STTRB_32_ldst_unpriv
         0x38400800, 0xFFE00C00, 0, 61, 0, // LDTRB_32_ldst_unpriv
         0x38800800, 0xFFE00C00, 0, 61, 0, // LDTRSB_64_ldst_unpriv
@@ -9230,325 +9235,325 @@ internal static partial class A64Table
         0x38400C00, 0xFFE00C00, 0, 61, 0, // LDRB_32_ldst_immpre
         0x38800C00, 0xFFE00C00, 0, 61, 0, // LDRSB_64_ldst_immpre
         0x38C00C00, 0xFFE00C00, 0, 61, 0, // LDRSB_32_ldst_immpre
-        0x3C000C00, 0xFFE00C00, 0, 61, 108, // STR_B_ldst_immpre
-        0x3C400C00, 0xFFE00C00, 0, 61, 108, // LDR_B_ldst_immpre
-        0x3C800C00, 0xFFE00C00, 0, 61, 108, // STR_Q_ldst_immpre
-        0x3CC00C00, 0xFFE00C00, 0, 61, 108, // LDR_Q_ldst_immpre
+        0x3C000C00, 0xFFE00C00, 0, 61, 114, // STR_B_ldst_immpre
+        0x3C400C00, 0xFFE00C00, 0, 61, 114, // LDR_B_ldst_immpre
+        0x3C800C00, 0xFFE00C00, 0, 61, 114, // STR_Q_ldst_immpre
+        0x3CC00C00, 0xFFE00C00, 0, 61, 114, // LDR_Q_ldst_immpre
         0x78000C00, 0xFFE00C00, 0, 61, 0, // STRH_32_ldst_immpre
         0x78400C00, 0xFFE00C00, 0, 61, 0, // LDRH_32_ldst_immpre
         0x78800C00, 0xFFE00C00, 0, 61, 0, // LDRSH_64_ldst_immpre
         0x78C00C00, 0xFFE00C00, 0, 61, 0, // LDRSH_32_ldst_immpre
-        0x7C000C00, 0xFFE00C00, 0, 61, 108, // STR_H_ldst_immpre
-        0x7C400C00, 0xFFE00C00, 0, 61, 108, // LDR_H_ldst_immpre
+        0x7C000C00, 0xFFE00C00, 0, 61, 114, // STR_H_ldst_immpre
+        0x7C400C00, 0xFFE00C00, 0, 61, 114, // LDR_H_ldst_immpre
         0xB8000C00, 0xFFE00C00, 0, 61, 0, // STR_32_ldst_immpre
         0xB8400C00, 0xFFE00C00, 0, 61, 0, // LDR_32_ldst_immpre
         0xB8800C00, 0xFFE00C00, 0, 61, 0, // LDRSW_64_ldst_immpre
-        0xBC000C00, 0xFFE00C00, 0, 61, 108, // STR_S_ldst_immpre
-        0xBC400C00, 0xFFE00C00, 0, 61, 108, // LDR_S_ldst_immpre
+        0xBC000C00, 0xFFE00C00, 0, 61, 114, // STR_S_ldst_immpre
+        0xBC400C00, 0xFFE00C00, 0, 61, 114, // LDR_S_ldst_immpre
         0xF8000C00, 0xFFE00C00, 0, 61, 0, // STR_64_ldst_immpre
         0xF8400C00, 0xFFE00C00, 0, 61, 0, // LDR_64_ldst_immpre
-        0xFC000C00, 0xFFE00C00, 0, 61, 108, // STR_D_ldst_immpre
-        0xFC400C00, 0xFFE00C00, 0, 61, 108, // LDR_D_ldst_immpre
-        0x38200000, 0xFFE0FC00, 0, 62, 93, // LDADDB_32_memop
-        0x38201000, 0xFFE0FC00, 0, 62, 93, // LDCLRB_32_memop
-        0x38202000, 0xFFE0FC00, 0, 62, 93, // LDEORB_32_memop
-        0x38203000, 0xFFE0FC00, 0, 62, 93, // LDSETB_32_memop
-        0x38204000, 0xFFE0FC00, 0, 62, 93, // LDSMAXB_32_memop
-        0x38205000, 0xFFE0FC00, 0, 62, 93, // LDSMINB_32_memop
-        0x38206000, 0xFFE0FC00, 0, 62, 93, // LDUMAXB_32_memop
-        0x38207000, 0xFFE0FC00, 0, 62, 93, // LDUMINB_32_memop
-        0x38208000, 0xFFE0FC00, 0, 62, 93, // SWPB_32_memop
-        0x38209000, 0xFFE0FC00, 0, 63, 96, // RCWCLR_64_memop
-        0x3820A000, 0xFFE0FC00, 0, 63, 96, // RCWSWP_64_memop
-        0x3820B000, 0xFFE0FC00, 0, 63, 96, // RCWSET_64_memop
-        0x38600000, 0xFFE0FC00, 0, 62, 93, // LDADDLB_32_memop
-        0x38601000, 0xFFE0FC00, 0, 62, 93, // LDCLRLB_32_memop
-        0x38602000, 0xFFE0FC00, 0, 62, 93, // LDEORLB_32_memop
-        0x38603000, 0xFFE0FC00, 0, 62, 93, // LDSETLB_32_memop
-        0x38604000, 0xFFE0FC00, 0, 62, 93, // LDSMAXLB_32_memop
-        0x38605000, 0xFFE0FC00, 0, 62, 93, // LDSMINLB_32_memop
-        0x38606000, 0xFFE0FC00, 0, 62, 93, // LDUMAXLB_32_memop
-        0x38607000, 0xFFE0FC00, 0, 62, 93, // LDUMINLB_32_memop
-        0x38608000, 0xFFE0FC00, 0, 62, 93, // SWPLB_32_memop
-        0x38609000, 0xFFE0FC00, 0, 63, 96, // RCWCLRL_64_memop
-        0x3860A000, 0xFFE0FC00, 0, 63, 96, // RCWSWPL_64_memop
-        0x3860B000, 0xFFE0FC00, 0, 63, 96, // RCWSETL_64_memop
-        0x38A00000, 0xFFE0FC00, 0, 62, 93, // LDADDAB_32_memop
-        0x38A01000, 0xFFE0FC00, 0, 62, 93, // LDCLRAB_32_memop
-        0x38A02000, 0xFFE0FC00, 0, 62, 93, // LDEORAB_32_memop
-        0x38A03000, 0xFFE0FC00, 0, 62, 93, // LDSETAB_32_memop
-        0x38A04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXAB_32_memop
-        0x38A05000, 0xFFE0FC00, 0, 62, 93, // LDSMINAB_32_memop
-        0x38A06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXAB_32_memop
-        0x38A07000, 0xFFE0FC00, 0, 62, 93, // LDUMINAB_32_memop
-        0x38A08000, 0xFFE0FC00, 0, 62, 93, // SWPAB_32_memop
-        0x38A09000, 0xFFE0FC00, 0, 63, 96, // RCWCLRA_64_memop
-        0x38A0A000, 0xFFE0FC00, 0, 63, 96, // RCWSWPA_64_memop
-        0x38A0B000, 0xFFE0FC00, 0, 63, 96, // RCWSETA_64_memop
-        0x38BFC000, 0xFFFFFC00, 0, 62, 112, // LDAPRB_32L_memop
-        0x38E00000, 0xFFE0FC00, 0, 62, 93, // LDADDALB_32_memop
-        0x38E01000, 0xFFE0FC00, 0, 62, 93, // LDCLRALB_32_memop
-        0x38E02000, 0xFFE0FC00, 0, 62, 93, // LDEORALB_32_memop
-        0x38E03000, 0xFFE0FC00, 0, 62, 93, // LDSETALB_32_memop
-        0x38E04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXALB_32_memop
-        0x38E05000, 0xFFE0FC00, 0, 62, 93, // LDSMINALB_32_memop
-        0x38E06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXALB_32_memop
-        0x38E07000, 0xFFE0FC00, 0, 62, 93, // LDUMINALB_32_memop
-        0x38E08000, 0xFFE0FC00, 0, 62, 93, // SWPALB_32_memop
-        0x38E09000, 0xFFE0FC00, 0, 63, 96, // RCWCLRAL_64_memop
-        0x38E0A000, 0xFFE0FC00, 0, 63, 96, // RCWSWPAL_64_memop
-        0x38E0B000, 0xFFE0FC00, 0, 63, 96, // RCWSETAL_64_memop
-        0x78200000, 0xFFE0FC00, 0, 62, 93, // LDADDH_32_memop
-        0x78201000, 0xFFE0FC00, 0, 62, 93, // LDCLRH_32_memop
-        0x78202000, 0xFFE0FC00, 0, 62, 93, // LDEORH_32_memop
-        0x78203000, 0xFFE0FC00, 0, 62, 93, // LDSETH_32_memop
-        0x78204000, 0xFFE0FC00, 0, 62, 93, // LDSMAXH_32_memop
-        0x78205000, 0xFFE0FC00, 0, 62, 93, // LDSMINH_32_memop
-        0x78206000, 0xFFE0FC00, 0, 62, 93, // LDUMAXH_32_memop
-        0x78207000, 0xFFE0FC00, 0, 62, 93, // LDUMINH_32_memop
-        0x78208000, 0xFFE0FC00, 0, 62, 93, // SWPH_32_memop
-        0x78209000, 0xFFE0FC00, 0, 63, 96, // RCWSCLR_64_memop
-        0x7820A000, 0xFFE0FC00, 0, 63, 96, // RCWSSWP_64_memop
-        0x7820B000, 0xFFE0FC00, 0, 63, 96, // RCWSSET_64_memop
-        0x78600000, 0xFFE0FC00, 0, 62, 93, // LDADDLH_32_memop
-        0x78601000, 0xFFE0FC00, 0, 62, 93, // LDCLRLH_32_memop
-        0x78602000, 0xFFE0FC00, 0, 62, 93, // LDEORLH_32_memop
-        0x78603000, 0xFFE0FC00, 0, 62, 93, // LDSETLH_32_memop
-        0x78604000, 0xFFE0FC00, 0, 62, 93, // LDSMAXLH_32_memop
-        0x78605000, 0xFFE0FC00, 0, 62, 93, // LDSMINLH_32_memop
-        0x78606000, 0xFFE0FC00, 0, 62, 93, // LDUMAXLH_32_memop
-        0x78607000, 0xFFE0FC00, 0, 62, 93, // LDUMINLH_32_memop
-        0x78608000, 0xFFE0FC00, 0, 62, 93, // SWPLH_32_memop
-        0x78609000, 0xFFE0FC00, 0, 63, 96, // RCWSCLRL_64_memop
-        0x7860A000, 0xFFE0FC00, 0, 63, 96, // RCWSSWPL_64_memop
-        0x7860B000, 0xFFE0FC00, 0, 63, 96, // RCWSSETL_64_memop
-        0x78A00000, 0xFFE0FC00, 0, 62, 93, // LDADDAH_32_memop
-        0x78A01000, 0xFFE0FC00, 0, 62, 93, // LDCLRAH_32_memop
-        0x78A02000, 0xFFE0FC00, 0, 62, 93, // LDEORAH_32_memop
-        0x78A03000, 0xFFE0FC00, 0, 62, 93, // LDSETAH_32_memop
-        0x78A04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXAH_32_memop
-        0x78A05000, 0xFFE0FC00, 0, 62, 93, // LDSMINAH_32_memop
-        0x78A06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXAH_32_memop
-        0x78A07000, 0xFFE0FC00, 0, 62, 93, // LDUMINAH_32_memop
-        0x78A08000, 0xFFE0FC00, 0, 62, 93, // SWPAH_32_memop
-        0x78A09000, 0xFFE0FC00, 0, 63, 96, // RCWSCLRA_64_memop
-        0x78A0A000, 0xFFE0FC00, 0, 63, 96, // RCWSSWPA_64_memop
-        0x78A0B000, 0xFFE0FC00, 0, 63, 96, // RCWSSETA_64_memop
-        0x78BFC000, 0xFFFFFC00, 0, 62, 112, // LDAPRH_32L_memop
-        0x78E00000, 0xFFE0FC00, 0, 62, 93, // LDADDALH_32_memop
-        0x78E01000, 0xFFE0FC00, 0, 62, 93, // LDCLRALH_32_memop
-        0x78E02000, 0xFFE0FC00, 0, 62, 93, // LDEORALH_32_memop
-        0x78E03000, 0xFFE0FC00, 0, 62, 93, // LDSETALH_32_memop
-        0x78E04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXALH_32_memop
-        0x78E05000, 0xFFE0FC00, 0, 62, 93, // LDSMINALH_32_memop
-        0x78E06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXALH_32_memop
-        0x78E07000, 0xFFE0FC00, 0, 62, 93, // LDUMINALH_32_memop
-        0x78E08000, 0xFFE0FC00, 0, 62, 93, // SWPALH_32_memop
-        0x78E09000, 0xFFE0FC00, 0, 63, 96, // RCWSCLRAL_64_memop
-        0x78E0A000, 0xFFE0FC00, 0, 63, 96, // RCWSSWPAL_64_memop
-        0x78E0B000, 0xFFE0FC00, 0, 63, 96, // RCWSSETAL_64_memop
-        0xB8200000, 0xFFE0FC00, 0, 62, 93, // LDADD_32_memop
-        0xB8201000, 0xFFE0FC00, 0, 62, 93, // LDCLR_32_memop
-        0xB8202000, 0xFFE0FC00, 0, 62, 93, // LDEOR_32_memop
-        0xB8203000, 0xFFE0FC00, 0, 62, 93, // LDSET_32_memop
-        0xB8204000, 0xFFE0FC00, 0, 62, 93, // LDSMAX_32_memop
-        0xB8205000, 0xFFE0FC00, 0, 62, 93, // LDSMIN_32_memop
-        0xB8206000, 0xFFE0FC00, 0, 62, 93, // LDUMAX_32_memop
-        0xB8207000, 0xFFE0FC00, 0, 62, 93, // LDUMIN_32_memop
-        0xB8208000, 0xFFE0FC00, 0, 62, 93, // SWP_32_memop
-        0xB8600000, 0xFFE0FC00, 0, 62, 93, // LDADDL_32_memop
-        0xB8601000, 0xFFE0FC00, 0, 62, 93, // LDCLRL_32_memop
-        0xB8602000, 0xFFE0FC00, 0, 62, 93, // LDEORL_32_memop
-        0xB8603000, 0xFFE0FC00, 0, 62, 93, // LDSETL_32_memop
-        0xB8604000, 0xFFE0FC00, 0, 62, 93, // LDSMAXL_32_memop
-        0xB8605000, 0xFFE0FC00, 0, 62, 93, // LDSMINL_32_memop
-        0xB8606000, 0xFFE0FC00, 0, 62, 93, // LDUMAXL_32_memop
-        0xB8607000, 0xFFE0FC00, 0, 62, 93, // LDUMINL_32_memop
-        0xB8608000, 0xFFE0FC00, 0, 62, 93, // SWPL_32_memop
-        0xB8A00000, 0xFFE0FC00, 0, 62, 93, // LDADDA_32_memop
-        0xB8A01000, 0xFFE0FC00, 0, 62, 93, // LDCLRA_32_memop
-        0xB8A02000, 0xFFE0FC00, 0, 62, 93, // LDEORA_32_memop
-        0xB8A03000, 0xFFE0FC00, 0, 62, 93, // LDSETA_32_memop
-        0xB8A04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXA_32_memop
-        0xB8A05000, 0xFFE0FC00, 0, 62, 93, // LDSMINA_32_memop
-        0xB8A06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXA_32_memop
-        0xB8A07000, 0xFFE0FC00, 0, 62, 93, // LDUMINA_32_memop
-        0xB8A08000, 0xFFE0FC00, 0, 62, 93, // SWPA_32_memop
-        0xB8BFC000, 0xFFFFFC00, 0, 62, 112, // LDAPR_32L_memop
-        0xB8E00000, 0xFFE0FC00, 0, 62, 93, // LDADDAL_32_memop
-        0xB8E01000, 0xFFE0FC00, 0, 62, 93, // LDCLRAL_32_memop
-        0xB8E02000, 0xFFE0FC00, 0, 62, 93, // LDEORAL_32_memop
-        0xB8E03000, 0xFFE0FC00, 0, 62, 93, // LDSETAL_32_memop
-        0xB8E04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXAL_32_memop
-        0xB8E05000, 0xFFE0FC00, 0, 62, 93, // LDSMINAL_32_memop
-        0xB8E06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXAL_32_memop
-        0xB8E07000, 0xFFE0FC00, 0, 62, 93, // LDUMINAL_32_memop
-        0xB8E08000, 0xFFE0FC00, 0, 62, 93, // SWPAL_32_memop
-        0xF8200000, 0xFFE0FC00, 0, 62, 93, // LDADD_64_memop
-        0xF8201000, 0xFFE0FC00, 0, 62, 93, // LDCLR_64_memop
-        0xF8202000, 0xFFE0FC00, 0, 62, 93, // LDEOR_64_memop
-        0xF8203000, 0xFFE0FC00, 0, 62, 93, // LDSET_64_memop
-        0xF8204000, 0xFFE0FC00, 0, 62, 93, // LDSMAX_64_memop
-        0xF8205000, 0xFFE0FC00, 0, 62, 93, // LDSMIN_64_memop
-        0xF8206000, 0xFFE0FC00, 0, 62, 93, // LDUMAX_64_memop
-        0xF8207000, 0xFFE0FC00, 0, 62, 93, // LDUMIN_64_memop
-        0xF8208000, 0xFFE0FC00, 0, 62, 93, // SWP_64_memop
-        0xF820A000, 0xFFE0FC00, 0, 62, 113, // ST64BV0_64_memop
-        0xF820B000, 0xFFE0FC00, 0, 62, 114, // ST64BV_64_memop
-        0xF83F9000, 0xFFFFFC00, 0, 62, 115, // ST64B_64L_memop
-        0xF8BFD000, 0xFFFFFC00, 0, 62, 116, // LDA64B_64L_memop
-        0xF83FD000, 0xFFFFFC00, 0, 62, 115, // LD64B_64L_memop
-        0xF8600000, 0xFFE0FC00, 0, 62, 93, // LDADDL_64_memop
-        0xF8601000, 0xFFE0FC00, 0, 62, 93, // LDCLRL_64_memop
-        0xF8602000, 0xFFE0FC00, 0, 62, 93, // LDEORL_64_memop
-        0xF8603000, 0xFFE0FC00, 0, 62, 93, // LDSETL_64_memop
-        0xF8604000, 0xFFE0FC00, 0, 62, 93, // LDSMAXL_64_memop
-        0xF8605000, 0xFFE0FC00, 0, 62, 93, // LDSMINL_64_memop
-        0xF8606000, 0xFFE0FC00, 0, 62, 93, // LDUMAXL_64_memop
-        0xF8607000, 0xFFE0FC00, 0, 62, 93, // LDUMINL_64_memop
-        0xF8608000, 0xFFE0FC00, 0, 62, 93, // SWPL_64_memop
-        0xF860A000, 0xFFE0FC00, 0, 62, 117, // STL64BV0_64_memop
-        0xF860B000, 0xFFE0FC00, 0, 62, 118, // STL64BV_64_memop
-        0xF87F9000, 0xFFFFFC00, 0, 62, 116, // STL64B_64L_memop
-        0xF8A00000, 0xFFE0FC00, 0, 62, 93, // LDADDA_64_memop
-        0xF8A01000, 0xFFE0FC00, 0, 62, 93, // LDCLRA_64_memop
-        0xF8A02000, 0xFFE0FC00, 0, 62, 93, // LDEORA_64_memop
-        0xF8A03000, 0xFFE0FC00, 0, 62, 93, // LDSETA_64_memop
-        0xF8A04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXA_64_memop
-        0xF8A05000, 0xFFE0FC00, 0, 62, 93, // LDSMINA_64_memop
-        0xF8A06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXA_64_memop
-        0xF8A07000, 0xFFE0FC00, 0, 62, 93, // LDUMINA_64_memop
-        0xF8A08000, 0xFFE0FC00, 0, 62, 93, // SWPA_64_memop
-        0xF8BFC000, 0xFFFFFC00, 0, 62, 112, // LDAPR_64L_memop
-        0xF8E00000, 0xFFE0FC00, 0, 62, 93, // LDADDAL_64_memop
-        0xF8E01000, 0xFFE0FC00, 0, 62, 93, // LDCLRAL_64_memop
-        0xF8E02000, 0xFFE0FC00, 0, 62, 93, // LDEORAL_64_memop
-        0xF8E03000, 0xFFE0FC00, 0, 62, 93, // LDSETAL_64_memop
-        0xF8E04000, 0xFFE0FC00, 0, 62, 93, // LDSMAXAL_64_memop
-        0xF8E05000, 0xFFE0FC00, 0, 62, 93, // LDSMINAL_64_memop
-        0xF8E06000, 0xFFE0FC00, 0, 62, 93, // LDUMAXAL_64_memop
-        0xF8E07000, 0xFFE0FC00, 0, 62, 93, // LDUMINAL_64_memop
-        0xF8E08000, 0xFFE0FC00, 0, 62, 93, // SWPAL_64_memop
-        0x3C200000, 0xFFE0FC00, 0, 62, 119, // LDBFADD_16
-        0x3C204000, 0xFFE0FC00, 0, 62, 119, // LDBFMAX_16
-        0x3C205000, 0xFFE0FC00, 0, 62, 119, // LDBFMIN_16
-        0x3C206000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXNM_16
-        0x3C207000, 0xFFE0FC00, 0, 62, 119, // LDBFMINNM_16
-        0x3C20801F, 0xFFE0FC1F, 0, 62, 119, // STBFADD_16
-        0x3C20C01F, 0xFFE0FC1F, 0, 62, 119, // STBFMAX_16
-        0x3C20D01F, 0xFFE0FC1F, 0, 62, 119, // STBFMIN_16
-        0x3C20E01F, 0xFFE0FC1F, 0, 62, 119, // STBFMAXNM_16
-        0x3C20F01F, 0xFFE0FC1F, 0, 62, 119, // STBFMINNM_16
-        0x3C60801F, 0xFFE0FC1F, 0, 62, 119, // STBFADDL_16
-        0x3C60C01F, 0xFFE0FC1F, 0, 62, 119, // STBFMAXL_16
-        0x3C60D01F, 0xFFE0FC1F, 0, 62, 119, // STBFMINL_16
-        0x3C60E01F, 0xFFE0FC1F, 0, 62, 119, // STBFMAXNML_16
-        0x3C60F01F, 0xFFE0FC1F, 0, 62, 119, // STBFMINNML_16
-        0x3C600000, 0xFFE0FC00, 0, 62, 119, // LDBFADDL_16
-        0x3C604000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXL_16
-        0x3C605000, 0xFFE0FC00, 0, 62, 119, // LDBFMINL_16
-        0x3C606000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXNML_16
-        0x3C607000, 0xFFE0FC00, 0, 62, 119, // LDBFMINNML_16
-        0x3CA00000, 0xFFE0FC00, 0, 62, 119, // LDBFADDA_16
-        0x3CA04000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXA_16
-        0x3CA05000, 0xFFE0FC00, 0, 62, 119, // LDBFMINA_16
-        0x3CA06000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXNMA_16
-        0x3CA07000, 0xFFE0FC00, 0, 62, 119, // LDBFMINNMA_16
-        0x3CE00000, 0xFFE0FC00, 0, 62, 119, // LDBFADDAL_16
-        0x3CE04000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXAL_16
-        0x3CE05000, 0xFFE0FC00, 0, 62, 119, // LDBFMINAL_16
-        0x3CE06000, 0xFFE0FC00, 0, 62, 119, // LDBFMAXNMAL_16
-        0x3CE07000, 0xFFE0FC00, 0, 62, 119, // LDBFMINNMAL_16
-        0x7C200000, 0xFFE0FC00, 0, 62, 119, // LDFADD_16
-        0x7C204000, 0xFFE0FC00, 0, 62, 119, // LDFMAX_16
-        0x7C205000, 0xFFE0FC00, 0, 62, 119, // LDFMIN_16
-        0x7C206000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNM_16
-        0x7C207000, 0xFFE0FC00, 0, 62, 119, // LDFMINNM_16
-        0x7C20801F, 0xFFE0FC1F, 0, 62, 119, // STFADD_16
-        0x7C20C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAX_16
-        0x7C20D01F, 0xFFE0FC1F, 0, 62, 119, // STFMIN_16
-        0x7C20E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNM_16
-        0x7C20F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNM_16
-        0x7C60801F, 0xFFE0FC1F, 0, 62, 119, // STFADDL_16
-        0x7C60C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXL_16
-        0x7C60D01F, 0xFFE0FC1F, 0, 62, 119, // STFMINL_16
-        0x7C60E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNML_16
-        0x7C60F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNML_16
-        0x7C600000, 0xFFE0FC00, 0, 62, 119, // LDFADDL_16
-        0x7C604000, 0xFFE0FC00, 0, 62, 119, // LDFMAXL_16
-        0x7C605000, 0xFFE0FC00, 0, 62, 119, // LDFMINL_16
-        0x7C606000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNML_16
-        0x7C607000, 0xFFE0FC00, 0, 62, 119, // LDFMINNML_16
-        0x7CA00000, 0xFFE0FC00, 0, 62, 119, // LDFADDA_16
-        0x7CA04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXA_16
-        0x7CA05000, 0xFFE0FC00, 0, 62, 119, // LDFMINA_16
-        0x7CA06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMA_16
-        0x7CA07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMA_16
-        0x7CE00000, 0xFFE0FC00, 0, 62, 119, // LDFADDAL_16
-        0x7CE04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXAL_16
-        0x7CE05000, 0xFFE0FC00, 0, 62, 119, // LDFMINAL_16
-        0x7CE06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMAL_16
-        0x7CE07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMAL_16
-        0xBC200000, 0xFFE0FC00, 0, 62, 119, // LDFADD_32
-        0xBC204000, 0xFFE0FC00, 0, 62, 119, // LDFMAX_32
-        0xBC205000, 0xFFE0FC00, 0, 62, 119, // LDFMIN_32
-        0xBC206000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNM_32
-        0xBC207000, 0xFFE0FC00, 0, 62, 119, // LDFMINNM_32
-        0xBC20801F, 0xFFE0FC1F, 0, 62, 119, // STFADD_32
-        0xBC20C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAX_32
-        0xBC20D01F, 0xFFE0FC1F, 0, 62, 119, // STFMIN_32
-        0xBC20E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNM_32
-        0xBC20F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNM_32
-        0xBC60801F, 0xFFE0FC1F, 0, 62, 119, // STFADDL_32
-        0xBC60C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXL_32
-        0xBC60D01F, 0xFFE0FC1F, 0, 62, 119, // STFMINL_32
-        0xBC60E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNML_32
-        0xBC60F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNML_32
-        0xBC600000, 0xFFE0FC00, 0, 62, 119, // LDFADDL_32
-        0xBC604000, 0xFFE0FC00, 0, 62, 119, // LDFMAXL_32
-        0xBC605000, 0xFFE0FC00, 0, 62, 119, // LDFMINL_32
-        0xBC606000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNML_32
-        0xBC607000, 0xFFE0FC00, 0, 62, 119, // LDFMINNML_32
-        0xBCA00000, 0xFFE0FC00, 0, 62, 119, // LDFADDA_32
-        0xBCA04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXA_32
-        0xBCA05000, 0xFFE0FC00, 0, 62, 119, // LDFMINA_32
-        0xBCA06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMA_32
-        0xBCA07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMA_32
-        0xBCE00000, 0xFFE0FC00, 0, 62, 119, // LDFADDAL_32
-        0xBCE04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXAL_32
-        0xBCE05000, 0xFFE0FC00, 0, 62, 119, // LDFMINAL_32
-        0xBCE06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMAL_32
-        0xBCE07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMAL_32
-        0xFC200000, 0xFFE0FC00, 0, 62, 119, // LDFADD_64
-        0xFC204000, 0xFFE0FC00, 0, 62, 119, // LDFMAX_64
-        0xFC205000, 0xFFE0FC00, 0, 62, 119, // LDFMIN_64
-        0xFC206000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNM_64
-        0xFC207000, 0xFFE0FC00, 0, 62, 119, // LDFMINNM_64
-        0xFC20801F, 0xFFE0FC1F, 0, 62, 119, // STFADD_64
-        0xFC20C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAX_64
-        0xFC20D01F, 0xFFE0FC1F, 0, 62, 119, // STFMIN_64
-        0xFC20E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNM_64
-        0xFC20F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNM_64
-        0xFC60801F, 0xFFE0FC1F, 0, 62, 119, // STFADDL_64
-        0xFC60C01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXL_64
-        0xFC60D01F, 0xFFE0FC1F, 0, 62, 119, // STFMINL_64
-        0xFC60E01F, 0xFFE0FC1F, 0, 62, 119, // STFMAXNML_64
-        0xFC60F01F, 0xFFE0FC1F, 0, 62, 119, // STFMINNML_64
-        0xFC600000, 0xFFE0FC00, 0, 62, 119, // LDFADDL_64
-        0xFC604000, 0xFFE0FC00, 0, 62, 119, // LDFMAXL_64
-        0xFC605000, 0xFFE0FC00, 0, 62, 119, // LDFMINL_64
-        0xFC606000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNML_64
-        0xFC607000, 0xFFE0FC00, 0, 62, 119, // LDFMINNML_64
-        0xFCA00000, 0xFFE0FC00, 0, 62, 119, // LDFADDA_64
-        0xFCA04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXA_64
-        0xFCA05000, 0xFFE0FC00, 0, 62, 119, // LDFMINA_64
-        0xFCA06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMA_64
-        0xFCA07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMA_64
-        0xFCE00000, 0xFFE0FC00, 0, 62, 119, // LDFADDAL_64
-        0xFCE04000, 0xFFE0FC00, 0, 62, 119, // LDFMAXAL_64
-        0xFCE05000, 0xFFE0FC00, 0, 62, 119, // LDFMINAL_64
-        0xFCE06000, 0xFFE0FC00, 0, 62, 119, // LDFMAXNMAL_64
-        0xFCE07000, 0xFFE0FC00, 0, 62, 119, // LDFMINNMAL_64
+        0xFC000C00, 0xFFE00C00, 0, 61, 114, // STR_D_ldst_immpre
+        0xFC400C00, 0xFFE00C00, 0, 61, 114, // LDR_D_ldst_immpre
+        0x38200000, 0xFFE0FC00, 0, 62, 99, // LDADDB_32_memop
+        0x38201000, 0xFFE0FC00, 0, 62, 99, // LDCLRB_32_memop
+        0x38202000, 0xFFE0FC00, 0, 62, 99, // LDEORB_32_memop
+        0x38203000, 0xFFE0FC00, 0, 62, 99, // LDSETB_32_memop
+        0x38204000, 0xFFE0FC00, 0, 62, 99, // LDSMAXB_32_memop
+        0x38205000, 0xFFE0FC00, 0, 62, 99, // LDSMINB_32_memop
+        0x38206000, 0xFFE0FC00, 0, 62, 99, // LDUMAXB_32_memop
+        0x38207000, 0xFFE0FC00, 0, 62, 99, // LDUMINB_32_memop
+        0x38208000, 0xFFE0FC00, 0, 62, 99, // SWPB_32_memop
+        0x38209000, 0xFFE0FC00, 0, 63, 102, // RCWCLR_64_memop
+        0x3820A000, 0xFFE0FC00, 0, 63, 102, // RCWSWP_64_memop
+        0x3820B000, 0xFFE0FC00, 0, 63, 102, // RCWSET_64_memop
+        0x38600000, 0xFFE0FC00, 0, 62, 99, // LDADDLB_32_memop
+        0x38601000, 0xFFE0FC00, 0, 62, 99, // LDCLRLB_32_memop
+        0x38602000, 0xFFE0FC00, 0, 62, 99, // LDEORLB_32_memop
+        0x38603000, 0xFFE0FC00, 0, 62, 99, // LDSETLB_32_memop
+        0x38604000, 0xFFE0FC00, 0, 62, 99, // LDSMAXLB_32_memop
+        0x38605000, 0xFFE0FC00, 0, 62, 99, // LDSMINLB_32_memop
+        0x38606000, 0xFFE0FC00, 0, 62, 99, // LDUMAXLB_32_memop
+        0x38607000, 0xFFE0FC00, 0, 62, 99, // LDUMINLB_32_memop
+        0x38608000, 0xFFE0FC00, 0, 62, 99, // SWPLB_32_memop
+        0x38609000, 0xFFE0FC00, 0, 63, 102, // RCWCLRL_64_memop
+        0x3860A000, 0xFFE0FC00, 0, 63, 102, // RCWSWPL_64_memop
+        0x3860B000, 0xFFE0FC00, 0, 63, 102, // RCWSETL_64_memop
+        0x38A00000, 0xFFE0FC00, 0, 62, 99, // LDADDAB_32_memop
+        0x38A01000, 0xFFE0FC00, 0, 62, 99, // LDCLRAB_32_memop
+        0x38A02000, 0xFFE0FC00, 0, 62, 99, // LDEORAB_32_memop
+        0x38A03000, 0xFFE0FC00, 0, 62, 99, // LDSETAB_32_memop
+        0x38A04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXAB_32_memop
+        0x38A05000, 0xFFE0FC00, 0, 62, 99, // LDSMINAB_32_memop
+        0x38A06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXAB_32_memop
+        0x38A07000, 0xFFE0FC00, 0, 62, 99, // LDUMINAB_32_memop
+        0x38A08000, 0xFFE0FC00, 0, 62, 99, // SWPAB_32_memop
+        0x38A09000, 0xFFE0FC00, 0, 63, 102, // RCWCLRA_64_memop
+        0x38A0A000, 0xFFE0FC00, 0, 63, 102, // RCWSWPA_64_memop
+        0x38A0B000, 0xFFE0FC00, 0, 63, 102, // RCWSETA_64_memop
+        0x38BFC000, 0xFFFFFC00, 0, 62, 118, // LDAPRB_32L_memop
+        0x38E00000, 0xFFE0FC00, 0, 62, 99, // LDADDALB_32_memop
+        0x38E01000, 0xFFE0FC00, 0, 62, 99, // LDCLRALB_32_memop
+        0x38E02000, 0xFFE0FC00, 0, 62, 99, // LDEORALB_32_memop
+        0x38E03000, 0xFFE0FC00, 0, 62, 99, // LDSETALB_32_memop
+        0x38E04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXALB_32_memop
+        0x38E05000, 0xFFE0FC00, 0, 62, 99, // LDSMINALB_32_memop
+        0x38E06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXALB_32_memop
+        0x38E07000, 0xFFE0FC00, 0, 62, 99, // LDUMINALB_32_memop
+        0x38E08000, 0xFFE0FC00, 0, 62, 99, // SWPALB_32_memop
+        0x38E09000, 0xFFE0FC00, 0, 63, 102, // RCWCLRAL_64_memop
+        0x38E0A000, 0xFFE0FC00, 0, 63, 102, // RCWSWPAL_64_memop
+        0x38E0B000, 0xFFE0FC00, 0, 63, 102, // RCWSETAL_64_memop
+        0x78200000, 0xFFE0FC00, 0, 62, 99, // LDADDH_32_memop
+        0x78201000, 0xFFE0FC00, 0, 62, 99, // LDCLRH_32_memop
+        0x78202000, 0xFFE0FC00, 0, 62, 99, // LDEORH_32_memop
+        0x78203000, 0xFFE0FC00, 0, 62, 99, // LDSETH_32_memop
+        0x78204000, 0xFFE0FC00, 0, 62, 99, // LDSMAXH_32_memop
+        0x78205000, 0xFFE0FC00, 0, 62, 99, // LDSMINH_32_memop
+        0x78206000, 0xFFE0FC00, 0, 62, 99, // LDUMAXH_32_memop
+        0x78207000, 0xFFE0FC00, 0, 62, 99, // LDUMINH_32_memop
+        0x78208000, 0xFFE0FC00, 0, 62, 99, // SWPH_32_memop
+        0x78209000, 0xFFE0FC00, 0, 63, 102, // RCWSCLR_64_memop
+        0x7820A000, 0xFFE0FC00, 0, 63, 102, // RCWSSWP_64_memop
+        0x7820B000, 0xFFE0FC00, 0, 63, 102, // RCWSSET_64_memop
+        0x78600000, 0xFFE0FC00, 0, 62, 99, // LDADDLH_32_memop
+        0x78601000, 0xFFE0FC00, 0, 62, 99, // LDCLRLH_32_memop
+        0x78602000, 0xFFE0FC00, 0, 62, 99, // LDEORLH_32_memop
+        0x78603000, 0xFFE0FC00, 0, 62, 99, // LDSETLH_32_memop
+        0x78604000, 0xFFE0FC00, 0, 62, 99, // LDSMAXLH_32_memop
+        0x78605000, 0xFFE0FC00, 0, 62, 99, // LDSMINLH_32_memop
+        0x78606000, 0xFFE0FC00, 0, 62, 99, // LDUMAXLH_32_memop
+        0x78607000, 0xFFE0FC00, 0, 62, 99, // LDUMINLH_32_memop
+        0x78608000, 0xFFE0FC00, 0, 62, 99, // SWPLH_32_memop
+        0x78609000, 0xFFE0FC00, 0, 63, 102, // RCWSCLRL_64_memop
+        0x7860A000, 0xFFE0FC00, 0, 63, 102, // RCWSSWPL_64_memop
+        0x7860B000, 0xFFE0FC00, 0, 63, 102, // RCWSSETL_64_memop
+        0x78A00000, 0xFFE0FC00, 0, 62, 99, // LDADDAH_32_memop
+        0x78A01000, 0xFFE0FC00, 0, 62, 99, // LDCLRAH_32_memop
+        0x78A02000, 0xFFE0FC00, 0, 62, 99, // LDEORAH_32_memop
+        0x78A03000, 0xFFE0FC00, 0, 62, 99, // LDSETAH_32_memop
+        0x78A04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXAH_32_memop
+        0x78A05000, 0xFFE0FC00, 0, 62, 99, // LDSMINAH_32_memop
+        0x78A06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXAH_32_memop
+        0x78A07000, 0xFFE0FC00, 0, 62, 99, // LDUMINAH_32_memop
+        0x78A08000, 0xFFE0FC00, 0, 62, 99, // SWPAH_32_memop
+        0x78A09000, 0xFFE0FC00, 0, 63, 102, // RCWSCLRA_64_memop
+        0x78A0A000, 0xFFE0FC00, 0, 63, 102, // RCWSSWPA_64_memop
+        0x78A0B000, 0xFFE0FC00, 0, 63, 102, // RCWSSETA_64_memop
+        0x78BFC000, 0xFFFFFC00, 0, 62, 118, // LDAPRH_32L_memop
+        0x78E00000, 0xFFE0FC00, 0, 62, 99, // LDADDALH_32_memop
+        0x78E01000, 0xFFE0FC00, 0, 62, 99, // LDCLRALH_32_memop
+        0x78E02000, 0xFFE0FC00, 0, 62, 99, // LDEORALH_32_memop
+        0x78E03000, 0xFFE0FC00, 0, 62, 99, // LDSETALH_32_memop
+        0x78E04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXALH_32_memop
+        0x78E05000, 0xFFE0FC00, 0, 62, 99, // LDSMINALH_32_memop
+        0x78E06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXALH_32_memop
+        0x78E07000, 0xFFE0FC00, 0, 62, 99, // LDUMINALH_32_memop
+        0x78E08000, 0xFFE0FC00, 0, 62, 99, // SWPALH_32_memop
+        0x78E09000, 0xFFE0FC00, 0, 63, 102, // RCWSCLRAL_64_memop
+        0x78E0A000, 0xFFE0FC00, 0, 63, 102, // RCWSSWPAL_64_memop
+        0x78E0B000, 0xFFE0FC00, 0, 63, 102, // RCWSSETAL_64_memop
+        0xB8200000, 0xFFE0FC00, 0, 62, 99, // LDADD_32_memop
+        0xB8201000, 0xFFE0FC00, 0, 62, 99, // LDCLR_32_memop
+        0xB8202000, 0xFFE0FC00, 0, 62, 99, // LDEOR_32_memop
+        0xB8203000, 0xFFE0FC00, 0, 62, 99, // LDSET_32_memop
+        0xB8204000, 0xFFE0FC00, 0, 62, 99, // LDSMAX_32_memop
+        0xB8205000, 0xFFE0FC00, 0, 62, 99, // LDSMIN_32_memop
+        0xB8206000, 0xFFE0FC00, 0, 62, 99, // LDUMAX_32_memop
+        0xB8207000, 0xFFE0FC00, 0, 62, 99, // LDUMIN_32_memop
+        0xB8208000, 0xFFE0FC00, 0, 62, 99, // SWP_32_memop
+        0xB8600000, 0xFFE0FC00, 0, 62, 99, // LDADDL_32_memop
+        0xB8601000, 0xFFE0FC00, 0, 62, 99, // LDCLRL_32_memop
+        0xB8602000, 0xFFE0FC00, 0, 62, 99, // LDEORL_32_memop
+        0xB8603000, 0xFFE0FC00, 0, 62, 99, // LDSETL_32_memop
+        0xB8604000, 0xFFE0FC00, 0, 62, 99, // LDSMAXL_32_memop
+        0xB8605000, 0xFFE0FC00, 0, 62, 99, // LDSMINL_32_memop
+        0xB8606000, 0xFFE0FC00, 0, 62, 99, // LDUMAXL_32_memop
+        0xB8607000, 0xFFE0FC00, 0, 62, 99, // LDUMINL_32_memop
+        0xB8608000, 0xFFE0FC00, 0, 62, 99, // SWPL_32_memop
+        0xB8A00000, 0xFFE0FC00, 0, 62, 99, // LDADDA_32_memop
+        0xB8A01000, 0xFFE0FC00, 0, 62, 99, // LDCLRA_32_memop
+        0xB8A02000, 0xFFE0FC00, 0, 62, 99, // LDEORA_32_memop
+        0xB8A03000, 0xFFE0FC00, 0, 62, 99, // LDSETA_32_memop
+        0xB8A04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXA_32_memop
+        0xB8A05000, 0xFFE0FC00, 0, 62, 99, // LDSMINA_32_memop
+        0xB8A06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXA_32_memop
+        0xB8A07000, 0xFFE0FC00, 0, 62, 99, // LDUMINA_32_memop
+        0xB8A08000, 0xFFE0FC00, 0, 62, 99, // SWPA_32_memop
+        0xB8BFC000, 0xFFFFFC00, 0, 62, 118, // LDAPR_32L_memop
+        0xB8E00000, 0xFFE0FC00, 0, 62, 99, // LDADDAL_32_memop
+        0xB8E01000, 0xFFE0FC00, 0, 62, 99, // LDCLRAL_32_memop
+        0xB8E02000, 0xFFE0FC00, 0, 62, 99, // LDEORAL_32_memop
+        0xB8E03000, 0xFFE0FC00, 0, 62, 99, // LDSETAL_32_memop
+        0xB8E04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXAL_32_memop
+        0xB8E05000, 0xFFE0FC00, 0, 62, 99, // LDSMINAL_32_memop
+        0xB8E06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXAL_32_memop
+        0xB8E07000, 0xFFE0FC00, 0, 62, 99, // LDUMINAL_32_memop
+        0xB8E08000, 0xFFE0FC00, 0, 62, 99, // SWPAL_32_memop
+        0xF8200000, 0xFFE0FC00, 0, 62, 99, // LDADD_64_memop
+        0xF8201000, 0xFFE0FC00, 0, 62, 99, // LDCLR_64_memop
+        0xF8202000, 0xFFE0FC00, 0, 62, 99, // LDEOR_64_memop
+        0xF8203000, 0xFFE0FC00, 0, 62, 99, // LDSET_64_memop
+        0xF8204000, 0xFFE0FC00, 0, 62, 99, // LDSMAX_64_memop
+        0xF8205000, 0xFFE0FC00, 0, 62, 99, // LDSMIN_64_memop
+        0xF8206000, 0xFFE0FC00, 0, 62, 99, // LDUMAX_64_memop
+        0xF8207000, 0xFFE0FC00, 0, 62, 99, // LDUMIN_64_memop
+        0xF8208000, 0xFFE0FC00, 0, 62, 99, // SWP_64_memop
+        0xF820A000, 0xFFE0FC00, 0, 62, 119, // ST64BV0_64_memop
+        0xF820B000, 0xFFE0FC00, 0, 62, 120, // ST64BV_64_memop
+        0xF83F9000, 0xFFFFFC00, 0, 62, 121, // ST64B_64L_memop
+        0xF8BFD000, 0xFFFFFC00, 0, 62, 122, // LDA64B_64L_memop
+        0xF83FD000, 0xFFFFFC00, 0, 62, 121, // LD64B_64L_memop
+        0xF8600000, 0xFFE0FC00, 0, 62, 99, // LDADDL_64_memop
+        0xF8601000, 0xFFE0FC00, 0, 62, 99, // LDCLRL_64_memop
+        0xF8602000, 0xFFE0FC00, 0, 62, 99, // LDEORL_64_memop
+        0xF8603000, 0xFFE0FC00, 0, 62, 99, // LDSETL_64_memop
+        0xF8604000, 0xFFE0FC00, 0, 62, 99, // LDSMAXL_64_memop
+        0xF8605000, 0xFFE0FC00, 0, 62, 99, // LDSMINL_64_memop
+        0xF8606000, 0xFFE0FC00, 0, 62, 99, // LDUMAXL_64_memop
+        0xF8607000, 0xFFE0FC00, 0, 62, 99, // LDUMINL_64_memop
+        0xF8608000, 0xFFE0FC00, 0, 62, 99, // SWPL_64_memop
+        0xF860A000, 0xFFE0FC00, 0, 62, 123, // STL64BV0_64_memop
+        0xF860B000, 0xFFE0FC00, 0, 62, 124, // STL64BV_64_memop
+        0xF87F9000, 0xFFFFFC00, 0, 62, 122, // STL64B_64L_memop
+        0xF8A00000, 0xFFE0FC00, 0, 62, 99, // LDADDA_64_memop
+        0xF8A01000, 0xFFE0FC00, 0, 62, 99, // LDCLRA_64_memop
+        0xF8A02000, 0xFFE0FC00, 0, 62, 99, // LDEORA_64_memop
+        0xF8A03000, 0xFFE0FC00, 0, 62, 99, // LDSETA_64_memop
+        0xF8A04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXA_64_memop
+        0xF8A05000, 0xFFE0FC00, 0, 62, 99, // LDSMINA_64_memop
+        0xF8A06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXA_64_memop
+        0xF8A07000, 0xFFE0FC00, 0, 62, 99, // LDUMINA_64_memop
+        0xF8A08000, 0xFFE0FC00, 0, 62, 99, // SWPA_64_memop
+        0xF8BFC000, 0xFFFFFC00, 0, 62, 118, // LDAPR_64L_memop
+        0xF8E00000, 0xFFE0FC00, 0, 62, 99, // LDADDAL_64_memop
+        0xF8E01000, 0xFFE0FC00, 0, 62, 99, // LDCLRAL_64_memop
+        0xF8E02000, 0xFFE0FC00, 0, 62, 99, // LDEORAL_64_memop
+        0xF8E03000, 0xFFE0FC00, 0, 62, 99, // LDSETAL_64_memop
+        0xF8E04000, 0xFFE0FC00, 0, 62, 99, // LDSMAXAL_64_memop
+        0xF8E05000, 0xFFE0FC00, 0, 62, 99, // LDSMINAL_64_memop
+        0xF8E06000, 0xFFE0FC00, 0, 62, 99, // LDUMAXAL_64_memop
+        0xF8E07000, 0xFFE0FC00, 0, 62, 99, // LDUMINAL_64_memop
+        0xF8E08000, 0xFFE0FC00, 0, 62, 99, // SWPAL_64_memop
+        0x3C200000, 0xFFE0FC00, 0, 62, 125, // LDBFADD_16
+        0x3C204000, 0xFFE0FC00, 0, 62, 125, // LDBFMAX_16
+        0x3C205000, 0xFFE0FC00, 0, 62, 125, // LDBFMIN_16
+        0x3C206000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXNM_16
+        0x3C207000, 0xFFE0FC00, 0, 62, 125, // LDBFMINNM_16
+        0x3C20801F, 0xFFE0FC1F, 0, 62, 125, // STBFADD_16
+        0x3C20C01F, 0xFFE0FC1F, 0, 62, 125, // STBFMAX_16
+        0x3C20D01F, 0xFFE0FC1F, 0, 62, 125, // STBFMIN_16
+        0x3C20E01F, 0xFFE0FC1F, 0, 62, 125, // STBFMAXNM_16
+        0x3C20F01F, 0xFFE0FC1F, 0, 62, 125, // STBFMINNM_16
+        0x3C60801F, 0xFFE0FC1F, 0, 62, 125, // STBFADDL_16
+        0x3C60C01F, 0xFFE0FC1F, 0, 62, 125, // STBFMAXL_16
+        0x3C60D01F, 0xFFE0FC1F, 0, 62, 125, // STBFMINL_16
+        0x3C60E01F, 0xFFE0FC1F, 0, 62, 125, // STBFMAXNML_16
+        0x3C60F01F, 0xFFE0FC1F, 0, 62, 125, // STBFMINNML_16
+        0x3C600000, 0xFFE0FC00, 0, 62, 125, // LDBFADDL_16
+        0x3C604000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXL_16
+        0x3C605000, 0xFFE0FC00, 0, 62, 125, // LDBFMINL_16
+        0x3C606000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXNML_16
+        0x3C607000, 0xFFE0FC00, 0, 62, 125, // LDBFMINNML_16
+        0x3CA00000, 0xFFE0FC00, 0, 62, 125, // LDBFADDA_16
+        0x3CA04000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXA_16
+        0x3CA05000, 0xFFE0FC00, 0, 62, 125, // LDBFMINA_16
+        0x3CA06000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXNMA_16
+        0x3CA07000, 0xFFE0FC00, 0, 62, 125, // LDBFMINNMA_16
+        0x3CE00000, 0xFFE0FC00, 0, 62, 125, // LDBFADDAL_16
+        0x3CE04000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXAL_16
+        0x3CE05000, 0xFFE0FC00, 0, 62, 125, // LDBFMINAL_16
+        0x3CE06000, 0xFFE0FC00, 0, 62, 125, // LDBFMAXNMAL_16
+        0x3CE07000, 0xFFE0FC00, 0, 62, 125, // LDBFMINNMAL_16
+        0x7C200000, 0xFFE0FC00, 0, 62, 125, // LDFADD_16
+        0x7C204000, 0xFFE0FC00, 0, 62, 125, // LDFMAX_16
+        0x7C205000, 0xFFE0FC00, 0, 62, 125, // LDFMIN_16
+        0x7C206000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNM_16
+        0x7C207000, 0xFFE0FC00, 0, 62, 125, // LDFMINNM_16
+        0x7C20801F, 0xFFE0FC1F, 0, 62, 125, // STFADD_16
+        0x7C20C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAX_16
+        0x7C20D01F, 0xFFE0FC1F, 0, 62, 125, // STFMIN_16
+        0x7C20E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNM_16
+        0x7C20F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNM_16
+        0x7C60801F, 0xFFE0FC1F, 0, 62, 125, // STFADDL_16
+        0x7C60C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXL_16
+        0x7C60D01F, 0xFFE0FC1F, 0, 62, 125, // STFMINL_16
+        0x7C60E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNML_16
+        0x7C60F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNML_16
+        0x7C600000, 0xFFE0FC00, 0, 62, 125, // LDFADDL_16
+        0x7C604000, 0xFFE0FC00, 0, 62, 125, // LDFMAXL_16
+        0x7C605000, 0xFFE0FC00, 0, 62, 125, // LDFMINL_16
+        0x7C606000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNML_16
+        0x7C607000, 0xFFE0FC00, 0, 62, 125, // LDFMINNML_16
+        0x7CA00000, 0xFFE0FC00, 0, 62, 125, // LDFADDA_16
+        0x7CA04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXA_16
+        0x7CA05000, 0xFFE0FC00, 0, 62, 125, // LDFMINA_16
+        0x7CA06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMA_16
+        0x7CA07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMA_16
+        0x7CE00000, 0xFFE0FC00, 0, 62, 125, // LDFADDAL_16
+        0x7CE04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXAL_16
+        0x7CE05000, 0xFFE0FC00, 0, 62, 125, // LDFMINAL_16
+        0x7CE06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMAL_16
+        0x7CE07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMAL_16
+        0xBC200000, 0xFFE0FC00, 0, 62, 125, // LDFADD_32
+        0xBC204000, 0xFFE0FC00, 0, 62, 125, // LDFMAX_32
+        0xBC205000, 0xFFE0FC00, 0, 62, 125, // LDFMIN_32
+        0xBC206000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNM_32
+        0xBC207000, 0xFFE0FC00, 0, 62, 125, // LDFMINNM_32
+        0xBC20801F, 0xFFE0FC1F, 0, 62, 125, // STFADD_32
+        0xBC20C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAX_32
+        0xBC20D01F, 0xFFE0FC1F, 0, 62, 125, // STFMIN_32
+        0xBC20E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNM_32
+        0xBC20F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNM_32
+        0xBC60801F, 0xFFE0FC1F, 0, 62, 125, // STFADDL_32
+        0xBC60C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXL_32
+        0xBC60D01F, 0xFFE0FC1F, 0, 62, 125, // STFMINL_32
+        0xBC60E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNML_32
+        0xBC60F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNML_32
+        0xBC600000, 0xFFE0FC00, 0, 62, 125, // LDFADDL_32
+        0xBC604000, 0xFFE0FC00, 0, 62, 125, // LDFMAXL_32
+        0xBC605000, 0xFFE0FC00, 0, 62, 125, // LDFMINL_32
+        0xBC606000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNML_32
+        0xBC607000, 0xFFE0FC00, 0, 62, 125, // LDFMINNML_32
+        0xBCA00000, 0xFFE0FC00, 0, 62, 125, // LDFADDA_32
+        0xBCA04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXA_32
+        0xBCA05000, 0xFFE0FC00, 0, 62, 125, // LDFMINA_32
+        0xBCA06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMA_32
+        0xBCA07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMA_32
+        0xBCE00000, 0xFFE0FC00, 0, 62, 125, // LDFADDAL_32
+        0xBCE04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXAL_32
+        0xBCE05000, 0xFFE0FC00, 0, 62, 125, // LDFMINAL_32
+        0xBCE06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMAL_32
+        0xBCE07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMAL_32
+        0xFC200000, 0xFFE0FC00, 0, 62, 125, // LDFADD_64
+        0xFC204000, 0xFFE0FC00, 0, 62, 125, // LDFMAX_64
+        0xFC205000, 0xFFE0FC00, 0, 62, 125, // LDFMIN_64
+        0xFC206000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNM_64
+        0xFC207000, 0xFFE0FC00, 0, 62, 125, // LDFMINNM_64
+        0xFC20801F, 0xFFE0FC1F, 0, 62, 125, // STFADD_64
+        0xFC20C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAX_64
+        0xFC20D01F, 0xFFE0FC1F, 0, 62, 125, // STFMIN_64
+        0xFC20E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNM_64
+        0xFC20F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNM_64
+        0xFC60801F, 0xFFE0FC1F, 0, 62, 125, // STFADDL_64
+        0xFC60C01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXL_64
+        0xFC60D01F, 0xFFE0FC1F, 0, 62, 125, // STFMINL_64
+        0xFC60E01F, 0xFFE0FC1F, 0, 62, 125, // STFMAXNML_64
+        0xFC60F01F, 0xFFE0FC1F, 0, 62, 125, // STFMINNML_64
+        0xFC600000, 0xFFE0FC00, 0, 62, 125, // LDFADDL_64
+        0xFC604000, 0xFFE0FC00, 0, 62, 125, // LDFMAXL_64
+        0xFC605000, 0xFFE0FC00, 0, 62, 125, // LDFMINL_64
+        0xFC606000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNML_64
+        0xFC607000, 0xFFE0FC00, 0, 62, 125, // LDFMINNML_64
+        0xFCA00000, 0xFFE0FC00, 0, 62, 125, // LDFADDA_64
+        0xFCA04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXA_64
+        0xFCA05000, 0xFFE0FC00, 0, 62, 125, // LDFMINA_64
+        0xFCA06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMA_64
+        0xFCA07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMA_64
+        0xFCE00000, 0xFFE0FC00, 0, 62, 125, // LDFADDAL_64
+        0xFCE04000, 0xFFE0FC00, 0, 62, 125, // LDFMAXAL_64
+        0xFCE05000, 0xFFE0FC00, 0, 62, 125, // LDFMINAL_64
+        0xFCE06000, 0xFFE0FC00, 0, 62, 125, // LDFMAXNMAL_64
+        0xFCE07000, 0xFFE0FC00, 0, 62, 125, // LDFMINNMAL_64
         0x38200800, 0xFFE00C00, 12, 64, 0, // STRB_32B_ldst_regoff
         0x38206800, 0xFFE0EC00, 0, 64, 0, // STRB_32BL_ldst_regoff
         0x38600800, 0xFFE00C00, 12, 64, 0, // LDRB_32B_ldst_regoff
@@ -9557,69 +9562,69 @@ internal static partial class A64Table
         0x38A06800, 0xFFE0EC00, 0, 64, 0, // LDRSB_64BL_ldst_regoff
         0x38E00800, 0xFFE00C00, 12, 64, 0, // LDRSB_32B_ldst_regoff
         0x38E06800, 0xFFE0EC00, 0, 64, 0, // LDRSB_32BL_ldst_regoff
-        0x3C200800, 0xFFE00C00, 12, 64, 108, // STR_B_ldst_regoff
-        0x3C206800, 0xFFE0EC00, 0, 64, 108, // STR_BL_ldst_regoff
-        0x3C600800, 0xFFE00C00, 12, 64, 108, // LDR_B_ldst_regoff
-        0x3C606800, 0xFFE0EC00, 0, 64, 108, // LDR_BL_ldst_regoff
-        0x3CA00800, 0xFFE00C00, 13, 64, 108, // STR_Q_ldst_regoff
-        0x3CE00800, 0xFFE00C00, 13, 64, 108, // LDR_Q_ldst_regoff
+        0x3C200800, 0xFFE00C00, 12, 64, 114, // STR_B_ldst_regoff
+        0x3C206800, 0xFFE0EC00, 0, 64, 114, // STR_BL_ldst_regoff
+        0x3C600800, 0xFFE00C00, 12, 64, 114, // LDR_B_ldst_regoff
+        0x3C606800, 0xFFE0EC00, 0, 64, 114, // LDR_BL_ldst_regoff
+        0x3CA00800, 0xFFE00C00, 13, 64, 114, // STR_Q_ldst_regoff
+        0x3CE00800, 0xFFE00C00, 13, 64, 114, // LDR_Q_ldst_regoff
         0x78200800, 0xFFE00C00, 13, 64, 0, // STRH_32_ldst_regoff
         0x78600800, 0xFFE00C00, 13, 64, 0, // LDRH_32_ldst_regoff
         0x78A00800, 0xFFE00C00, 13, 64, 0, // LDRSH_64_ldst_regoff
         0x78E00800, 0xFFE00C00, 13, 64, 0, // LDRSH_32_ldst_regoff
-        0x7C200800, 0xFFE00C00, 13, 64, 108, // STR_H_ldst_regoff
-        0x7C600800, 0xFFE00C00, 13, 64, 108, // LDR_H_ldst_regoff
+        0x7C200800, 0xFFE00C00, 13, 64, 114, // STR_H_ldst_regoff
+        0x7C600800, 0xFFE00C00, 13, 64, 114, // LDR_H_ldst_regoff
         0xB8200800, 0xFFE00C00, 13, 64, 0, // STR_32_ldst_regoff
         0xB8600800, 0xFFE00C00, 13, 64, 0, // LDR_32_ldst_regoff
         0xB8A00800, 0xFFE00C00, 13, 64, 0, // LDRSW_64_ldst_regoff
-        0xBC200800, 0xFFE00C00, 13, 64, 108, // STR_S_ldst_regoff
-        0xBC600800, 0xFFE00C00, 13, 64, 108, // LDR_S_ldst_regoff
+        0xBC200800, 0xFFE00C00, 13, 64, 114, // STR_S_ldst_regoff
+        0xBC600800, 0xFFE00C00, 13, 64, 114, // LDR_S_ldst_regoff
         0xF8200800, 0xFFE00C00, 13, 64, 0, // STR_64_ldst_regoff
         0xF8600800, 0xFFE00C00, 13, 64, 0, // LDR_64_ldst_regoff
         0xF8A04800, 0xFFE04C00, 14, 64, 0, // PRFM_P_ldst_regoff
-        0xF8A04818, 0xFFE04C18, 0, 64, 120, // RPRFM_R_ldst_regoff
-        0xFC200800, 0xFFE00C00, 13, 64, 108, // STR_D_ldst_regoff
-        0xFC600800, 0xFFE00C00, 13, 64, 108, // LDR_D_ldst_regoff
-        0xF8200400, 0xFFA00C00, 0, 65, 90, // LDRAA_64_ldst_pac
-        0xF8200C00, 0xFFA00C00, 0, 65, 90, // LDRAA_64W_ldst_pac
-        0xF8A00400, 0xFFA00C00, 0, 65, 90, // LDRAB_64_ldst_pac
-        0xF8A00C00, 0xFFA00C00, 0, 65, 90, // LDRAB_64W_ldst_pac
+        0xF8A04818, 0xFFE04C18, 0, 64, 0, // RPRFM_R_ldst_regoff
+        0xFC200800, 0xFFE00C00, 13, 64, 114, // STR_D_ldst_regoff
+        0xFC600800, 0xFFE00C00, 13, 64, 114, // LDR_D_ldst_regoff
+        0xF8200400, 0xFFA00C00, 0, 65, 96, // LDRAA_64_ldst_pac
+        0xF8200C00, 0xFFA00C00, 0, 65, 96, // LDRAA_64W_ldst_pac
+        0xF8A00400, 0xFFA00C00, 0, 65, 96, // LDRAB_64_ldst_pac
+        0xF8A00C00, 0xFFA00C00, 0, 65, 96, // LDRAB_64W_ldst_pac
         0x39000000, 0xFFC00000, 0, 66, 0, // STRB_32_ldst_pos
         0x39400000, 0xFFC00000, 0, 66, 0, // LDRB_32_ldst_pos
         0x39800000, 0xFFC00000, 0, 66, 0, // LDRSB_64_ldst_pos
         0x39C00000, 0xFFC00000, 0, 66, 0, // LDRSB_32_ldst_pos
-        0x3D000000, 0xFFC00000, 0, 66, 108, // STR_B_ldst_pos
-        0x3D400000, 0xFFC00000, 0, 66, 108, // LDR_B_ldst_pos
-        0x3D800000, 0xFFC00000, 0, 66, 108, // STR_Q_ldst_pos
-        0x3DC00000, 0xFFC00000, 0, 66, 108, // LDR_Q_ldst_pos
+        0x3D000000, 0xFFC00000, 0, 66, 114, // STR_B_ldst_pos
+        0x3D400000, 0xFFC00000, 0, 66, 114, // LDR_B_ldst_pos
+        0x3D800000, 0xFFC00000, 0, 66, 114, // STR_Q_ldst_pos
+        0x3DC00000, 0xFFC00000, 0, 66, 114, // LDR_Q_ldst_pos
         0x79000000, 0xFFC00000, 0, 66, 0, // STRH_32_ldst_pos
         0x79400000, 0xFFC00000, 0, 66, 0, // LDRH_32_ldst_pos
         0x79800000, 0xFFC00000, 0, 66, 0, // LDRSH_64_ldst_pos
         0x79C00000, 0xFFC00000, 0, 66, 0, // LDRSH_32_ldst_pos
-        0x7D000000, 0xFFC00000, 0, 66, 108, // STR_H_ldst_pos
-        0x7D400000, 0xFFC00000, 0, 66, 108, // LDR_H_ldst_pos
+        0x7D000000, 0xFFC00000, 0, 66, 114, // STR_H_ldst_pos
+        0x7D400000, 0xFFC00000, 0, 66, 114, // LDR_H_ldst_pos
         0xB9000000, 0xFFC00000, 0, 66, 0, // STR_32_ldst_pos
         0xB9400000, 0xFFC00000, 0, 66, 0, // LDR_32_ldst_pos
         0xB9800000, 0xFFC00000, 0, 66, 0, // LDRSW_64_ldst_pos
-        0xBD000000, 0xFFC00000, 0, 66, 108, // STR_S_ldst_pos
-        0xBD400000, 0xFFC00000, 0, 66, 108, // LDR_S_ldst_pos
+        0xBD000000, 0xFFC00000, 0, 66, 114, // STR_S_ldst_pos
+        0xBD400000, 0xFFC00000, 0, 66, 114, // LDR_S_ldst_pos
         0xF9000000, 0xFFC00000, 0, 66, 0, // STR_64_ldst_pos
         0xF9400000, 0xFFC00000, 0, 66, 0, // LDR_64_ldst_pos
         0xF9800000, 0xFFC00000, 0, 66, 0, // PRFM_P_ldst_pos
-        0xFD000000, 0xFFC00000, 0, 66, 108, // STR_D_ldst_pos
-        0xFD400000, 0xFFC00000, 0, 66, 108, // LDR_D_ldst_pos
+        0xFD000000, 0xFFC00000, 0, 66, 114, // STR_D_ldst_pos
+        0xFD400000, 0xFFC00000, 0, 66, 114, // LDR_D_ldst_pos
         0x1AC00800, 0xFFE0FC00, 0, 67, 0, // UDIV_32_dp_2src
         0x1AC00C00, 0xFFE0FC00, 0, 67, 0, // SDIV_32_dp_2src
         0x1AC02000, 0xFFE0FC00, 0, 68, 0, // LSLV_32_dp_2src
         0x1AC02400, 0xFFE0FC00, 0, 68, 0, // LSRV_32_dp_2src
         0x1AC02800, 0xFFE0FC00, 0, 68, 0, // ASRV_32_dp_2src
         0x1AC02C00, 0xFFE0FC00, 0, 68, 0, // RORV_32_dp_2src
-        0x1AC04000, 0xFFE0FC00, 0, 69, 121, // CRC32B_32C_dp_2src
-        0x1AC04400, 0xFFE0FC00, 0, 69, 121, // CRC32H_32C_dp_2src
-        0x1AC04800, 0xFFE0FC00, 0, 69, 121, // CRC32W_32C_dp_2src
-        0x1AC05000, 0xFFE0FC00, 0, 69, 121, // CRC32CB_32C_dp_2src
-        0x1AC05400, 0xFFE0FC00, 0, 69, 121, // CRC32CH_32C_dp_2src
-        0x1AC05800, 0xFFE0FC00, 0, 69, 121, // CRC32CW_32C_dp_2src
+        0x1AC04000, 0xFFE0FC00, 0, 69, 126, // CRC32B_32C_dp_2src
+        0x1AC04400, 0xFFE0FC00, 0, 69, 126, // CRC32H_32C_dp_2src
+        0x1AC04800, 0xFFE0FC00, 0, 69, 126, // CRC32W_32C_dp_2src
+        0x1AC05000, 0xFFE0FC00, 0, 69, 126, // CRC32CB_32C_dp_2src
+        0x1AC05400, 0xFFE0FC00, 0, 69, 126, // CRC32CH_32C_dp_2src
+        0x1AC05800, 0xFFE0FC00, 0, 69, 126, // CRC32CW_32C_dp_2src
         0x1AC06000, 0xFFE0FC00, 0, 70, 78, // SMAX_32_dp_2src
         0x1AC06400, 0xFFE0FC00, 0, 70, 78, // UMAX_32_dp_2src
         0x1AC06800, 0xFFE0FC00, 0, 70, 78, // SMIN_32_dp_2src
@@ -9633,9 +9638,9 @@ internal static partial class A64Table
         0x9AC02400, 0xFFE0FC00, 0, 68, 0, // LSRV_64_dp_2src
         0x9AC02800, 0xFFE0FC00, 0, 68, 0, // ASRV_64_dp_2src
         0x9AC02C00, 0xFFE0FC00, 0, 68, 0, // RORV_64_dp_2src
-        0x9AC03000, 0xFFE0FC00, 0, 70, 90, // PACGA_64P_dp_2src
-        0x9AC04C00, 0xFFE0FC00, 0, 69, 121, // CRC32X_64C_dp_2src
-        0x9AC05C00, 0xFFE0FC00, 0, 69, 121, // CRC32CX_64C_dp_2src
+        0x9AC03000, 0xFFE0FC00, 0, 70, 96, // PACGA_64P_dp_2src
+        0x9AC04C00, 0xFFE0FC00, 0, 69, 126, // CRC32X_64C_dp_2src
+        0x9AC05C00, 0xFFE0FC00, 0, 69, 126, // CRC32CX_64C_dp_2src
         0x9AC06000, 0xFFE0FC00, 0, 70, 78, // SMAX_64_dp_2src
         0x9AC06400, 0xFFE0FC00, 0, 70, 78, // UMAX_64_dp_2src
         0x9AC06800, 0xFFE0FC00, 0, 70, 78, // SMIN_64_dp_2src
@@ -9658,24 +9663,24 @@ internal static partial class A64Table
         0xDAC01800, 0xFFFFFC00, 0, 71, 78, // CTZ_64_dp_1src
         0xDAC01C00, 0xFFFFFC00, 0, 71, 78, // CNT_64_dp_1src
         0xDAC02000, 0xFFFFFC00, 0, 71, 78, // ABS_64_dp_1src
-        0xDAC10000, 0xFFFFFC00, 0, 74, 90, // PACIA_64P_dp_1src
-        0xDAC10400, 0xFFFFFC00, 0, 74, 90, // PACIB_64P_dp_1src
-        0xDAC10800, 0xFFFFFC00, 0, 74, 90, // PACDA_64P_dp_1src
-        0xDAC10C00, 0xFFFFFC00, 0, 74, 90, // PACDB_64P_dp_1src
-        0xDAC11000, 0xFFFFFC00, 0, 74, 90, // AUTIA_64P_dp_1src
-        0xDAC11400, 0xFFFFFC00, 0, 74, 90, // AUTIB_64P_dp_1src
-        0xDAC11800, 0xFFFFFC00, 0, 74, 90, // AUTDA_64P_dp_1src
-        0xDAC11C00, 0xFFFFFC00, 0, 74, 90, // AUTDB_64P_dp_1src
-        0xDAC123E0, 0xFFFFFFE0, 0, 74, 90, // PACIZA_64Z_dp_1src
-        0xDAC127E0, 0xFFFFFFE0, 0, 74, 90, // PACIZB_64Z_dp_1src
-        0xDAC12BE0, 0xFFFFFFE0, 0, 74, 90, // PACDZA_64Z_dp_1src
-        0xDAC12FE0, 0xFFFFFFE0, 0, 74, 90, // PACDZB_64Z_dp_1src
-        0xDAC133E0, 0xFFFFFFE0, 0, 74, 90, // AUTIZA_64Z_dp_1src
-        0xDAC137E0, 0xFFFFFFE0, 0, 74, 90, // AUTIZB_64Z_dp_1src
-        0xDAC13BE0, 0xFFFFFFE0, 0, 74, 90, // AUTDZA_64Z_dp_1src
-        0xDAC13FE0, 0xFFFFFFE0, 0, 74, 90, // AUTDZB_64Z_dp_1src
-        0xDAC143E0, 0xFFFFFFE0, 0, 75, 90, // XPACI_64Z_dp_1src
-        0xDAC147E0, 0xFFFFFFE0, 0, 75, 90, // XPACD_64Z_dp_1src
+        0xDAC10000, 0xFFFFFC00, 0, 74, 96, // PACIA_64P_dp_1src
+        0xDAC10400, 0xFFFFFC00, 0, 74, 96, // PACIB_64P_dp_1src
+        0xDAC10800, 0xFFFFFC00, 0, 74, 96, // PACDA_64P_dp_1src
+        0xDAC10C00, 0xFFFFFC00, 0, 74, 96, // PACDB_64P_dp_1src
+        0xDAC11000, 0xFFFFFC00, 0, 74, 96, // AUTIA_64P_dp_1src
+        0xDAC11400, 0xFFFFFC00, 0, 74, 96, // AUTIB_64P_dp_1src
+        0xDAC11800, 0xFFFFFC00, 0, 74, 96, // AUTDA_64P_dp_1src
+        0xDAC11C00, 0xFFFFFC00, 0, 74, 96, // AUTDB_64P_dp_1src
+        0xDAC123E0, 0xFFFFFFE0, 0, 74, 96, // PACIZA_64Z_dp_1src
+        0xDAC127E0, 0xFFFFFFE0, 0, 74, 96, // PACIZB_64Z_dp_1src
+        0xDAC12BE0, 0xFFFFFFE0, 0, 74, 96, // PACDZA_64Z_dp_1src
+        0xDAC12FE0, 0xFFFFFFE0, 0, 74, 96, // PACDZB_64Z_dp_1src
+        0xDAC133E0, 0xFFFFFFE0, 0, 74, 96, // AUTIZA_64Z_dp_1src
+        0xDAC137E0, 0xFFFFFFE0, 0, 74, 96, // AUTIZB_64Z_dp_1src
+        0xDAC13BE0, 0xFFFFFFE0, 0, 74, 96, // AUTDZA_64Z_dp_1src
+        0xDAC13FE0, 0xFFFFFFE0, 0, 74, 96, // AUTDZB_64Z_dp_1src
+        0xDAC143E0, 0xFFFFFFE0, 0, 75, 96, // XPACI_64Z_dp_1src
+        0xDAC147E0, 0xFFFFFFE0, 0, 75, 96, // XPACD_64Z_dp_1src
         0xDAC183FE, 0xFFFFFFFF, 0, 71, 76, // PACNBIASPPC_64LR_dp_1src
         0xDAC187FE, 0xFFFFFFFF, 0, 71, 76, // PACNBIBSPPC_64LR_dp_1src
         0xDAC18BFE, 0xFFFFFFFF, 0, 71, 76, // PACIA171615_64LR_dp_1src
@@ -9726,11 +9731,11 @@ internal static partial class A64Table
         0xBA000000, 0xFFE0FC00, 0, 79, 0, // ADCS_64_addsub_carry
         0xDA000000, 0xFFE0FC00, 0, 79, 0, // SBC_64_addsub_carry
         0xFA000000, 0xFFE0FC00, 0, 79, 0, // SBCS_64_addsub_carry
-        0x9A002000, 0xFFE0E000, 0, 80, 122, // ADDPT_64_addsub_pt
-        0xDA002000, 0xFFE0E000, 0, 80, 122, // SUBPT_64_addsub_pt
-        0xBA000400, 0xFFE07C10, 0, 81, 86, // RMIF_only_rmif
-        0x3A00080D, 0xFFFFFC1F, 0, 82, 86, // SETF8_only_setf
-        0x3A00480D, 0xFFFFFC1F, 0, 82, 86, // SETF16_only_setf
+        0x9A002000, 0xFFE0E000, 0, 80, 127, // ADDPT_64_addsub_pt
+        0xDA002000, 0xFFE0E000, 0, 80, 127, // SUBPT_64_addsub_pt
+        0xBA000400, 0xFFE07C10, 0, 81, 92, // RMIF_only_rmif
+        0x3A00080D, 0xFFFFFC1F, 0, 82, 92, // SETF8_only_setf
+        0x3A00480D, 0xFFFFFC1F, 0, 82, 92, // SETF16_only_setf
         0x3A400000, 0xFFE00C10, 0, 83, 0, // CCMN_32_condcmp_reg
         0x7A400000, 0xFFE00C10, 0, 83, 0, // CCMP_32_condcmp_reg
         0xBA400000, 0xFFE00C10, 0, 83, 0, // CCMN_64_condcmp_reg
@@ -9754,878 +9759,878 @@ internal static partial class A64Table
         0x9B200000, 0xFFE08000, 0, 87, 0, // SMADDL_64WA_dp_3src
         0x9B208000, 0xFFE08000, 0, 87, 0, // SMSUBL_64WA_dp_3src
         0x9B407C00, 0xFFE0FC00, 0, 87, 0, // SMULH_64_dp_3src
-        0x9B600000, 0xFFE08000, 0, 86, 122, // MADDPT_64A_dp_3src
-        0x9B608000, 0xFFE08000, 0, 86, 122, // MSUBPT_64A_dp_3src
+        0x9B600000, 0xFFE08000, 0, 86, 127, // MADDPT_64A_dp_3src
+        0x9B608000, 0xFFE08000, 0, 86, 127, // MSUBPT_64A_dp_3src
         0x9BA00000, 0xFFE08000, 0, 87, 0, // UMADDL_64WA_dp_3src
         0x9BA08000, 0xFFE08000, 0, 87, 0, // UMSUBL_64WA_dp_3src
         0x9BC07C00, 0xFFE0FC00, 0, 87, 0, // UMULH_64_dp_3src
-        0x4E284800, 0xFFFFFC00, 0, 88, 123, // AESE_B_cryptoaes
-        0x4E285800, 0xFFFFFC00, 0, 88, 123, // AESD_B_cryptoaes
-        0x4E286800, 0xFFFFFC00, 0, 88, 123, // AESMC_B_cryptoaes
-        0x4E287800, 0xFFFFFC00, 0, 88, 123, // AESIMC_B_cryptoaes
-        0x5E000000, 0xFFE0FC00, 0, 89, 124, // SHA1C_QSV_cryptosha3
-        0x5E001000, 0xFFE0FC00, 0, 89, 124, // SHA1P_QSV_cryptosha3
-        0x5E002000, 0xFFE0FC00, 0, 89, 124, // SHA1M_QSV_cryptosha3
-        0x5E003000, 0xFFE0FC00, 0, 89, 124, // SHA1SU0_VVV_cryptosha3
-        0x5E004000, 0xFFE0FC00, 0, 90, 125, // SHA256H_QQV_cryptosha3
-        0x5E005000, 0xFFE0FC00, 0, 90, 125, // SHA256H2_QQV_cryptosha3
-        0x5E006000, 0xFFE0FC00, 0, 89, 125, // SHA256SU1_VVV_cryptosha3
-        0x5E280800, 0xFFFFFC00, 0, 91, 124, // SHA1H_SS_cryptosha2
-        0x5E281800, 0xFFFFFC00, 0, 91, 124, // SHA1SU1_VV_cryptosha2
-        0x5E282800, 0xFFFFFC00, 0, 91, 125, // SHA256SU0_VV_cryptosha2
-        0x5E000400, 0xFFE0FC00, 19, 92, 94, // DUP_asisdone_only
-        0x5E401C00, 0xFFE0FC00, 0, 93, 126, // FMULX_asisdsamefp16_only
-        0x5E402400, 0xFFE0FC00, 0, 94, 126, // FCMEQ_asisdsamefp16_only
-        0x5E403C00, 0xFFE0FC00, 0, 93, 126, // FRECPS_asisdsamefp16_only
-        0x5EC03C00, 0xFFE0FC00, 0, 93, 126, // FRSQRTS_asisdsamefp16_only
-        0x7E402400, 0xFFE0FC00, 0, 94, 126, // FCMGE_asisdsamefp16_only
-        0x7E402C00, 0xFFE0FC00, 0, 94, 126, // FACGE_asisdsamefp16_only
-        0x7EC01400, 0xFFE0FC00, 0, 93, 126, // FABD_asisdsamefp16_only
-        0x7EC02400, 0xFFE0FC00, 0, 94, 126, // FCMGT_asisdsamefp16_only
-        0x7EC02C00, 0xFFE0FC00, 0, 94, 126, // FACGT_asisdsamefp16_only
-        0x5E79A800, 0xFFFFFC00, 0, 95, 126, // FCVTNS_asisdmiscfp16_R
-        0x5E79B800, 0xFFFFFC00, 0, 95, 126, // FCVTMS_asisdmiscfp16_R
-        0x5E79C800, 0xFFFFFC00, 0, 96, 126, // FCVTAS_asisdmiscfp16_R
-        0x5E79D800, 0xFFFFFC00, 0, 96, 126, // SCVTF_asisdmiscfp16_R
-        0x5EF8C800, 0xFFFFFC00, 0, 97, 126, // FCMGT_asisdmiscfp16_FZ
-        0x5EF8D800, 0xFFFFFC00, 0, 97, 126, // FCMEQ_asisdmiscfp16_FZ
-        0x5EF8E800, 0xFFFFFC00, 0, 96, 126, // FCMLT_asisdmiscfp16_FZ
-        0x5EF9A800, 0xFFFFFC00, 0, 95, 126, // FCVTPS_asisdmiscfp16_R
-        0x5EF9B800, 0xFFFFFC00, 0, 95, 126, // FCVTZS_asisdmiscfp16_R
-        0x5EF9D800, 0xFFFFFC00, 0, 96, 126, // FRECPE_asisdmiscfp16_R
-        0x5EF9F800, 0xFFFFFC00, 0, 96, 126, // FRECPX_asisdmiscfp16_R
-        0x7E79A800, 0xFFFFFC00, 0, 95, 126, // FCVTNU_asisdmiscfp16_R
-        0x7E79B800, 0xFFFFFC00, 0, 95, 126, // FCVTMU_asisdmiscfp16_R
-        0x7E79C800, 0xFFFFFC00, 0, 96, 126, // FCVTAU_asisdmiscfp16_R
-        0x7E79D800, 0xFFFFFC00, 0, 96, 126, // UCVTF_asisdmiscfp16_R
-        0x7EF8C800, 0xFFFFFC00, 0, 97, 126, // FCMGE_asisdmiscfp16_FZ
-        0x7EF8D800, 0xFFFFFC00, 0, 97, 126, // FCMLE_asisdmiscfp16_FZ
-        0x7EF9A800, 0xFFFFFC00, 0, 95, 126, // FCVTPU_asisdmiscfp16_R
-        0x7EF9B800, 0xFFFFFC00, 0, 95, 126, // FCVTZU_asisdmiscfp16_R
-        0x7EF9D800, 0xFFFFFC00, 0, 96, 126, // FRSQRTE_asisdmiscfp16_R
-        0x7E008400, 0xFF20FC00, 20, 98, 127, // SQRDMLAH_asisdsame2_only
-        0x7E008C00, 0xFF20FC00, 20, 98, 127, // SQRDMLSH_asisdsame2_only
-        0x5E203800, 0xFF3FFC00, 0, 99, 94, // SUQADD_asisdmisc_R
-        0x5E207800, 0xFF3FFC00, 0, 99, 94, // SQABS_asisdmisc_R
-        0x5EE08800, 0xFFFFFC00, 0, 100, 94, // CMGT_asisdmisc_Z
-        0x5EE09800, 0xFFFFFC00, 0, 100, 94, // CMEQ_asisdmisc_Z
-        0x5EE0A800, 0xFFFFFC00, 0, 99, 94, // CMLT_asisdmisc_Z
-        0x5EE0B800, 0xFFFFFC00, 0, 99, 94, // ABS_asisdmisc_R
-        0x5E214800, 0xFF3FFC00, 17, 99, 94, // SQXTN_asisdmisc_N
-        0x5E21A800, 0xFFBFFC00, 0, 101, 94, // FCVTNS_asisdmisc_R
-        0x5E21B800, 0xFFBFFC00, 0, 101, 94, // FCVTMS_asisdmisc_R
-        0x5E21C800, 0xFFBFFC00, 0, 102, 94, // FCVTAS_asisdmisc_R
-        0x5E21D800, 0xFFBFFC00, 0, 102, 94, // SCVTF_asisdmisc_R
-        0x5EA0C800, 0xFFBFFC00, 0, 103, 94, // FCMGT_asisdmisc_FZ
-        0x5EA0D800, 0xFFBFFC00, 0, 103, 94, // FCMEQ_asisdmisc_FZ
-        0x5EA0E800, 0xFFBFFC00, 0, 102, 94, // FCMLT_asisdmisc_FZ
-        0x5EA1A800, 0xFFBFFC00, 0, 101, 94, // FCVTPS_asisdmisc_R
-        0x5EA1B800, 0xFFBFFC00, 0, 101, 94, // FCVTZS_asisdmisc_R
-        0x5EA1D800, 0xFFBFFC00, 0, 102, 94, // FRECPE_asisdmisc_R
-        0x5EA1F800, 0xFFBFFC00, 0, 102, 94, // FRECPX_asisdmisc_R
-        0x7E203800, 0xFF3FFC00, 0, 99, 94, // USQADD_asisdmisc_R
-        0x7E207800, 0xFF3FFC00, 0, 99, 94, // SQNEG_asisdmisc_R
-        0x7EE08800, 0xFFFFFC00, 0, 100, 94, // CMGE_asisdmisc_Z
-        0x7EE09800, 0xFFFFFC00, 0, 100, 94, // CMLE_asisdmisc_Z
-        0x7EE0B800, 0xFFFFFC00, 0, 99, 94, // NEG_asisdmisc_R
-        0x7E212800, 0xFF3FFC00, 17, 99, 94, // SQXTUN_asisdmisc_N
-        0x7E214800, 0xFF3FFC00, 17, 99, 94, // UQXTN_asisdmisc_N
-        0x7E616800, 0xFFFFFC00, 0, 99, 94, // FCVTXN_asisdmisc_N
-        0x7E21A800, 0xFFBFFC00, 0, 101, 94, // FCVTNU_asisdmisc_R
-        0x7E21B800, 0xFFBFFC00, 0, 101, 94, // FCVTMU_asisdmisc_R
-        0x7E21C800, 0xFFBFFC00, 0, 102, 94, // FCVTAU_asisdmisc_R
-        0x7E21D800, 0xFFBFFC00, 0, 102, 94, // UCVTF_asisdmisc_R
-        0x7EA0C800, 0xFFBFFC00, 0, 103, 94, // FCMGE_asisdmisc_FZ
-        0x7EA0D800, 0xFFBFFC00, 0, 103, 94, // FCMLE_asisdmisc_FZ
-        0x7EA1A800, 0xFFBFFC00, 0, 101, 94, // FCVTPU_asisdmisc_R
-        0x7EA1B800, 0xFFBFFC00, 0, 101, 94, // FCVTZU_asisdmisc_R
-        0x7EA1D800, 0xFFBFFC00, 0, 102, 94, // FRSQRTE_asisdmisc_R
-        0x5EF1B800, 0xFFFFFC00, 0, 99, 94, // ADDP_asisdpair_only
-        0x5E30C800, 0xFFFFFC00, 0, 104, 126, // FMAXNMP_asisdpair_only_H
-        0x5E30D800, 0xFFFFFC00, 0, 102, 126, // FADDP_asisdpair_only_H
-        0x5E30F800, 0xFFFFFC00, 0, 104, 126, // FMAXP_asisdpair_only_H
-        0x5EB0C800, 0xFFFFFC00, 0, 104, 126, // FMINNMP_asisdpair_only_H
-        0x5EB0F800, 0xFFFFFC00, 0, 104, 126, // FMINP_asisdpair_only_H
-        0x7E30C800, 0xFFBFFC00, 0, 104, 94, // FMAXNMP_asisdpair_only_SD
-        0x7E30D800, 0xFFBFFC00, 0, 102, 94, // FADDP_asisdpair_only_SD
-        0x7E30F800, 0xFFBFFC00, 0, 104, 94, // FMAXP_asisdpair_only_SD
-        0x7EB0C800, 0xFFBFFC00, 0, 104, 94, // FMINNMP_asisdpair_only_SD
-        0x7EB0F800, 0xFFBFFC00, 0, 104, 94, // FMINP_asisdpair_only_SD
-        0x5E209000, 0xFF20FC00, 20, 105, 94, // SQDMLAL_asisddiff_only
-        0x5E20B000, 0xFF20FC00, 20, 105, 94, // SQDMLSL_asisddiff_only
-        0x5E20D000, 0xFF20FC00, 20, 106, 94, // SQDMULL_asisddiff_only
-        0x5E200C00, 0xFF20FC00, 0, 107, 94, // SQADD_asisdsame_only
-        0x5E202C00, 0xFF20FC00, 0, 107, 94, // SQSUB_asisdsame_only
-        0x5EE03400, 0xFFE0FC00, 0, 108, 94, // CMGT_asisdsame_only
-        0x5EE03C00, 0xFFE0FC00, 0, 108, 94, // CMGE_asisdsame_only
-        0x5EE04400, 0xFFE0FC00, 0, 109, 94, // SSHL_asisdsame_only
-        0x5E204C00, 0xFF20FC00, 0, 109, 94, // SQSHL_asisdsame_only
-        0x5EE05400, 0xFFE0FC00, 0, 109, 94, // SRSHL_asisdsame_only
-        0x5E205C00, 0xFF20FC00, 0, 109, 94, // SQRSHL_asisdsame_only
-        0x5EE08400, 0xFFE0FC00, 0, 107, 94, // ADD_asisdsame_only
-        0x5EE08C00, 0xFFE0FC00, 0, 107, 94, // CMTST_asisdsame_only
-        0x5E20B400, 0xFF20FC00, 20, 107, 94, // SQDMULH_asisdsame_only
-        0x5E20DC00, 0xFFA0FC00, 0, 110, 94, // FMULX_asisdsame_only
-        0x5E20E400, 0xFFA0FC00, 0, 111, 94, // FCMEQ_asisdsame_only
-        0x5E20FC00, 0xFFA0FC00, 0, 110, 94, // FRECPS_asisdsame_only
-        0x5EA0FC00, 0xFFA0FC00, 0, 110, 94, // FRSQRTS_asisdsame_only
-        0x7E200C00, 0xFF20FC00, 0, 107, 94, // UQADD_asisdsame_only
-        0x7E202C00, 0xFF20FC00, 0, 107, 94, // UQSUB_asisdsame_only
-        0x7EE03400, 0xFFE0FC00, 0, 108, 94, // CMHI_asisdsame_only
-        0x7EE03C00, 0xFFE0FC00, 0, 108, 94, // CMHS_asisdsame_only
-        0x7EE04400, 0xFFE0FC00, 0, 109, 94, // USHL_asisdsame_only
-        0x7E204C00, 0xFF20FC00, 0, 109, 94, // UQSHL_asisdsame_only
-        0x7EE05400, 0xFFE0FC00, 0, 109, 94, // URSHL_asisdsame_only
-        0x7E205C00, 0xFF20FC00, 0, 109, 94, // UQRSHL_asisdsame_only
-        0x7EE08400, 0xFFE0FC00, 0, 107, 94, // SUB_asisdsame_only
-        0x7EE08C00, 0xFFE0FC00, 0, 107, 94, // CMEQ_asisdsame_only
-        0x7E20B400, 0xFF20FC00, 20, 107, 94, // SQRDMULH_asisdsame_only
-        0x7E20E400, 0xFFA0FC00, 0, 111, 94, // FCMGE_asisdsame_only
-        0x7E20EC00, 0xFFA0FC00, 0, 111, 94, // FACGE_asisdsame_only
-        0x7EA0D400, 0xFFA0FC00, 0, 110, 94, // FABD_asisdsame_only
-        0x7EA0E400, 0xFFA0FC00, 0, 111, 94, // FCMGT_asisdsame_only
-        0x7EA0EC00, 0xFFA0FC00, 0, 111, 94, // FACGT_asisdsame_only
-        0x5F400400, 0xFFC0FC00, 0, 112, 94, // SSHR_asisdshf_R
-        0x5F401400, 0xFFC0FC00, 0, 112, 94, // SSRA_asisdshf_R
-        0x5F402400, 0xFFC0FC00, 0, 112, 94, // SRSHR_asisdshf_R
-        0x5F403400, 0xFFC0FC00, 0, 112, 94, // SRSRA_asisdshf_R
-        0x5F405400, 0xFFC0FC00, 0, 113, 94, // SHL_asisdshf_R
-        0x5F007400, 0xFF80FC00, 21, 114, 94, // SQSHL_asisdshf_R
-        0x5F009400, 0xFF80FC00, 22, 115, 94, // SQSHRN_asisdshf_N
-        0x5F009C00, 0xFF80FC00, 22, 115, 94, // SQRSHRN_asisdshf_N
-        0x5F00E400, 0xFF80FC00, 23, 113, 94, // SCVTF_asisdshf_C
-        0x5F00FC00, 0xFF80FC00, 23, 113, 94, // FCVTZS_asisdshf_C
-        0x7F400400, 0xFFC0FC00, 0, 112, 94, // USHR_asisdshf_R
-        0x7F401400, 0xFFC0FC00, 0, 112, 94, // USRA_asisdshf_R
-        0x7F402400, 0xFFC0FC00, 0, 112, 94, // URSHR_asisdshf_R
-        0x7F403400, 0xFFC0FC00, 0, 112, 94, // URSRA_asisdshf_R
-        0x7F404400, 0xFFC0FC00, 0, 113, 94, // SRI_asisdshf_R
-        0x7F405400, 0xFFC0FC00, 0, 113, 94, // SLI_asisdshf_R
-        0x7F006400, 0xFF80FC00, 21, 114, 94, // SQSHLU_asisdshf_R
-        0x7F007400, 0xFF80FC00, 21, 114, 94, // UQSHL_asisdshf_R
-        0x7F008400, 0xFF80FC00, 22, 115, 94, // SQSHRUN_asisdshf_N
-        0x7F008C00, 0xFF80FC00, 22, 115, 94, // SQRSHRUN_asisdshf_N
-        0x7F009400, 0xFF80FC00, 22, 115, 94, // UQSHRN_asisdshf_N
-        0x7F009C00, 0xFF80FC00, 22, 115, 94, // UQRSHRN_asisdshf_N
-        0x7F00E400, 0xFF80FC00, 23, 113, 94, // UCVTF_asisdshf_C
-        0x7F00FC00, 0xFF80FC00, 23, 113, 94, // FCVTZU_asisdshf_C
-        0x5F003000, 0xFF00F400, 20, 116, 94, // SQDMLAL_asisdelem_L
-        0x5F007000, 0xFF00F400, 20, 116, 94, // SQDMLSL_asisdelem_L
-        0x5F00B000, 0xFF00F400, 20, 117, 94, // SQDMULL_asisdelem_L
-        0x5F00C000, 0xFF00F400, 20, 118, 94, // SQDMULH_asisdelem_R
-        0x5F00D000, 0xFF00F400, 20, 118, 94, // SQRDMULH_asisdelem_R
-        0x5F001000, 0xFFC0F400, 0, 116, 126, // FMLA_asisdelem_RH_H
-        0x5F005000, 0xFFC0F400, 0, 116, 126, // FMLS_asisdelem_RH_H
-        0x5F009000, 0xFFC0F400, 0, 117, 126, // FMUL_asisdelem_RH_H
-        0x5F801000, 0xFF80F400, 24, 119, 94, // FMLA_asisdelem_R_SD
-        0x5F805000, 0xFF80F400, 24, 119, 94, // FMLS_asisdelem_R_SD
-        0x5F809000, 0xFF80F400, 24, 120, 94, // FMUL_asisdelem_R_SD
-        0x7F00D000, 0xFF00F400, 20, 121, 127, // SQRDMLAH_asisdelem_R
-        0x7F00F000, 0xFF00F400, 20, 121, 127, // SQRDMLSH_asisdelem_R
-        0x7F009000, 0xFFC0F400, 0, 117, 126, // FMULX_asisdelem_RH_H
-        0x7F809000, 0xFF80F400, 24, 120, 94, // FMULX_asisdelem_R_SD
-        0x0E000000, 0xBFE0FC00, 0, 122, 94, // TBL_asimdtbl_L1_1
-        0x0E001000, 0xBFE0FC00, 0, 122, 94, // TBX_asimdtbl_L1_1
-        0x0E002000, 0xBFE0FC00, 0, 122, 94, // TBL_asimdtbl_L2_2
-        0x0E003000, 0xBFE0FC00, 0, 122, 94, // TBX_asimdtbl_L2_2
-        0x0E004000, 0xBFE0FC00, 0, 122, 94, // TBL_asimdtbl_L3_3
-        0x0E005000, 0xBFE0FC00, 0, 122, 94, // TBX_asimdtbl_L3_3
-        0x0E006000, 0xBFE0FC00, 0, 122, 94, // TBL_asimdtbl_L4_4
-        0x0E007000, 0xBFE0FC00, 0, 122, 94, // TBX_asimdtbl_L4_4
-        0x4E401000, 0xFFE09C00, 0, 122, 128, // LUTI4_asimdtbl_L7
-        0x4E402000, 0xFFE0BC00, 0, 122, 128, // LUTI4_asimdtbl_L5
-        0x4E801000, 0xFFE09C00, 0, 122, 128, // LUTI2_asimdtbl_L5
-        0x4EC00000, 0xFFE08C00, 0, 122, 128, // LUTI2_asimdtbl_L6
-        0x0E001800, 0xBF20FC00, 25, 123, 94, // UZP1_asimdperm_only
-        0x0E002800, 0xBF20FC00, 25, 123, 94, // TRN1_asimdperm_only
-        0x0E003800, 0xBF20FC00, 25, 123, 94, // ZIP1_asimdperm_only
-        0x0E005800, 0xBF20FC00, 25, 123, 94, // UZP2_asimdperm_only
-        0x0E006800, 0xBF20FC00, 25, 123, 94, // TRN2_asimdperm_only
-        0x0E007800, 0xBF20FC00, 25, 123, 94, // ZIP2_asimdperm_only
-        0x2E000000, 0xBFE08400, 26, 124, 94, // EXT_asimdext_only
-        0x0E000400, 0xBFE0FC00, 27, 125, 94, // DUP_asimdins_DV_v
-        0x0E000C00, 0xBFE0FC00, 27, 125, 94, // DUP_asimdins_DR_r
-        0x0E002C00, 0xFFE0FC00, 28, 125, 94, // SMOV_asimdins_W_w
-        0x0E003C00, 0xFFE0FC00, 29, 125, 94, // UMOV_asimdins_W_w
-        0x4E001C00, 0xFFE0FC00, 19, 125, 94, // INS_asimdins_IR_r
-        0x4E002C00, 0xFFE0FC00, 29, 125, 94, // SMOV_asimdins_X_x
-        0x4E083C00, 0xFFEFFC00, 0, 125, 94, // UMOV_asimdins_X_x
-        0x6E000400, 0xFFE08400, 19, 125, 94, // INS_asimdins_IV_v
-        0x0E400400, 0xBFE0FC00, 0, 126, 126, // FMAXNM_asimdsamefp16_only
-        0x0E400C00, 0xBFE0FC00, 0, 126, 126, // FMLA_asimdsamefp16_only
-        0x0E401400, 0xBFE0FC00, 0, 126, 126, // FADD_asimdsamefp16_only
-        0x0E401C00, 0xBFE0FC00, 0, 126, 126, // FMULX_asimdsamefp16_only
-        0x0E402400, 0xBFE0FC00, 0, 127, 126, // FCMEQ_asimdsamefp16_only
-        0x0E403400, 0xBFE0FC00, 0, 128, 126, // FMAX_asimdsamefp16_only
-        0x0E403C00, 0xBFE0FC00, 0, 126, 126, // FRECPS_asimdsamefp16_only
-        0x0EC00400, 0xBFE0FC00, 0, 126, 126, // FMINNM_asimdsamefp16_only
-        0x0EC00C00, 0xBFE0FC00, 0, 126, 126, // FMLS_asimdsamefp16_only
-        0x0EC01400, 0xBFE0FC00, 0, 126, 126, // FSUB_asimdsamefp16_only
-        0x0EC01C00, 0xBFE0FC00, 0, 126, 129, // FAMAX_asimdsamefp16_only
-        0x0EC03400, 0xBFE0FC00, 0, 128, 126, // FMIN_asimdsamefp16_only
-        0x0EC03C00, 0xBFE0FC00, 0, 126, 126, // FRSQRTS_asimdsamefp16_only
-        0x2E400400, 0xBFE0FC00, 0, 126, 126, // FMAXNMP_asimdsamefp16_only
-        0x2E401400, 0xBFE0FC00, 0, 126, 126, // FADDP_asimdsamefp16_only
-        0x2E401C00, 0xBFE0FC00, 0, 126, 126, // FMUL_asimdsamefp16_only
-        0x2E402400, 0xBFE0FC00, 0, 127, 126, // FCMGE_asimdsamefp16_only
-        0x2E402C00, 0xBFE0FC00, 0, 127, 126, // FACGE_asimdsamefp16_only
-        0x2E403400, 0xBFE0FC00, 0, 128, 126, // FMAXP_asimdsamefp16_only
-        0x2E403C00, 0xBFE0FC00, 0, 126, 126, // FDIV_asimdsamefp16_only
-        0x2EC00400, 0xBFE0FC00, 0, 126, 126, // FMINNMP_asimdsamefp16_only
-        0x2EC01400, 0xBFE0FC00, 0, 126, 126, // FABD_asimdsamefp16_only
-        0x2EC01C00, 0xBFE0FC00, 0, 126, 129, // FAMIN_asimdsamefp16_only
-        0x2EC02400, 0xBFE0FC00, 0, 127, 126, // FCMGT_asimdsamefp16_only
-        0x2EC02C00, 0xBFE0FC00, 0, 127, 126, // FACGT_asimdsamefp16_only
-        0x2EC03400, 0xBFE0FC00, 0, 128, 126, // FMINP_asimdsamefp16_only
-        0x2EC03C00, 0xBFE0FC00, 0, 126, 130, // FSCALE_asimdsamefp16_only
-        0x0E798800, 0xBFFFFC00, 0, 129, 126, // FRINTN_asimdmiscfp16_R
-        0x0E799800, 0xBFFFFC00, 0, 129, 126, // FRINTM_asimdmiscfp16_R
-        0x0E79A800, 0xBFFFFC00, 0, 129, 126, // FCVTNS_asimdmiscfp16_R
-        0x0E79B800, 0xBFFFFC00, 0, 129, 126, // FCVTMS_asimdmiscfp16_R
-        0x0E79C800, 0xBFFFFC00, 0, 130, 126, // FCVTAS_asimdmiscfp16_R
-        0x0E79D800, 0xBFFFFC00, 0, 130, 126, // SCVTF_asimdmiscfp16_R
-        0x0EF8C800, 0xBFFFFC00, 0, 131, 126, // FCMGT_asimdmiscfp16_FZ
-        0x0EF8D800, 0xBFFFFC00, 0, 131, 126, // FCMEQ_asimdmiscfp16_FZ
-        0x0EF8E800, 0xBFFFFC00, 0, 130, 126, // FCMLT_asimdmiscfp16_FZ
-        0x0EF8F800, 0xBFFFFC00, 0, 130, 126, // FABS_asimdmiscfp16_R
-        0x0EF98800, 0xBFFFFC00, 0, 129, 126, // FRINTP_asimdmiscfp16_R
-        0x0EF99800, 0xBFFFFC00, 0, 129, 126, // FRINTZ_asimdmiscfp16_R
-        0x0EF9A800, 0xBFFFFC00, 0, 129, 126, // FCVTPS_asimdmiscfp16_R
-        0x0EF9B800, 0xBFFFFC00, 0, 129, 126, // FCVTZS_asimdmiscfp16_R
-        0x0EF9D800, 0xBFFFFC00, 0, 130, 126, // FRECPE_asimdmiscfp16_R
-        0x2E798800, 0xBFFFFC00, 0, 129, 126, // FRINTA_asimdmiscfp16_R
-        0x2E799800, 0xBFFFFC00, 0, 129, 126, // FRINTX_asimdmiscfp16_R
-        0x2E79A800, 0xBFFFFC00, 0, 129, 126, // FCVTNU_asimdmiscfp16_R
-        0x2E79B800, 0xBFFFFC00, 0, 129, 126, // FCVTMU_asimdmiscfp16_R
-        0x2E79C800, 0xBFFFFC00, 0, 130, 126, // FCVTAU_asimdmiscfp16_R
-        0x2E79D800, 0xBFFFFC00, 0, 130, 126, // UCVTF_asimdmiscfp16_R
-        0x2EF8C800, 0xBFFFFC00, 0, 131, 126, // FCMGE_asimdmiscfp16_FZ
-        0x2EF8D800, 0xBFFFFC00, 0, 131, 126, // FCMLE_asimdmiscfp16_FZ
-        0x2EF8F800, 0xBFFFFC00, 0, 130, 126, // FNEG_asimdmiscfp16_R
-        0x2EF99800, 0xBFFFFC00, 0, 129, 126, // FRINTI_asimdmiscfp16_R
-        0x2EF9A800, 0xBFFFFC00, 0, 129, 126, // FCVTPU_asimdmiscfp16_R
-        0x2EF9B800, 0xBFFFFC00, 0, 129, 126, // FCVTZU_asimdmiscfp16_R
-        0x2EF9D800, 0xBFFFFC00, 0, 130, 126, // FRSQRTE_asimdmiscfp16_R
-        0x2EF9F800, 0xBFFFFC00, 0, 130, 126, // FSQRT_asimdmiscfp16_R
-        0x0E009400, 0xBF20FC00, 30, 132, 131, // SDOT_asimdsame2_D
-        0x0E00F400, 0xBFE0FC00, 0, 132, 130, // FCVTN_asimdsame2_H
-        0x0E00FC00, 0xBFE0FC00, 0, 132, 132, // FDOT_asimdsame2_DD
-        0x0E40F400, 0xBFE0FC00, 0, 132, 130, // FCVTN_asimdsame2_D
-        0x0E40FC00, 0xBFE0FC00, 0, 132, 133, // FDOT_asimdsame2_D
-        0x0E809C00, 0xBFE0FC00, 0, 132, 134, // USDOT_asimdsame2_D
-        0x0E80FC00, 0xBFE0FC00, 0, 132, 135, // FDOT_asimdsame2_FP16FP32
-        0x2E008400, 0xBF20FC00, 20, 133, 127, // SQRDMLAH_asimdsame2_only
-        0x2E008C00, 0xBF20FC00, 20, 133, 127, // SQRDMLSH_asimdsame2_only
-        0x2E009400, 0xBF20FC00, 30, 132, 131, // UDOT_asimdsame2_D
-        0x2E00C400, 0xBF20E400, 0, 134, 136, // FCMLA_asimdsame2_C
-        0x2E00E400, 0xBF20EC00, 0, 135, 136, // FCADD_asimdsame2_C
-        0x2E40FC00, 0xBFE0FC00, 0, 132, 137, // BFDOT_asimdsame2_D
-        0x2EC0FC00, 0xBFE0FC00, 0, 132, 137, // BFMLAL_asimdsame2_F_
-        0x0E00C400, 0xFFE0FC00, 0, 132, 138, // FMLALLBB_asimdsame2_G
-        0x0E40C400, 0xFFE0FC00, 0, 132, 138, // FMLALLBT_asimdsame2_G
-        0x0EC0FC00, 0xFFE0FC00, 0, 132, 138, // FMLALB_asimdsame2_J
-        0x4E00C400, 0xFFE0FC00, 0, 132, 138, // FMLALLTB_asimdsame2_G
-        0x4E40C400, 0xFFE0FC00, 0, 132, 138, // FMLALLTT_asimdsame2_G
-        0x4E80A400, 0xFFE0FC00, 0, 136, 134, // SMMLA_asimdsame2_G
-        0x4E80AC00, 0xFFE0FC00, 0, 136, 134, // USMMLA_asimdsame2_G
-        0x4EC0EC00, 0xFFE0FC00, 0, 132, 139, // FMMLA_asimd_FP16FP16
-        0x4EC0FC00, 0xFFE0FC00, 0, 132, 138, // FMLALT_asimdsame2_J
-        0x6E00EC00, 0xFFE0FC00, 0, 132, 140, // FMMLA_asimd_FP8FP16
-        0x4E40EC00, 0xFFE0FC00, 0, 132, 141, // FMMLA_asimd_FP16FP32
-        0x6E40EC00, 0xFFE0FC00, 0, 132, 137, // BFMMLA_asimdsame2_E
-        0x6E80EC00, 0xFFE0FC00, 0, 132, 142, // FMMLA_asimd_FP8FP32
-        0x6E80A400, 0xFFE0FC00, 0, 136, 134, // UMMLA_asimdsame2_G
-        0x0E200800, 0xBF3FFC00, 17, 137, 94, // REV64_asimdmisc_R
-        0x0E201800, 0xBF3FFC00, 31, 137, 94, // REV16_asimdmisc_R
-        0x0E202800, 0xBF3FFC00, 17, 138, 94, // SADDLP_asimdmisc_P
-        0x0E203800, 0xBF3FFC00, 25, 139, 94, // SUQADD_asimdmisc_R
-        0x0E204800, 0xBF3FFC00, 17, 139, 94, // CLS_asimdmisc_R
-        0x0E205800, 0xBF3FFC00, 31, 139, 94, // CNT_asimdmisc_R
-        0x0E206800, 0xBF3FFC00, 17, 138, 94, // SADALP_asimdmisc_P
-        0x0E207800, 0xBF3FFC00, 25, 139, 94, // SQABS_asimdmisc_R
-        0x0E208800, 0xBF3FFC00, 25, 140, 94, // CMGT_asimdmisc_Z
-        0x0E209800, 0xBF3FFC00, 25, 140, 94, // CMEQ_asimdmisc_Z
-        0x0E20A800, 0xBF3FFC00, 25, 139, 94, // CMLT_asimdmisc_Z
-        0x0E20B800, 0xBF3FFC00, 25, 139, 94, // ABS_asimdmisc_R
-        0x0E212800, 0xBF3FFC00, 17, 139, 94, // XTN_asimdmisc_N
-        0x0E214800, 0xBF3FFC00, 17, 139, 94, // SQXTN_asimdmisc_N
-        0x0E216800, 0xBFBFFC00, 0, 141, 94, // FCVTN_asimdmisc_N
-        0x0E217800, 0xBFBFFC00, 0, 141, 94, // FCVTL_asimdmisc_L
-        0x0E218800, 0xBFBFFC00, 32, 142, 94, // FRINTN_asimdmisc_R
-        0x0E219800, 0xBFBFFC00, 32, 142, 94, // FRINTM_asimdmisc_R
-        0x0E21A800, 0xBFBFFC00, 32, 142, 94, // FCVTNS_asimdmisc_R
-        0x0E21B800, 0xBFBFFC00, 32, 142, 94, // FCVTMS_asimdmisc_R
-        0x0E21C800, 0xBFBFFC00, 32, 141, 94, // FCVTAS_asimdmisc_R
-        0x0E21D800, 0xBFBFFC00, 32, 141, 94, // SCVTF_asimdmisc_R
-        0x0E21E800, 0xBFBFFC00, 32, 143, 143, // FRINT32Z_asimdmisc_R
-        0x0E21F800, 0xBFBFFC00, 32, 143, 143, // FRINT64Z_asimdmisc_R
-        0x0EA0C800, 0xBFBFFC00, 32, 143, 94, // FCMGT_asimdmisc_FZ
-        0x0EA0D800, 0xBFBFFC00, 32, 143, 94, // FCMEQ_asimdmisc_FZ
-        0x0EA0E800, 0xBFBFFC00, 32, 141, 94, // FCMLT_asimdmisc_FZ
-        0x0EA0F800, 0xBFBFFC00, 32, 141, 94, // FABS_asimdmisc_R
-        0x0EA18800, 0xBFBFFC00, 32, 142, 94, // FRINTP_asimdmisc_R
-        0x0EA19800, 0xBFBFFC00, 32, 142, 94, // FRINTZ_asimdmisc_R
-        0x0EA1A800, 0xBFBFFC00, 32, 142, 94, // FCVTPS_asimdmisc_R
-        0x0EA1B800, 0xBFBFFC00, 32, 142, 94, // FCVTZS_asimdmisc_R
-        0x0EA1C800, 0xBFBFFC00, 33, 141, 94, // URECPE_asimdmisc_R
-        0x0EA1D800, 0xBFBFFC00, 32, 141, 94, // FRECPE_asimdmisc_R
-        0x0EA16800, 0xBFFFFC00, 0, 139, 137, // BFCVTN_asimdmisc_4S
-        0x2E200800, 0xBF3FFC00, 34, 137, 94, // REV32_asimdmisc_R
-        0x2E202800, 0xBF3FFC00, 17, 138, 94, // UADDLP_asimdmisc_P
-        0x2E203800, 0xBF3FFC00, 25, 139, 94, // USQADD_asimdmisc_R
-        0x2E204800, 0xBF3FFC00, 17, 139, 94, // CLZ_asimdmisc_R
-        0x2E206800, 0xBF3FFC00, 17, 138, 94, // UADALP_asimdmisc_P
-        0x2E207800, 0xBF3FFC00, 25, 139, 94, // SQNEG_asimdmisc_R
-        0x2E208800, 0xBF3FFC00, 25, 140, 94, // CMGE_asimdmisc_Z
-        0x2E209800, 0xBF3FFC00, 25, 140, 94, // CMLE_asimdmisc_Z
-        0x2E20B800, 0xBF3FFC00, 25, 139, 94, // NEG_asimdmisc_R
-        0x2E212800, 0xBF3FFC00, 17, 139, 94, // SQXTUN_asimdmisc_N
-        0x2E213800, 0xBF3FFC00, 17, 139, 94, // SHLL_asimdmisc_S
-        0x2E214800, 0xBF3FFC00, 17, 139, 94, // UQXTN_asimdmisc_N
-        0x2E616800, 0xBFFFFC00, 0, 139, 94, // FCVTXN_asimdmisc_N
-        0x2E218800, 0xBFBFFC00, 32, 142, 94, // FRINTA_asimdmisc_R
-        0x2E219800, 0xBFBFFC00, 32, 142, 94, // FRINTX_asimdmisc_R
-        0x2E21A800, 0xBFBFFC00, 32, 142, 94, // FCVTNU_asimdmisc_R
-        0x2E21B800, 0xBFBFFC00, 32, 142, 94, // FCVTMU_asimdmisc_R
-        0x2E21C800, 0xBFBFFC00, 32, 141, 94, // FCVTAU_asimdmisc_R
-        0x2E21D800, 0xBFBFFC00, 32, 141, 94, // UCVTF_asimdmisc_R
-        0x2E21E800, 0xBFBFFC00, 32, 143, 143, // FRINT32X_asimdmisc_R
-        0x2E21F800, 0xBFBFFC00, 32, 143, 143, // FRINT64X_asimdmisc_R
-        0x2E205800, 0xBFFFFC00, 0, 139, 94, // NOT_asimdmisc_R
-        0x2E217800, 0xBFFFFC00, 0, 139, 130, // F1CVTL_asimdmisc_V
-        0x2E605800, 0xBFFFFC00, 0, 139, 94, // RBIT_asimdmisc_R
-        0x2E617800, 0xBFFFFC00, 0, 139, 130, // F2CVTL_asimdmisc_V
-        0x2EA0C800, 0xBFBFFC00, 32, 143, 94, // FCMGE_asimdmisc_FZ
-        0x2EA0D800, 0xBFBFFC00, 32, 143, 94, // FCMLE_asimdmisc_FZ
-        0x2EA0F800, 0xBFBFFC00, 32, 141, 94, // FNEG_asimdmisc_R
-        0x2EA19800, 0xBFBFFC00, 32, 142, 94, // FRINTI_asimdmisc_R
-        0x2EA1A800, 0xBFBFFC00, 32, 142, 94, // FCVTPU_asimdmisc_R
-        0x2EA1B800, 0xBFBFFC00, 32, 142, 94, // FCVTZU_asimdmisc_R
-        0x2EA1C800, 0xBFBFFC00, 33, 141, 94, // URSQRTE_asimdmisc_R
-        0x2EA1D800, 0xBFBFFC00, 32, 141, 94, // FRSQRTE_asimdmisc_R
-        0x2EA1F800, 0xBFBFFC00, 32, 141, 94, // FSQRT_asimdmisc_R
-        0x2EA17800, 0xBFFFFC00, 0, 139, 130, // BF1CVTL_asimdmisc_V
-        0x2EE17800, 0xBFFFFC00, 0, 139, 130, // BF2CVTL_asimdmisc_V
-        0x0E303800, 0xBF3FFC00, 35, 139, 94, // SADDLV_asimdall_only
-        0x0E30A800, 0xBF3FFC00, 35, 144, 94, // SMAXV_asimdall_only
-        0x0E31A800, 0xBF3FFC00, 35, 144, 94, // SMINV_asimdall_only
-        0x0E31B800, 0xBF3FFC00, 35, 139, 94, // ADDV_asimdall_only
-        0x0E30C800, 0xBFFFFC00, 0, 145, 126, // FMAXNMV_asimdall_only_H
-        0x0E30F800, 0xBFFFFC00, 0, 145, 126, // FMAXV_asimdall_only_H
-        0x0EB0C800, 0xBFFFFC00, 0, 145, 126, // FMINNMV_asimdall_only_H
-        0x0EB0F800, 0xBFFFFC00, 0, 145, 126, // FMINV_asimdall_only_H
-        0x2E303800, 0xBF3FFC00, 35, 139, 94, // UADDLV_asimdall_only
-        0x2E30A800, 0xBF3FFC00, 35, 144, 94, // UMAXV_asimdall_only
-        0x2E31A800, 0xBF3FFC00, 35, 144, 94, // UMINV_asimdall_only
-        0x6E30C800, 0xFFFFFC00, 0, 146, 94, // FMAXNMV_asimdall_only_SD
-        0x6E30F800, 0xFFFFFC00, 0, 146, 94, // FMAXV_asimdall_only_SD
-        0x6EB0C800, 0xFFFFFC00, 0, 146, 94, // FMINNMV_asimdall_only_SD
-        0x6EB0F800, 0xFFFFFC00, 0, 146, 94, // FMINV_asimdall_only_SD
-        0x0E200000, 0xBF20FC00, 17, 147, 94, // SADDL_asimddiff_L
-        0x0E201000, 0xBF20FC00, 17, 147, 94, // SADDW_asimddiff_W
-        0x0E202000, 0xBF20FC00, 17, 147, 94, // SSUBL_asimddiff_L
-        0x0E203000, 0xBF20FC00, 17, 147, 94, // SSUBW_asimddiff_W
-        0x0E204000, 0xBF20FC00, 17, 147, 94, // ADDHN_asimddiff_N
-        0x0E205000, 0xBF20FC00, 17, 148, 94, // SABAL_asimddiff_L
-        0x0E206000, 0xBF20FC00, 17, 147, 94, // SUBHN_asimddiff_N
-        0x0E207000, 0xBF20FC00, 17, 148, 94, // SABDL_asimddiff_L
-        0x0E208000, 0xBF20FC00, 17, 147, 94, // SMLAL_asimddiff_L
-        0x0E209000, 0xBF20FC00, 20, 147, 94, // SQDMLAL_asimddiff_L
-        0x0E20A000, 0xBF20FC00, 17, 147, 94, // SMLSL_asimddiff_L
-        0x0E20B000, 0xBF20FC00, 20, 147, 94, // SQDMLSL_asimddiff_L
-        0x0E20C000, 0xBF20FC00, 17, 149, 94, // SMULL_asimddiff_L
-        0x0E20D000, 0xBF20FC00, 20, 149, 94, // SQDMULL_asimddiff_L
-        0x0E20E000, 0xBF20FC00, 36, 149, 94, // PMULL_asimddiff_L
-        0x2E200000, 0xBF20FC00, 17, 147, 94, // UADDL_asimddiff_L
-        0x2E201000, 0xBF20FC00, 17, 147, 94, // UADDW_asimddiff_W
-        0x2E202000, 0xBF20FC00, 17, 147, 94, // USUBL_asimddiff_L
-        0x2E203000, 0xBF20FC00, 17, 147, 94, // USUBW_asimddiff_W
-        0x2E204000, 0xBF20FC00, 17, 147, 94, // RADDHN_asimddiff_N
-        0x2E205000, 0xBF20FC00, 17, 148, 94, // UABAL_asimddiff_L
-        0x2E206000, 0xBF20FC00, 17, 147, 94, // RSUBHN_asimddiff_N
-        0x2E207000, 0xBF20FC00, 17, 148, 94, // UABDL_asimddiff_L
-        0x2E208000, 0xBF20FC00, 17, 147, 94, // UMLAL_asimddiff_L
-        0x2E20A000, 0xBF20FC00, 17, 147, 94, // UMLSL_asimddiff_L
-        0x2E20C000, 0xBF20FC00, 17, 149, 94, // UMULL_asimddiff_L
-        0x0E200400, 0xBF20FC00, 17, 150, 94, // SHADD_asimdsame_only
-        0x0E200C00, 0xBF20FC00, 25, 150, 94, // SQADD_asimdsame_only
-        0x0E201400, 0xBF20FC00, 17, 150, 94, // SRHADD_asimdsame_only
-        0x0E202400, 0xBF20FC00, 17, 150, 94, // SHSUB_asimdsame_only
-        0x0E202C00, 0xBF20FC00, 25, 150, 94, // SQSUB_asimdsame_only
-        0x0E203400, 0xBF20FC00, 25, 151, 94, // CMGT_asimdsame_only
-        0x0E203C00, 0xBF20FC00, 25, 151, 94, // CMGE_asimdsame_only
-        0x0E204400, 0xBF20FC00, 25, 152, 94, // SSHL_asimdsame_only
-        0x0E204C00, 0xBF20FC00, 25, 152, 94, // SQSHL_asimdsame_only
-        0x0E205400, 0xBF20FC00, 25, 152, 94, // SRSHL_asimdsame_only
-        0x0E205C00, 0xBF20FC00, 25, 152, 94, // SQRSHL_asimdsame_only
-        0x0E206400, 0xBF20FC00, 17, 153, 94, // SMAX_asimdsame_only
-        0x0E206C00, 0xBF20FC00, 17, 153, 94, // SMIN_asimdsame_only
-        0x0E207400, 0xBF20FC00, 17, 154, 94, // SABD_asimdsame_only
-        0x0E207C00, 0xBF20FC00, 17, 154, 94, // SABA_asimdsame_only
-        0x0E208400, 0xBF20FC00, 25, 150, 94, // ADD_asimdsame_only
-        0x0E208C00, 0xBF20FC00, 25, 150, 94, // CMTST_asimdsame_only
-        0x0E209400, 0xBF20FC00, 17, 150, 94, // MLA_asimdsame_only
-        0x0E209C00, 0xBF20FC00, 17, 150, 94, // MUL_asimdsame_only
-        0x0E20A400, 0xBF20FC00, 17, 153, 94, // SMAXP_asimdsame_only
-        0x0E20AC00, 0xBF20FC00, 17, 153, 94, // SMINP_asimdsame_only
-        0x0E20B400, 0xBF20FC00, 20, 150, 94, // SQDMULH_asimdsame_only
-        0x0E20BC00, 0xBF20FC00, 25, 150, 94, // ADDP_asimdsame_only
-        0x0E20C400, 0xBFA0FC00, 32, 155, 94, // FMAXNM_asimdsame_only
-        0x0E20CC00, 0xBFA0FC00, 32, 156, 94, // FMLA_asimdsame_only
-        0x0E20D400, 0xBFA0FC00, 32, 157, 94, // FADD_asimdsame_only
-        0x0E20DC00, 0xBFA0FC00, 32, 157, 94, // FMULX_asimdsame_only
-        0x0E20E400, 0xBFA0FC00, 32, 158, 94, // FCMEQ_asimdsame_only
-        0x0E20F400, 0xBFA0FC00, 32, 155, 94, // FMAX_asimdsame_only
-        0x0E20FC00, 0xBFA0FC00, 32, 157, 94, // FRECPS_asimdsame_only
-        0x0E201C00, 0xBFE0FC00, 0, 150, 94, // AND_asimdsame_only
-        0x0E20EC00, 0xBFE0FC00, 0, 159, 145, // FMLAL_asimdsame_F
-        0x0E601C00, 0xBFE0FC00, 0, 150, 94, // BIC_asimdsame_only
-        0x0EA0C400, 0xBFA0FC00, 32, 155, 94, // FMINNM_asimdsame_only
-        0x0EA0CC00, 0xBFA0FC00, 32, 156, 94, // FMLS_asimdsame_only
-        0x0EA0D400, 0xBFA0FC00, 32, 157, 94, // FSUB_asimdsame_only
-        0x0EA0DC00, 0xBFA0FC00, 0, 150, 129, // FAMAX_asimdsame_only
-        0x0EA0F400, 0xBFA0FC00, 32, 155, 94, // FMIN_asimdsame_only
-        0x0EA0FC00, 0xBFA0FC00, 32, 157, 94, // FRSQRTS_asimdsame_only
-        0x0EA01C00, 0xBFE0FC00, 0, 150, 94, // ORR_asimdsame_only
-        0x0EA0EC00, 0xBFE0FC00, 0, 159, 145, // FMLSL_asimdsame_F
-        0x0EE01C00, 0xBFE0FC00, 0, 150, 94, // ORN_asimdsame_only
-        0x2E200400, 0xBF20FC00, 17, 150, 94, // UHADD_asimdsame_only
-        0x2E200C00, 0xBF20FC00, 25, 150, 94, // UQADD_asimdsame_only
-        0x2E201400, 0xBF20FC00, 17, 150, 94, // URHADD_asimdsame_only
-        0x2E202400, 0xBF20FC00, 17, 150, 94, // UHSUB_asimdsame_only
-        0x2E202C00, 0xBF20FC00, 25, 150, 94, // UQSUB_asimdsame_only
-        0x2E203400, 0xBF20FC00, 25, 151, 94, // CMHI_asimdsame_only
-        0x2E203C00, 0xBF20FC00, 25, 151, 94, // CMHS_asimdsame_only
-        0x2E204400, 0xBF20FC00, 25, 152, 94, // USHL_asimdsame_only
-        0x2E204C00, 0xBF20FC00, 25, 152, 94, // UQSHL_asimdsame_only
-        0x2E205400, 0xBF20FC00, 25, 152, 94, // URSHL_asimdsame_only
-        0x2E205C00, 0xBF20FC00, 25, 152, 94, // UQRSHL_asimdsame_only
-        0x2E206400, 0xBF20FC00, 17, 153, 94, // UMAX_asimdsame_only
-        0x2E206C00, 0xBF20FC00, 17, 153, 94, // UMIN_asimdsame_only
-        0x2E207400, 0xBF20FC00, 17, 154, 94, // UABD_asimdsame_only
-        0x2E207C00, 0xBF20FC00, 17, 154, 94, // UABA_asimdsame_only
-        0x2E208400, 0xBF20FC00, 25, 150, 94, // SUB_asimdsame_only
-        0x2E208C00, 0xBF20FC00, 25, 150, 94, // CMEQ_asimdsame_only
-        0x2E209400, 0xBF20FC00, 17, 150, 94, // MLS_asimdsame_only
-        0x2E209C00, 0xBF20FC00, 37, 150, 94, // PMUL_asimdsame_only
-        0x2E20A400, 0xBF20FC00, 17, 153, 94, // UMAXP_asimdsame_only
-        0x2E20AC00, 0xBF20FC00, 17, 153, 94, // UMINP_asimdsame_only
-        0x2E20B400, 0xBF20FC00, 20, 150, 94, // SQRDMULH_asimdsame_only
-        0x2E20C400, 0xBFA0FC00, 32, 155, 94, // FMAXNMP_asimdsame_only
-        0x2E20D400, 0xBFA0FC00, 32, 157, 94, // FADDP_asimdsame_only
-        0x2E20DC00, 0xBFA0FC00, 32, 157, 94, // FMUL_asimdsame_only
-        0x2E20E400, 0xBFA0FC00, 32, 158, 94, // FCMGE_asimdsame_only
-        0x2E20EC00, 0xBFA0FC00, 32, 158, 94, // FACGE_asimdsame_only
-        0x2E20F400, 0xBFA0FC00, 32, 155, 94, // FMAXP_asimdsame_only
-        0x2E20FC00, 0xBFA0FC00, 32, 157, 94, // FDIV_asimdsame_only
-        0x2E201C00, 0xBFE0FC00, 0, 160, 94, // EOR_asimdsame_only
-        0x2E20CC00, 0xBFE0FC00, 0, 159, 145, // FMLAL2_asimdsame_F
-        0x2E601C00, 0xBFE0FC00, 0, 160, 94, // BSL_asimdsame_only
-        0x2EA0C400, 0xBFA0FC00, 32, 155, 94, // FMINNMP_asimdsame_only
-        0x2EA0D400, 0xBFA0FC00, 32, 157, 94, // FABD_asimdsame_only
-        0x2EA0DC00, 0xBFA0FC00, 0, 150, 129, // FAMIN_asimdsame_only
-        0x2EA0E400, 0xBFA0FC00, 32, 158, 94, // FCMGT_asimdsame_only
-        0x2EA0EC00, 0xBFA0FC00, 32, 158, 94, // FACGT_asimdsame_only
-        0x2EA0F400, 0xBFA0FC00, 32, 155, 94, // FMINP_asimdsame_only
-        0x2EA0FC00, 0xBFA0FC00, 0, 150, 130, // FSCALE_asimdsame_only
-        0x2EA01C00, 0xBFE0FC00, 0, 160, 94, // BIT_asimdsame_only
-        0x2EA0CC00, 0xBFE0FC00, 0, 159, 145, // FMLSL2_asimdsame_F
-        0x2EE01C00, 0xBFE0FC00, 0, 160, 94, // BIF_asimdsame_only
-        0x0F000400, 0xBFF89C00, 0, 161, 94, // MOVI_asimdimm_L_sl
-        0x0F001400, 0xBFF89C00, 0, 161, 94, // ORR_asimdimm_L_sl
-        0x0F008400, 0xBFF8DC00, 0, 161, 94, // MOVI_asimdimm_L_hl
-        0x0F009400, 0xBFF8DC00, 0, 161, 94, // ORR_asimdimm_L_hl
-        0x0F00C400, 0xBFF8EC00, 0, 161, 94, // MOVI_asimdimm_M_sm
-        0x0F00E400, 0xBFF8FC00, 0, 161, 94, // MOVI_asimdimm_N_b
-        0x0F00F400, 0xBFF8FC00, 0, 161, 94, // FMOV_asimdimm_S_s
-        0x0F00FC00, 0xBFF8FC00, 0, 161, 126, // FMOV_asimdimm_H_h
-        0x2F000400, 0xBFF89C00, 0, 161, 94, // MVNI_asimdimm_L_sl
-        0x2F001400, 0xBFF89C00, 0, 161, 94, // BIC_asimdimm_L_sl
-        0x2F008400, 0xBFF8DC00, 0, 161, 94, // MVNI_asimdimm_L_hl
-        0x2F009400, 0xBFF8DC00, 0, 161, 94, // BIC_asimdimm_L_hl
-        0x2F00C400, 0xBFF8EC00, 0, 161, 94, // MVNI_asimdimm_M_sm
-        0x2F00E400, 0xFFF8FC00, 0, 161, 94, // MOVI_asimdimm_D_ds
-        0x6F00E400, 0xFFF8FC00, 0, 161, 94, // MOVI_asimdimm_D2_d
-        0x6F00F400, 0xFFF8FC00, 0, 161, 94, // FMOV_asimdimm_D2_d
-        0x0F000400, 0xBF80FC00, 38, 162, 94, // SSHR_asimdshf_R
-        0x0F001400, 0xBF80FC00, 38, 162, 94, // SSRA_asimdshf_R
-        0x0F002400, 0xBF80FC00, 38, 162, 94, // SRSHR_asimdshf_R
-        0x0F003400, 0xBF80FC00, 38, 162, 94, // SRSRA_asimdshf_R
-        0x0F005400, 0xBF80FC00, 38, 163, 94, // SHL_asimdshf_R
-        0x0F007400, 0xBF80FC00, 38, 164, 94, // SQSHL_asimdshf_R
-        0x0F008400, 0xBF80FC00, 22, 165, 94, // SHRN_asimdshf_N
-        0x0F008C00, 0xBF80FC00, 22, 165, 94, // RSHRN_asimdshf_N
-        0x0F009400, 0xBF80FC00, 22, 165, 94, // SQSHRN_asimdshf_N
-        0x0F009C00, 0xBF80FC00, 22, 165, 94, // SQRSHRN_asimdshf_N
-        0x0F00A400, 0xBF80FC00, 22, 163, 94, // SSHLL_asimdshf_L
-        0x0F00E400, 0xBF80FC00, 39, 163, 94, // SCVTF_asimdshf_C
-        0x0F00FC00, 0xBF80FC00, 39, 163, 94, // FCVTZS_asimdshf_C
-        0x2F000400, 0xBF80FC00, 38, 162, 94, // USHR_asimdshf_R
-        0x2F001400, 0xBF80FC00, 38, 162, 94, // USRA_asimdshf_R
-        0x2F002400, 0xBF80FC00, 38, 162, 94, // URSHR_asimdshf_R
-        0x2F003400, 0xBF80FC00, 38, 162, 94, // URSRA_asimdshf_R
-        0x2F004400, 0xBF80FC00, 38, 163, 94, // SRI_asimdshf_R
-        0x2F005400, 0xBF80FC00, 38, 163, 94, // SLI_asimdshf_R
-        0x2F006400, 0xBF80FC00, 38, 164, 94, // SQSHLU_asimdshf_R
-        0x2F007400, 0xBF80FC00, 38, 164, 94, // UQSHL_asimdshf_R
-        0x2F008400, 0xBF80FC00, 22, 165, 94, // SQSHRUN_asimdshf_N
-        0x2F008C00, 0xBF80FC00, 22, 165, 94, // SQRSHRUN_asimdshf_N
-        0x2F009400, 0xBF80FC00, 22, 165, 94, // UQSHRN_asimdshf_N
-        0x2F009C00, 0xBF80FC00, 22, 165, 94, // UQRSHRN_asimdshf_N
-        0x2F00A400, 0xBF80FC00, 22, 163, 94, // USHLL_asimdshf_L
-        0x2F00E400, 0xBF80FC00, 39, 163, 94, // UCVTF_asimdshf_C
-        0x2F00FC00, 0xBF80FC00, 39, 163, 94, // FCVTZU_asimdshf_C
-        0x0F002000, 0xBF00F400, 20, 166, 94, // SMLAL_asimdelem_L
-        0x0F003000, 0xBF00F400, 20, 166, 94, // SQDMLAL_asimdelem_L
-        0x0F006000, 0xBF00F400, 20, 166, 94, // SMLSL_asimdelem_L
-        0x0F007000, 0xBF00F400, 20, 166, 94, // SQDMLSL_asimdelem_L
-        0x0F008000, 0xBF00F400, 20, 167, 94, // MUL_asimdelem_R
-        0x0F00A000, 0xBF00F400, 20, 167, 94, // SMULL_asimdelem_L
-        0x0F00B000, 0xBF00F400, 20, 167, 94, // SQDMULL_asimdelem_L
-        0x0F00C000, 0xBF00F400, 20, 168, 94, // SQDMULH_asimdelem_R
-        0x0F00D000, 0xBF00F400, 20, 168, 94, // SQRDMULH_asimdelem_R
-        0x0F00E000, 0xBF00F400, 30, 167, 131, // SDOT_asimdelem_D
-        0x0F000000, 0xBFC0F400, 0, 167, 132, // FDOT_asimdelem_D
-        0x0F001000, 0xBFC0F400, 0, 166, 126, // FMLA_asimdelem_RH_H
-        0x0F005000, 0xBFC0F400, 0, 166, 126, // FMLS_asimdelem_RH_H
-        0x0F009000, 0xBFC0F400, 0, 167, 126, // FMUL_asimdelem_RH_H
-        0x0F00F000, 0xBFC0F400, 0, 169, 134, // SUDOT_asimdelem_D
-        0x0F400000, 0xBFC0F400, 0, 167, 133, // FDOT_asimdelem_G
-        0x0F409000, 0xBFC0F400, 0, 167, 135, // FDOT_asimdelem_FP16FP32
-        0x0F40F000, 0xBFC0F400, 0, 167, 137, // BFDOT_asimdelem_E
-        0x0F801000, 0xBF80F400, 40, 170, 94, // FMLA_asimdelem_R_SD
-        0x0F805000, 0xBF80F400, 40, 170, 94, // FMLS_asimdelem_R_SD
-        0x0F809000, 0xBF80F400, 40, 171, 94, // FMUL_asimdelem_R_SD
-        0x0F800000, 0xBFC0F400, 0, 172, 145, // FMLAL_asimdelem_LH
-        0x0F804000, 0xBFC0F400, 0, 172, 145, // FMLSL_asimdelem_LH
-        0x0F80F000, 0xBFC0F400, 0, 169, 134, // USDOT_asimdelem_D
-        0x0FC0F000, 0xBFC0F400, 0, 167, 137, // BFMLAL_asimdelem_F
-        0x2F000000, 0xBF00F400, 20, 166, 94, // MLA_asimdelem_R
-        0x2F002000, 0xBF00F400, 20, 166, 94, // UMLAL_asimdelem_L
-        0x2F004000, 0xBF00F400, 20, 166, 94, // MLS_asimdelem_R
-        0x2F006000, 0xBF00F400, 20, 166, 94, // UMLSL_asimdelem_L
-        0x2F00A000, 0xBF00F400, 20, 167, 94, // UMULL_asimdelem_L
-        0x2F00D000, 0xBF00F400, 20, 173, 127, // SQRDMLAH_asimdelem_R
-        0x2F00E000, 0xBF00F400, 30, 167, 131, // UDOT_asimdelem_D
-        0x2F00F000, 0xBF00F400, 20, 173, 127, // SQRDMLSH_asimdelem_R
-        0x2F009000, 0xBFC0F400, 0, 167, 126, // FMULX_asimdelem_RH_H
-        0x2F001000, 0xBF009400, 0, 174, 136, // FCMLA_advsimd_elt
-        0x2F809000, 0xBF80F400, 40, 171, 94, // FMULX_asimdelem_R_SD
-        0x2F808000, 0xBFC0F400, 0, 172, 145, // FMLAL2_asimdelem_LH
-        0x2F80C000, 0xBFC0F400, 0, 172, 145, // FMLSL2_asimdelem_LH
-        0x0FC00000, 0xFFC0F400, 0, 167, 138, // FMLALB_asimdelem_H
-        0x2F008000, 0xFFC0F400, 0, 167, 138, // FMLALLBB_asimdelem_J
-        0x2F408000, 0xFFC0F400, 0, 167, 138, // FMLALLBT_asimdelem_J
-        0x4FC00000, 0xFFC0F400, 0, 167, 138, // FMLALT_asimdelem_H
-        0x6F008000, 0xFFC0F400, 0, 167, 138, // FMLALLTB_asimdelem_J
-        0x6F408000, 0xFFC0F400, 0, 167, 138, // FMLALLTT_asimdelem_J
-        0xCE408000, 0xFFE0CC00, 0, 175, 146, // SM3TT1A_VVV4_crypto3_imm2
-        0xCE408400, 0xFFE0CC00, 0, 175, 146, // SM3TT1B_VVV4_crypto3_imm2
-        0xCE408800, 0xFFE0CC00, 0, 175, 146, // SM3TT2A_VVV4_crypto3_imm2
-        0xCE408C00, 0xFFE0CC00, 0, 175, 146, // SM3TT2B_VVV_crypto3_imm2
-        0xCE608000, 0xFFE0FC00, 0, 176, 147, // SHA512H_QQV_cryptosha512_3
-        0xCE608400, 0xFFE0FC00, 0, 176, 147, // SHA512H2_QQV_cryptosha512_3
-        0xCE608800, 0xFFE0FC00, 0, 176, 147, // SHA512SU1_VVV2_cryptosha512_3
-        0xCE608C00, 0xFFE0FC00, 0, 176, 148, // RAX1_VVV2_cryptosha512_3
-        0xCE60C000, 0xFFE0FC00, 0, 176, 146, // SM3PARTW1_VVV4_cryptosha512_3
-        0xCE60C400, 0xFFE0FC00, 0, 176, 146, // SM3PARTW2_VVV4_cryptosha512_3
-        0xCE60C800, 0xFFE0FC00, 0, 176, 149, // SM4EKEY_VVV4_cryptosha512_3
-        0xCE000000, 0xFFE08000, 0, 177, 148, // EOR3_VVV16_crypto4
-        0xCE200000, 0xFFE08000, 0, 177, 148, // BCAX_VVV16_crypto4
-        0xCE400000, 0xFFE08000, 0, 177, 146, // SM3SS1_VVV4_crypto4
-        0xCE800000, 0xFFE00000, 0, 178, 148, // XAR_VVV2_crypto3_imm6
-        0xCEC08000, 0xFFFFFC00, 0, 179, 147, // SHA512SU0_VV2_cryptosha512_2
-        0xCEC08400, 0xFFFFFC00, 0, 179, 149, // SM4E_VV4_cryptosha512_2
-        0x1E020000, 0xFFFF0000, 41, 180, 108, // SCVTF_S32_float2fix
-        0x1E030000, 0xFFFF0000, 41, 180, 108, // UCVTF_S32_float2fix
-        0x1E180000, 0xFFFF0000, 41, 180, 108, // FCVTZS_32S_float2fix
-        0x1E190000, 0xFFFF0000, 41, 180, 108, // FCVTZU_32S_float2fix
-        0x1E420000, 0xFFFF0000, 41, 180, 108, // SCVTF_D32_float2fix
-        0x1E430000, 0xFFFF0000, 41, 180, 108, // UCVTF_D32_float2fix
-        0x1E580000, 0xFFFF0000, 41, 180, 108, // FCVTZS_32D_float2fix
-        0x1E590000, 0xFFFF0000, 41, 180, 108, // FCVTZU_32D_float2fix
-        0x1EC20000, 0xFFFF0000, 41, 180, 150, // SCVTF_H32_float2fix
-        0x1EC30000, 0xFFFF0000, 41, 180, 150, // UCVTF_H32_float2fix
-        0x1ED80000, 0xFFFF0000, 41, 180, 150, // FCVTZS_32H_float2fix
-        0x1ED90000, 0xFFFF0000, 41, 180, 150, // FCVTZU_32H_float2fix
-        0x9E020000, 0xFFFF0000, 0, 180, 108, // SCVTF_S64_float2fix
-        0x9E030000, 0xFFFF0000, 0, 180, 108, // UCVTF_S64_float2fix
-        0x9E180000, 0xFFFF0000, 0, 180, 108, // FCVTZS_64S_float2fix
-        0x9E190000, 0xFFFF0000, 0, 180, 108, // FCVTZU_64S_float2fix
-        0x9E420000, 0xFFFF0000, 0, 180, 108, // SCVTF_D64_float2fix
-        0x9E430000, 0xFFFF0000, 0, 180, 108, // UCVTF_D64_float2fix
-        0x9E580000, 0xFFFF0000, 0, 180, 108, // FCVTZS_64D_float2fix
-        0x9E590000, 0xFFFF0000, 0, 180, 108, // FCVTZU_64D_float2fix
-        0x9EC20000, 0xFFFF0000, 0, 180, 150, // SCVTF_H64_float2fix
-        0x9EC30000, 0xFFFF0000, 0, 180, 150, // UCVTF_H64_float2fix
-        0x9ED80000, 0xFFFF0000, 0, 180, 150, // FCVTZS_64H_float2fix
-        0x9ED90000, 0xFFFF0000, 0, 180, 150, // FCVTZU_64H_float2fix
-        0x1E200000, 0xFFFFFC00, 0, 181, 108, // FCVTNS_32S_float2int
-        0x1E210000, 0xFFFFFC00, 0, 181, 108, // FCVTNU_32S_float2int
-        0x1E220000, 0xFFFFFC00, 0, 181, 108, // SCVTF_S32_float2int
-        0x1E230000, 0xFFFFFC00, 0, 181, 108, // UCVTF_S32_float2int
-        0x1E240000, 0xFFFFFC00, 0, 181, 108, // FCVTAS_32S_float2int
-        0x1E250000, 0xFFFFFC00, 0, 181, 108, // FCVTAU_32S_float2int
-        0x1E260000, 0xFFFFFC00, 0, 181, 108, // FMOV_32S_float2int
-        0x1E270000, 0xFFFFFC00, 0, 181, 108, // FMOV_S32_float2int
-        0x1E280000, 0xFFFFFC00, 0, 181, 108, // FCVTPS_32S_float2int
-        0x1E290000, 0xFFFFFC00, 0, 181, 108, // FCVTPU_32S_float2int
-        0x1E300000, 0xFFFFFC00, 0, 181, 108, // FCVTMS_32S_float2int
-        0x1E310000, 0xFFFFFC00, 0, 181, 108, // FCVTMU_32S_float2int
-        0x1E380000, 0xFFFFFC00, 0, 181, 108, // FCVTZS_32S_float2int
-        0x1E390000, 0xFFFFFC00, 0, 181, 108, // FCVTZU_32S_float2int
-        0x1E600000, 0xFFFFFC00, 0, 181, 108, // FCVTNS_32D_float2int
-        0x1E610000, 0xFFFFFC00, 0, 181, 108, // FCVTNU_32D_float2int
-        0x1E620000, 0xFFFFFC00, 0, 181, 108, // SCVTF_D32_float2int
-        0x1E630000, 0xFFFFFC00, 0, 181, 108, // UCVTF_D32_float2int
-        0x1E640000, 0xFFFFFC00, 0, 181, 108, // FCVTAS_32D_float2int
-        0x1E650000, 0xFFFFFC00, 0, 181, 108, // FCVTAU_32D_float2int
-        0x1E680000, 0xFFFFFC00, 0, 181, 108, // FCVTPS_32D_float2int
-        0x1E690000, 0xFFFFFC00, 0, 181, 108, // FCVTPU_32D_float2int
-        0x1E700000, 0xFFFFFC00, 0, 181, 108, // FCVTMS_32D_float2int
-        0x1E710000, 0xFFFFFC00, 0, 181, 108, // FCVTMU_32D_float2int
-        0x1E780000, 0xFFFFFC00, 0, 181, 108, // FCVTZS_32D_float2int
-        0x1E790000, 0xFFFFFC00, 0, 181, 108, // FCVTZU_32D_float2int
-        0x1E7E0000, 0xFFFFFC00, 0, 181, 151, // FJCVTZS_32D_float2int
-        0x1EE00000, 0xFFFFFC00, 0, 181, 150, // FCVTNS_32H_float2int
-        0x1EE10000, 0xFFFFFC00, 0, 181, 150, // FCVTNU_32H_float2int
-        0x1EE20000, 0xFFFFFC00, 0, 181, 150, // SCVTF_H32_float2int
-        0x1EE30000, 0xFFFFFC00, 0, 181, 150, // UCVTF_H32_float2int
-        0x1EE40000, 0xFFFFFC00, 0, 181, 150, // FCVTAS_32H_float2int
-        0x1EE50000, 0xFFFFFC00, 0, 181, 150, // FCVTAU_32H_float2int
-        0x1EE60000, 0xFFFFFC00, 0, 181, 150, // FMOV_32H_float2int
-        0x1EE70000, 0xFFFFFC00, 0, 181, 150, // FMOV_H32_float2int
-        0x1EE80000, 0xFFFFFC00, 0, 181, 150, // FCVTPS_32H_float2int
-        0x1EE90000, 0xFFFFFC00, 0, 181, 150, // FCVTPU_32H_float2int
-        0x1EF00000, 0xFFFFFC00, 0, 181, 150, // FCVTMS_32H_float2int
-        0x1EF10000, 0xFFFFFC00, 0, 181, 150, // FCVTMU_32H_float2int
-        0x1EF80000, 0xFFFFFC00, 0, 181, 150, // FCVTZS_32H_float2int
-        0x1EF90000, 0xFFFFFC00, 0, 181, 150, // FCVTZU_32H_float2int
-        0x9E200000, 0xFFFFFC00, 0, 181, 108, // FCVTNS_64S_float2int
-        0x9E210000, 0xFFFFFC00, 0, 181, 108, // FCVTNU_64S_float2int
-        0x9E220000, 0xFFFFFC00, 0, 181, 108, // SCVTF_S64_float2int
-        0x9E230000, 0xFFFFFC00, 0, 181, 108, // UCVTF_S64_float2int
-        0x9E240000, 0xFFFFFC00, 0, 181, 108, // FCVTAS_64S_float2int
-        0x9E250000, 0xFFFFFC00, 0, 181, 108, // FCVTAU_64S_float2int
-        0x9E280000, 0xFFFFFC00, 0, 181, 108, // FCVTPS_64S_float2int
-        0x9E290000, 0xFFFFFC00, 0, 181, 108, // FCVTPU_64S_float2int
-        0x9E300000, 0xFFFFFC00, 0, 181, 108, // FCVTMS_64S_float2int
-        0x9E310000, 0xFFFFFC00, 0, 181, 108, // FCVTMU_64S_float2int
-        0x9E380000, 0xFFFFFC00, 0, 181, 108, // FCVTZS_64S_float2int
-        0x9E390000, 0xFFFFFC00, 0, 181, 108, // FCVTZU_64S_float2int
-        0x9E600000, 0xFFFFFC00, 0, 181, 108, // FCVTNS_64D_float2int
-        0x9E610000, 0xFFFFFC00, 0, 181, 108, // FCVTNU_64D_float2int
-        0x9E620000, 0xFFFFFC00, 0, 181, 108, // SCVTF_D64_float2int
-        0x9E630000, 0xFFFFFC00, 0, 181, 108, // UCVTF_D64_float2int
-        0x9E640000, 0xFFFFFC00, 0, 181, 108, // FCVTAS_64D_float2int
-        0x9E650000, 0xFFFFFC00, 0, 181, 108, // FCVTAU_64D_float2int
-        0x9E660000, 0xFFFFFC00, 0, 181, 108, // FMOV_64D_float2int
-        0x9E670000, 0xFFFFFC00, 0, 181, 108, // FMOV_D64_float2int
-        0x9E680000, 0xFFFFFC00, 0, 181, 108, // FCVTPS_64D_float2int
-        0x9E690000, 0xFFFFFC00, 0, 181, 108, // FCVTPU_64D_float2int
-        0x9E700000, 0xFFFFFC00, 0, 181, 108, // FCVTMS_64D_float2int
-        0x9E710000, 0xFFFFFC00, 0, 181, 108, // FCVTMU_64D_float2int
-        0x9E780000, 0xFFFFFC00, 0, 181, 108, // FCVTZS_64D_float2int
-        0x9E790000, 0xFFFFFC00, 0, 181, 108, // FCVTZU_64D_float2int
-        0x9EAE0000, 0xFFFFFC00, 0, 181, 108, // FMOV_64VX_float2int
-        0x9EAF0000, 0xFFFFFC00, 0, 181, 108, // FMOV_V64I_float2int
-        0x9EE00000, 0xFFFFFC00, 0, 181, 150, // FCVTNS_64H_float2int
-        0x9EE10000, 0xFFFFFC00, 0, 181, 150, // FCVTNU_64H_float2int
-        0x9EE20000, 0xFFFFFC00, 0, 181, 150, // SCVTF_H64_float2int
-        0x9EE30000, 0xFFFFFC00, 0, 181, 150, // UCVTF_H64_float2int
-        0x9EE40000, 0xFFFFFC00, 0, 181, 150, // FCVTAS_64H_float2int
-        0x9EE50000, 0xFFFFFC00, 0, 181, 150, // FCVTAU_64H_float2int
-        0x9EE60000, 0xFFFFFC00, 0, 181, 150, // FMOV_64H_float2int
-        0x9EE70000, 0xFFFFFC00, 0, 181, 150, // FMOV_H64_float2int
-        0x9EE80000, 0xFFFFFC00, 0, 181, 150, // FCVTPS_64H_float2int
-        0x9EE90000, 0xFFFFFC00, 0, 181, 150, // FCVTPU_64H_float2int
-        0x9EF00000, 0xFFFFFC00, 0, 181, 150, // FCVTMS_64H_float2int
-        0x9EF10000, 0xFFFFFC00, 0, 181, 150, // FCVTMU_64H_float2int
-        0x9EF80000, 0xFFFFFC00, 0, 181, 150, // FCVTZS_64H_float2int
-        0x9EF90000, 0xFFFFFC00, 0, 181, 150, // FCVTZU_64H_float2int
-        0x1E6A0000, 0xFFFFFC00, 0, 181, 152, // FCVTNS_sisd_32D
-        0x1E7A0000, 0xFFFFFC00, 0, 181, 152, // FCVTAS_sisd_32D
-        0x1E720000, 0xFFFFFC00, 0, 181, 152, // FCVTPS_sisd_32D
-        0x1E740000, 0xFFFFFC00, 0, 181, 152, // FCVTMS_sisd_32D
-        0x1E760000, 0xFFFFFC00, 0, 181, 152, // FCVTZS_sisd_32D
-        0x1E7C0000, 0xFFFFFC00, 0, 181, 152, // SCVTF_sisd_32D
-        0x1E6B0000, 0xFFFFFC00, 0, 181, 152, // FCVTNU_sisd_32D
-        0x1E7B0000, 0xFFFFFC00, 0, 181, 152, // FCVTAU_sisd_32D
-        0x1E730000, 0xFFFFFC00, 0, 181, 152, // FCVTPU_sisd_32D
-        0x1E750000, 0xFFFFFC00, 0, 181, 152, // FCVTMU_sisd_32D
-        0x1E770000, 0xFFFFFC00, 0, 181, 152, // FCVTZU_sisd_32D
-        0x1E7D0000, 0xFFFFFC00, 0, 181, 152, // UCVTF_sisd_32D
-        0x1EEA0000, 0xFFFFFC00, 0, 181, 152, // FCVTNS_sisd_32H
-        0x1EFA0000, 0xFFFFFC00, 0, 181, 152, // FCVTAS_sisd_32H
-        0x1EF20000, 0xFFFFFC00, 0, 181, 152, // FCVTPS_sisd_32H
-        0x1EF40000, 0xFFFFFC00, 0, 181, 152, // FCVTMS_sisd_32H
-        0x1EF60000, 0xFFFFFC00, 0, 181, 152, // FCVTZS_sisd_32H
-        0x1EFC0000, 0xFFFFFC00, 0, 181, 152, // SCVTF_sisd_32H
-        0x1EEB0000, 0xFFFFFC00, 0, 181, 152, // FCVTNU_sisd_32H
-        0x1EFB0000, 0xFFFFFC00, 0, 181, 152, // FCVTAU_sisd_32H
-        0x1EF30000, 0xFFFFFC00, 0, 181, 152, // FCVTPU_sisd_32H
-        0x1EF50000, 0xFFFFFC00, 0, 181, 152, // FCVTMU_sisd_32H
-        0x1EF70000, 0xFFFFFC00, 0, 181, 152, // FCVTZU_sisd_32H
-        0x1EFD0000, 0xFFFFFC00, 0, 181, 152, // UCVTF_sisd_32H
-        0x9EEA0000, 0xFFFFFC00, 0, 181, 152, // FCVTNS_sisd_64H
-        0x9EFA0000, 0xFFFFFC00, 0, 181, 152, // FCVTAS_sisd_64H
-        0x9EF20000, 0xFFFFFC00, 0, 181, 152, // FCVTPS_sisd_64H
-        0x9EF40000, 0xFFFFFC00, 0, 181, 152, // FCVTMS_sisd_64H
-        0x9EF60000, 0xFFFFFC00, 0, 181, 152, // FCVTZS_sisd_64H
-        0x9EFC0000, 0xFFFFFC00, 0, 181, 152, // SCVTF_sisd_64H
-        0x9EEB0000, 0xFFFFFC00, 0, 181, 152, // FCVTNU_sisd_64H
-        0x9EFB0000, 0xFFFFFC00, 0, 181, 152, // FCVTAU_sisd_64H
-        0x9EF30000, 0xFFFFFC00, 0, 181, 152, // FCVTPU_sisd_64H
-        0x9EF50000, 0xFFFFFC00, 0, 181, 152, // FCVTMU_sisd_64H
-        0x9EF70000, 0xFFFFFC00, 0, 181, 152, // FCVTZU_sisd_64H
-        0x9EFD0000, 0xFFFFFC00, 0, 181, 152, // UCVTF_sisd_64H
-        0x9E2A0000, 0xFFFFFC00, 0, 181, 152, // FCVTNS_sisd_64S
-        0x9E3A0000, 0xFFFFFC00, 0, 181, 152, // FCVTAS_sisd_64S
-        0x9E320000, 0xFFFFFC00, 0, 181, 152, // FCVTPS_sisd_64S
-        0x9E340000, 0xFFFFFC00, 0, 181, 152, // FCVTMS_sisd_64S
-        0x9E360000, 0xFFFFFC00, 0, 181, 152, // FCVTZS_sisd_64S
-        0x9E3C0000, 0xFFFFFC00, 0, 181, 152, // SCVTF_sisd_64S
-        0x9E2B0000, 0xFFFFFC00, 0, 181, 152, // FCVTNU_sisd_64S
-        0x9E3B0000, 0xFFFFFC00, 0, 181, 152, // FCVTAU_sisd_64S
-        0x9E330000, 0xFFFFFC00, 0, 181, 152, // FCVTPU_sisd_64S
-        0x9E350000, 0xFFFFFC00, 0, 181, 152, // FCVTMU_sisd_64S
-        0x9E370000, 0xFFFFFC00, 0, 181, 152, // FCVTZU_sisd_64S
-        0x9E3D0000, 0xFFFFFC00, 0, 181, 152, // UCVTF_sisd_64S
-        0x1E204000, 0xFFFFFC00, 0, 182, 108, // FMOV_S_floatdp1
-        0x1E20C000, 0xFFFFFC00, 0, 182, 108, // FABS_S_floatdp1
-        0x1E214000, 0xFFFFFC00, 0, 182, 108, // FNEG_S_floatdp1
-        0x1E21C000, 0xFFFFFC00, 0, 182, 108, // FSQRT_S_floatdp1
-        0x1E22C000, 0xFFFFFC00, 0, 182, 108, // FCVT_DS_floatdp1
-        0x1E23C000, 0xFFFFFC00, 0, 182, 108, // FCVT_HS_floatdp1
-        0x1E244000, 0xFFFFFC00, 0, 183, 108, // FRINTN_S_floatdp1
-        0x1E24C000, 0xFFFFFC00, 0, 183, 108, // FRINTP_S_floatdp1
-        0x1E254000, 0xFFFFFC00, 0, 183, 108, // FRINTM_S_floatdp1
-        0x1E25C000, 0xFFFFFC00, 0, 183, 108, // FRINTZ_S_floatdp1
-        0x1E264000, 0xFFFFFC00, 0, 183, 108, // FRINTA_S_floatdp1
-        0x1E274000, 0xFFFFFC00, 0, 183, 108, // FRINTX_S_floatdp1
-        0x1E27C000, 0xFFFFFC00, 0, 183, 108, // FRINTI_S_floatdp1
-        0x1E284000, 0xFFFFFC00, 0, 184, 143, // FRINT32Z_S_floatdp1
-        0x1E28C000, 0xFFFFFC00, 0, 184, 143, // FRINT32X_S_floatdp1
-        0x1E294000, 0xFFFFFC00, 0, 184, 143, // FRINT64Z_S_floatdp1
-        0x1E29C000, 0xFFFFFC00, 0, 184, 143, // FRINT64X_S_floatdp1
-        0x1E604000, 0xFFFFFC00, 0, 182, 108, // FMOV_D_floatdp1
-        0x1E60C000, 0xFFFFFC00, 0, 182, 108, // FABS_D_floatdp1
-        0x1E614000, 0xFFFFFC00, 0, 182, 108, // FNEG_D_floatdp1
-        0x1E61C000, 0xFFFFFC00, 0, 182, 108, // FSQRT_D_floatdp1
-        0x1E624000, 0xFFFFFC00, 0, 182, 108, // FCVT_SD_floatdp1
-        0x1E634000, 0xFFFFFC00, 0, 185, 137, // BFCVT_BS_floatdp1
-        0x1E63C000, 0xFFFFFC00, 0, 182, 108, // FCVT_HD_floatdp1
-        0x1E644000, 0xFFFFFC00, 0, 183, 108, // FRINTN_D_floatdp1
-        0x1E64C000, 0xFFFFFC00, 0, 183, 108, // FRINTP_D_floatdp1
-        0x1E654000, 0xFFFFFC00, 0, 183, 108, // FRINTM_D_floatdp1
-        0x1E65C000, 0xFFFFFC00, 0, 183, 108, // FRINTZ_D_floatdp1
-        0x1E664000, 0xFFFFFC00, 0, 183, 108, // FRINTA_D_floatdp1
-        0x1E674000, 0xFFFFFC00, 0, 183, 108, // FRINTX_D_floatdp1
-        0x1E67C000, 0xFFFFFC00, 0, 183, 108, // FRINTI_D_floatdp1
-        0x1E684000, 0xFFFFFC00, 0, 184, 143, // FRINT32Z_D_floatdp1
-        0x1E68C000, 0xFFFFFC00, 0, 184, 143, // FRINT32X_D_floatdp1
-        0x1E694000, 0xFFFFFC00, 0, 184, 143, // FRINT64Z_D_floatdp1
-        0x1E69C000, 0xFFFFFC00, 0, 184, 143, // FRINT64X_D_floatdp1
-        0x1EE04000, 0xFFFFFC00, 0, 182, 150, // FMOV_H_floatdp1
-        0x1EE0C000, 0xFFFFFC00, 0, 182, 150, // FABS_H_floatdp1
-        0x1EE14000, 0xFFFFFC00, 0, 182, 150, // FNEG_H_floatdp1
-        0x1EE1C000, 0xFFFFFC00, 0, 182, 150, // FSQRT_H_floatdp1
-        0x1EE24000, 0xFFFFFC00, 0, 182, 108, // FCVT_SH_floatdp1
-        0x1EE2C000, 0xFFFFFC00, 0, 182, 108, // FCVT_DH_floatdp1
-        0x1EE44000, 0xFFFFFC00, 0, 183, 150, // FRINTN_H_floatdp1
-        0x1EE4C000, 0xFFFFFC00, 0, 183, 150, // FRINTP_H_floatdp1
-        0x1EE54000, 0xFFFFFC00, 0, 183, 150, // FRINTM_H_floatdp1
-        0x1EE5C000, 0xFFFFFC00, 0, 183, 150, // FRINTZ_H_floatdp1
-        0x1EE64000, 0xFFFFFC00, 0, 183, 150, // FRINTA_H_floatdp1
-        0x1EE74000, 0xFFFFFC00, 0, 183, 150, // FRINTX_H_floatdp1
-        0x1EE7C000, 0xFFFFFC00, 0, 183, 150, // FRINTI_H_floatdp1
-        0x1E202000, 0xFFE0FC1F, 0, 186, 108, // FCMP_S_floatcmp
-        0x1E202008, 0xFFFFFC1F, 0, 186, 108, // FCMP_SZ_floatcmp
-        0x1E202010, 0xFFE0FC1F, 0, 186, 108, // FCMPE_S_floatcmp
-        0x1E202018, 0xFFFFFC1F, 0, 186, 108, // FCMPE_SZ_floatcmp
-        0x1E20A000, 0xFFE0FC1F, 0, 186, 153, // FCMTL_S_floatcmp
-        0x1E20A008, 0xFFE0FC1F, 0, 186, 153, // FCMTLMG_S_floatcmp
-        0x1E602000, 0xFFE0FC1F, 0, 186, 108, // FCMP_D_floatcmp
-        0x1E602008, 0xFFFFFC1F, 0, 186, 108, // FCMP_DZ_floatcmp
-        0x1E602010, 0xFFE0FC1F, 0, 186, 108, // FCMPE_D_floatcmp
-        0x1E602018, 0xFFFFFC1F, 0, 186, 108, // FCMPE_DZ_floatcmp
-        0x1E60A000, 0xFFE0FC1F, 0, 186, 153, // FCMTL_D_floatcmp
-        0x1E60A008, 0xFFE0FC1F, 0, 186, 153, // FCMTLMG_D_floatcmp
-        0x1EE02000, 0xFFE0FC1F, 0, 186, 150, // FCMP_H_floatcmp
-        0x1EE02008, 0xFFFFFC1F, 0, 186, 150, // FCMP_HZ_floatcmp
-        0x1EE02010, 0xFFE0FC1F, 0, 186, 150, // FCMPE_H_floatcmp
-        0x1EE02018, 0xFFFFFC1F, 0, 186, 150, // FCMPE_HZ_floatcmp
-        0x1EE0A000, 0xFFE0FC1F, 0, 186, 153, // FCMTL_H_floatcmp
-        0x1EE0A008, 0xFFE0FC1F, 0, 186, 153, // FCMTLMG_H_floatcmp
-        0x1E201000, 0xFFE01FE0, 0, 187, 108, // FMOV_S_floatimm
-        0x1E601000, 0xFFE01FE0, 0, 187, 108, // FMOV_D_floatimm
-        0x1EE01000, 0xFFE01FE0, 0, 187, 150, // FMOV_H_floatimm
-        0x1E200400, 0xFFE00C10, 0, 188, 108, // FCCMP_S_floatccmp
-        0x1E200410, 0xFFE00C10, 0, 188, 108, // FCCMPE_S_floatccmp
-        0x1E600400, 0xFFE00C10, 0, 188, 108, // FCCMP_D_floatccmp
-        0x1E600410, 0xFFE00C10, 0, 188, 108, // FCCMPE_D_floatccmp
-        0x1EE00400, 0xFFE00C10, 0, 188, 150, // FCCMP_H_floatccmp
-        0x1EE00410, 0xFFE00C10, 0, 188, 150, // FCCMPE_H_floatccmp
-        0x1E200800, 0xFFE0FC00, 0, 189, 108, // FMUL_S_floatdp2
-        0x1E201800, 0xFFE0FC00, 0, 190, 108, // FDIV_S_floatdp2
-        0x1E202800, 0xFFE0FC00, 0, 191, 108, // FADD_S_floatdp2
-        0x1E203800, 0xFFE0FC00, 0, 191, 108, // FSUB_S_floatdp2
-        0x1E204800, 0xFFE0FC00, 0, 192, 108, // FMAX_S_floatdp2
-        0x1E205800, 0xFFE0FC00, 0, 192, 108, // FMIN_S_floatdp2
-        0x1E206800, 0xFFE0FC00, 0, 192, 108, // FMAXNM_S_floatdp2
-        0x1E207800, 0xFFE0FC00, 0, 192, 108, // FMINNM_S_floatdp2
-        0x1E208800, 0xFFE0FC00, 0, 189, 108, // FNMUL_S_floatdp2
-        0x1E20A800, 0xFFE0FC00, 0, 192, 153, // FMAXINM_S_floatdp2
-        0x1E20B800, 0xFFE0FC00, 0, 192, 153, // FMININM_S_floatdp2
-        0x1E20C800, 0xFFE0FC00, 0, 192, 153, // FMAXMG_S_floatdp2
-        0x1E20D800, 0xFFE0FC00, 0, 192, 153, // FMINMG_S_floatdp2
-        0x1E20E800, 0xFFE0FC00, 0, 192, 153, // FMAXMGINM_S_floatdp2
-        0x1E20F800, 0xFFE0FC00, 0, 192, 153, // FMINMGINM_S_floatdp2
-        0x1E600800, 0xFFE0FC00, 0, 189, 108, // FMUL_D_floatdp2
-        0x1E601800, 0xFFE0FC00, 0, 190, 108, // FDIV_D_floatdp2
-        0x1E602800, 0xFFE0FC00, 0, 191, 108, // FADD_D_floatdp2
-        0x1E603800, 0xFFE0FC00, 0, 191, 108, // FSUB_D_floatdp2
-        0x1E604800, 0xFFE0FC00, 0, 192, 108, // FMAX_D_floatdp2
-        0x1E605800, 0xFFE0FC00, 0, 192, 108, // FMIN_D_floatdp2
-        0x1E606800, 0xFFE0FC00, 0, 192, 108, // FMAXNM_D_floatdp2
-        0x1E607800, 0xFFE0FC00, 0, 192, 108, // FMINNM_D_floatdp2
-        0x1E608800, 0xFFE0FC00, 0, 189, 108, // FNMUL_D_floatdp2
-        0x1E60A800, 0xFFE0FC00, 0, 192, 153, // FMAXINM_D_floatdp2
-        0x1E60B800, 0xFFE0FC00, 0, 192, 153, // FMININM_D_floatdp2
-        0x1E60C800, 0xFFE0FC00, 0, 192, 153, // FMAXMG_D_floatdp2
-        0x1E60D800, 0xFFE0FC00, 0, 192, 153, // FMINMG_D_floatdp2
-        0x1E60E800, 0xFFE0FC00, 0, 192, 153, // FMAXMGINM_D_floatdp2
-        0x1E60F800, 0xFFE0FC00, 0, 192, 153, // FMINMGINM_D_floatdp2
-        0x1EE00800, 0xFFE0FC00, 0, 189, 150, // FMUL_H_floatdp2
-        0x1EE01800, 0xFFE0FC00, 0, 190, 150, // FDIV_H_floatdp2
-        0x1EE02800, 0xFFE0FC00, 0, 191, 150, // FADD_H_floatdp2
-        0x1EE03800, 0xFFE0FC00, 0, 191, 150, // FSUB_H_floatdp2
-        0x1EE04800, 0xFFE0FC00, 0, 192, 150, // FMAX_H_floatdp2
-        0x1EE05800, 0xFFE0FC00, 0, 192, 150, // FMIN_H_floatdp2
-        0x1EE06800, 0xFFE0FC00, 0, 192, 150, // FMAXNM_H_floatdp2
-        0x1EE07800, 0xFFE0FC00, 0, 192, 150, // FMINNM_H_floatdp2
-        0x1EE08800, 0xFFE0FC00, 0, 189, 150, // FNMUL_H_floatdp2
-        0x1EE0A800, 0xFFE0FC00, 0, 192, 153, // FMAXINM_H_floatdp2
-        0x1EE0B800, 0xFFE0FC00, 0, 192, 153, // FMININM_H_floatdp2
-        0x1EE0C800, 0xFFE0FC00, 0, 192, 153, // FMAXMG_H_floatdp2
-        0x1EE0D800, 0xFFE0FC00, 0, 192, 153, // FMINMG_H_floatdp2
-        0x1EE0E800, 0xFFE0FC00, 0, 192, 153, // FMAXMGINM_H_floatdp2
-        0x1EE0F800, 0xFFE0FC00, 0, 192, 153, // FMINMGINM_H_floatdp2
-        0x1E200C00, 0xFFE00C00, 0, 193, 108, // FCSEL_S_floatsel
-        0x1E600C00, 0xFFE00C00, 0, 193, 108, // FCSEL_D_floatsel
-        0x1EE00C00, 0xFFE00C00, 0, 193, 150, // FCSEL_H_floatsel
-        0x1F000000, 0xFFE08000, 0, 194, 108, // FMADD_S_floatdp3
-        0x1F008000, 0xFFE08000, 0, 194, 108, // FMSUB_S_floatdp3
-        0x1F200000, 0xFFE08000, 0, 194, 108, // FNMADD_S_floatdp3
-        0x1F208000, 0xFFE08000, 0, 194, 108, // FNMSUB_S_floatdp3
-        0x1F400000, 0xFFE08000, 0, 194, 108, // FMADD_D_floatdp3
-        0x1F408000, 0xFFE08000, 0, 194, 108, // FMSUB_D_floatdp3
-        0x1F600000, 0xFFE08000, 0, 194, 108, // FNMADD_D_floatdp3
-        0x1F608000, 0xFFE08000, 0, 194, 108, // FNMSUB_D_floatdp3
-        0x1FC00000, 0xFFE08000, 0, 194, 150, // FMADD_H_floatdp3
-        0x1FC08000, 0xFFE08000, 0, 194, 150, // FMSUB_H_floatdp3
-        0x1FE00000, 0xFFE08000, 0, 194, 150, // FNMADD_H_floatdp3
-        0x1FE08000, 0xFFE08000, 0, 194, 150, // FNMSUB_H_floatdp3
+        0x4E284800, 0xFFFFFC00, 0, 88, 128, // AESE_B_cryptoaes
+        0x4E285800, 0xFFFFFC00, 0, 88, 128, // AESD_B_cryptoaes
+        0x4E286800, 0xFFFFFC00, 0, 88, 128, // AESMC_B_cryptoaes
+        0x4E287800, 0xFFFFFC00, 0, 88, 128, // AESIMC_B_cryptoaes
+        0x5E000000, 0xFFE0FC00, 0, 89, 129, // SHA1C_QSV_cryptosha3
+        0x5E001000, 0xFFE0FC00, 0, 89, 129, // SHA1P_QSV_cryptosha3
+        0x5E002000, 0xFFE0FC00, 0, 89, 129, // SHA1M_QSV_cryptosha3
+        0x5E003000, 0xFFE0FC00, 0, 89, 129, // SHA1SU0_VVV_cryptosha3
+        0x5E004000, 0xFFE0FC00, 0, 90, 130, // SHA256H_QQV_cryptosha3
+        0x5E005000, 0xFFE0FC00, 0, 90, 130, // SHA256H2_QQV_cryptosha3
+        0x5E006000, 0xFFE0FC00, 0, 89, 130, // SHA256SU1_VVV_cryptosha3
+        0x5E280800, 0xFFFFFC00, 0, 91, 129, // SHA1H_SS_cryptosha2
+        0x5E281800, 0xFFFFFC00, 0, 91, 129, // SHA1SU1_VV_cryptosha2
+        0x5E282800, 0xFFFFFC00, 0, 91, 130, // SHA256SU0_VV_cryptosha2
+        0x5E000400, 0xFFE0FC00, 19, 92, 100, // DUP_asisdone_only
+        0x5E401C00, 0xFFE0FC00, 0, 93, 131, // FMULX_asisdsamefp16_only
+        0x5E402400, 0xFFE0FC00, 0, 94, 131, // FCMEQ_asisdsamefp16_only
+        0x5E403C00, 0xFFE0FC00, 0, 93, 131, // FRECPS_asisdsamefp16_only
+        0x5EC03C00, 0xFFE0FC00, 0, 93, 131, // FRSQRTS_asisdsamefp16_only
+        0x7E402400, 0xFFE0FC00, 0, 94, 131, // FCMGE_asisdsamefp16_only
+        0x7E402C00, 0xFFE0FC00, 0, 94, 131, // FACGE_asisdsamefp16_only
+        0x7EC01400, 0xFFE0FC00, 0, 93, 131, // FABD_asisdsamefp16_only
+        0x7EC02400, 0xFFE0FC00, 0, 94, 131, // FCMGT_asisdsamefp16_only
+        0x7EC02C00, 0xFFE0FC00, 0, 94, 131, // FACGT_asisdsamefp16_only
+        0x5E79A800, 0xFFFFFC00, 0, 95, 131, // FCVTNS_asisdmiscfp16_R
+        0x5E79B800, 0xFFFFFC00, 0, 95, 131, // FCVTMS_asisdmiscfp16_R
+        0x5E79C800, 0xFFFFFC00, 0, 96, 131, // FCVTAS_asisdmiscfp16_R
+        0x5E79D800, 0xFFFFFC00, 0, 96, 131, // SCVTF_asisdmiscfp16_R
+        0x5EF8C800, 0xFFFFFC00, 0, 97, 131, // FCMGT_asisdmiscfp16_FZ
+        0x5EF8D800, 0xFFFFFC00, 0, 97, 131, // FCMEQ_asisdmiscfp16_FZ
+        0x5EF8E800, 0xFFFFFC00, 0, 96, 131, // FCMLT_asisdmiscfp16_FZ
+        0x5EF9A800, 0xFFFFFC00, 0, 95, 131, // FCVTPS_asisdmiscfp16_R
+        0x5EF9B800, 0xFFFFFC00, 0, 95, 131, // FCVTZS_asisdmiscfp16_R
+        0x5EF9D800, 0xFFFFFC00, 0, 96, 131, // FRECPE_asisdmiscfp16_R
+        0x5EF9F800, 0xFFFFFC00, 0, 96, 131, // FRECPX_asisdmiscfp16_R
+        0x7E79A800, 0xFFFFFC00, 0, 95, 131, // FCVTNU_asisdmiscfp16_R
+        0x7E79B800, 0xFFFFFC00, 0, 95, 131, // FCVTMU_asisdmiscfp16_R
+        0x7E79C800, 0xFFFFFC00, 0, 96, 131, // FCVTAU_asisdmiscfp16_R
+        0x7E79D800, 0xFFFFFC00, 0, 96, 131, // UCVTF_asisdmiscfp16_R
+        0x7EF8C800, 0xFFFFFC00, 0, 97, 131, // FCMGE_asisdmiscfp16_FZ
+        0x7EF8D800, 0xFFFFFC00, 0, 97, 131, // FCMLE_asisdmiscfp16_FZ
+        0x7EF9A800, 0xFFFFFC00, 0, 95, 131, // FCVTPU_asisdmiscfp16_R
+        0x7EF9B800, 0xFFFFFC00, 0, 95, 131, // FCVTZU_asisdmiscfp16_R
+        0x7EF9D800, 0xFFFFFC00, 0, 96, 131, // FRSQRTE_asisdmiscfp16_R
+        0x7E008400, 0xFF20FC00, 20, 98, 132, // SQRDMLAH_asisdsame2_only
+        0x7E008C00, 0xFF20FC00, 20, 98, 132, // SQRDMLSH_asisdsame2_only
+        0x5E203800, 0xFF3FFC00, 0, 99, 100, // SUQADD_asisdmisc_R
+        0x5E207800, 0xFF3FFC00, 0, 99, 100, // SQABS_asisdmisc_R
+        0x5EE08800, 0xFFFFFC00, 0, 100, 100, // CMGT_asisdmisc_Z
+        0x5EE09800, 0xFFFFFC00, 0, 100, 100, // CMEQ_asisdmisc_Z
+        0x5EE0A800, 0xFFFFFC00, 0, 99, 100, // CMLT_asisdmisc_Z
+        0x5EE0B800, 0xFFFFFC00, 0, 99, 100, // ABS_asisdmisc_R
+        0x5E214800, 0xFF3FFC00, 17, 99, 100, // SQXTN_asisdmisc_N
+        0x5E21A800, 0xFFBFFC00, 0, 101, 100, // FCVTNS_asisdmisc_R
+        0x5E21B800, 0xFFBFFC00, 0, 101, 100, // FCVTMS_asisdmisc_R
+        0x5E21C800, 0xFFBFFC00, 0, 102, 100, // FCVTAS_asisdmisc_R
+        0x5E21D800, 0xFFBFFC00, 0, 102, 100, // SCVTF_asisdmisc_R
+        0x5EA0C800, 0xFFBFFC00, 0, 103, 100, // FCMGT_asisdmisc_FZ
+        0x5EA0D800, 0xFFBFFC00, 0, 103, 100, // FCMEQ_asisdmisc_FZ
+        0x5EA0E800, 0xFFBFFC00, 0, 102, 100, // FCMLT_asisdmisc_FZ
+        0x5EA1A800, 0xFFBFFC00, 0, 101, 100, // FCVTPS_asisdmisc_R
+        0x5EA1B800, 0xFFBFFC00, 0, 101, 100, // FCVTZS_asisdmisc_R
+        0x5EA1D800, 0xFFBFFC00, 0, 102, 100, // FRECPE_asisdmisc_R
+        0x5EA1F800, 0xFFBFFC00, 0, 102, 100, // FRECPX_asisdmisc_R
+        0x7E203800, 0xFF3FFC00, 0, 99, 100, // USQADD_asisdmisc_R
+        0x7E207800, 0xFF3FFC00, 0, 99, 100, // SQNEG_asisdmisc_R
+        0x7EE08800, 0xFFFFFC00, 0, 100, 100, // CMGE_asisdmisc_Z
+        0x7EE09800, 0xFFFFFC00, 0, 100, 100, // CMLE_asisdmisc_Z
+        0x7EE0B800, 0xFFFFFC00, 0, 99, 100, // NEG_asisdmisc_R
+        0x7E212800, 0xFF3FFC00, 17, 99, 100, // SQXTUN_asisdmisc_N
+        0x7E214800, 0xFF3FFC00, 17, 99, 100, // UQXTN_asisdmisc_N
+        0x7E616800, 0xFFFFFC00, 0, 99, 100, // FCVTXN_asisdmisc_N
+        0x7E21A800, 0xFFBFFC00, 0, 101, 100, // FCVTNU_asisdmisc_R
+        0x7E21B800, 0xFFBFFC00, 0, 101, 100, // FCVTMU_asisdmisc_R
+        0x7E21C800, 0xFFBFFC00, 0, 102, 100, // FCVTAU_asisdmisc_R
+        0x7E21D800, 0xFFBFFC00, 0, 102, 100, // UCVTF_asisdmisc_R
+        0x7EA0C800, 0xFFBFFC00, 0, 103, 100, // FCMGE_asisdmisc_FZ
+        0x7EA0D800, 0xFFBFFC00, 0, 103, 100, // FCMLE_asisdmisc_FZ
+        0x7EA1A800, 0xFFBFFC00, 0, 101, 100, // FCVTPU_asisdmisc_R
+        0x7EA1B800, 0xFFBFFC00, 0, 101, 100, // FCVTZU_asisdmisc_R
+        0x7EA1D800, 0xFFBFFC00, 0, 102, 100, // FRSQRTE_asisdmisc_R
+        0x5EF1B800, 0xFFFFFC00, 0, 99, 100, // ADDP_asisdpair_only
+        0x5E30C800, 0xFFFFFC00, 0, 104, 131, // FMAXNMP_asisdpair_only_H
+        0x5E30D800, 0xFFFFFC00, 0, 102, 131, // FADDP_asisdpair_only_H
+        0x5E30F800, 0xFFFFFC00, 0, 104, 131, // FMAXP_asisdpair_only_H
+        0x5EB0C800, 0xFFFFFC00, 0, 104, 131, // FMINNMP_asisdpair_only_H
+        0x5EB0F800, 0xFFFFFC00, 0, 104, 131, // FMINP_asisdpair_only_H
+        0x7E30C800, 0xFFBFFC00, 0, 104, 100, // FMAXNMP_asisdpair_only_SD
+        0x7E30D800, 0xFFBFFC00, 0, 102, 100, // FADDP_asisdpair_only_SD
+        0x7E30F800, 0xFFBFFC00, 0, 104, 100, // FMAXP_asisdpair_only_SD
+        0x7EB0C800, 0xFFBFFC00, 0, 104, 100, // FMINNMP_asisdpair_only_SD
+        0x7EB0F800, 0xFFBFFC00, 0, 104, 100, // FMINP_asisdpair_only_SD
+        0x5E209000, 0xFF20FC00, 20, 105, 100, // SQDMLAL_asisddiff_only
+        0x5E20B000, 0xFF20FC00, 20, 105, 100, // SQDMLSL_asisddiff_only
+        0x5E20D000, 0xFF20FC00, 20, 106, 100, // SQDMULL_asisddiff_only
+        0x5E200C00, 0xFF20FC00, 0, 107, 100, // SQADD_asisdsame_only
+        0x5E202C00, 0xFF20FC00, 0, 107, 100, // SQSUB_asisdsame_only
+        0x5EE03400, 0xFFE0FC00, 0, 108, 100, // CMGT_asisdsame_only
+        0x5EE03C00, 0xFFE0FC00, 0, 108, 100, // CMGE_asisdsame_only
+        0x5EE04400, 0xFFE0FC00, 0, 109, 100, // SSHL_asisdsame_only
+        0x5E204C00, 0xFF20FC00, 0, 109, 100, // SQSHL_asisdsame_only
+        0x5EE05400, 0xFFE0FC00, 0, 109, 100, // SRSHL_asisdsame_only
+        0x5E205C00, 0xFF20FC00, 0, 109, 100, // SQRSHL_asisdsame_only
+        0x5EE08400, 0xFFE0FC00, 0, 107, 100, // ADD_asisdsame_only
+        0x5EE08C00, 0xFFE0FC00, 0, 107, 100, // CMTST_asisdsame_only
+        0x5E20B400, 0xFF20FC00, 20, 107, 100, // SQDMULH_asisdsame_only
+        0x5E20DC00, 0xFFA0FC00, 0, 110, 100, // FMULX_asisdsame_only
+        0x5E20E400, 0xFFA0FC00, 0, 111, 100, // FCMEQ_asisdsame_only
+        0x5E20FC00, 0xFFA0FC00, 0, 110, 100, // FRECPS_asisdsame_only
+        0x5EA0FC00, 0xFFA0FC00, 0, 110, 100, // FRSQRTS_asisdsame_only
+        0x7E200C00, 0xFF20FC00, 0, 107, 100, // UQADD_asisdsame_only
+        0x7E202C00, 0xFF20FC00, 0, 107, 100, // UQSUB_asisdsame_only
+        0x7EE03400, 0xFFE0FC00, 0, 108, 100, // CMHI_asisdsame_only
+        0x7EE03C00, 0xFFE0FC00, 0, 108, 100, // CMHS_asisdsame_only
+        0x7EE04400, 0xFFE0FC00, 0, 109, 100, // USHL_asisdsame_only
+        0x7E204C00, 0xFF20FC00, 0, 109, 100, // UQSHL_asisdsame_only
+        0x7EE05400, 0xFFE0FC00, 0, 109, 100, // URSHL_asisdsame_only
+        0x7E205C00, 0xFF20FC00, 0, 109, 100, // UQRSHL_asisdsame_only
+        0x7EE08400, 0xFFE0FC00, 0, 107, 100, // SUB_asisdsame_only
+        0x7EE08C00, 0xFFE0FC00, 0, 107, 100, // CMEQ_asisdsame_only
+        0x7E20B400, 0xFF20FC00, 20, 107, 100, // SQRDMULH_asisdsame_only
+        0x7E20E400, 0xFFA0FC00, 0, 111, 100, // FCMGE_asisdsame_only
+        0x7E20EC00, 0xFFA0FC00, 0, 111, 100, // FACGE_asisdsame_only
+        0x7EA0D400, 0xFFA0FC00, 0, 110, 100, // FABD_asisdsame_only
+        0x7EA0E400, 0xFFA0FC00, 0, 111, 100, // FCMGT_asisdsame_only
+        0x7EA0EC00, 0xFFA0FC00, 0, 111, 100, // FACGT_asisdsame_only
+        0x5F400400, 0xFFC0FC00, 0, 112, 100, // SSHR_asisdshf_R
+        0x5F401400, 0xFFC0FC00, 0, 112, 100, // SSRA_asisdshf_R
+        0x5F402400, 0xFFC0FC00, 0, 112, 100, // SRSHR_asisdshf_R
+        0x5F403400, 0xFFC0FC00, 0, 112, 100, // SRSRA_asisdshf_R
+        0x5F405400, 0xFFC0FC00, 0, 113, 100, // SHL_asisdshf_R
+        0x5F007400, 0xFF80FC00, 21, 114, 100, // SQSHL_asisdshf_R
+        0x5F009400, 0xFF80FC00, 22, 115, 100, // SQSHRN_asisdshf_N
+        0x5F009C00, 0xFF80FC00, 22, 115, 100, // SQRSHRN_asisdshf_N
+        0x5F00E400, 0xFF80FC00, 23, 113, 100, // SCVTF_asisdshf_C
+        0x5F00FC00, 0xFF80FC00, 23, 113, 100, // FCVTZS_asisdshf_C
+        0x7F400400, 0xFFC0FC00, 0, 112, 100, // USHR_asisdshf_R
+        0x7F401400, 0xFFC0FC00, 0, 112, 100, // USRA_asisdshf_R
+        0x7F402400, 0xFFC0FC00, 0, 112, 100, // URSHR_asisdshf_R
+        0x7F403400, 0xFFC0FC00, 0, 112, 100, // URSRA_asisdshf_R
+        0x7F404400, 0xFFC0FC00, 0, 113, 100, // SRI_asisdshf_R
+        0x7F405400, 0xFFC0FC00, 0, 113, 100, // SLI_asisdshf_R
+        0x7F006400, 0xFF80FC00, 21, 114, 100, // SQSHLU_asisdshf_R
+        0x7F007400, 0xFF80FC00, 21, 114, 100, // UQSHL_asisdshf_R
+        0x7F008400, 0xFF80FC00, 22, 115, 100, // SQSHRUN_asisdshf_N
+        0x7F008C00, 0xFF80FC00, 22, 115, 100, // SQRSHRUN_asisdshf_N
+        0x7F009400, 0xFF80FC00, 22, 115, 100, // UQSHRN_asisdshf_N
+        0x7F009C00, 0xFF80FC00, 22, 115, 100, // UQRSHRN_asisdshf_N
+        0x7F00E400, 0xFF80FC00, 23, 113, 100, // UCVTF_asisdshf_C
+        0x7F00FC00, 0xFF80FC00, 23, 113, 100, // FCVTZU_asisdshf_C
+        0x5F003000, 0xFF00F400, 20, 116, 100, // SQDMLAL_asisdelem_L
+        0x5F007000, 0xFF00F400, 20, 116, 100, // SQDMLSL_asisdelem_L
+        0x5F00B000, 0xFF00F400, 20, 117, 100, // SQDMULL_asisdelem_L
+        0x5F00C000, 0xFF00F400, 20, 118, 100, // SQDMULH_asisdelem_R
+        0x5F00D000, 0xFF00F400, 20, 118, 100, // SQRDMULH_asisdelem_R
+        0x5F001000, 0xFFC0F400, 0, 116, 131, // FMLA_asisdelem_RH_H
+        0x5F005000, 0xFFC0F400, 0, 116, 131, // FMLS_asisdelem_RH_H
+        0x5F009000, 0xFFC0F400, 0, 117, 131, // FMUL_asisdelem_RH_H
+        0x5F801000, 0xFF80F400, 24, 119, 100, // FMLA_asisdelem_R_SD
+        0x5F805000, 0xFF80F400, 24, 119, 100, // FMLS_asisdelem_R_SD
+        0x5F809000, 0xFF80F400, 24, 120, 100, // FMUL_asisdelem_R_SD
+        0x7F00D000, 0xFF00F400, 20, 121, 132, // SQRDMLAH_asisdelem_R
+        0x7F00F000, 0xFF00F400, 20, 121, 132, // SQRDMLSH_asisdelem_R
+        0x7F009000, 0xFFC0F400, 0, 117, 131, // FMULX_asisdelem_RH_H
+        0x7F809000, 0xFF80F400, 24, 120, 100, // FMULX_asisdelem_R_SD
+        0x0E000000, 0xBFE0FC00, 0, 122, 100, // TBL_asimdtbl_L1_1
+        0x0E001000, 0xBFE0FC00, 0, 122, 100, // TBX_asimdtbl_L1_1
+        0x0E002000, 0xBFE0FC00, 0, 122, 100, // TBL_asimdtbl_L2_2
+        0x0E003000, 0xBFE0FC00, 0, 122, 100, // TBX_asimdtbl_L2_2
+        0x0E004000, 0xBFE0FC00, 0, 122, 100, // TBL_asimdtbl_L3_3
+        0x0E005000, 0xBFE0FC00, 0, 122, 100, // TBX_asimdtbl_L3_3
+        0x0E006000, 0xBFE0FC00, 0, 122, 100, // TBL_asimdtbl_L4_4
+        0x0E007000, 0xBFE0FC00, 0, 122, 100, // TBX_asimdtbl_L4_4
+        0x4E401000, 0xFFE09C00, 0, 122, 133, // LUTI4_asimdtbl_L7
+        0x4E402000, 0xFFE0BC00, 0, 122, 133, // LUTI4_asimdtbl_L5
+        0x4E801000, 0xFFE09C00, 0, 122, 133, // LUTI2_asimdtbl_L5
+        0x4EC00000, 0xFFE08C00, 0, 122, 133, // LUTI2_asimdtbl_L6
+        0x0E001800, 0xBF20FC00, 25, 123, 100, // UZP1_asimdperm_only
+        0x0E002800, 0xBF20FC00, 25, 123, 100, // TRN1_asimdperm_only
+        0x0E003800, 0xBF20FC00, 25, 123, 100, // ZIP1_asimdperm_only
+        0x0E005800, 0xBF20FC00, 25, 123, 100, // UZP2_asimdperm_only
+        0x0E006800, 0xBF20FC00, 25, 123, 100, // TRN2_asimdperm_only
+        0x0E007800, 0xBF20FC00, 25, 123, 100, // ZIP2_asimdperm_only
+        0x2E000000, 0xBFE08400, 26, 124, 100, // EXT_asimdext_only
+        0x0E000400, 0xBFE0FC00, 27, 125, 100, // DUP_asimdins_DV_v
+        0x0E000C00, 0xBFE0FC00, 27, 125, 100, // DUP_asimdins_DR_r
+        0x0E002C00, 0xFFE0FC00, 28, 125, 100, // SMOV_asimdins_W_w
+        0x0E003C00, 0xFFE0FC00, 29, 125, 100, // UMOV_asimdins_W_w
+        0x4E001C00, 0xFFE0FC00, 19, 125, 100, // INS_asimdins_IR_r
+        0x4E002C00, 0xFFE0FC00, 29, 125, 100, // SMOV_asimdins_X_x
+        0x4E083C00, 0xFFEFFC00, 0, 125, 100, // UMOV_asimdins_X_x
+        0x6E000400, 0xFFE08400, 19, 125, 100, // INS_asimdins_IV_v
+        0x0E400400, 0xBFE0FC00, 0, 126, 131, // FMAXNM_asimdsamefp16_only
+        0x0E400C00, 0xBFE0FC00, 0, 126, 131, // FMLA_asimdsamefp16_only
+        0x0E401400, 0xBFE0FC00, 0, 126, 131, // FADD_asimdsamefp16_only
+        0x0E401C00, 0xBFE0FC00, 0, 126, 131, // FMULX_asimdsamefp16_only
+        0x0E402400, 0xBFE0FC00, 0, 127, 131, // FCMEQ_asimdsamefp16_only
+        0x0E403400, 0xBFE0FC00, 0, 128, 131, // FMAX_asimdsamefp16_only
+        0x0E403C00, 0xBFE0FC00, 0, 126, 131, // FRECPS_asimdsamefp16_only
+        0x0EC00400, 0xBFE0FC00, 0, 126, 131, // FMINNM_asimdsamefp16_only
+        0x0EC00C00, 0xBFE0FC00, 0, 126, 131, // FMLS_asimdsamefp16_only
+        0x0EC01400, 0xBFE0FC00, 0, 126, 131, // FSUB_asimdsamefp16_only
+        0x0EC01C00, 0xBFE0FC00, 0, 126, 134, // FAMAX_asimdsamefp16_only
+        0x0EC03400, 0xBFE0FC00, 0, 128, 131, // FMIN_asimdsamefp16_only
+        0x0EC03C00, 0xBFE0FC00, 0, 126, 131, // FRSQRTS_asimdsamefp16_only
+        0x2E400400, 0xBFE0FC00, 0, 126, 131, // FMAXNMP_asimdsamefp16_only
+        0x2E401400, 0xBFE0FC00, 0, 126, 131, // FADDP_asimdsamefp16_only
+        0x2E401C00, 0xBFE0FC00, 0, 126, 131, // FMUL_asimdsamefp16_only
+        0x2E402400, 0xBFE0FC00, 0, 127, 131, // FCMGE_asimdsamefp16_only
+        0x2E402C00, 0xBFE0FC00, 0, 127, 131, // FACGE_asimdsamefp16_only
+        0x2E403400, 0xBFE0FC00, 0, 128, 131, // FMAXP_asimdsamefp16_only
+        0x2E403C00, 0xBFE0FC00, 0, 126, 131, // FDIV_asimdsamefp16_only
+        0x2EC00400, 0xBFE0FC00, 0, 126, 131, // FMINNMP_asimdsamefp16_only
+        0x2EC01400, 0xBFE0FC00, 0, 126, 131, // FABD_asimdsamefp16_only
+        0x2EC01C00, 0xBFE0FC00, 0, 126, 134, // FAMIN_asimdsamefp16_only
+        0x2EC02400, 0xBFE0FC00, 0, 127, 131, // FCMGT_asimdsamefp16_only
+        0x2EC02C00, 0xBFE0FC00, 0, 127, 131, // FACGT_asimdsamefp16_only
+        0x2EC03400, 0xBFE0FC00, 0, 128, 131, // FMINP_asimdsamefp16_only
+        0x2EC03C00, 0xBFE0FC00, 0, 126, 135, // FSCALE_asimdsamefp16_only
+        0x0E798800, 0xBFFFFC00, 0, 129, 131, // FRINTN_asimdmiscfp16_R
+        0x0E799800, 0xBFFFFC00, 0, 129, 131, // FRINTM_asimdmiscfp16_R
+        0x0E79A800, 0xBFFFFC00, 0, 129, 131, // FCVTNS_asimdmiscfp16_R
+        0x0E79B800, 0xBFFFFC00, 0, 129, 131, // FCVTMS_asimdmiscfp16_R
+        0x0E79C800, 0xBFFFFC00, 0, 130, 131, // FCVTAS_asimdmiscfp16_R
+        0x0E79D800, 0xBFFFFC00, 0, 130, 131, // SCVTF_asimdmiscfp16_R
+        0x0EF8C800, 0xBFFFFC00, 0, 131, 131, // FCMGT_asimdmiscfp16_FZ
+        0x0EF8D800, 0xBFFFFC00, 0, 131, 131, // FCMEQ_asimdmiscfp16_FZ
+        0x0EF8E800, 0xBFFFFC00, 0, 130, 131, // FCMLT_asimdmiscfp16_FZ
+        0x0EF8F800, 0xBFFFFC00, 0, 130, 131, // FABS_asimdmiscfp16_R
+        0x0EF98800, 0xBFFFFC00, 0, 129, 131, // FRINTP_asimdmiscfp16_R
+        0x0EF99800, 0xBFFFFC00, 0, 129, 131, // FRINTZ_asimdmiscfp16_R
+        0x0EF9A800, 0xBFFFFC00, 0, 129, 131, // FCVTPS_asimdmiscfp16_R
+        0x0EF9B800, 0xBFFFFC00, 0, 129, 131, // FCVTZS_asimdmiscfp16_R
+        0x0EF9D800, 0xBFFFFC00, 0, 130, 131, // FRECPE_asimdmiscfp16_R
+        0x2E798800, 0xBFFFFC00, 0, 129, 131, // FRINTA_asimdmiscfp16_R
+        0x2E799800, 0xBFFFFC00, 0, 129, 131, // FRINTX_asimdmiscfp16_R
+        0x2E79A800, 0xBFFFFC00, 0, 129, 131, // FCVTNU_asimdmiscfp16_R
+        0x2E79B800, 0xBFFFFC00, 0, 129, 131, // FCVTMU_asimdmiscfp16_R
+        0x2E79C800, 0xBFFFFC00, 0, 130, 131, // FCVTAU_asimdmiscfp16_R
+        0x2E79D800, 0xBFFFFC00, 0, 130, 131, // UCVTF_asimdmiscfp16_R
+        0x2EF8C800, 0xBFFFFC00, 0, 131, 131, // FCMGE_asimdmiscfp16_FZ
+        0x2EF8D800, 0xBFFFFC00, 0, 131, 131, // FCMLE_asimdmiscfp16_FZ
+        0x2EF8F800, 0xBFFFFC00, 0, 130, 131, // FNEG_asimdmiscfp16_R
+        0x2EF99800, 0xBFFFFC00, 0, 129, 131, // FRINTI_asimdmiscfp16_R
+        0x2EF9A800, 0xBFFFFC00, 0, 129, 131, // FCVTPU_asimdmiscfp16_R
+        0x2EF9B800, 0xBFFFFC00, 0, 129, 131, // FCVTZU_asimdmiscfp16_R
+        0x2EF9D800, 0xBFFFFC00, 0, 130, 131, // FRSQRTE_asimdmiscfp16_R
+        0x2EF9F800, 0xBFFFFC00, 0, 130, 131, // FSQRT_asimdmiscfp16_R
+        0x0E009400, 0xBF20FC00, 30, 132, 136, // SDOT_asimdsame2_D
+        0x0E00F400, 0xBFE0FC00, 0, 132, 135, // FCVTN_asimdsame2_H
+        0x0E00FC00, 0xBFE0FC00, 0, 132, 137, // FDOT_asimdsame2_DD
+        0x0E40F400, 0xBFE0FC00, 0, 132, 135, // FCVTN_asimdsame2_D
+        0x0E40FC00, 0xBFE0FC00, 0, 132, 138, // FDOT_asimdsame2_D
+        0x0E809C00, 0xBFE0FC00, 0, 132, 139, // USDOT_asimdsame2_D
+        0x0E80FC00, 0xBFE0FC00, 0, 132, 140, // FDOT_asimdsame2_FP16FP32
+        0x2E008400, 0xBF20FC00, 20, 133, 132, // SQRDMLAH_asimdsame2_only
+        0x2E008C00, 0xBF20FC00, 20, 133, 132, // SQRDMLSH_asimdsame2_only
+        0x2E009400, 0xBF20FC00, 30, 132, 136, // UDOT_asimdsame2_D
+        0x2E00C400, 0xBF20E400, 0, 134, 141, // FCMLA_asimdsame2_C
+        0x2E00E400, 0xBF20EC00, 0, 135, 141, // FCADD_asimdsame2_C
+        0x2E40FC00, 0xBFE0FC00, 0, 132, 142, // BFDOT_asimdsame2_D
+        0x2EC0FC00, 0xBFE0FC00, 0, 132, 142, // BFMLAL_asimdsame2_F_
+        0x0E00C400, 0xFFE0FC00, 0, 132, 143, // FMLALLBB_asimdsame2_G
+        0x0E40C400, 0xFFE0FC00, 0, 132, 143, // FMLALLBT_asimdsame2_G
+        0x0EC0FC00, 0xFFE0FC00, 0, 132, 143, // FMLALB_asimdsame2_J
+        0x4E00C400, 0xFFE0FC00, 0, 132, 143, // FMLALLTB_asimdsame2_G
+        0x4E40C400, 0xFFE0FC00, 0, 132, 143, // FMLALLTT_asimdsame2_G
+        0x4E80A400, 0xFFE0FC00, 0, 136, 139, // SMMLA_asimdsame2_G
+        0x4E80AC00, 0xFFE0FC00, 0, 136, 139, // USMMLA_asimdsame2_G
+        0x4EC0EC00, 0xFFE0FC00, 0, 132, 144, // FMMLA_asimd_FP16FP16
+        0x4EC0FC00, 0xFFE0FC00, 0, 132, 143, // FMLALT_asimdsame2_J
+        0x6E00EC00, 0xFFE0FC00, 0, 132, 145, // FMMLA_asimd_FP8FP16
+        0x4E40EC00, 0xFFE0FC00, 0, 132, 146, // FMMLA_asimd_FP16FP32
+        0x6E40EC00, 0xFFE0FC00, 0, 132, 142, // BFMMLA_asimdsame2_E
+        0x6E80EC00, 0xFFE0FC00, 0, 132, 147, // FMMLA_asimd_FP8FP32
+        0x6E80A400, 0xFFE0FC00, 0, 136, 139, // UMMLA_asimdsame2_G
+        0x0E200800, 0xBF3FFC00, 17, 137, 100, // REV64_asimdmisc_R
+        0x0E201800, 0xBF3FFC00, 31, 137, 100, // REV16_asimdmisc_R
+        0x0E202800, 0xBF3FFC00, 17, 138, 100, // SADDLP_asimdmisc_P
+        0x0E203800, 0xBF3FFC00, 25, 139, 100, // SUQADD_asimdmisc_R
+        0x0E204800, 0xBF3FFC00, 17, 139, 100, // CLS_asimdmisc_R
+        0x0E205800, 0xBF3FFC00, 31, 139, 100, // CNT_asimdmisc_R
+        0x0E206800, 0xBF3FFC00, 17, 138, 100, // SADALP_asimdmisc_P
+        0x0E207800, 0xBF3FFC00, 25, 139, 100, // SQABS_asimdmisc_R
+        0x0E208800, 0xBF3FFC00, 25, 140, 100, // CMGT_asimdmisc_Z
+        0x0E209800, 0xBF3FFC00, 25, 140, 100, // CMEQ_asimdmisc_Z
+        0x0E20A800, 0xBF3FFC00, 25, 139, 100, // CMLT_asimdmisc_Z
+        0x0E20B800, 0xBF3FFC00, 25, 139, 100, // ABS_asimdmisc_R
+        0x0E212800, 0xBF3FFC00, 17, 139, 100, // XTN_asimdmisc_N
+        0x0E214800, 0xBF3FFC00, 17, 139, 100, // SQXTN_asimdmisc_N
+        0x0E216800, 0xBFBFFC00, 0, 141, 100, // FCVTN_asimdmisc_N
+        0x0E217800, 0xBFBFFC00, 0, 141, 100, // FCVTL_asimdmisc_L
+        0x0E218800, 0xBFBFFC00, 32, 142, 100, // FRINTN_asimdmisc_R
+        0x0E219800, 0xBFBFFC00, 32, 142, 100, // FRINTM_asimdmisc_R
+        0x0E21A800, 0xBFBFFC00, 32, 142, 100, // FCVTNS_asimdmisc_R
+        0x0E21B800, 0xBFBFFC00, 32, 142, 100, // FCVTMS_asimdmisc_R
+        0x0E21C800, 0xBFBFFC00, 32, 141, 100, // FCVTAS_asimdmisc_R
+        0x0E21D800, 0xBFBFFC00, 32, 141, 100, // SCVTF_asimdmisc_R
+        0x0E21E800, 0xBFBFFC00, 32, 143, 148, // FRINT32Z_asimdmisc_R
+        0x0E21F800, 0xBFBFFC00, 32, 143, 148, // FRINT64Z_asimdmisc_R
+        0x0EA0C800, 0xBFBFFC00, 32, 143, 100, // FCMGT_asimdmisc_FZ
+        0x0EA0D800, 0xBFBFFC00, 32, 143, 100, // FCMEQ_asimdmisc_FZ
+        0x0EA0E800, 0xBFBFFC00, 32, 141, 100, // FCMLT_asimdmisc_FZ
+        0x0EA0F800, 0xBFBFFC00, 32, 141, 100, // FABS_asimdmisc_R
+        0x0EA18800, 0xBFBFFC00, 32, 142, 100, // FRINTP_asimdmisc_R
+        0x0EA19800, 0xBFBFFC00, 32, 142, 100, // FRINTZ_asimdmisc_R
+        0x0EA1A800, 0xBFBFFC00, 32, 142, 100, // FCVTPS_asimdmisc_R
+        0x0EA1B800, 0xBFBFFC00, 32, 142, 100, // FCVTZS_asimdmisc_R
+        0x0EA1C800, 0xBFBFFC00, 33, 141, 100, // URECPE_asimdmisc_R
+        0x0EA1D800, 0xBFBFFC00, 32, 141, 100, // FRECPE_asimdmisc_R
+        0x0EA16800, 0xBFFFFC00, 0, 139, 142, // BFCVTN_asimdmisc_4S
+        0x2E200800, 0xBF3FFC00, 34, 137, 100, // REV32_asimdmisc_R
+        0x2E202800, 0xBF3FFC00, 17, 138, 100, // UADDLP_asimdmisc_P
+        0x2E203800, 0xBF3FFC00, 25, 139, 100, // USQADD_asimdmisc_R
+        0x2E204800, 0xBF3FFC00, 17, 139, 100, // CLZ_asimdmisc_R
+        0x2E206800, 0xBF3FFC00, 17, 138, 100, // UADALP_asimdmisc_P
+        0x2E207800, 0xBF3FFC00, 25, 139, 100, // SQNEG_asimdmisc_R
+        0x2E208800, 0xBF3FFC00, 25, 140, 100, // CMGE_asimdmisc_Z
+        0x2E209800, 0xBF3FFC00, 25, 140, 100, // CMLE_asimdmisc_Z
+        0x2E20B800, 0xBF3FFC00, 25, 139, 100, // NEG_asimdmisc_R
+        0x2E212800, 0xBF3FFC00, 17, 139, 100, // SQXTUN_asimdmisc_N
+        0x2E213800, 0xBF3FFC00, 17, 139, 100, // SHLL_asimdmisc_S
+        0x2E214800, 0xBF3FFC00, 17, 139, 100, // UQXTN_asimdmisc_N
+        0x2E616800, 0xBFFFFC00, 0, 139, 100, // FCVTXN_asimdmisc_N
+        0x2E218800, 0xBFBFFC00, 32, 142, 100, // FRINTA_asimdmisc_R
+        0x2E219800, 0xBFBFFC00, 32, 142, 100, // FRINTX_asimdmisc_R
+        0x2E21A800, 0xBFBFFC00, 32, 142, 100, // FCVTNU_asimdmisc_R
+        0x2E21B800, 0xBFBFFC00, 32, 142, 100, // FCVTMU_asimdmisc_R
+        0x2E21C800, 0xBFBFFC00, 32, 141, 100, // FCVTAU_asimdmisc_R
+        0x2E21D800, 0xBFBFFC00, 32, 141, 100, // UCVTF_asimdmisc_R
+        0x2E21E800, 0xBFBFFC00, 32, 143, 148, // FRINT32X_asimdmisc_R
+        0x2E21F800, 0xBFBFFC00, 32, 143, 148, // FRINT64X_asimdmisc_R
+        0x2E205800, 0xBFFFFC00, 0, 139, 100, // NOT_asimdmisc_R
+        0x2E217800, 0xBFFFFC00, 0, 139, 135, // F1CVTL_asimdmisc_V
+        0x2E605800, 0xBFFFFC00, 0, 139, 100, // RBIT_asimdmisc_R
+        0x2E617800, 0xBFFFFC00, 0, 139, 135, // F2CVTL_asimdmisc_V
+        0x2EA0C800, 0xBFBFFC00, 32, 143, 100, // FCMGE_asimdmisc_FZ
+        0x2EA0D800, 0xBFBFFC00, 32, 143, 100, // FCMLE_asimdmisc_FZ
+        0x2EA0F800, 0xBFBFFC00, 32, 141, 100, // FNEG_asimdmisc_R
+        0x2EA19800, 0xBFBFFC00, 32, 142, 100, // FRINTI_asimdmisc_R
+        0x2EA1A800, 0xBFBFFC00, 32, 142, 100, // FCVTPU_asimdmisc_R
+        0x2EA1B800, 0xBFBFFC00, 32, 142, 100, // FCVTZU_asimdmisc_R
+        0x2EA1C800, 0xBFBFFC00, 33, 141, 100, // URSQRTE_asimdmisc_R
+        0x2EA1D800, 0xBFBFFC00, 32, 141, 100, // FRSQRTE_asimdmisc_R
+        0x2EA1F800, 0xBFBFFC00, 32, 141, 100, // FSQRT_asimdmisc_R
+        0x2EA17800, 0xBFFFFC00, 0, 139, 135, // BF1CVTL_asimdmisc_V
+        0x2EE17800, 0xBFFFFC00, 0, 139, 135, // BF2CVTL_asimdmisc_V
+        0x0E303800, 0xBF3FFC00, 35, 139, 100, // SADDLV_asimdall_only
+        0x0E30A800, 0xBF3FFC00, 35, 144, 100, // SMAXV_asimdall_only
+        0x0E31A800, 0xBF3FFC00, 35, 144, 100, // SMINV_asimdall_only
+        0x0E31B800, 0xBF3FFC00, 35, 139, 100, // ADDV_asimdall_only
+        0x0E30C800, 0xBFFFFC00, 0, 145, 131, // FMAXNMV_asimdall_only_H
+        0x0E30F800, 0xBFFFFC00, 0, 145, 131, // FMAXV_asimdall_only_H
+        0x0EB0C800, 0xBFFFFC00, 0, 145, 131, // FMINNMV_asimdall_only_H
+        0x0EB0F800, 0xBFFFFC00, 0, 145, 131, // FMINV_asimdall_only_H
+        0x2E303800, 0xBF3FFC00, 35, 139, 100, // UADDLV_asimdall_only
+        0x2E30A800, 0xBF3FFC00, 35, 144, 100, // UMAXV_asimdall_only
+        0x2E31A800, 0xBF3FFC00, 35, 144, 100, // UMINV_asimdall_only
+        0x6E30C800, 0xFFFFFC00, 0, 146, 100, // FMAXNMV_asimdall_only_SD
+        0x6E30F800, 0xFFFFFC00, 0, 146, 100, // FMAXV_asimdall_only_SD
+        0x6EB0C800, 0xFFFFFC00, 0, 146, 100, // FMINNMV_asimdall_only_SD
+        0x6EB0F800, 0xFFFFFC00, 0, 146, 100, // FMINV_asimdall_only_SD
+        0x0E200000, 0xBF20FC00, 17, 147, 100, // SADDL_asimddiff_L
+        0x0E201000, 0xBF20FC00, 17, 147, 100, // SADDW_asimddiff_W
+        0x0E202000, 0xBF20FC00, 17, 147, 100, // SSUBL_asimddiff_L
+        0x0E203000, 0xBF20FC00, 17, 147, 100, // SSUBW_asimddiff_W
+        0x0E204000, 0xBF20FC00, 17, 147, 100, // ADDHN_asimddiff_N
+        0x0E205000, 0xBF20FC00, 17, 148, 100, // SABAL_asimddiff_L
+        0x0E206000, 0xBF20FC00, 17, 147, 100, // SUBHN_asimddiff_N
+        0x0E207000, 0xBF20FC00, 17, 148, 100, // SABDL_asimddiff_L
+        0x0E208000, 0xBF20FC00, 17, 147, 100, // SMLAL_asimddiff_L
+        0x0E209000, 0xBF20FC00, 20, 147, 100, // SQDMLAL_asimddiff_L
+        0x0E20A000, 0xBF20FC00, 17, 147, 100, // SMLSL_asimddiff_L
+        0x0E20B000, 0xBF20FC00, 20, 147, 100, // SQDMLSL_asimddiff_L
+        0x0E20C000, 0xBF20FC00, 17, 149, 100, // SMULL_asimddiff_L
+        0x0E20D000, 0xBF20FC00, 20, 149, 100, // SQDMULL_asimddiff_L
+        0x0E20E000, 0xBF20FC00, 36, 149, 100, // PMULL_asimddiff_L
+        0x2E200000, 0xBF20FC00, 17, 147, 100, // UADDL_asimddiff_L
+        0x2E201000, 0xBF20FC00, 17, 147, 100, // UADDW_asimddiff_W
+        0x2E202000, 0xBF20FC00, 17, 147, 100, // USUBL_asimddiff_L
+        0x2E203000, 0xBF20FC00, 17, 147, 100, // USUBW_asimddiff_W
+        0x2E204000, 0xBF20FC00, 17, 147, 100, // RADDHN_asimddiff_N
+        0x2E205000, 0xBF20FC00, 17, 148, 100, // UABAL_asimddiff_L
+        0x2E206000, 0xBF20FC00, 17, 147, 100, // RSUBHN_asimddiff_N
+        0x2E207000, 0xBF20FC00, 17, 148, 100, // UABDL_asimddiff_L
+        0x2E208000, 0xBF20FC00, 17, 147, 100, // UMLAL_asimddiff_L
+        0x2E20A000, 0xBF20FC00, 17, 147, 100, // UMLSL_asimddiff_L
+        0x2E20C000, 0xBF20FC00, 17, 149, 100, // UMULL_asimddiff_L
+        0x0E200400, 0xBF20FC00, 17, 150, 100, // SHADD_asimdsame_only
+        0x0E200C00, 0xBF20FC00, 25, 150, 100, // SQADD_asimdsame_only
+        0x0E201400, 0xBF20FC00, 17, 150, 100, // SRHADD_asimdsame_only
+        0x0E202400, 0xBF20FC00, 17, 150, 100, // SHSUB_asimdsame_only
+        0x0E202C00, 0xBF20FC00, 25, 150, 100, // SQSUB_asimdsame_only
+        0x0E203400, 0xBF20FC00, 25, 151, 100, // CMGT_asimdsame_only
+        0x0E203C00, 0xBF20FC00, 25, 151, 100, // CMGE_asimdsame_only
+        0x0E204400, 0xBF20FC00, 25, 152, 100, // SSHL_asimdsame_only
+        0x0E204C00, 0xBF20FC00, 25, 152, 100, // SQSHL_asimdsame_only
+        0x0E205400, 0xBF20FC00, 25, 152, 100, // SRSHL_asimdsame_only
+        0x0E205C00, 0xBF20FC00, 25, 152, 100, // SQRSHL_asimdsame_only
+        0x0E206400, 0xBF20FC00, 17, 153, 100, // SMAX_asimdsame_only
+        0x0E206C00, 0xBF20FC00, 17, 153, 100, // SMIN_asimdsame_only
+        0x0E207400, 0xBF20FC00, 17, 154, 100, // SABD_asimdsame_only
+        0x0E207C00, 0xBF20FC00, 17, 154, 100, // SABA_asimdsame_only
+        0x0E208400, 0xBF20FC00, 25, 150, 100, // ADD_asimdsame_only
+        0x0E208C00, 0xBF20FC00, 25, 150, 100, // CMTST_asimdsame_only
+        0x0E209400, 0xBF20FC00, 17, 150, 100, // MLA_asimdsame_only
+        0x0E209C00, 0xBF20FC00, 17, 150, 100, // MUL_asimdsame_only
+        0x0E20A400, 0xBF20FC00, 17, 153, 100, // SMAXP_asimdsame_only
+        0x0E20AC00, 0xBF20FC00, 17, 153, 100, // SMINP_asimdsame_only
+        0x0E20B400, 0xBF20FC00, 20, 150, 100, // SQDMULH_asimdsame_only
+        0x0E20BC00, 0xBF20FC00, 25, 150, 100, // ADDP_asimdsame_only
+        0x0E20C400, 0xBFA0FC00, 32, 155, 100, // FMAXNM_asimdsame_only
+        0x0E20CC00, 0xBFA0FC00, 32, 156, 100, // FMLA_asimdsame_only
+        0x0E20D400, 0xBFA0FC00, 32, 157, 100, // FADD_asimdsame_only
+        0x0E20DC00, 0xBFA0FC00, 32, 157, 100, // FMULX_asimdsame_only
+        0x0E20E400, 0xBFA0FC00, 32, 158, 100, // FCMEQ_asimdsame_only
+        0x0E20F400, 0xBFA0FC00, 32, 155, 100, // FMAX_asimdsame_only
+        0x0E20FC00, 0xBFA0FC00, 32, 157, 100, // FRECPS_asimdsame_only
+        0x0E201C00, 0xBFE0FC00, 0, 150, 100, // AND_asimdsame_only
+        0x0E20EC00, 0xBFE0FC00, 0, 159, 150, // FMLAL_asimdsame_F
+        0x0E601C00, 0xBFE0FC00, 0, 150, 100, // BIC_asimdsame_only
+        0x0EA0C400, 0xBFA0FC00, 32, 155, 100, // FMINNM_asimdsame_only
+        0x0EA0CC00, 0xBFA0FC00, 32, 156, 100, // FMLS_asimdsame_only
+        0x0EA0D400, 0xBFA0FC00, 32, 157, 100, // FSUB_asimdsame_only
+        0x0EA0DC00, 0xBFA0FC00, 0, 150, 134, // FAMAX_asimdsame_only
+        0x0EA0F400, 0xBFA0FC00, 32, 155, 100, // FMIN_asimdsame_only
+        0x0EA0FC00, 0xBFA0FC00, 32, 157, 100, // FRSQRTS_asimdsame_only
+        0x0EA01C00, 0xBFE0FC00, 0, 150, 100, // ORR_asimdsame_only
+        0x0EA0EC00, 0xBFE0FC00, 0, 159, 150, // FMLSL_asimdsame_F
+        0x0EE01C00, 0xBFE0FC00, 0, 150, 100, // ORN_asimdsame_only
+        0x2E200400, 0xBF20FC00, 17, 150, 100, // UHADD_asimdsame_only
+        0x2E200C00, 0xBF20FC00, 25, 150, 100, // UQADD_asimdsame_only
+        0x2E201400, 0xBF20FC00, 17, 150, 100, // URHADD_asimdsame_only
+        0x2E202400, 0xBF20FC00, 17, 150, 100, // UHSUB_asimdsame_only
+        0x2E202C00, 0xBF20FC00, 25, 150, 100, // UQSUB_asimdsame_only
+        0x2E203400, 0xBF20FC00, 25, 151, 100, // CMHI_asimdsame_only
+        0x2E203C00, 0xBF20FC00, 25, 151, 100, // CMHS_asimdsame_only
+        0x2E204400, 0xBF20FC00, 25, 152, 100, // USHL_asimdsame_only
+        0x2E204C00, 0xBF20FC00, 25, 152, 100, // UQSHL_asimdsame_only
+        0x2E205400, 0xBF20FC00, 25, 152, 100, // URSHL_asimdsame_only
+        0x2E205C00, 0xBF20FC00, 25, 152, 100, // UQRSHL_asimdsame_only
+        0x2E206400, 0xBF20FC00, 17, 153, 100, // UMAX_asimdsame_only
+        0x2E206C00, 0xBF20FC00, 17, 153, 100, // UMIN_asimdsame_only
+        0x2E207400, 0xBF20FC00, 17, 154, 100, // UABD_asimdsame_only
+        0x2E207C00, 0xBF20FC00, 17, 154, 100, // UABA_asimdsame_only
+        0x2E208400, 0xBF20FC00, 25, 150, 100, // SUB_asimdsame_only
+        0x2E208C00, 0xBF20FC00, 25, 150, 100, // CMEQ_asimdsame_only
+        0x2E209400, 0xBF20FC00, 17, 150, 100, // MLS_asimdsame_only
+        0x2E209C00, 0xBF20FC00, 37, 150, 100, // PMUL_asimdsame_only
+        0x2E20A400, 0xBF20FC00, 17, 153, 100, // UMAXP_asimdsame_only
+        0x2E20AC00, 0xBF20FC00, 17, 153, 100, // UMINP_asimdsame_only
+        0x2E20B400, 0xBF20FC00, 20, 150, 100, // SQRDMULH_asimdsame_only
+        0x2E20C400, 0xBFA0FC00, 32, 155, 100, // FMAXNMP_asimdsame_only
+        0x2E20D400, 0xBFA0FC00, 32, 157, 100, // FADDP_asimdsame_only
+        0x2E20DC00, 0xBFA0FC00, 32, 157, 100, // FMUL_asimdsame_only
+        0x2E20E400, 0xBFA0FC00, 32, 158, 100, // FCMGE_asimdsame_only
+        0x2E20EC00, 0xBFA0FC00, 32, 158, 100, // FACGE_asimdsame_only
+        0x2E20F400, 0xBFA0FC00, 32, 155, 100, // FMAXP_asimdsame_only
+        0x2E20FC00, 0xBFA0FC00, 32, 157, 100, // FDIV_asimdsame_only
+        0x2E201C00, 0xBFE0FC00, 0, 160, 100, // EOR_asimdsame_only
+        0x2E20CC00, 0xBFE0FC00, 0, 159, 150, // FMLAL2_asimdsame_F
+        0x2E601C00, 0xBFE0FC00, 0, 160, 100, // BSL_asimdsame_only
+        0x2EA0C400, 0xBFA0FC00, 32, 155, 100, // FMINNMP_asimdsame_only
+        0x2EA0D400, 0xBFA0FC00, 32, 157, 100, // FABD_asimdsame_only
+        0x2EA0DC00, 0xBFA0FC00, 0, 150, 134, // FAMIN_asimdsame_only
+        0x2EA0E400, 0xBFA0FC00, 32, 158, 100, // FCMGT_asimdsame_only
+        0x2EA0EC00, 0xBFA0FC00, 32, 158, 100, // FACGT_asimdsame_only
+        0x2EA0F400, 0xBFA0FC00, 32, 155, 100, // FMINP_asimdsame_only
+        0x2EA0FC00, 0xBFA0FC00, 0, 150, 135, // FSCALE_asimdsame_only
+        0x2EA01C00, 0xBFE0FC00, 0, 160, 100, // BIT_asimdsame_only
+        0x2EA0CC00, 0xBFE0FC00, 0, 159, 150, // FMLSL2_asimdsame_F
+        0x2EE01C00, 0xBFE0FC00, 0, 160, 100, // BIF_asimdsame_only
+        0x0F000400, 0xBFF89C00, 0, 161, 100, // MOVI_asimdimm_L_sl
+        0x0F001400, 0xBFF89C00, 0, 161, 100, // ORR_asimdimm_L_sl
+        0x0F008400, 0xBFF8DC00, 0, 161, 100, // MOVI_asimdimm_L_hl
+        0x0F009400, 0xBFF8DC00, 0, 161, 100, // ORR_asimdimm_L_hl
+        0x0F00C400, 0xBFF8EC00, 0, 161, 100, // MOVI_asimdimm_M_sm
+        0x0F00E400, 0xBFF8FC00, 0, 161, 100, // MOVI_asimdimm_N_b
+        0x0F00F400, 0xBFF8FC00, 0, 161, 100, // FMOV_asimdimm_S_s
+        0x0F00FC00, 0xBFF8FC00, 0, 161, 131, // FMOV_asimdimm_H_h
+        0x2F000400, 0xBFF89C00, 0, 161, 100, // MVNI_asimdimm_L_sl
+        0x2F001400, 0xBFF89C00, 0, 161, 100, // BIC_asimdimm_L_sl
+        0x2F008400, 0xBFF8DC00, 0, 161, 100, // MVNI_asimdimm_L_hl
+        0x2F009400, 0xBFF8DC00, 0, 161, 100, // BIC_asimdimm_L_hl
+        0x2F00C400, 0xBFF8EC00, 0, 161, 100, // MVNI_asimdimm_M_sm
+        0x2F00E400, 0xFFF8FC00, 0, 161, 100, // MOVI_asimdimm_D_ds
+        0x6F00E400, 0xFFF8FC00, 0, 161, 100, // MOVI_asimdimm_D2_d
+        0x6F00F400, 0xFFF8FC00, 0, 161, 100, // FMOV_asimdimm_D2_d
+        0x0F000400, 0xBF80FC00, 38, 162, 100, // SSHR_asimdshf_R
+        0x0F001400, 0xBF80FC00, 38, 162, 100, // SSRA_asimdshf_R
+        0x0F002400, 0xBF80FC00, 38, 162, 100, // SRSHR_asimdshf_R
+        0x0F003400, 0xBF80FC00, 38, 162, 100, // SRSRA_asimdshf_R
+        0x0F005400, 0xBF80FC00, 38, 163, 100, // SHL_asimdshf_R
+        0x0F007400, 0xBF80FC00, 38, 164, 100, // SQSHL_asimdshf_R
+        0x0F008400, 0xBF80FC00, 22, 165, 100, // SHRN_asimdshf_N
+        0x0F008C00, 0xBF80FC00, 22, 165, 100, // RSHRN_asimdshf_N
+        0x0F009400, 0xBF80FC00, 22, 165, 100, // SQSHRN_asimdshf_N
+        0x0F009C00, 0xBF80FC00, 22, 165, 100, // SQRSHRN_asimdshf_N
+        0x0F00A400, 0xBF80FC00, 22, 163, 100, // SSHLL_asimdshf_L
+        0x0F00E400, 0xBF80FC00, 39, 163, 100, // SCVTF_asimdshf_C
+        0x0F00FC00, 0xBF80FC00, 39, 163, 100, // FCVTZS_asimdshf_C
+        0x2F000400, 0xBF80FC00, 38, 162, 100, // USHR_asimdshf_R
+        0x2F001400, 0xBF80FC00, 38, 162, 100, // USRA_asimdshf_R
+        0x2F002400, 0xBF80FC00, 38, 162, 100, // URSHR_asimdshf_R
+        0x2F003400, 0xBF80FC00, 38, 162, 100, // URSRA_asimdshf_R
+        0x2F004400, 0xBF80FC00, 38, 163, 100, // SRI_asimdshf_R
+        0x2F005400, 0xBF80FC00, 38, 163, 100, // SLI_asimdshf_R
+        0x2F006400, 0xBF80FC00, 38, 164, 100, // SQSHLU_asimdshf_R
+        0x2F007400, 0xBF80FC00, 38, 164, 100, // UQSHL_asimdshf_R
+        0x2F008400, 0xBF80FC00, 22, 165, 100, // SQSHRUN_asimdshf_N
+        0x2F008C00, 0xBF80FC00, 22, 165, 100, // SQRSHRUN_asimdshf_N
+        0x2F009400, 0xBF80FC00, 22, 165, 100, // UQSHRN_asimdshf_N
+        0x2F009C00, 0xBF80FC00, 22, 165, 100, // UQRSHRN_asimdshf_N
+        0x2F00A400, 0xBF80FC00, 22, 163, 100, // USHLL_asimdshf_L
+        0x2F00E400, 0xBF80FC00, 39, 163, 100, // UCVTF_asimdshf_C
+        0x2F00FC00, 0xBF80FC00, 39, 163, 100, // FCVTZU_asimdshf_C
+        0x0F002000, 0xBF00F400, 20, 166, 100, // SMLAL_asimdelem_L
+        0x0F003000, 0xBF00F400, 20, 166, 100, // SQDMLAL_asimdelem_L
+        0x0F006000, 0xBF00F400, 20, 166, 100, // SMLSL_asimdelem_L
+        0x0F007000, 0xBF00F400, 20, 166, 100, // SQDMLSL_asimdelem_L
+        0x0F008000, 0xBF00F400, 20, 167, 100, // MUL_asimdelem_R
+        0x0F00A000, 0xBF00F400, 20, 167, 100, // SMULL_asimdelem_L
+        0x0F00B000, 0xBF00F400, 20, 167, 100, // SQDMULL_asimdelem_L
+        0x0F00C000, 0xBF00F400, 20, 168, 100, // SQDMULH_asimdelem_R
+        0x0F00D000, 0xBF00F400, 20, 168, 100, // SQRDMULH_asimdelem_R
+        0x0F00E000, 0xBF00F400, 30, 167, 136, // SDOT_asimdelem_D
+        0x0F000000, 0xBFC0F400, 0, 167, 137, // FDOT_asimdelem_D
+        0x0F001000, 0xBFC0F400, 0, 166, 131, // FMLA_asimdelem_RH_H
+        0x0F005000, 0xBFC0F400, 0, 166, 131, // FMLS_asimdelem_RH_H
+        0x0F009000, 0xBFC0F400, 0, 167, 131, // FMUL_asimdelem_RH_H
+        0x0F00F000, 0xBFC0F400, 0, 169, 139, // SUDOT_asimdelem_D
+        0x0F400000, 0xBFC0F400, 0, 167, 138, // FDOT_asimdelem_G
+        0x0F409000, 0xBFC0F400, 0, 167, 140, // FDOT_asimdelem_FP16FP32
+        0x0F40F000, 0xBFC0F400, 0, 167, 142, // BFDOT_asimdelem_E
+        0x0F801000, 0xBF80F400, 40, 170, 100, // FMLA_asimdelem_R_SD
+        0x0F805000, 0xBF80F400, 40, 170, 100, // FMLS_asimdelem_R_SD
+        0x0F809000, 0xBF80F400, 40, 171, 100, // FMUL_asimdelem_R_SD
+        0x0F800000, 0xBFC0F400, 0, 172, 150, // FMLAL_asimdelem_LH
+        0x0F804000, 0xBFC0F400, 0, 172, 150, // FMLSL_asimdelem_LH
+        0x0F80F000, 0xBFC0F400, 0, 169, 139, // USDOT_asimdelem_D
+        0x0FC0F000, 0xBFC0F400, 0, 167, 142, // BFMLAL_asimdelem_F
+        0x2F000000, 0xBF00F400, 20, 166, 100, // MLA_asimdelem_R
+        0x2F002000, 0xBF00F400, 20, 166, 100, // UMLAL_asimdelem_L
+        0x2F004000, 0xBF00F400, 20, 166, 100, // MLS_asimdelem_R
+        0x2F006000, 0xBF00F400, 20, 166, 100, // UMLSL_asimdelem_L
+        0x2F00A000, 0xBF00F400, 20, 167, 100, // UMULL_asimdelem_L
+        0x2F00D000, 0xBF00F400, 20, 173, 132, // SQRDMLAH_asimdelem_R
+        0x2F00E000, 0xBF00F400, 30, 167, 136, // UDOT_asimdelem_D
+        0x2F00F000, 0xBF00F400, 20, 173, 132, // SQRDMLSH_asimdelem_R
+        0x2F009000, 0xBFC0F400, 0, 167, 131, // FMULX_asimdelem_RH_H
+        0x2F001000, 0xBF009400, 0, 174, 141, // FCMLA_advsimd_elt
+        0x2F809000, 0xBF80F400, 40, 171, 100, // FMULX_asimdelem_R_SD
+        0x2F808000, 0xBFC0F400, 0, 172, 150, // FMLAL2_asimdelem_LH
+        0x2F80C000, 0xBFC0F400, 0, 172, 150, // FMLSL2_asimdelem_LH
+        0x0FC00000, 0xFFC0F400, 0, 167, 143, // FMLALB_asimdelem_H
+        0x2F008000, 0xFFC0F400, 0, 167, 143, // FMLALLBB_asimdelem_J
+        0x2F408000, 0xFFC0F400, 0, 167, 143, // FMLALLBT_asimdelem_J
+        0x4FC00000, 0xFFC0F400, 0, 167, 143, // FMLALT_asimdelem_H
+        0x6F008000, 0xFFC0F400, 0, 167, 143, // FMLALLTB_asimdelem_J
+        0x6F408000, 0xFFC0F400, 0, 167, 143, // FMLALLTT_asimdelem_J
+        0xCE408000, 0xFFE0CC00, 0, 175, 151, // SM3TT1A_VVV4_crypto3_imm2
+        0xCE408400, 0xFFE0CC00, 0, 175, 151, // SM3TT1B_VVV4_crypto3_imm2
+        0xCE408800, 0xFFE0CC00, 0, 175, 151, // SM3TT2A_VVV4_crypto3_imm2
+        0xCE408C00, 0xFFE0CC00, 0, 175, 151, // SM3TT2B_VVV_crypto3_imm2
+        0xCE608000, 0xFFE0FC00, 0, 176, 152, // SHA512H_QQV_cryptosha512_3
+        0xCE608400, 0xFFE0FC00, 0, 176, 152, // SHA512H2_QQV_cryptosha512_3
+        0xCE608800, 0xFFE0FC00, 0, 176, 152, // SHA512SU1_VVV2_cryptosha512_3
+        0xCE608C00, 0xFFE0FC00, 0, 176, 153, // RAX1_VVV2_cryptosha512_3
+        0xCE60C000, 0xFFE0FC00, 0, 176, 151, // SM3PARTW1_VVV4_cryptosha512_3
+        0xCE60C400, 0xFFE0FC00, 0, 176, 151, // SM3PARTW2_VVV4_cryptosha512_3
+        0xCE60C800, 0xFFE0FC00, 0, 176, 154, // SM4EKEY_VVV4_cryptosha512_3
+        0xCE000000, 0xFFE08000, 0, 177, 153, // EOR3_VVV16_crypto4
+        0xCE200000, 0xFFE08000, 0, 177, 153, // BCAX_VVV16_crypto4
+        0xCE400000, 0xFFE08000, 0, 177, 151, // SM3SS1_VVV4_crypto4
+        0xCE800000, 0xFFE00000, 0, 178, 153, // XAR_VVV2_crypto3_imm6
+        0xCEC08000, 0xFFFFFC00, 0, 179, 152, // SHA512SU0_VV2_cryptosha512_2
+        0xCEC08400, 0xFFFFFC00, 0, 179, 154, // SM4E_VV4_cryptosha512_2
+        0x1E020000, 0xFFFF0000, 41, 180, 114, // SCVTF_S32_float2fix
+        0x1E030000, 0xFFFF0000, 41, 180, 114, // UCVTF_S32_float2fix
+        0x1E180000, 0xFFFF0000, 41, 180, 114, // FCVTZS_32S_float2fix
+        0x1E190000, 0xFFFF0000, 41, 180, 114, // FCVTZU_32S_float2fix
+        0x1E420000, 0xFFFF0000, 41, 180, 114, // SCVTF_D32_float2fix
+        0x1E430000, 0xFFFF0000, 41, 180, 114, // UCVTF_D32_float2fix
+        0x1E580000, 0xFFFF0000, 41, 180, 114, // FCVTZS_32D_float2fix
+        0x1E590000, 0xFFFF0000, 41, 180, 114, // FCVTZU_32D_float2fix
+        0x1EC20000, 0xFFFF0000, 41, 180, 155, // SCVTF_H32_float2fix
+        0x1EC30000, 0xFFFF0000, 41, 180, 155, // UCVTF_H32_float2fix
+        0x1ED80000, 0xFFFF0000, 41, 180, 155, // FCVTZS_32H_float2fix
+        0x1ED90000, 0xFFFF0000, 41, 180, 155, // FCVTZU_32H_float2fix
+        0x9E020000, 0xFFFF0000, 0, 180, 114, // SCVTF_S64_float2fix
+        0x9E030000, 0xFFFF0000, 0, 180, 114, // UCVTF_S64_float2fix
+        0x9E180000, 0xFFFF0000, 0, 180, 114, // FCVTZS_64S_float2fix
+        0x9E190000, 0xFFFF0000, 0, 180, 114, // FCVTZU_64S_float2fix
+        0x9E420000, 0xFFFF0000, 0, 180, 114, // SCVTF_D64_float2fix
+        0x9E430000, 0xFFFF0000, 0, 180, 114, // UCVTF_D64_float2fix
+        0x9E580000, 0xFFFF0000, 0, 180, 114, // FCVTZS_64D_float2fix
+        0x9E590000, 0xFFFF0000, 0, 180, 114, // FCVTZU_64D_float2fix
+        0x9EC20000, 0xFFFF0000, 0, 180, 155, // SCVTF_H64_float2fix
+        0x9EC30000, 0xFFFF0000, 0, 180, 155, // UCVTF_H64_float2fix
+        0x9ED80000, 0xFFFF0000, 0, 180, 155, // FCVTZS_64H_float2fix
+        0x9ED90000, 0xFFFF0000, 0, 180, 155, // FCVTZU_64H_float2fix
+        0x1E200000, 0xFFFFFC00, 0, 181, 114, // FCVTNS_32S_float2int
+        0x1E210000, 0xFFFFFC00, 0, 181, 114, // FCVTNU_32S_float2int
+        0x1E220000, 0xFFFFFC00, 0, 181, 114, // SCVTF_S32_float2int
+        0x1E230000, 0xFFFFFC00, 0, 181, 114, // UCVTF_S32_float2int
+        0x1E240000, 0xFFFFFC00, 0, 181, 114, // FCVTAS_32S_float2int
+        0x1E250000, 0xFFFFFC00, 0, 181, 114, // FCVTAU_32S_float2int
+        0x1E260000, 0xFFFFFC00, 0, 181, 114, // FMOV_32S_float2int
+        0x1E270000, 0xFFFFFC00, 0, 181, 114, // FMOV_S32_float2int
+        0x1E280000, 0xFFFFFC00, 0, 181, 114, // FCVTPS_32S_float2int
+        0x1E290000, 0xFFFFFC00, 0, 181, 114, // FCVTPU_32S_float2int
+        0x1E300000, 0xFFFFFC00, 0, 181, 114, // FCVTMS_32S_float2int
+        0x1E310000, 0xFFFFFC00, 0, 181, 114, // FCVTMU_32S_float2int
+        0x1E380000, 0xFFFFFC00, 0, 181, 114, // FCVTZS_32S_float2int
+        0x1E390000, 0xFFFFFC00, 0, 181, 114, // FCVTZU_32S_float2int
+        0x1E600000, 0xFFFFFC00, 0, 181, 114, // FCVTNS_32D_float2int
+        0x1E610000, 0xFFFFFC00, 0, 181, 114, // FCVTNU_32D_float2int
+        0x1E620000, 0xFFFFFC00, 0, 181, 114, // SCVTF_D32_float2int
+        0x1E630000, 0xFFFFFC00, 0, 181, 114, // UCVTF_D32_float2int
+        0x1E640000, 0xFFFFFC00, 0, 181, 114, // FCVTAS_32D_float2int
+        0x1E650000, 0xFFFFFC00, 0, 181, 114, // FCVTAU_32D_float2int
+        0x1E680000, 0xFFFFFC00, 0, 181, 114, // FCVTPS_32D_float2int
+        0x1E690000, 0xFFFFFC00, 0, 181, 114, // FCVTPU_32D_float2int
+        0x1E700000, 0xFFFFFC00, 0, 181, 114, // FCVTMS_32D_float2int
+        0x1E710000, 0xFFFFFC00, 0, 181, 114, // FCVTMU_32D_float2int
+        0x1E780000, 0xFFFFFC00, 0, 181, 114, // FCVTZS_32D_float2int
+        0x1E790000, 0xFFFFFC00, 0, 181, 114, // FCVTZU_32D_float2int
+        0x1E7E0000, 0xFFFFFC00, 0, 181, 156, // FJCVTZS_32D_float2int
+        0x1EE00000, 0xFFFFFC00, 0, 181, 155, // FCVTNS_32H_float2int
+        0x1EE10000, 0xFFFFFC00, 0, 181, 155, // FCVTNU_32H_float2int
+        0x1EE20000, 0xFFFFFC00, 0, 181, 155, // SCVTF_H32_float2int
+        0x1EE30000, 0xFFFFFC00, 0, 181, 155, // UCVTF_H32_float2int
+        0x1EE40000, 0xFFFFFC00, 0, 181, 155, // FCVTAS_32H_float2int
+        0x1EE50000, 0xFFFFFC00, 0, 181, 155, // FCVTAU_32H_float2int
+        0x1EE60000, 0xFFFFFC00, 0, 181, 155, // FMOV_32H_float2int
+        0x1EE70000, 0xFFFFFC00, 0, 181, 155, // FMOV_H32_float2int
+        0x1EE80000, 0xFFFFFC00, 0, 181, 155, // FCVTPS_32H_float2int
+        0x1EE90000, 0xFFFFFC00, 0, 181, 155, // FCVTPU_32H_float2int
+        0x1EF00000, 0xFFFFFC00, 0, 181, 155, // FCVTMS_32H_float2int
+        0x1EF10000, 0xFFFFFC00, 0, 181, 155, // FCVTMU_32H_float2int
+        0x1EF80000, 0xFFFFFC00, 0, 181, 155, // FCVTZS_32H_float2int
+        0x1EF90000, 0xFFFFFC00, 0, 181, 155, // FCVTZU_32H_float2int
+        0x9E200000, 0xFFFFFC00, 0, 181, 114, // FCVTNS_64S_float2int
+        0x9E210000, 0xFFFFFC00, 0, 181, 114, // FCVTNU_64S_float2int
+        0x9E220000, 0xFFFFFC00, 0, 181, 114, // SCVTF_S64_float2int
+        0x9E230000, 0xFFFFFC00, 0, 181, 114, // UCVTF_S64_float2int
+        0x9E240000, 0xFFFFFC00, 0, 181, 114, // FCVTAS_64S_float2int
+        0x9E250000, 0xFFFFFC00, 0, 181, 114, // FCVTAU_64S_float2int
+        0x9E280000, 0xFFFFFC00, 0, 181, 114, // FCVTPS_64S_float2int
+        0x9E290000, 0xFFFFFC00, 0, 181, 114, // FCVTPU_64S_float2int
+        0x9E300000, 0xFFFFFC00, 0, 181, 114, // FCVTMS_64S_float2int
+        0x9E310000, 0xFFFFFC00, 0, 181, 114, // FCVTMU_64S_float2int
+        0x9E380000, 0xFFFFFC00, 0, 181, 114, // FCVTZS_64S_float2int
+        0x9E390000, 0xFFFFFC00, 0, 181, 114, // FCVTZU_64S_float2int
+        0x9E600000, 0xFFFFFC00, 0, 181, 114, // FCVTNS_64D_float2int
+        0x9E610000, 0xFFFFFC00, 0, 181, 114, // FCVTNU_64D_float2int
+        0x9E620000, 0xFFFFFC00, 0, 181, 114, // SCVTF_D64_float2int
+        0x9E630000, 0xFFFFFC00, 0, 181, 114, // UCVTF_D64_float2int
+        0x9E640000, 0xFFFFFC00, 0, 181, 114, // FCVTAS_64D_float2int
+        0x9E650000, 0xFFFFFC00, 0, 181, 114, // FCVTAU_64D_float2int
+        0x9E660000, 0xFFFFFC00, 0, 181, 114, // FMOV_64D_float2int
+        0x9E670000, 0xFFFFFC00, 0, 181, 114, // FMOV_D64_float2int
+        0x9E680000, 0xFFFFFC00, 0, 181, 114, // FCVTPS_64D_float2int
+        0x9E690000, 0xFFFFFC00, 0, 181, 114, // FCVTPU_64D_float2int
+        0x9E700000, 0xFFFFFC00, 0, 181, 114, // FCVTMS_64D_float2int
+        0x9E710000, 0xFFFFFC00, 0, 181, 114, // FCVTMU_64D_float2int
+        0x9E780000, 0xFFFFFC00, 0, 181, 114, // FCVTZS_64D_float2int
+        0x9E790000, 0xFFFFFC00, 0, 181, 114, // FCVTZU_64D_float2int
+        0x9EAE0000, 0xFFFFFC00, 0, 181, 114, // FMOV_64VX_float2int
+        0x9EAF0000, 0xFFFFFC00, 0, 181, 114, // FMOV_V64I_float2int
+        0x9EE00000, 0xFFFFFC00, 0, 181, 155, // FCVTNS_64H_float2int
+        0x9EE10000, 0xFFFFFC00, 0, 181, 155, // FCVTNU_64H_float2int
+        0x9EE20000, 0xFFFFFC00, 0, 181, 155, // SCVTF_H64_float2int
+        0x9EE30000, 0xFFFFFC00, 0, 181, 155, // UCVTF_H64_float2int
+        0x9EE40000, 0xFFFFFC00, 0, 181, 155, // FCVTAS_64H_float2int
+        0x9EE50000, 0xFFFFFC00, 0, 181, 155, // FCVTAU_64H_float2int
+        0x9EE60000, 0xFFFFFC00, 0, 181, 155, // FMOV_64H_float2int
+        0x9EE70000, 0xFFFFFC00, 0, 181, 155, // FMOV_H64_float2int
+        0x9EE80000, 0xFFFFFC00, 0, 181, 155, // FCVTPS_64H_float2int
+        0x9EE90000, 0xFFFFFC00, 0, 181, 155, // FCVTPU_64H_float2int
+        0x9EF00000, 0xFFFFFC00, 0, 181, 155, // FCVTMS_64H_float2int
+        0x9EF10000, 0xFFFFFC00, 0, 181, 155, // FCVTMU_64H_float2int
+        0x9EF80000, 0xFFFFFC00, 0, 181, 155, // FCVTZS_64H_float2int
+        0x9EF90000, 0xFFFFFC00, 0, 181, 155, // FCVTZU_64H_float2int
+        0x1E6A0000, 0xFFFFFC00, 0, 181, 157, // FCVTNS_sisd_32D
+        0x1E7A0000, 0xFFFFFC00, 0, 181, 157, // FCVTAS_sisd_32D
+        0x1E720000, 0xFFFFFC00, 0, 181, 157, // FCVTPS_sisd_32D
+        0x1E740000, 0xFFFFFC00, 0, 181, 157, // FCVTMS_sisd_32D
+        0x1E760000, 0xFFFFFC00, 0, 181, 157, // FCVTZS_sisd_32D
+        0x1E7C0000, 0xFFFFFC00, 0, 181, 157, // SCVTF_sisd_32D
+        0x1E6B0000, 0xFFFFFC00, 0, 181, 157, // FCVTNU_sisd_32D
+        0x1E7B0000, 0xFFFFFC00, 0, 181, 157, // FCVTAU_sisd_32D
+        0x1E730000, 0xFFFFFC00, 0, 181, 157, // FCVTPU_sisd_32D
+        0x1E750000, 0xFFFFFC00, 0, 181, 157, // FCVTMU_sisd_32D
+        0x1E770000, 0xFFFFFC00, 0, 181, 157, // FCVTZU_sisd_32D
+        0x1E7D0000, 0xFFFFFC00, 0, 181, 157, // UCVTF_sisd_32D
+        0x1EEA0000, 0xFFFFFC00, 0, 181, 157, // FCVTNS_sisd_32H
+        0x1EFA0000, 0xFFFFFC00, 0, 181, 157, // FCVTAS_sisd_32H
+        0x1EF20000, 0xFFFFFC00, 0, 181, 157, // FCVTPS_sisd_32H
+        0x1EF40000, 0xFFFFFC00, 0, 181, 157, // FCVTMS_sisd_32H
+        0x1EF60000, 0xFFFFFC00, 0, 181, 157, // FCVTZS_sisd_32H
+        0x1EFC0000, 0xFFFFFC00, 0, 181, 157, // SCVTF_sisd_32H
+        0x1EEB0000, 0xFFFFFC00, 0, 181, 157, // FCVTNU_sisd_32H
+        0x1EFB0000, 0xFFFFFC00, 0, 181, 157, // FCVTAU_sisd_32H
+        0x1EF30000, 0xFFFFFC00, 0, 181, 157, // FCVTPU_sisd_32H
+        0x1EF50000, 0xFFFFFC00, 0, 181, 157, // FCVTMU_sisd_32H
+        0x1EF70000, 0xFFFFFC00, 0, 181, 157, // FCVTZU_sisd_32H
+        0x1EFD0000, 0xFFFFFC00, 0, 181, 157, // UCVTF_sisd_32H
+        0x9EEA0000, 0xFFFFFC00, 0, 181, 157, // FCVTNS_sisd_64H
+        0x9EFA0000, 0xFFFFFC00, 0, 181, 157, // FCVTAS_sisd_64H
+        0x9EF20000, 0xFFFFFC00, 0, 181, 157, // FCVTPS_sisd_64H
+        0x9EF40000, 0xFFFFFC00, 0, 181, 157, // FCVTMS_sisd_64H
+        0x9EF60000, 0xFFFFFC00, 0, 181, 157, // FCVTZS_sisd_64H
+        0x9EFC0000, 0xFFFFFC00, 0, 181, 157, // SCVTF_sisd_64H
+        0x9EEB0000, 0xFFFFFC00, 0, 181, 157, // FCVTNU_sisd_64H
+        0x9EFB0000, 0xFFFFFC00, 0, 181, 157, // FCVTAU_sisd_64H
+        0x9EF30000, 0xFFFFFC00, 0, 181, 157, // FCVTPU_sisd_64H
+        0x9EF50000, 0xFFFFFC00, 0, 181, 157, // FCVTMU_sisd_64H
+        0x9EF70000, 0xFFFFFC00, 0, 181, 157, // FCVTZU_sisd_64H
+        0x9EFD0000, 0xFFFFFC00, 0, 181, 157, // UCVTF_sisd_64H
+        0x9E2A0000, 0xFFFFFC00, 0, 181, 157, // FCVTNS_sisd_64S
+        0x9E3A0000, 0xFFFFFC00, 0, 181, 157, // FCVTAS_sisd_64S
+        0x9E320000, 0xFFFFFC00, 0, 181, 157, // FCVTPS_sisd_64S
+        0x9E340000, 0xFFFFFC00, 0, 181, 157, // FCVTMS_sisd_64S
+        0x9E360000, 0xFFFFFC00, 0, 181, 157, // FCVTZS_sisd_64S
+        0x9E3C0000, 0xFFFFFC00, 0, 181, 157, // SCVTF_sisd_64S
+        0x9E2B0000, 0xFFFFFC00, 0, 181, 157, // FCVTNU_sisd_64S
+        0x9E3B0000, 0xFFFFFC00, 0, 181, 157, // FCVTAU_sisd_64S
+        0x9E330000, 0xFFFFFC00, 0, 181, 157, // FCVTPU_sisd_64S
+        0x9E350000, 0xFFFFFC00, 0, 181, 157, // FCVTMU_sisd_64S
+        0x9E370000, 0xFFFFFC00, 0, 181, 157, // FCVTZU_sisd_64S
+        0x9E3D0000, 0xFFFFFC00, 0, 181, 157, // UCVTF_sisd_64S
+        0x1E204000, 0xFFFFFC00, 0, 182, 114, // FMOV_S_floatdp1
+        0x1E20C000, 0xFFFFFC00, 0, 182, 114, // FABS_S_floatdp1
+        0x1E214000, 0xFFFFFC00, 0, 182, 114, // FNEG_S_floatdp1
+        0x1E21C000, 0xFFFFFC00, 0, 182, 114, // FSQRT_S_floatdp1
+        0x1E22C000, 0xFFFFFC00, 0, 182, 114, // FCVT_DS_floatdp1
+        0x1E23C000, 0xFFFFFC00, 0, 182, 114, // FCVT_HS_floatdp1
+        0x1E244000, 0xFFFFFC00, 0, 183, 114, // FRINTN_S_floatdp1
+        0x1E24C000, 0xFFFFFC00, 0, 183, 114, // FRINTP_S_floatdp1
+        0x1E254000, 0xFFFFFC00, 0, 183, 114, // FRINTM_S_floatdp1
+        0x1E25C000, 0xFFFFFC00, 0, 183, 114, // FRINTZ_S_floatdp1
+        0x1E264000, 0xFFFFFC00, 0, 183, 114, // FRINTA_S_floatdp1
+        0x1E274000, 0xFFFFFC00, 0, 183, 114, // FRINTX_S_floatdp1
+        0x1E27C000, 0xFFFFFC00, 0, 183, 114, // FRINTI_S_floatdp1
+        0x1E284000, 0xFFFFFC00, 0, 184, 148, // FRINT32Z_S_floatdp1
+        0x1E28C000, 0xFFFFFC00, 0, 184, 148, // FRINT32X_S_floatdp1
+        0x1E294000, 0xFFFFFC00, 0, 184, 148, // FRINT64Z_S_floatdp1
+        0x1E29C000, 0xFFFFFC00, 0, 184, 148, // FRINT64X_S_floatdp1
+        0x1E604000, 0xFFFFFC00, 0, 182, 114, // FMOV_D_floatdp1
+        0x1E60C000, 0xFFFFFC00, 0, 182, 114, // FABS_D_floatdp1
+        0x1E614000, 0xFFFFFC00, 0, 182, 114, // FNEG_D_floatdp1
+        0x1E61C000, 0xFFFFFC00, 0, 182, 114, // FSQRT_D_floatdp1
+        0x1E624000, 0xFFFFFC00, 0, 182, 114, // FCVT_SD_floatdp1
+        0x1E634000, 0xFFFFFC00, 0, 185, 142, // BFCVT_BS_floatdp1
+        0x1E63C000, 0xFFFFFC00, 0, 182, 114, // FCVT_HD_floatdp1
+        0x1E644000, 0xFFFFFC00, 0, 183, 114, // FRINTN_D_floatdp1
+        0x1E64C000, 0xFFFFFC00, 0, 183, 114, // FRINTP_D_floatdp1
+        0x1E654000, 0xFFFFFC00, 0, 183, 114, // FRINTM_D_floatdp1
+        0x1E65C000, 0xFFFFFC00, 0, 183, 114, // FRINTZ_D_floatdp1
+        0x1E664000, 0xFFFFFC00, 0, 183, 114, // FRINTA_D_floatdp1
+        0x1E674000, 0xFFFFFC00, 0, 183, 114, // FRINTX_D_floatdp1
+        0x1E67C000, 0xFFFFFC00, 0, 183, 114, // FRINTI_D_floatdp1
+        0x1E684000, 0xFFFFFC00, 0, 184, 148, // FRINT32Z_D_floatdp1
+        0x1E68C000, 0xFFFFFC00, 0, 184, 148, // FRINT32X_D_floatdp1
+        0x1E694000, 0xFFFFFC00, 0, 184, 148, // FRINT64Z_D_floatdp1
+        0x1E69C000, 0xFFFFFC00, 0, 184, 148, // FRINT64X_D_floatdp1
+        0x1EE04000, 0xFFFFFC00, 0, 182, 155, // FMOV_H_floatdp1
+        0x1EE0C000, 0xFFFFFC00, 0, 182, 155, // FABS_H_floatdp1
+        0x1EE14000, 0xFFFFFC00, 0, 182, 155, // FNEG_H_floatdp1
+        0x1EE1C000, 0xFFFFFC00, 0, 182, 155, // FSQRT_H_floatdp1
+        0x1EE24000, 0xFFFFFC00, 0, 182, 114, // FCVT_SH_floatdp1
+        0x1EE2C000, 0xFFFFFC00, 0, 182, 114, // FCVT_DH_floatdp1
+        0x1EE44000, 0xFFFFFC00, 0, 183, 155, // FRINTN_H_floatdp1
+        0x1EE4C000, 0xFFFFFC00, 0, 183, 155, // FRINTP_H_floatdp1
+        0x1EE54000, 0xFFFFFC00, 0, 183, 155, // FRINTM_H_floatdp1
+        0x1EE5C000, 0xFFFFFC00, 0, 183, 155, // FRINTZ_H_floatdp1
+        0x1EE64000, 0xFFFFFC00, 0, 183, 155, // FRINTA_H_floatdp1
+        0x1EE74000, 0xFFFFFC00, 0, 183, 155, // FRINTX_H_floatdp1
+        0x1EE7C000, 0xFFFFFC00, 0, 183, 155, // FRINTI_H_floatdp1
+        0x1E202000, 0xFFE0FC1F, 0, 186, 114, // FCMP_S_floatcmp
+        0x1E202008, 0xFFFFFC1F, 0, 186, 114, // FCMP_SZ_floatcmp
+        0x1E202010, 0xFFE0FC1F, 0, 186, 114, // FCMPE_S_floatcmp
+        0x1E202018, 0xFFFFFC1F, 0, 186, 114, // FCMPE_SZ_floatcmp
+        0x1E20A000, 0xFFE0FC1F, 0, 186, 158, // FCMTL_S_floatcmp
+        0x1E20A008, 0xFFE0FC1F, 0, 186, 158, // FCMTLMG_S_floatcmp
+        0x1E602000, 0xFFE0FC1F, 0, 186, 114, // FCMP_D_floatcmp
+        0x1E602008, 0xFFFFFC1F, 0, 186, 114, // FCMP_DZ_floatcmp
+        0x1E602010, 0xFFE0FC1F, 0, 186, 114, // FCMPE_D_floatcmp
+        0x1E602018, 0xFFFFFC1F, 0, 186, 114, // FCMPE_DZ_floatcmp
+        0x1E60A000, 0xFFE0FC1F, 0, 186, 158, // FCMTL_D_floatcmp
+        0x1E60A008, 0xFFE0FC1F, 0, 186, 158, // FCMTLMG_D_floatcmp
+        0x1EE02000, 0xFFE0FC1F, 0, 186, 155, // FCMP_H_floatcmp
+        0x1EE02008, 0xFFFFFC1F, 0, 186, 155, // FCMP_HZ_floatcmp
+        0x1EE02010, 0xFFE0FC1F, 0, 186, 155, // FCMPE_H_floatcmp
+        0x1EE02018, 0xFFFFFC1F, 0, 186, 155, // FCMPE_HZ_floatcmp
+        0x1EE0A000, 0xFFE0FC1F, 0, 186, 158, // FCMTL_H_floatcmp
+        0x1EE0A008, 0xFFE0FC1F, 0, 186, 158, // FCMTLMG_H_floatcmp
+        0x1E201000, 0xFFE01FE0, 0, 187, 114, // FMOV_S_floatimm
+        0x1E601000, 0xFFE01FE0, 0, 187, 114, // FMOV_D_floatimm
+        0x1EE01000, 0xFFE01FE0, 0, 187, 155, // FMOV_H_floatimm
+        0x1E200400, 0xFFE00C10, 0, 188, 114, // FCCMP_S_floatccmp
+        0x1E200410, 0xFFE00C10, 0, 188, 114, // FCCMPE_S_floatccmp
+        0x1E600400, 0xFFE00C10, 0, 188, 114, // FCCMP_D_floatccmp
+        0x1E600410, 0xFFE00C10, 0, 188, 114, // FCCMPE_D_floatccmp
+        0x1EE00400, 0xFFE00C10, 0, 188, 155, // FCCMP_H_floatccmp
+        0x1EE00410, 0xFFE00C10, 0, 188, 155, // FCCMPE_H_floatccmp
+        0x1E200800, 0xFFE0FC00, 0, 189, 114, // FMUL_S_floatdp2
+        0x1E201800, 0xFFE0FC00, 0, 190, 114, // FDIV_S_floatdp2
+        0x1E202800, 0xFFE0FC00, 0, 191, 114, // FADD_S_floatdp2
+        0x1E203800, 0xFFE0FC00, 0, 191, 114, // FSUB_S_floatdp2
+        0x1E204800, 0xFFE0FC00, 0, 192, 114, // FMAX_S_floatdp2
+        0x1E205800, 0xFFE0FC00, 0, 192, 114, // FMIN_S_floatdp2
+        0x1E206800, 0xFFE0FC00, 0, 192, 114, // FMAXNM_S_floatdp2
+        0x1E207800, 0xFFE0FC00, 0, 192, 114, // FMINNM_S_floatdp2
+        0x1E208800, 0xFFE0FC00, 0, 189, 114, // FNMUL_S_floatdp2
+        0x1E20A800, 0xFFE0FC00, 0, 192, 158, // FMAXINM_S_floatdp2
+        0x1E20B800, 0xFFE0FC00, 0, 192, 158, // FMININM_S_floatdp2
+        0x1E20C800, 0xFFE0FC00, 0, 192, 158, // FMAXMG_S_floatdp2
+        0x1E20D800, 0xFFE0FC00, 0, 192, 158, // FMINMG_S_floatdp2
+        0x1E20E800, 0xFFE0FC00, 0, 192, 158, // FMAXMGINM_S_floatdp2
+        0x1E20F800, 0xFFE0FC00, 0, 192, 158, // FMINMGINM_S_floatdp2
+        0x1E600800, 0xFFE0FC00, 0, 189, 114, // FMUL_D_floatdp2
+        0x1E601800, 0xFFE0FC00, 0, 190, 114, // FDIV_D_floatdp2
+        0x1E602800, 0xFFE0FC00, 0, 191, 114, // FADD_D_floatdp2
+        0x1E603800, 0xFFE0FC00, 0, 191, 114, // FSUB_D_floatdp2
+        0x1E604800, 0xFFE0FC00, 0, 192, 114, // FMAX_D_floatdp2
+        0x1E605800, 0xFFE0FC00, 0, 192, 114, // FMIN_D_floatdp2
+        0x1E606800, 0xFFE0FC00, 0, 192, 114, // FMAXNM_D_floatdp2
+        0x1E607800, 0xFFE0FC00, 0, 192, 114, // FMINNM_D_floatdp2
+        0x1E608800, 0xFFE0FC00, 0, 189, 114, // FNMUL_D_floatdp2
+        0x1E60A800, 0xFFE0FC00, 0, 192, 158, // FMAXINM_D_floatdp2
+        0x1E60B800, 0xFFE0FC00, 0, 192, 158, // FMININM_D_floatdp2
+        0x1E60C800, 0xFFE0FC00, 0, 192, 158, // FMAXMG_D_floatdp2
+        0x1E60D800, 0xFFE0FC00, 0, 192, 158, // FMINMG_D_floatdp2
+        0x1E60E800, 0xFFE0FC00, 0, 192, 158, // FMAXMGINM_D_floatdp2
+        0x1E60F800, 0xFFE0FC00, 0, 192, 158, // FMINMGINM_D_floatdp2
+        0x1EE00800, 0xFFE0FC00, 0, 189, 155, // FMUL_H_floatdp2
+        0x1EE01800, 0xFFE0FC00, 0, 190, 155, // FDIV_H_floatdp2
+        0x1EE02800, 0xFFE0FC00, 0, 191, 155, // FADD_H_floatdp2
+        0x1EE03800, 0xFFE0FC00, 0, 191, 155, // FSUB_H_floatdp2
+        0x1EE04800, 0xFFE0FC00, 0, 192, 155, // FMAX_H_floatdp2
+        0x1EE05800, 0xFFE0FC00, 0, 192, 155, // FMIN_H_floatdp2
+        0x1EE06800, 0xFFE0FC00, 0, 192, 155, // FMAXNM_H_floatdp2
+        0x1EE07800, 0xFFE0FC00, 0, 192, 155, // FMINNM_H_floatdp2
+        0x1EE08800, 0xFFE0FC00, 0, 189, 155, // FNMUL_H_floatdp2
+        0x1EE0A800, 0xFFE0FC00, 0, 192, 158, // FMAXINM_H_floatdp2
+        0x1EE0B800, 0xFFE0FC00, 0, 192, 158, // FMININM_H_floatdp2
+        0x1EE0C800, 0xFFE0FC00, 0, 192, 158, // FMAXMG_H_floatdp2
+        0x1EE0D800, 0xFFE0FC00, 0, 192, 158, // FMINMG_H_floatdp2
+        0x1EE0E800, 0xFFE0FC00, 0, 192, 158, // FMAXMGINM_H_floatdp2
+        0x1EE0F800, 0xFFE0FC00, 0, 192, 158, // FMINMGINM_H_floatdp2
+        0x1E200C00, 0xFFE00C00, 0, 193, 114, // FCSEL_S_floatsel
+        0x1E600C00, 0xFFE00C00, 0, 193, 114, // FCSEL_D_floatsel
+        0x1EE00C00, 0xFFE00C00, 0, 193, 155, // FCSEL_H_floatsel
+        0x1F000000, 0xFFE08000, 0, 194, 114, // FMADD_S_floatdp3
+        0x1F008000, 0xFFE08000, 0, 194, 114, // FMSUB_S_floatdp3
+        0x1F200000, 0xFFE08000, 0, 194, 114, // FNMADD_S_floatdp3
+        0x1F208000, 0xFFE08000, 0, 194, 114, // FNMSUB_S_floatdp3
+        0x1F400000, 0xFFE08000, 0, 194, 114, // FMADD_D_floatdp3
+        0x1F408000, 0xFFE08000, 0, 194, 114, // FMSUB_D_floatdp3
+        0x1F600000, 0xFFE08000, 0, 194, 114, // FNMADD_D_floatdp3
+        0x1F608000, 0xFFE08000, 0, 194, 114, // FNMSUB_D_floatdp3
+        0x1FC00000, 0xFFE08000, 0, 194, 155, // FMADD_H_floatdp3
+        0x1FC08000, 0xFFE08000, 0, 194, 155, // FMSUB_H_floatdp3
+        0x1FE00000, 0xFFE08000, 0, 194, 155, // FNMADD_H_floatdp3
+        0x1FE08000, 0xFFE08000, 0, 194, 155, // FNMSUB_H_floatdp3
     ];
 
     /// <summary>Words with the fixed bits of an encoding that are not that instruction: which bits, and what they are.</summary>
@@ -10964,87 +10969,100 @@ internal static partial class A64Table
         new([[A64Feature.WFxT]]), // 83
         new([[A64Feature.SB]]), // 84
         new([[A64Feature.XS]]), // 85
-        new([[A64Feature.FlagM]]), // 86
-        new([[A64Feature.FlagM2]]), // 87
-        new([[A64Feature.SYSINSTR128]]), // 88
-        new([[A64Feature.SYSREG128]]), // 89
-        new([[A64Feature.PAuth]]), // 90
-        new([[A64Feature.S1POE2]]), // 91
-        new([[A64Feature.HINTE]]), // 92
-        new([[A64Feature.LSE]]), // 93
-        new([[A64Feature.AdvSIMD]]), // 94
-        new([[A64Feature.AdvSIMD, A64Feature.LRCPC3]]), // 95
-        new([[A64Feature.THE]]), // 96
-        new([[A64Feature.D128, A64Feature.THE]]), // 97
-        new([[A64Feature.LSE128]]), // 98
-        new([[A64Feature.LSUI]]), // 99
-        new([[A64Feature.GCS]]), // 100
-        new([[A64Feature.MTE2]]), // 101
-        new([[A64Feature.LOR]]), // 102
-        new([[A64Feature.LRCPC3]]), // 103
-        new([[A64Feature.LSCP]]), // 104
-        new([[A64Feature.LRCPC2]]), // 105
-        new([[A64Feature.MOPS_GO, A64Feature.MTE]]), // 106
-        new([[A64Feature.FP, A64Feature.LRCPC3]]), // 107
-        new([[A64Feature.FP]]), // 108
-        new([[A64Feature.MOPS]]), // 109
-        new([[A64Feature.MOPS, A64Feature.MTE]]), // 110
-        new([[A64Feature.FP, A64Feature.LSUI]]), // 111
-        new([[A64Feature.LRCPC]]), // 112
-        new([[A64Feature.LS64_ACCDATA]]), // 113
-        new([[A64Feature.LS64_V]]), // 114
-        new([[A64Feature.LS64]]), // 115
-        new([[A64Feature.LS64, A64Feature.LSC64B]]), // 116
-        new([[A64Feature.LS64_ACCDATA, A64Feature.LSC64B]]), // 117
-        new([[A64Feature.LS64_V, A64Feature.LSC64B]]), // 118
-        new([[A64Feature.LSFE]]), // 119
-        new([[A64Feature.RPRFM]]), // 120
-        new([[A64Feature.CRC32]]), // 121
-        new([[A64Feature.CPA]]), // 122
-        new([[A64Feature.AES]]), // 123
-        new([[A64Feature.SHA1]]), // 124
-        new([[A64Feature.SHA256]]), // 125
-        new([[A64Feature.AdvSIMD, A64Feature.FP16]]), // 126
-        new([[A64Feature.RDM]]), // 127
-        new([[A64Feature.AdvSIMD, A64Feature.LUT]]), // 128
-        new([[A64Feature.AdvSIMD, A64Feature.FAMINMAX]]), // 129
-        new([[A64Feature.FP8]]), // 130
-        new([[A64Feature.DotProd]]), // 131
-        new([[A64Feature.FP8DOT4]]), // 132
-        new([[A64Feature.FP8DOT2]]), // 133
-        new([[A64Feature.I8MM]]), // 134
-        new([[A64Feature.F16F32DOT]]), // 135
-        new([[A64Feature.FCMA]]), // 136
-        new([[A64Feature.BF16]]), // 137
-        new([[A64Feature.FP8FMA]]), // 138
-        new([[A64Feature.F16MM]]), // 139
-        new([[A64Feature.F8F16MM]]), // 140
-        new([[A64Feature.F16F32MM]]), // 141
-        new([[A64Feature.F8F32MM]]), // 142
-        new([[A64Feature.FRINTTS]]), // 143
-        new([[A64Feature.AdvSIMD, A64Feature.PMULL]]), // 144
-        new([[A64Feature.FHM]]), // 145
-        new([[A64Feature.SM3]]), // 146
-        new([[A64Feature.SHA512]]), // 147
-        new([[A64Feature.SHA3]]), // 148
-        new([[A64Feature.SM4]]), // 149
-        new([[A64Feature.FP16]]), // 150
-        new([[A64Feature.JSCVT]]), // 151
-        new([[A64Feature.FPRCVT]]), // 152
-        new([[A64Feature.FPv2]]), // 153
+        new([[A64Feature.UAO]]), // 86
+        new([[A64Feature.PAN]]), // 87
+        new([[A64Feature.NMI]]), // 88
+        new([[A64Feature.EBEP]]), // 89
+        new([[A64Feature.SSBS]]), // 90
+        new([[A64Feature.DIT]]), // 91
+        new([[A64Feature.FlagM]]), // 92
+        new([[A64Feature.FlagM2]]), // 93
+        new([[A64Feature.SYSINSTR128]]), // 94
+        new([[A64Feature.SYSREG128]]), // 95
+        new([[A64Feature.PAuth]]), // 96
+        new([[A64Feature.S1POE2]]), // 97
+        new([[A64Feature.HINTE]]), // 98
+        new([[A64Feature.LSE]]), // 99
+        new([[A64Feature.AdvSIMD]]), // 100
+        new([[A64Feature.AdvSIMD, A64Feature.LRCPC3]]), // 101
+        new([[A64Feature.THE]]), // 102
+        new([[A64Feature.D128, A64Feature.THE]]), // 103
+        new([[A64Feature.LSE128]]), // 104
+        new([[A64Feature.LSUI]]), // 105
+        new([[A64Feature.GCS]]), // 106
+        new([[A64Feature.MTE2]]), // 107
+        new([[A64Feature.LOR]]), // 108
+        new([[A64Feature.LRCPC3]]), // 109
+        new([[A64Feature.LSCP]]), // 110
+        new([[A64Feature.LRCPC2]]), // 111
+        new([[A64Feature.MOPS_GO, A64Feature.MTE]]), // 112
+        new([[A64Feature.FP, A64Feature.LRCPC3]]), // 113
+        new([[A64Feature.FP]]), // 114
+        new([[A64Feature.MOPS]]), // 115
+        new([[A64Feature.MOPS, A64Feature.MTE]]), // 116
+        new([[A64Feature.FP, A64Feature.LSUI]]), // 117
+        new([[A64Feature.LRCPC]]), // 118
+        new([[A64Feature.LS64_ACCDATA]]), // 119
+        new([[A64Feature.LS64_V]]), // 120
+        new([[A64Feature.LS64]]), // 121
+        new([[A64Feature.LS64, A64Feature.LSC64B]]), // 122
+        new([[A64Feature.LS64_ACCDATA, A64Feature.LSC64B]]), // 123
+        new([[A64Feature.LS64_V, A64Feature.LSC64B]]), // 124
+        new([[A64Feature.LSFE]]), // 125
+        new([[A64Feature.CRC32]]), // 126
+        new([[A64Feature.CPA]]), // 127
+        new([[A64Feature.AES]]), // 128
+        new([[A64Feature.SHA1]]), // 129
+        new([[A64Feature.SHA256]]), // 130
+        new([[A64Feature.AdvSIMD, A64Feature.FP16]]), // 131
+        new([[A64Feature.RDM]]), // 132
+        new([[A64Feature.AdvSIMD, A64Feature.LUT]]), // 133
+        new([[A64Feature.AdvSIMD, A64Feature.FAMINMAX]]), // 134
+        new([[A64Feature.FP8]]), // 135
+        new([[A64Feature.DotProd]]), // 136
+        new([[A64Feature.FP8DOT4]]), // 137
+        new([[A64Feature.FP8DOT2]]), // 138
+        new([[A64Feature.I8MM]]), // 139
+        new([[A64Feature.F16F32DOT]]), // 140
+        new([[A64Feature.FCMA]]), // 141
+        new([[A64Feature.BF16]]), // 142
+        new([[A64Feature.FP8FMA]]), // 143
+        new([[A64Feature.F16MM]]), // 144
+        new([[A64Feature.F8F16MM]]), // 145
+        new([[A64Feature.F16F32MM]]), // 146
+        new([[A64Feature.F8F32MM]]), // 147
+        new([[A64Feature.FRINTTS]]), // 148
+        new([[A64Feature.AdvSIMD, A64Feature.PMULL]]), // 149
+        new([[A64Feature.FHM]]), // 150
+        new([[A64Feature.SM3]]), // 151
+        new([[A64Feature.SHA512]]), // 152
+        new([[A64Feature.SHA3]]), // 153
+        new([[A64Feature.SM4]]), // 154
+        new([[A64Feature.FP16]]), // 155
+        new([[A64Feature.JSCVT]]), // 156
+        new([[A64Feature.FPRCVT]]), // 157
+        new([[A64Feature.FPv2]]), // 158
     ];
 
     /// <summary>The numbers of the requirements that only some words of an encoding have.</summary>
     private static readonly (A64Encoding Encoding, uint Mask, uint Value, int Requirement)[] RequirementsOfSome =
     [
-        (A64Encoding.SCVTF_asisdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.FCVTZS_asisdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.UCVTF_asisdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.FCVTZU_asisdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.PMULL_asimddiff_L, 0x00C00000, 0x00C00000, 144),
-        (A64Encoding.SCVTF_asimdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.FCVTZS_asimdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.UCVTF_asimdshf_C, 0x00700000, 0x00100000, 126),
-        (A64Encoding.FCVTZU_asimdshf_C, 0x00700000, 0x00100000, 126),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00000060, 86),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00000080, 87),
+        (A64Encoding.MSR_SI_pstate, 0x00070EE0, 0x00010000, 88),
+        (A64Encoding.MSR_SI_pstate, 0x00070EE0, 0x00010200, 89),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00030020, 90),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00030040, 91),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00030060, 8),
+        (A64Encoding.MSR_SI_pstate, 0x000700E0, 0x00030080, 77),
+        (A64Encoding.SCVTF_asisdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.FCVTZS_asisdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.UCVTF_asisdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.FCVTZU_asisdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.PMULL_asimddiff_L, 0x00C00000, 0x00C00000, 149),
+        (A64Encoding.SCVTF_asimdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.FCVTZS_asimdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.UCVTF_asimdshf_C, 0x00700000, 0x00100000, 131),
+        (A64Encoding.FCVTZU_asimdshf_C, 0x00700000, 0x00100000, 131),
     ];
 }
