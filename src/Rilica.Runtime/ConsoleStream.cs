@@ -23,6 +23,12 @@ internal sealed class ConsoleStream(ConsoleStream.Reader? read, ConsoleStream.Wr
     private ReadOnlyMemory<byte> _typed;
     private bool _isAtLineStart = true, _isAfterReturn;
 
+    /// <summary>Whether something was typed that was not asked for yet, so that a read asks the console for nothing.</summary>
+    public bool HasTyped => !_typed.IsEmpty;
+
+    /// <summary>Whether the console has given a part of a line, and not its end.</summary>
+    public bool IsInLine => !_isAtLineStart;
+
     internal delegate int Reader(Span<char> characters);
 
     internal delegate int Writer(ReadOnlySpan<char> characters);

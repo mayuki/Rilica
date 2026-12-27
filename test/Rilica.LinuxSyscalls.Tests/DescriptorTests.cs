@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using Rilica.Linker;
+using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls.Tests;
 
@@ -354,27 +356,23 @@ public abstract class DescriptorTests(AddressModel model) : IDisposable
     }
 
     [Fact]
-    public void SayWhetherTheStandardInputOfTheProcessCanBeReadWithoutWaiting()
+    public void TheStandardInputOfTheProcessCanBeReadWithoutWaiting()
     {
-        // (one that waits all the same would have been told so)
         using var program = LinuxProgram.BuildWithLibc(
             """
-            #include <errno.h>
             #include <fcntl.h>
             #include <sys/ioctl.h>
             int main(void)
             {
-                int on = 1, off = 0, can = fcntl(0, F_SETFL, O_NONBLOCK) == 0;
-                if (!can && errno != EINVAL) return 2;
-                if (((fcntl(0, F_GETFL) & O_NONBLOCK) != 0) != can) return 3;
-                if ((ioctl(0, FIONBIO, &on) == 0) != can || (!can && errno != ENOTTY)) return 4;
-                if (ioctl(0, FIONBIO, &off) || fcntl(0, F_SETFL, 0) || (fcntl(0, F_GETFL) & O_NONBLOCK)) return 5;
-                return can;
+                int on = 1, off = 0;
+                if (fcntl(0, F_SETFL, O_NONBLOCK) || !(fcntl(0, F_GETFL) & O_NONBLOCK) || ioctl(0, FIONBIO, &off)) return 1;
+                if ((fcntl(0, F_GETFL) & O_NONBLOCK) || ioctl(0, FIONBIO, &on) || !(fcntl(0, F_GETFL) & O_NONBLOCK)) return 2;
+                return fcntl(0, F_SETFL, 0) || (fcntl(0, F_GETFL) & O_NONBLOCK) ? 3 : 0;
             }
             """, model);
         using var host = LinuxProgram.MakeHost(program.Program);
 
-        Assert.Equal(HostKernel.WaitsForStandardInput ? 1 : 0, host.Run(block => program.Program.Call("_start_c", program.Pointer(block))));
+        Assert.Equal(0, host.Run(block => program.Program.Call("_start_c", program.Pointer(block))));
     }
 }
 
@@ -489,4 +487,98 @@ public sealed class MacOSLikeDescriptorTests : HostAddressDescriptorTests
 public sealed class WindowsLikeDescriptorTests() : DescriptorTests(AddressModel.Isolated)
 {
     private protected override HostDescriptors Descriptors => new EmulatedDescriptors(new WindowsLikeSockets());
+
+    [Fact]
+    public void LookAtTheStandardInputWhereNothingTellsOfIt()
+    {
+        Assert.SkipUnless(HasDescriptors, "The sockets are those of Linux.");
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <errno.h>
+            #include <fcntl.h>
+            #include <poll.h>
+            #include <sys/epoll.h>
+            #include <sys/select.h>
+            #include <sys/socket.h>
+            #include <unistd.h>
+            static char c;
+            static int has(int milliseconds)
+            {
+                struct pollfd p = { 0, POLLIN, 0 };
+                return poll(&p, 1, milliseconds) == 1 && p.revents == POLLIN;
+            }
+            static int next(void) { return read(0, &c, 1) == 1 ? c : 0; }
+            static void ask(void) { write(1, "?", 1); }
+            int main(void)
+            {
+                struct timeval none = { 0, 0 };
+                struct epoll_event event = { .events = EPOLLIN | EPOLLET, .data.fd = 7 }, got[2];
+                int pair[2], e = epoll_create1(0);
+                fd_set set;
+                FD_ZERO(&set);
+                FD_SET(0, &set);
+                if (has(0) || has(30) || select(1, &set, 0, 0, &none)) return 1;
+                if (fcntl(0, F_SETFL, O_NONBLOCK) || read(0, &c, 1) != -1 || errno != EAGAIN || fcntl(0, F_SETFL, 0)) return 2;
+
+                /* One wait for it alone, and one beside a socket, which the system is asked for */
+                ask();
+                if (!has(-1) || next() != 'a' || !has(0) || next() != 'b' || has(0)) return 3;
+                if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 4;
+                struct pollfd both[2] = { { pair[0], POLLIN, 0 }, { 0, POLLIN, 0 } };
+                ask();
+                if (poll(both, 2, 10000) != 1 || both[0].revents || both[1].revents != POLLIN || next() != 'a' || next() != 'b') return 5;
+                write(pair[1], "x", 1);
+                if (poll(both, 2, -1) != 1 || both[0].revents != POLLIN || both[1].revents) return 6;
+
+                /* Of what comes one is told once */
+                if (epoll_ctl(e, EPOLL_CTL_ADD, 0, &event) || epoll_wait(e, got, 2, 20)) return 7;
+                ask();
+                if (epoll_wait(e, got, 2, -1) != 1 || got[0].events != EPOLLIN || got[0].data.fd != 7 || epoll_wait(e, got, 2, 20)) return 8;
+                if (next() != 'a' || next() != 'b' || epoll_wait(e, got, 2, 20)) return 9;
+
+                /* The end is something to read as well */
+                write(1, ".", 1);
+                return !has(-1) || read(0, &c, 1) != 0;
+            }
+            """, AddressModel.Isolated);
+        var input = new LateInput();
+        program.Host.SystemDescriptors = Descriptors;
+        program.Host.SetProcessInput(new WatchedInputStream(input, () => input.HasInput), isTerminal: false);
+        program.Host.StandardOutput = new Asked(what => _ = Task.Delay(30, TestContext.Current.CancellationToken).ContinueWith(
+            _ => input.Give(what == '?' ? "ab"u8.ToArray() : []), TaskScheduler.Default));
+
+        Assert.Equal(0, program.Run());
+    }
+
+    /// <summary>An input that has nothing until it is given something: a read waits, and nothing for it is the end.</summary>
+    private sealed class LateInput : MemoryStream
+    {
+        private readonly BlockingCollection<byte[]> _given = [];
+        private ReadOnlyMemory<byte> _left;
+
+        public bool HasInput => !_left.IsEmpty || _given.Count > 0;
+
+        public void Give(byte[] bytes) => _given.Add(bytes);
+
+        public override int Read(Span<byte> buffer)
+        {
+            _left = _left.IsEmpty ? _given.Take() : _left;
+            int count = Math.Min(buffer.Length, _left.Length);
+            _left.Span[..count].CopyTo(buffer);
+            _left = _left[count..];
+            return count;
+        }
+    }
+
+    /// <summary>An output each byte of which asks for something.</summary>
+    private sealed class Asked(Action<char> ask) : MemoryStream
+    {
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            foreach (byte what in buffer)
+            {
+                ask((char)what);
+            }
+        }
+    }
 }

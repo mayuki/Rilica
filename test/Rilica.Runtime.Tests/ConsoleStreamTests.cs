@@ -86,6 +86,20 @@ public sealed class ConsoleStreamTests
         Assert.Equal("b\n", Read(input, 1000));
     }
 
+    [Fact]
+    public void KnowsWhatIsLeftOfALine()
+    {
+        // What was typed is there without the console, and the end of a line that was too long for one read is with it
+        var input = Input("ab", "c\r\n");
+        Assert.Equal((false, false), (input.HasTyped, input.IsInLine));
+        Assert.Equal(1, input.Read(new byte[1]));
+        Assert.Equal((true, true), (input.HasTyped, input.IsInLine));
+        Assert.Equal(1, input.Read(new byte[1]));
+        Assert.Equal((false, true), (input.HasTyped, input.IsInLine));
+        Assert.Equal(2, input.Read(new byte[2]));
+        Assert.Equal((false, false), (input.HasTyped, input.IsInLine));
+    }
+
     private ConsoleStream Output(int atOnce = 1000) => new(null, characters =>
     {
         int count = Math.Min(atOnce, characters.Length);

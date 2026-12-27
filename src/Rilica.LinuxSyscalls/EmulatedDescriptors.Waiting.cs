@@ -232,6 +232,9 @@ internal sealed unsafe partial class EmulatedDescriptors
         /// <summary>Whether the thread is in the system's call, or is about to be.</summary>
         public bool IsInSystem { get; set; }
 
+        /// <summary>Whether it waits for something of which nobody says when it has changed (<see cref="OpenFile.TellsWhenAsked"/>).</summary>
+        public bool LooksAgain { get; set; }
+
         /// <summary>All that is watched, with what the epolls among them watch after each.</summary>
         public List<Probe> Probes { get; } = [];
 
@@ -254,7 +257,7 @@ internal sealed unsafe partial class EmulatedDescriptors
         public bool HasInner { get; set; }
     }
 
-    /// <summary>How long nobody looks at what is noisy.</summary>
+    /// <summary>How long nobody looks at what is noisy, or tells only when it is asked.</summary>
     private static readonly TimeSpan s_noisePause = TimeSpan.FromMilliseconds(10);
 
     /// <summary>Those that no thread uses now.</summary>
@@ -326,9 +329,14 @@ internal sealed unsafe partial class EmulatedDescriptors
                     waiter.Probes.Clear();
                     waiter.Quiet.Clear();
                     waiter.Noisy.Clear();
+                    waiter.LooksAgain = false;
                     if (Gather(waiter, epoll, -1))
                     {
                         left = TimeSpan.Zero;
+                    }
+                    else if (waiter.LooksAgain && (left is null || left > s_noisePause))
+                    {
+                        left = s_noisePause;
                     }
 
                     waiter.IsInSystem = left != TimeSpan.Zero && waiter.Quiet.Count + waiter.Noisy.Count > 0;
@@ -408,6 +416,7 @@ internal sealed unsafe partial class EmulatedDescriptors
             else if (number < 0)
             {
                 hasNews |= watch.IsOver || watch.NewsOf(watch.File.Look()) != 0;
+                waiter.LooksAgain |= !watch.IsOver && watch.File.TellsWhenAsked;
             }
         }
 

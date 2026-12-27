@@ -1,3 +1,5 @@
+using Rilica.Runtime;
+
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
@@ -54,6 +56,12 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         /// and <see cref="SystemSockets.PollEnd"/>.
         /// </summary>
         public abstract short Look();
+
+        /// <summary>
+        /// Whether that is known only by a look at it: nobody says when it changes (<see cref="Changed"/>), and who waits for it looks
+        /// now and then.
+        /// </summary>
+        public virtual bool TellsWhenAsked => false;
 
         /// <summary>The same, of what the system has found.</summary>
         public virtual short Find(short found) => found;
@@ -174,8 +182,12 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         public override int SystemNumber => Owner.Sockets is { WaitsForStandardStreams: true } ? number : -1;
         public override bool IsUsedHereAlone => false;
 
-        // (as a file is, of which nobody knows whether it has something)
-        public override short Look() => HostKernel.PollInput | HostKernel.PollOutput;
+        // (as a file has, unless it is an input that knows better)
+        public override short Look() => (short)(HostKernel.PollOutput | (Input is { HasInput: false } ? 0 : HostKernel.PollInput));
+
+        public override bool TellsWhenAsked => Input is not null;
+
+        private WatchedInputStream? Input => number == 0 ? Owner.StandardInput as WatchedInputStream : null;
 
         // (macOS has devices that it does not wait for, /dev/null for one)
         public override short Find(short found) => (found & HostKernel.PollInvalid) != 0 ? Look() : found;

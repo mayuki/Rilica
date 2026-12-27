@@ -2552,8 +2552,12 @@ What is not as on Linux there:
   received.
 - **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do
   nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
-- **The standard input on Windows** is always ready to be read, as a file is, and cannot be read without waiting:
-  `O_NONBLOCK` is refused with `EINVAL`. Windows would have to be asked otherwise for a console, a pipe and a file.
+- **The standard input on Windows** is none of what `WSAPoll` knows, and nothing tells of what comes to it. The host
+  looks at it itself (`WatchedInputStream`), every 10 ms while a program waits for it. A console has something to read
+  when Enter was typed, since it gives whole lines (`PeekConsoleInputW`); a pipe when it has bytes or is closed
+  (`PeekNamedPipe`); a file always. While one thread reads it there is nothing for the others: Windows would have them
+  wait for the end of that read to be told. A socket that is the standard input counts as always ready, and a read of it
+  can wait after all.
 - **Windows before version 2004** (Windows Server 2019 is one) does not say that a connection was refused to who waits
   for it with `poll`: such a wait ends when its time does.
 

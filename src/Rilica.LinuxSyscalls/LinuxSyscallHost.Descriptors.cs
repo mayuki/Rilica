@@ -14,8 +14,15 @@ public sealed partial class LinuxSyscallHost
     /// Makes those of a program, and waits for them: they are the operating system's own where it is Linux, and are made
     /// here elsewhere.
     /// </summary>
-    internal HostDescriptors SystemDescriptors { get; set; } =
-        HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
+    internal HostDescriptors SystemDescriptors
+    {
+        get;
+        set
+        {
+            value.StandardInput = field.StandardInput;
+            field = value;
+        }
+    } = HostKernel.HasDescriptors ? new KernelDescriptors() : new EmulatedDescriptors(SystemSockets.OfThisSystem);
 
     /// <summary>
     /// A descriptor of what is no file. Each of the program's numbers has one of its own, also where several are of one

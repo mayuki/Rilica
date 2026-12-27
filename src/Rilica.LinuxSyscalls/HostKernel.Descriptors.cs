@@ -15,10 +15,10 @@ internal static unsafe partial class HostKernel
     public static bool HasDescriptors => s_isLinux;
 
     /// <summary>
-    /// Whether the system can be asked whether there is something to read of the process's standard input: Windows would have
-    /// to be asked otherwise for a terminal, a pipe and a file.
+    /// Whether a terminal is a descriptor of the system's like any other, which is read and waited for by its number: a
+    /// console of Windows is not.
     /// </summary>
-    public static bool WaitsForStandardInput => s_isLinux || s_isMacOS;
+    public static bool HasTerminals => s_isLinux || s_isMacOS;
 
     /// <summary><c>struct iovec</c>.</summary>
     [StructLayout(LayoutKind.Sequential)]
