@@ -451,8 +451,13 @@ public static unsafe partial class Ops
     /// <summary>Compares 16 bytes or more.</summary>
     private static int CompareVectors(nint left, nint right, long count)
     {
-        // (above this .NET's own is faster, which compares longer vectors)
-        const int Few = 64;
+        // (.NET's own is faster from there on, which compares longer vectors)
+        const int Many = 64;
+        if (count >= Many)
+        {
+            return CompareSpans(left, right, count);
+        }
+
         nint at = 0, last = (nint)count - Vector128<byte>.Count;
         while (Vector128.Load((byte*)left + at) == Vector128.Load((byte*)right + at))
         {
@@ -461,14 +466,8 @@ public static unsafe partial class Ops
                 return 0;
             }
 
-            at += Vector128<byte>.Count;
-            if (count > Few)
-            {
-                return CompareSpans(left + at, right + at, count - at);
-            }
-
             // (the last 16 may be some of those before)
-            at = Math.Min(at, last);
+            at = Math.Min(at + Vector128<byte>.Count, last);
         }
 
         return (Order(Eight(left + at), Eight(right + at)) * 2) + Order(Eight(left + at + sizeof(ulong)), Eight(right + at + sizeof(ulong)));

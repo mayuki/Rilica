@@ -2239,7 +2239,7 @@ above). The library is compiled without clang knowing its functions, so `fwrite`
 compares byte by byte, calls `rilica.memory.compare`, a name that the compiler has a method of the runtime for
 (`Ops.CompareBlocks`): the first byte is compared where the call is, then up to 15 at once without a jump on what they
 are or how many, since those of a sort are predicted as badly as their order is, then 16 at a time, and .NET's vectors
-compare more than 64. So a program that is linked with this library needs a Rilica that knows the name. All of the
+compare 64 or more. So a program that is linked with this library needs a Rilica that knows the name. All of the
 library is compiled without a report; what stays undefined in it is `setjmp` and `longjmp`, which musl has in assembly
 and [the linker makes](#going-back-to-a-place-setjmp-and-longjmp). A `long double` has 128 bits, and musl's `printf` and
 `strtod` compute every number as one, in software (Values, above): converting a `double` takes about ten microseconds.
