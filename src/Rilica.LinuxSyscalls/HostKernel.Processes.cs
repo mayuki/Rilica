@@ -226,9 +226,14 @@ internal static unsafe partial class HostKernel
         // (faults, abort, what goes on after a stop, those that stop its threads, and what this library wakes one by:
         // SIGSTKFLT, see Interruption)
         const long OfTheRuntime = 1L << 4 | 1L << 5 | 1L << 6 | 1L << 7 | 1L << 8 | 1L << 11 | 1L << 16 | 1L << 18;
+
+        // (macOS has none of real time, and .NET stops threads by SIGUSR1 there: with that ignored a garbage collection
+        // would wait for a thread that computes until it is done)
+        const int StopsThreadsOnMacOS = 10;
         return !HasProcesses || signal >= FirstOfRealTime || (OfTheRuntime >> signal & 1) != 0 ? 0
-            : s_isMacOS ? MacOS.SignalOf(signal)
-            : signal;
+            : !s_isMacOS ? signal
+            : signal != StopsThreadsOnMacOS ? MacOS.SignalOf(signal)
+            : 0;
     }
 
     // ---- Starting ----

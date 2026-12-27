@@ -3287,9 +3287,10 @@ start the program (`LinuxSyscallHost.Processes.cs`).
   set back, unless the program ignores it itself. What a program that is all of its process ignores (`signal`), the
   process ignores as well, and with it those that it starts: so Ctrl+C ends a command and not the program that waits
   for it in `system`, and who ignores `SIGCHLD` has nothing to wait for (`ECHILD`). The signals that .NET and the host
-  need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time). What the
-  process was started to ignore already (`nohup`, or a shell's `&`) such a program is told, and can end. What it was
-  started to block its first thread blocks, and with it the programs that it starts.
+  need themselves are left alone (`SIGSEGV` and its like, `SIGCONT`, `SIGSTKFLT`, those of real time, and on macOS
+  `SIGUSR1`, by which .NET stops threads there). What the process was started to ignore already (`nohup`, or a shell's
+  `&`) such a program is told, and can end. What it was started to block its first thread blocks, and with it the
+  programs that it starts.
 - **Who may.** `LinuxSyscallHost.StartsProcesses` is false for a host that a caller makes, since another program is not
   kept to what the host gives this one: it has all files and the network. It is true for a program that starts by itself
   and for a library that does. Where it is false, and where the program has other files than the process
@@ -3314,8 +3315,9 @@ What is not as natively:
   since both are the whole process's.
 - **A signal that the process was started to block** and that another process sends stays with the system, also when the
   program does not block it any more: signals from other processes do not come to a program.
-- **`SIGTERM` and `SIGPIPE`** that the process was started to ignore: .NET has set another action for both by then, so
-  the program is told that they are as by default, and ends when it writes to a pipe that nobody reads.
+- **`SIGTERM`, `SIGPIPE`** and those that are left alone, where the process was started to ignore them: .NET has set
+  another action for the first two by then, so the program is told that they are as by default, and ends when it writes
+  to a pipe that nobody reads.
 - **`ulimit -n`** is higher for them: .NET sets the limit of its process as high as it may be, and they have that.
 - **On macOS a wait may miss that a program was stopped or goes on** (`WUNTRACED`, `WCONTINUED`), and then goes on for
   ever. That is rare, and happens where the signal comes just after the program has begun or was stopped, as with a
