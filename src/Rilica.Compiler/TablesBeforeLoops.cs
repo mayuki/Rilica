@@ -37,6 +37,12 @@ internal sealed class TablesBeforeLoops
     /// </summary>
     private const int MostHeld = 26;
 
+    /// <summary>The same for a block with a call, in a loop that makes calls often: a call keeps ten registers.</summary>
+    private const int MostOverCalls = 10;
+
+    /// <summary>How many blocks with calls a round of a loop goes through at least, for them to count.</summary>
+    private const double Often = 0.3;
+
     private readonly LinkedProgram _program;
     private readonly Function _function;
 
@@ -56,7 +62,11 @@ internal sealed class TablesBeforeLoops
         /// <summary>The last block that every way into the loop leads through, and that is in no loop but those around this one.</summary>
         public required BasicBlock Before { get; init; }
 
-        public int MostHeld { get; set; }
+        /// <summary>For how many addresses more there are registers in every block.</summary>
+        public int Room { get; set; }
+
+        /// <summary>The blocks with calls, if the loop goes through them often.</summary>
+        public required HashSet<int> Calls { get; init; }
         public Dictionary<(Value Table, long Distance), TableAddress> Tables { get; } = [];
     }
 
@@ -107,13 +117,13 @@ internal sealed class TablesBeforeLoops
         }
 
         int[] held = ValuesAtUses.HeldInto(_function);
-        CountMostHeld(held);
+        FindRoom(held);
         var replaced = new Dictionary<Value, GetElementPtrInst>(ReferenceEqualityComparer.Instance);
         foreach (var (key, (_, others)) in elements.OrderByDescending(static pair => pair.Value.Weight))
         {
             foreach (var element in others)
             {
-                if (_loops.Find(loop => loop.Blocks.Contains(element.Parent.Index) && (loop.Tables.ContainsKey(key) || loop.MostHeld < MostHeld)) is not { } around)
+                if (_loops.Find(loop => loop.Blocks.Contains(element.Parent.Index) && (loop.Tables.ContainsKey(key) || loop.Room > 0)) is not { } around)
                 {
                     continue;
                 }
@@ -126,7 +136,7 @@ internal sealed class TablesBeforeLoops
                         held[block]++;
                     }
 
-                    CountMostHeld(held);
+                    FindRoom(held);
                 }
 
                 replaced[element] = From(address, element);
@@ -153,6 +163,8 @@ internal sealed class TablesBeforeLoops
     {
         var dominators = new Dominators(_function);
         var loops = dominators.Loops().ToArray();
+        double[] frequencies = BlockFrequencies.Of(_function, dominators);
+        int[] calls = [.. _function.Blocks.Where(static block => block.Instructions.Exists(static i => i is CallInst call && FunctionCompiler.IsRealCall(call))).Select(static block => block.Index)];
         foreach (var loop in loops)
         {
             int before = dominators[loop.Header];
@@ -164,18 +176,24 @@ internal sealed class TablesBeforeLoops
             // (the function's first block has none before it)
             if (before != loop.Header)
             {
-                _loops.Add(new Loop { Blocks = loop.Blocks, Before = _function.Blocks[before] });
+                HashSet<int> withCalls = [.. calls.Where(loop.Blocks.Contains)];
+                _loops.Add(new Loop
+                {
+                    Blocks = loop.Blocks,
+                    Before = _function.Blocks[before],
+                    Calls = withCalls.Sum(block => frequencies[block]) >= Often * frequencies[loop.Header] ? withCalls : [],
+                });
             }
         }
 
         _loops.Sort(static (one, other) => other.Blocks.Count.CompareTo(one.Blocks.Count));
     }
 
-    private void CountMostHeld(int[] held)
+    private void FindRoom(int[] held)
     {
         foreach (var loop in _loops)
         {
-            loop.MostHeld = loop.Blocks.Max(block => held[block]);
+            loop.Room = loop.Blocks.Min(block => (loop.Calls.Contains(block) ? MostOverCalls : MostHeld) - held[block]);
         }
     }
 

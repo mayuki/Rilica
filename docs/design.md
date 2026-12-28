@@ -2698,9 +2698,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   loop, since it puts the distance behind the index (`fgMorphSmpOp`). So the address is a value that is computed at the end of the last
   block that every way into the loop leads through, on Arm64 alone: elsewhere it would only take a register. One assembly is for all
   processors, so the code of each look-up has both, the held address times `AdvSimd.IsSupported` and the computed one times its
-  opposite. The JIT knows the question's answer as it reads the code, and leaves the product with 0 out. That is done while the loop is
-  entered with at most 26 numbers and pointers, these addresses among them; with 29 xz ran 4% more instructions. On Arm64 zlib's
-  CRC-32 runs 0.73 of the instructions, LAME 0.95 to 0.98, and WebP's encoder 0.99. The machine code for x64 is the same as without it.
+  opposite. The JIT knows the question's answer as it reads the code, and leaves the product with 0 out. That is done while the blocks
+  of the loop are entered with at most 26 numbers and pointers, these addresses among them (with 29 xz ran 4% more instructions), and
+  those with calls with at most 10, if the loop calls often. On an Apple M4 zlib's CRC-32 takes 0.76 of the time, xz's 0.89, and WebP's
+  encoder 0.99; LAME runs 2 to 5% fewer instructions. The machine code for x64 is the same as without it.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and

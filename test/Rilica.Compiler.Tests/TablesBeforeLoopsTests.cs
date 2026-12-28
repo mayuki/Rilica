@@ -32,7 +32,8 @@ public unsafe class TablesBeforeLoopsTests
     private static int Element(int table, int index) => ((table + 1) * 1_000_003) ^ (index * 77);
 
     /// <summary>A loop over bytes, each of which is looked up in several tables.</summary>
-    private static string Loop(int tables)
+    /// <param name="call">Whether every round calls a function, which does nothing to the sum.</param>
+    private static string Loop(int tables, bool call = false)
     {
         var text = new StringBuilder();
         for (int t = 0; t < tables; t++)
@@ -62,13 +63,18 @@ public unsafe class TablesBeforeLoopsTests
                 """);
         }
 
+        string same = call ? $"call i32 @same(i32 %s{tables})" : $"add i32 %s{tables}, 0";
         return text.Append($$"""
-              %end = add i32 %s{{tables}}, 1
+              %same = {{same}}
+              %end = add i32 %same, 1
               %next = add i64 %i, 1
               %again = icmp ult i64 %next, %n
               br i1 %again, label %loop, label %done
             done:
               ret i32 %end
+            }
+            define internal i32 @same(i32 %x) noinline {
+              ret i32 %x
             }
             """).ToString();
     }
@@ -109,7 +115,16 @@ public unsafe class TablesBeforeLoopsTests
     {
         const int Tables = 60;
         using var program = Build(Loop(Tables));
-        Assert.InRange(Questions(program, "run"), 3 * 10, 3 * 30);
+        Assert.InRange(Questions(program, "run"), 3 * 15, 3 * 26);
+        AssertLoop(program, Tables);
+    }
+
+    [Fact]
+    public void ALoopThatCallsHoldsAsManyAsCallsKeep()
+    {
+        const int Tables = 60;
+        using var program = Build(Loop(Tables, call: true));
+        Assert.InRange(Questions(program, "run"), 3 * 3, 3 * 10);
         AssertLoop(program, Tables);
     }
 

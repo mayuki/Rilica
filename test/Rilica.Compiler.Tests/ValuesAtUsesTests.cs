@@ -475,11 +475,11 @@ public unsafe class ValuesAtUsesTests
     {
         // Where the loop holds more than there are registers for, the pointer to the table would have to be loaded once more. An access of
         // another size has no instruction that multiplies so, the address itself may be what is used, and that of the program's
-        // own table is a constant away from what is held
+        // own table is a constant away from what is held (its one address is a product more there: TablesBeforeLoops)
         Assert.Equal(1, CountAndCompare("%table", others: 32));
         Assert.Equal(1, CountAndCompare("%table", more: "%half = load volatile i16, ptr %place, align 2"));
         Assert.Equal(1, CountAndCompare("%table", more: "%number = ptrtoint ptr %place to i64\n  %odd = icmp eq i64 %number, 3\n  call void @llvm.assume(i1 %odd)"));
-        Assert.Equal(1, CountAndCompare("@own"));
+        Assert.Equal(1 + 1, CountAndCompare("@own"));
     }
 
     [Fact]
