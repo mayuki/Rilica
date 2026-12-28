@@ -314,7 +314,7 @@ public unsafe class ChoicesWithoutJumpsTests
             """);
         Assert.Equal(17 + 21, program.Call<int>("run", 5));
 
-        // (the two that check what the pointer names, and the one of the loop)
-        Assert.Equal(3, MethodCode.Of(program, "both").Count(static code => code.FlowControl == FlowControl.Cond_Branch));
+        // (the one that checks the type of what the pointer is to, and the one of the loop)
+        Assert.Equal(2, MethodCode.Of(program, "both").Count(static code => code.FlowControl == FlowControl.Cond_Branch));
     }
 }

@@ -10,7 +10,7 @@ namespace Rilica.Compiler.Tests;
 /// function table. The C# of these tests is compiled against the program's assembly, as that of whoever uses it is: which
 /// overload a method fits is a question for its compiler.
 /// </summary>
-public sealed class CallbackTests
+public sealed unsafe class CallbackTests
 {
     private static CompiledProgram Build(string source, string triple = Clang.TripleAArch64, Action<CompilerOptions>? compile = null) =>
         CompiledProgram.Build(source, new CompiledProgram.Options
@@ -147,6 +147,7 @@ public sealed class CallbackTests
             public static long CreateSubtract() => (long)Callbacks.Create(&Subtract);
             public static long CreateOther() => (long)Callbacks.Create(&Other);
             public static long CreateFail() => (long)Callbacks.Create(&Fail);
+            public static long AddItself() => (long)(delegate*<void*, int, int>)&Add;
             public static void CreateNull() => Callbacks.Create((delegate*<void*, int, int>)null);
             public static int Apply(long f, int user, int value) => Exports.apply((void*)f, (void*)user, value);
             public static void Free(long f) => Callbacks.Free((void*)f);
@@ -165,7 +166,13 @@ public sealed class CallbackTests
         long other = Run<long>(user, "CreateOther"), add = Run<long>(user, "CreateAdd");
         Assert.Equal(8, Run<int>(user, "Apply", add, 5, 2));
         Assert.Contains("type", Assert.Throws<TrapException>(() => Run<int>(user, "Apply", other, 5, 2)).Message);
-        Assert.Throws<TrapException>(() => Run<int>(user, "Apply", 1_000_000L, 5, 2));
+
+        // Nor what is no function at all: some data, code of .NET's (C#'s own pointer to a method), and null as in every access
+        byte* data = stackalloc byte[64];
+        new Span<byte>(data, 64).Clear();
+        Assert.Contains("no function", Assert.Throws<TrapException>(() => Run<int>(user, "Apply", (long)data, 5, 2)).Message);
+        Assert.Contains("no function", Assert.Throws<TrapException>(() => Run<int>(user, "Apply", Run<long>(user, "AddItself"), 5, 2)).Message);
+        Assert.Throws<NullReferenceException>(() => Run<int>(user, "Apply", 0L, 5, 2));
         Assert.Throws<ArgumentNullException>(() => Run<object?>(user, "CreateNull"));
 
         // What a method throws is its caller's, past the functions of C between the two
@@ -270,7 +277,7 @@ public sealed class CallbackTests
                 {
                     State a = (State)first, b = (State)second;
                     void* add = Callbacks.Create(&Add, a), subtract = Callbacks.Create(&Subtract, b);
-                    bool right = add == subtract && Exports.apply(add, (void*)5, 2, a) == 8 && s_last == a && Exports.apply(subtract, (void*)5, 2, b) == 4 && s_last == b;
+                    bool right = add != subtract && Exports.apply(add, (void*)5, 2, a) == 8 && s_last == a && Exports.apply(subtract, (void*)5, 2, b) == 4 && s_last == b;
                     Callbacks.Free(add, a);
                     return right && Callbacks.Create(&Subtract, a) == add && Exports.apply(add, (void*)5, 2, a) == 4;
                 }
@@ -443,7 +450,7 @@ public sealed class CallbackTests
                 }
             }
             """);
-        Assert.Equal("True 3 5 3", Run<string>(user, "Run", program.State, program.Type("Module").GetMethod("Initialize")!.Invoke(null, [])));
+        Assert.Equal("False 3 5 3", Run<string>(user, "Run", program.State, program.Type("Module").GetMethod("Initialize")!.Invoke(null, [])));
     }
 
     private static int TableSizeOf(CompiledProgram program) => (int)program.Type("Module").GetField("TableSize")!.GetRawConstantValue()!;
