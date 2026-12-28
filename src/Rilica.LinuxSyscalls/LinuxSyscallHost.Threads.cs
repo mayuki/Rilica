@@ -95,6 +95,32 @@ public sealed partial class LinuxSyscallHost
         return WaitFor(time ?? s_longestWait, out _) ? Error(LinuxErrno.TimedOut) : Error(LinuxErrno.Interrupted);
     }
 
+    /// <summary>
+    /// Has all threads of the program see in one order what they have written (<c>membarrier</c>), so that one of two that share
+    /// something can do without a barrier of its own. .NET does the same for the whole process.
+    /// </summary>
+    private static long OrderThreads(long command, long flags)
+    {
+        const long Query = 0, OfProcess = 8, RegisterProcess = 16;
+        if (flags != 0)
+        {
+            return Error(LinuxErrno.Invalid);
+        }
+
+        switch (command)
+        {
+            case Query:
+                return OfProcess | RegisterProcess;
+            case OfProcess:
+                Interlocked.MemoryBarrierProcessWide();
+                return 0;
+            case RegisterProcess:
+                return 0;
+            default:
+                return Error(LinuxErrno.Invalid);
+        }
+    }
+
     /// <summary>What a library has for a thread that called it (<c>struct pthread</c> in musl), until the thread has ended.</summary>
     private static unsafe long AllocateThreadArea(long size) => (long)ThreadMemory.AllocateZeroed((nuint)size, 16);
 

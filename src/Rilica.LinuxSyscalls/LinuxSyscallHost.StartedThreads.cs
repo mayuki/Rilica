@@ -49,6 +49,18 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>What the program knows the thread by.</summary>
         public long Number { get; } = number;
 
+        /// <summary>
+        /// What the system knows it by, which it says itself as it begins (<see cref="HostKernel.NumberOfThread"/>): who has just
+        /// started it and asks waits a moment for that. Null for one that never began.
+        /// </summary>
+        public int? SystemNumber
+        {
+            get => SpinWait.SpinUntil(() => Volatile.Read(ref _systemNumber) != 0, TimeSpan.FromSeconds(1)) ? _systemNumber : null;
+            set => Volatile.Write(ref _systemNumber, value ?? 0);
+        }
+
+        private int _systemNumber;
+
         /// <summary>The name that the program gave it, or the thread that started it: bytes, which need not be UTF-8.</summary>
         public byte[]? Name { get; set; }
 
@@ -544,6 +556,7 @@ public sealed unsafe partial class LinuxSyscallHost
     private void RunThread(ProgramThread thread, long method, long argument)
     {
         t_thread = thread;
+        thread.SystemNumber = HostKernel.NumberOfThread;
         try
         {
             using var scope = Enter();
