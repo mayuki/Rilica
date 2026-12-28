@@ -181,6 +181,12 @@ public class SignalLookTests
     {
         foreach (var model in (AddressModel[])[AddressModel.Host, AddressModel.Isolated])
         {
+            if (model == AddressModel.Host && read.StartsWith("load atomic i128", StringComparison.Ordinal))
+            {
+                // Several threads run such a program, for which this is not compiled (WideAtomicTests)
+                continue;
+            }
+
             using var program = Build(model, Look + $$"""
 
                 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)

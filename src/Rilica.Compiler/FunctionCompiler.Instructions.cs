@@ -524,6 +524,12 @@ internal sealed partial class FunctionCompiler
         var from = CilTypes.Of(cast.Operands[0].Type);
         var to = CilTypes.Of(cast.Type);
         EmitValue(cast.Operands[0]);
+        EmitReinterpret(from, to);
+    }
+
+    /// <summary>Has the bits of the value on the stack be one of another type of the same width.</summary>
+    private void EmitReinterpret(CilType from, CilType to)
+    {
         switch (from, to)
         {
             case var (a, b) when a == b:
@@ -541,7 +547,7 @@ internal sealed partial class FunctionCompiler
                 Ops("DoubleToInt64Bits", CilType.I8, CilType.R8);
                 break;
             default:
-                throw new CompileException($"a bitcast from {cast.Operands[0].Type} to {cast.Type}");
+                throw new CompileException($"a bitcast from {from} to {to}");
         }
     }
 

@@ -1241,6 +1241,7 @@ internal sealed partial class FunctionCompiler
                 "maxnum" or "maximumnum" => "MaxNumber",
                 "minimum" => "Minimum",
                 "maximum" => "Maximum",
+                "fma" when type == CilType.R8 && FloatsAsDoubles.IsFloat(call.Operands[0]) && FloatsAsDoubles.IsFloat(call.Operands[1]) => "MultiplyAddOfFloats",
                 "fma" => "MultiplyAdd",
                 "pow" => "Pow",
 

@@ -59,7 +59,9 @@ The projects are in `src` and `test` under the repository root.
   it into the docs
 - [design.md](design.md) says how the toolkit is built and why, [kernel.md](kernel.md) how a
   kernel is built with it and what was measured, [programs-benchmark.md](programs-benchmark.md)
-  how the benchmark of programs other than a kernel is run and what it measured;
+  how the benchmark of programs other than a kernel is run and what it measured,
+  [support-status.md](support-status.md) what is supported and what is not (a change that adds something of it, or takes
+  it away, changes its row there);
   [kernel-direct-cil.md](kernel-direct-cil.md) is the study it started from
 
 ## Coding rules
@@ -130,6 +132,11 @@ unless nothing but documentation has changed: in Debug and in Release on .NET 11
 commit of a pull request ends the run of the one before it. What is run is the pull request merged into `main`, not its
 newest commit alone, so one that conflicts with `main` is not run. Of several merges in a short time, the commits between are
 not run: only the newest waits for the run that has begun.
+
+Documentation is what is in `docs`, and every `.md` elsewhere. Commits that change nothing else, added to a pull request
+that changes code too, are not tested either if the commit before them passed: the job "Changes" names the run that did,
+which was with the `main` of its time, and the others are skipped. Pushed while that run is still going, they end it, and
+all tests start again.
 
 - The job "Results" tells how many tests ran, failed and were skipped in each of the three, which failed, and why how many
   were skipped. It fails if any test did, if a job did not come to its end, if a project ran no test, and if tests were

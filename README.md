@@ -11,6 +11,9 @@ from.
 
 ## Status
 
+What is supported and what is not, by instructions, system calls and features of languages, is in
+[docs/support-status.md](docs/support-status.md). What works so far:
+
 - The UP kernel that Rulidot uses (Linux 7.3.8, unkernel's patch series and Rulidot's patches) builds through
   Kbuild with Rilica as its linker, and compiles to an assembly: 1,159 modules, 23,412 functions, in about 7 seconds
   after the C files are compiled. The SMP kernel builds and compiles the same way. Neither needs a change of the
@@ -52,9 +55,9 @@ from.
   ([docs/design.md](docs/design.md#going-back-to-a-place-setjmp-and-longjmp)). Lua passes its tests so. Threads
   (`pthread_create`, C11's) are .NET's, in a program whose pointers are addresses of the process. Signals that a program
   sends itself and its timer (`setitimer`) have their handlers called at its next system call or read of a volatile
-  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Processes do not work
-  yet, and a program that starts one is told so when it is compiled. C++ without exceptions
-  works with a libc++ built as bitcode, which `eng/musl` does not make.
+  variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Other programs are
+  started by `posix_spawn`, `system` and `popen`, but not on Windows, and not by `fork`, of which a program is told when
+  it is compiled. C++ without exceptions works with a libc++ built as bitcode, which `eng/musl` does not make.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
@@ -317,6 +320,8 @@ When the assembly will only run under Native AOT, pass two options to `rilica co
 splitting large functions for the JIT, and `--widest-vector 128`, since the SDK takes x64 to have no wider vectors
 unless it is told of more ([Vectors](docs/design.md#vectors)). The [program benchmark](docs/programs-benchmark.md) does
 this for `aot` by default. For assemblies that will also run under the JIT, keep the usual compiler defaults.
+If the program is only for x64 processors with AVX2 and FMA, `-p:IlcInstructionSet=x86-64-v3` of the SDK is worth giving to
+`dotnet publish`, most of all for sound and other work with floating point ([what it gives](docs/programs-benchmark.md#sound)).
 On Arm64, whose vectors have 128 bits, `--widest-vector 128` is for the JIT as well.
 For Apple's processors `-mtune=apple-m1` is worth giving to clang: its loops of vectors are longer then, and the code runs
 everywhere as before ([what it gives](docs/programs-benchmark.md#images-on-arm64)).
