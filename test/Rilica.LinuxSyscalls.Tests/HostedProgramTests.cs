@@ -2,6 +2,7 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Rilica.TestSupport;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -24,6 +25,8 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
             #include <stdlib.h>
             #include <string.h>
             #include <sys/epoll.h>
+            #include <sys/eventfd.h>
+            #include <sys/signalfd.h>
             #include <unistd.h>
 
             #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "line %d: %s (%m)\n", __LINE__, #condition); exit(99); } } while (0)
@@ -139,6 +142,33 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 return 0;
             }
 
+            /* Closes what an epoll tells of, after somebody else was let have a copy of all of it */
+            static int forgets(void)
+            {
+                struct epoll_event got[5];
+                sigset_t user;
+                int counter = eventfd(1, 0), twice = eventfd(1, 0), again = dup(twice);
+                sigemptyset(&user);
+                sigaddset(&user, SIGUSR1);
+                CHECK(sigprocmask(SIG_BLOCK, &user, NULL) == 0 && raise(SIGUSR1) == 0);
+                int signals = signalfd(-1, &user, 0);
+                epoll = epoll_create1(0);
+                CHECK(watch(EPOLL_CTL_ADD, 0) == 0 && watch(EPOLL_CTL_ADD, counter) == 0 && watch(EPOLL_CTL_ADD, twice) == 0 && watch(EPOLL_CTL_ADD, signals) == 0);
+                while (epoll_wait(epoll, got, 5, -1) != 4)
+                {
+                }
+
+                CHECK(write(1, "x", 1) == 1);
+                CHECK(close(0) == 0 && close(counter) == 0 && close(signals) == 0);
+                CHECK(epoll_wait(epoll, got, 5, 0) == 1 && got[0].data.fd == twice);
+
+                /* what is still open by another number is told of, as on Linux */
+                CHECK(watch(EPOLL_CTL_ADD, again) == 0 && close(again) == 0);
+                CHECK(epoll_wait(epoll, got, 5, 0) == 2);
+                CHECK(watch(EPOLL_CTL_DEL, twice) == 0);
+                return 0;
+            }
+
             /* Reads what an epoll told of, after it is no longer watched for that reason */
             static int leaves(const char *how)
             {
@@ -177,6 +207,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
                 if (!strcmp(command, "waits")) return waits();
                 if (!strcmp(command, "answers")) return answers();
                 if (!strcmp(command, "watches")) return watches();
+                if (!strcmp(command, "forgets")) return forgets();
                 if (!strcmp(command, "leaves")) return leaves(arguments[2]);
                 if (!strcmp(command, "large"))
                 {
@@ -426,6 +457,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
     {
         public MemoryStream Written { get; } = new();
         public Func<Memory<byte>, CancellationToken, ValueTask<int>> OnRead { get; init; } = static (_, _) => new(0);
+        public Action OnWrite { get; init; } = static () => { };
         public Exception? WriteError { get; init; }
 
         /// <summary>How many writes succeed before that.</summary>
@@ -437,6 +469,7 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             await Task.Yield();
+            OnWrite();
             if (WriteError is not null && WritesBeforeError-- <= 0)
             {
                 throw WriteError;
@@ -574,6 +607,48 @@ public sealed class HostedProgramTests(HostedProgramTests.CommandsProgram comman
         using var error = new MemoryStream();
         int exitCode = await _program.RunAsync(new ProgramOptions { Arguments = ["watches"], StandardInput = input, StandardError = error }, Cancellation).WaitAsync(s_patience, Cancellation);
         Assert.Equal((0, ""), (exitCode, TextOf(error)));
+    }
+
+    /// <summary>
+    /// A process that is started has a copy of all descriptors for a moment, until it runs its program, and what has a copy is
+    /// still open for the system.
+    /// </summary>
+    [Fact]
+    public async Task IsNotToldOfWhatItHasClosedWhileAnotherProcessIsStarted()
+    {
+        List<SafeFileHandle> copies = [];
+        try
+        {
+            using MemoryStream input = new("a"u8.ToArray()), error = new();
+            var output = new AsynchronousStream { OnWrite = () => copies.AddRange(CopyCounters()) };
+            int exitCode = await _program.RunAsync(
+                new ProgramOptions { Arguments = ["forgets"], StandardInput = input, StandardOutput = output, StandardError = error }, Cancellation).WaitAsync(s_patience, Cancellation);
+            Assert.Equal((0, ""), (exitCode, TextOf(error)));
+            Assert.Equal(OperatingSystem.IsLinux(), copies.Count > 0);
+        }
+        finally
+        {
+            copies.ForEach(static copy => copy.Dispose());
+        }
+    }
+
+    /// <summary>Copies all counters that the process has just now, where they are the system's.</summary>
+    private static IEnumerable<SafeFileHandle> CopyCounters()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            yield break;
+        }
+
+        foreach (string path in Directory.GetFileSystemEntries("/proc/self/fd"))
+        {
+            // (one of another test may have been closed by now)
+            using var counter = new SafeFileHandle(int.Parse(Path.GetFileName(path)), ownsHandle: false);
+            if (new FileInfo(path).LinkTarget == "anon_inode:[eventfd]" && HostKernel.Duplicate(counter, out var copy) >= 0)
+            {
+                yield return copy;
+            }
+        }
     }
 
     [Theory]

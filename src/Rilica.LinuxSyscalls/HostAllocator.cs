@@ -127,8 +127,17 @@ internal static unsafe class HostAllocator
     /// How many bytes of a block are the program's: what it asked for where that is written down, and what the C library
     /// says of the others.
     /// </summary>
+    /// <remarks>
+    /// <para>Linux's function reads a few words beside the block. A program that keeps count of its memory (QuickJS) asks at each malloc and
+    /// free, and to tell the garbage collector each time that this thread is away takes longer than the answer. Windows' and macOS' may
+    /// wait for a lock of the heap, and a thread that is not away must not: the collector would wait for it.</para>
+    /// <para>So there are two calls, and they are in methods of their own. The JIT prepares the frame of a method for a call that tells the
+    /// collector when the method is entered, whether the call is made or not.</para>
+    /// </remarks>
     /// <exception cref="NotSupportedException">The C library has no function that says it.</exception>
-    public static long UsableSizeOf(long block)
+    public static long UsableSizeOf(long block) => OperatingSystem.IsLinux() ? UsableSizeOnLinux(block) : UsableSizeElsewhere(block);
+
+    private static long UsableSizeOnLinux(long block)
     {
         if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
         {
@@ -136,19 +145,22 @@ internal static unsafe class HostAllocator
         }
 
         nint usableSize = SystemAllocator.UsableSize;
-        if (usableSize == 0)
+        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
+    }
+
+    private static long UsableSizeElsewhere(long block)
+    {
+        if (MayBeAligned(block) && Aligned.Blocks.TryGetValue(block, out nuint size))
         {
-            throw new NotSupportedException(
-                "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program with malloc-musl.o (musl's own malloc), or have it not ask.");
+            return (long)size;
         }
 
-        // Linux's function reads a few words beside the block. A program that keeps count of its memory (QuickJS) asks at each malloc and
-        // free, and to tell the garbage collector each time that this thread is away takes longer than the answer. Windows' and macOS' may
-        // wait for a lock of the heap, and a thread that is not away must not: the collector would wait for it
-        return (long)(OperatingSystem.IsLinux()
-            ? ((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block)
-            : ((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block));
+        nint usableSize = SystemAllocator.UsableSize;
+        return usableSize != 0 ? (long)((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block) : throw NoUsableSize();
     }
+
+    private static NotSupportedException NoUsableSize() => new(
+        "The program calls malloc_usable_size, and there is no such function in this system's C library, whose malloc gives .NET its memory: link the program with malloc-musl.o (musl's own malloc), or have it not ask.");
 
     /// <summary>
     /// The allocator that <see cref="NativeMemory"/> takes its memory from, which .NET has no other question for. It is the

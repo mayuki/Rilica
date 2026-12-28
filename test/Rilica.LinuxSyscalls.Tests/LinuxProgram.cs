@@ -53,6 +53,9 @@ internal sealed class LinuxProgram : IDisposable
         return new LinuxSyscallHost(program.Memory, program.Linked.MemoryEnd);
     }
 
+    /// <summary>An address that no program has anything at: one behind its own memory, or one near null, which all others are told from.</summary>
+    public static long NoAddress(AddressModel model) => model == AddressModel.Host ? 8 : 1L << 40;
+
     public CompiledProgram Program { get; }
     public LinuxSyscallHost Host { get; }
 

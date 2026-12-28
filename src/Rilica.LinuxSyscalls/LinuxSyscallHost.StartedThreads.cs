@@ -49,6 +49,18 @@ public sealed unsafe partial class LinuxSyscallHost
         /// <summary>What the program knows the thread by.</summary>
         public long Number { get; } = number;
 
+        /// <summary>
+        /// What the system knows it by, which it says itself as it begins (<see cref="HostKernel.NumberOfThread"/>): who has just
+        /// started it and asks waits a moment for that. Null for one that never began.
+        /// </summary>
+        public int? SystemNumber
+        {
+            get => SpinWait.SpinUntil(() => Volatile.Read(ref _systemNumber) != 0, TimeSpan.FromSeconds(1)) ? _systemNumber : null;
+            set => Volatile.Write(ref _systemNumber, value ?? 0);
+        }
+
+        private int _systemNumber;
+
         /// <summary>The name that the program gave it, or the thread that started it: bytes, which need not be UTF-8.</summary>
         public byte[]? Name { get; set; }
 
@@ -63,6 +75,12 @@ public sealed unsafe partial class LinuxSyscallHost
     private sealed class ThreadGroup(LinuxSyscallHost host)
     {
         private readonly List<ProgramThread> _threads = [];
+
+        /// <summary>
+        /// All numbers that a thread of the program has had. (.NET gives those of threads that are over again, so there are no more
+        /// than there were threads at once.) With the lock of the threads.
+        /// </summary>
+        private readonly HashSet<long> _numbers = [];
 
         /// <summary>What the threads have that call a library and are none of its own: each keeps its own itself.</summary>
         private readonly List<WeakReference<ThreadSignals>> _callers = [];
@@ -149,6 +167,7 @@ public sealed unsafe partial class LinuxSyscallHost
             lock (_threads)
             {
                 _threads.Add(thread);
+                _numbers.Add(thread.Number);
             }
         }
 
@@ -380,6 +399,15 @@ public sealed unsafe partial class LinuxSyscallHost
             }
         }
 
+        /// <summary>Whether a thread has the number, or one had it that is over.</summary>
+        public bool HasHad(long number)
+        {
+            lock (_threads)
+            {
+                return _numbers.Contains(number);
+            }
+        }
+
         /// <summary>
         /// Ends the program, if it has not ended. Nothing of the host's can stop a thread: one that waits is woken, and
         /// each ends at its next system call, or where it looks for signals.
@@ -544,6 +572,7 @@ public sealed unsafe partial class LinuxSyscallHost
     private void RunThread(ProgramThread thread, long method, long argument)
     {
         t_thread = thread;
+        thread.SystemNumber = HostKernel.NumberOfThread;
         try
         {
             using var scope = Enter();
