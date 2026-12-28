@@ -152,17 +152,76 @@ internal static unsafe partial class HostKernel
             }
             | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow);
 
-        int result;
+        // (where another thread deletes the file just then, macOS rarely says that there is none, though it is to make one)
+        const int Tries = 10;
+        int result, tries = 0;
+        long answer;
         do
         {
-            result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
+            do
+            {
+                result = s_isMacOS ? MacOS.Open(path, flags, permissions) : open(path, flags, permissions);
+            }
+            while (IsInterrupted(result) && SystemWait.GoesOn);
+
+            answer = Answer(result);
         }
-        while (IsInterrupted(result) && SystemWait.GoesOn);
+        while (s_isMacOS && answer == -(long)LinuxErrno.NoEntry && (flags & create) != 0 && ++tries < Tries && Directory.Exists(Path.GetDirectoryName(path)));
 
         // (a socket cannot be opened, which macOS says otherwise)
-        long answer = Answer(result);
         file = new SafeFileHandle(result, ownsHandle: true);
         return answer == -(long)LinuxErrno.NotSupported ? -(long)LinuxErrno.NoDeviceOrAddress : Math.Min(answer, 0);
+    }
+
+    /// <summary>
+    /// Has .NET open a file, where <see cref="OpensFiles"/> says no. False where that is refused, which Windows does for more
+    /// than that the program may not (<see cref="OpenByRuntime"/>). .NET throws what else goes wrong.
+    /// </summary>
+    public static bool TryOpenByRuntime(string path, FileMode mode, FileAccess access, out SafeFileHandle file)
+    {
+        try
+        {
+            // (.NET wants an access that writes to empty a file, or to make one that must not be there yet, whatever the
+            // program then does with it)
+            file = File.OpenHandle(
+                path, mode, mode is FileMode.Create or FileMode.CreateNew or FileMode.Truncate ? access | FileAccess.Write : access,
+                FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            file = new();
+            return false;
+        }
+    }
+
+    /// <summary>The same for a file that was refused once, and may not be again: 0, or an error, which tells the reason that Linux has.</summary>
+    public static long OpenByRuntime(string path, FileMode mode, FileAccess access, out SafeFileHandle file)
+    {
+        // (another process that deletes a file is soon done with it, but for one that waits for a processor just then)
+        const int Tries = 20, TriesAtOnce = 10, TriesInAnyCase = 3;
+        for (int i = 0; ; i++)
+        {
+            if (TryOpenByRuntime(path, mode, access, out file))
+            {
+                return 0;
+            }
+
+            // Windows says no more of a directory, which was made since the caller has looked
+            if (mode is not (FileMode.Open or FileMode.Truncate) && Directory.Exists(path))
+            {
+                return -(long)(mode == FileMode.CreateNew ? LinuxErrno.Exists : LinuxErrno.IsDirectory);
+            }
+
+            // Nor of a file that somebody is deleting, for which there is none on Linux by then. (That may be over, and another
+            // file be there, by the time that this looks)
+            if (!s_isWindows || (i >= TriesInAnyCase && (i >= Tries || !Windows.IsGoing(path))))
+            {
+                return -(long)LinuxErrno.Access;
+            }
+
+            Thread.Sleep(i < TriesAtOnce ? 0 : 1);
+        }
     }
 
     /// <summary>
