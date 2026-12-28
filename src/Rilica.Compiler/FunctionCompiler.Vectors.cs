@@ -2359,15 +2359,15 @@ internal sealed partial class FunctionCompiler
                 VecCall(TypeOf(call), "Sqrt", 1);
                 break;
 
-            case "minnum" or "maxnum" or "minimum" or "maximum" or "copysign":
+            case "minnum" or "maxnum" or "minimum" or "maximum" or "minimumnum" or "maximumnum" or "copysign":
                 EmitVector(arguments[0], TypeOf(call));
                 EmitVector(arguments[1], TypeOf(call));
                 VecCall(
                     TypeOf(call),
                     BaseName(name) switch
                     {
-                        "minnum" => "MinNumber",
-                        "maxnum" => "MaxNumber",
+                        "minnum" or "minimumnum" => "MinNumber",
+                        "maxnum" or "maximumnum" => "MaxNumber",
                         "minimum" => "Min",
                         "maximum" => "Max",
                         _ => "CopySign",

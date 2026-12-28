@@ -1970,36 +1970,64 @@ internal sealed partial class FunctionCompiler
         var stubs = new List<(ILLabel, BasicBlock)>();
         var value = instruction.Operands[0];
         var type = CilTypes.Of(value.Type);
-        if (type == CilType.I128)
-        {
-            throw new CompileException("a switch on an integer wider than 64 bits is not supported");
-        }
 
         // The value is compared zero-extended, as the cases' constants are
         int scrutinee = NewScratch(type);
         EmitValue(value, Extension.Zero);
         _il.StoreLocal(scrutinee);
-
-        // Cases that follow each other and go to one place are one run of values
-        var labels = instruction.Cases.Select(c => (Value: c.Value.ZExtValue, Label: EdgeLabel(block, c.Target, stubs))).ToArray();
-        Array.Sort(labels, static (a, b) => a.Value.CompareTo(b.Value));
-        var runs = new List<SwitchRun>();
-        foreach (var (at, label) in labels)
+        var labels = instruction.Cases.Select(c => (c.Value.Value, Label: EdgeLabel(block, c.Target, stubs))).ToArray();
+        var defaultLabel = EdgeLabel(block, instruction.DefaultTarget, stubs);
+        if (type == CilType.I128)
         {
-            if (runs is [.., var last] && last.High + 1 == at && last.Label.Equals(label))
+            // Of the higher words that the cases have there are few, most often one
+            int lower = NewScratch(CilType.I8), higher = NewScratch(CilType.I8);
+            _il.LoadLocal(scrutinee);
+            Ops("Truncate128To64", CilType.I8, CilType.I128);
+            _il.StoreLocal(lower);
+            _il.LoadLocal(scrutinee);
+            _il.LoadConstant(64);
+            Ops("ShiftRight128", CilType.I128, CilType.I128, CilType.I4);
+            Ops("Truncate128To64", CilType.I8, CilType.I128);
+            _il.StoreLocal(higher);
+            foreach (var ofOne in labels.GroupBy(static c => (ulong)(c.Value >> 64)))
             {
-                runs[^1] = last with { High = at };
+                var others = _il.DefineLabel();
+                _il.LoadLocal(higher);
+                EmitInteger(ofOne.Key, CilType.I8);
+                _il.Branch(ILOpCode.Bne_un, others);
+                EmitRuns(lower, CilType.I8, ofOne, ulong.MaxValue, isAlwaysACase: false);
+                _il.MarkLabel(others);
             }
-            else
-            {
-                runs.Add(new SwitchRun(at, at, label));
-            }
+
+            _il.Branch(ILOpCode.Br, defaultLabel);
+        }
+        else
+        {
+            EmitRuns(scrutinee, type, labels, value.Type is IntType { Bits: < 64 and var bits } ? (1UL << bits) - 1 : ulong.MaxValue, instruction.IsAlwaysACase);
         }
 
-        var defaultLabel = EdgeLabel(block, instruction.DefaultTarget, stubs);
-        EmitSwitchRuns(scrutinee, type, runs, 0, runs.Count, 0, value.Type is IntType { Bits: < 64 and var bits } ? (1UL << bits) - 1 : ulong.MaxValue, defaultLabel, instruction.IsAlwaysACase);
-        _il.Branch(ILOpCode.Br, defaultLabel);
         EmitEdgeStubs(block, stubs);
+
+        void EmitRuns(int word, CilType ofWord, IEnumerable<(UInt128 Value, ILLabel Label)> cases, ulong greatest, bool isAlwaysACase)
+        {
+            // Cases that follow each other and go to one place are one run of values
+            var runs = new List<SwitchRun>();
+            foreach (var (number, label) in cases.OrderBy(static c => c.Value))
+            {
+                ulong at = (ulong)number;
+                if (runs is [.., var last] && last.High + 1 == at && last.Label.Equals(label))
+                {
+                    runs[^1] = last with { High = at };
+                }
+                else
+                {
+                    runs.Add(new SwitchRun(at, at, label));
+                }
+            }
+
+            EmitSwitchRuns(word, ofWord, runs, 0, runs.Count, 0, greatest, defaultLabel, isAlwaysACase);
+            _il.Branch(ILOpCode.Br, defaultLabel);
+        }
     }
 
     /// <summary>Values that follow each other, and where a <c>switch</c> goes with any of them.</summary>
