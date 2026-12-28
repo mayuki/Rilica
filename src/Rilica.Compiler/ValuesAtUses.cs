@@ -6,7 +6,8 @@ namespace Rilica.Compiler;
 /// Computes what costs no more than keeping it where it is used, and not where the IR has it, before a function is compiled:
 /// the result of a comparison (a jump compares by itself), the lower 32 bits of a number (half a register is there with the
 /// whole), a pointer as a number or a number as a pointer (it is the same), and an address a constant number of bytes from a pointer
-/// (one instruction, as a copy is).
+/// (one instruction, as a copy is). And the address of an element that is loaded and stored, which the instructions compute themselves
+/// from the pointer and the index.
 /// </summary>
 /// <remarks>
 /// <para>The optimizer has each value once, where every use can take it from, and that is far from some of them. In between
@@ -20,6 +21,9 @@ namespace Rilica.Compiler;
 /// an index or from a pointer and a constant, and not from all three: what was one instruction became four in LZ4's search for
 /// a match. x64 has such an address, and the loops of LZ4 read and write memory less there as well where the pointer is kept.
 /// </para>
+/// <para>The address of an element (<c>&amp;p[i]</c>) that is only loaded from and stored to, as in <c>p[i] += x</c>, is in none of the
+/// instructions if it is held: it is made by one or two of its own. Each access has the pointer and the index otherwise, and the index is
+/// held in the place of the address.</para>
 /// <para>Within a block each use has its own too. Sharing one there was tried: it is as many instructions or more.</para>
 /// <para>Only where a pointer is an address of the host. In a memory of the program's own an address that several accesses
 /// are near of is made once for all of them (<c>FunctionCompiler.KeptOffsets</c>).</para>
@@ -80,9 +84,13 @@ internal sealed class ValuesAtUses
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
                 var value = block.Instructions[i];
-                if (IsCheap(value) && !_called.Contains(value) && _users.TryGetValue(value, out var users) &&
-                    !(users is [var only] && only.Parent == block && only is not PhiInst) && !IsIndexed(value, users) &&
-                    (value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users)))
+                if (_called.Contains(value) || !_users.TryGetValue(value, out var users) || (users is [var only] && only.Parent == block && only is not PhiInst))
+                {
+                    continue;
+                }
+
+                if (IsCheap(value) ? !IsIndexed(value, users) && (value.Op is not (Opcode.PtrToInt or Opcode.IntToPtr) || IsThereAnyway(value, users))
+                    : value is GetElementPtrInst element && IsPartOfAll(element, users) && LeavesRegisters(users) && IsThereAnyway(value, users))
                 {
                     CopyToUses(value, users);
                 }
@@ -167,7 +175,7 @@ internal sealed class ValuesAtUses
     {
         Instruction? step = cast;
         var from = cast.Operands[0];
-        while (from is GetElementPtrInst near && IsNear(near))
+        while (cast is not GetElementPtrInst && from is GetElementPtrInst near && IsNear(near))
         {
             (step, from) = (near, near.Operands[0]);
         }
@@ -185,7 +193,8 @@ internal sealed class ValuesAtUses
         int definedIn = (from as Instruction)?.Parent.Index ?? 0;
         foreach (var other in (_users.GetValueOrDefault(from) ?? []).Distinct())
         {
-            if (other == step)
+            // (the address of an element reads its pointer wherever it is computed: in a loop it is needed for the next turn)
+            if (other == step && cast is not GetElementPtrInst)
             {
                 continue;
             }
@@ -235,6 +244,74 @@ internal sealed class ValuesAtUses
         }
     }
 
+    // Arm64 has 26 registers for a method's numbers and pointers. What the count takes for held may still be computed where it is used
+    private const int MostHeld = 30;
+
+    /// <summary>By the block: how many numbers and pointers it is entered with.</summary>
+    private int[]? _held;
+
+    /// <summary>
+    /// Whether the blocks of some instructions are entered with no more than there are registers for. The pointer that an index is added
+    /// to is held longer where each access adds it, and is in memory for all of a loop where there is no register left: LZ4's best
+    /// compression ran 3% more instructions so.
+    /// </summary>
+    private bool LeavesRegisters(List<Instruction> users)
+    {
+        _held ??= CountHeld();
+        return users.TrueForAll(user => _held[user.Parent.Index] <= MostHeld);
+    }
+
+    private int[] CountHeld()
+    {
+        int[] held = new int[_function.Blocks.Count];
+        var numbers = new Dictionary<Value, int>(ReferenceEqualityComparer.Instance);
+        List<int> definedIn = [];
+        List<List<int>?> readIn = [];
+        foreach (var block in _function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                var phi = instruction as PhiInst;
+                held[block.Index] += phi is not null && IsNumber(phi) ? 1 : 0;
+                for (int i = 0; i < instruction.Operands.Length; i++)
+                {
+                    // (what is copied to its uses is held nowhere)
+                    var value = instruction.Operands[i];
+                    int at = phi is null ? block.Index : phi.IncomingBlocks[i].Index, from = value is Instruction definition ? definition.Parent.Index : -1;
+                    if (from == at || !IsNumber(value) || (value is Instruction copied && IsCheap(copied)))
+                    {
+                        continue;
+                    }
+
+                    if (!numbers.TryGetValue(value, out int number))
+                    {
+                        numbers[value] = number = definedIn.Count;
+                        definedIn.Add(from);
+                        readIn.Add([]);
+                    }
+
+                    if (readIn[number] is { } blocks && (blocks is [] || blocks[^1] != at))
+                    {
+                        blocks.Add(at);
+                    }
+                }
+            }
+        }
+
+        var live = new Liveness(_dominators.Successors, [.. definedIn], [.. readIn]);
+        for (int number = 0; number < definedIn.Count; number++)
+        {
+            foreach (int block in live.BlocksOf(number))
+            {
+                held[block]++;
+            }
+        }
+
+        return held;
+
+        static bool IsNumber(Value value) => value is (Instruction or Argument) and { Type: IntType { Bits: <= 64 } or PointerType };
+    }
+
     /// <summary>Where an instruction reads a value: its block, and the place in that. A phi reads at the end of the blocks that it comes from.</summary>
     private IEnumerable<(int Block, int Position)> PlacesOf(Instruction user, Value value)
     {
@@ -275,6 +352,22 @@ internal sealed class ValuesAtUses
     private static bool IsIndexed(Instruction value, List<Instruction> users) =>
         value is GetElementPtrInst && users.Any(user => user is GetElementPtrInst address && address.Operands[0] == value && !IsNear(address));
 
+    /// <summary>
+    /// Whether all that uses the address of an element are loads and stores of the element, whose instructions multiply the index and add
+    /// it to the pointer themselves. The index is held then, and not the address.
+    /// </summary>
+    private static bool IsPartOfAll(GetElementPtrInst element, List<Instruction> users)
+    {
+        var indices = new List<(Value Index, long Size)>(1);
+        return element.Type is PointerType && element.Operands[0] is not Constant && FunctionCompiler.OffsetOf(element, indices) is (0, true) &&
+            indices is [(_, (1 or 2 or 4 or 8) and var size)] && users.TrueForAll(user => user switch
+            {
+                LoadInst { Ordering: AtomicOrdering.NotAtomic, Type: not VectorType } load => load.Type.StoreSize == size,
+                StoreInst { Ordering: AtomicOrdering.NotAtomic, Operands: [{ Type: not VectorType } stored, _] } => stored != element && stored.Type.StoreSize == size,
+                _ => false,
+            });
+    }
+
     private static bool IsNear(GetElementPtrInst address) => address.Type is PointerType && !FunctionCompiler.OffsetOf(address).HasVariable;
 
     private static Instruction Copy(Instruction value)
@@ -283,6 +376,16 @@ internal sealed class ValuesAtUses
         {
             case ICmpInst compare:
                 return new ICmpInst { Type = compare.Type, Op = compare.Op, Predicate = compare.Predicate, Operands = [.. compare.Operands] };
+
+            case GetElementPtrInst element when !IsNear(element):
+                return new GetElementPtrInst
+                {
+                    Type = element.Type,
+                    Op = element.Op,
+                    SourceElementType = element.SourceElementType,
+                    IsInBounds = element.IsInBounds,
+                    Operands = [.. element.Operands],
+                };
 
             case GetElementPtrInst address:
             {

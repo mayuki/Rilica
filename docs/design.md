@@ -2561,6 +2561,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **In each access.** The address of an element (`&p[i]`) that is loaded and stored, as `count[symbol]++` does, is made there
+  too, by the same class, as CodeGenPrepare does: a load has the pointer and the index in it (`ldr w5, [x0, x3, lsl #2]`), and
+  the address held for both is an instruction more. The index is held in the place of the address, and the pointer longer. So
+  the element has to be of the access's size, the pointer needed there for something else, and the block entered with no more
+  numbers and pointers than there are registers for (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to
+  42 of them. On Arm64 progressive JPEG runs 3.2% fewer to
+  decode, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%; Zstandard's loop that counts bytes takes 0.86 of them.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
