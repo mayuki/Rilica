@@ -1304,7 +1304,17 @@ dropped, as the lower word of a product is of which only the upper is taken.
 The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
 floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
 exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
-There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two. Most such sums are of four numbers
+or more, the products of one digit, and what they carry can be found at once in the end. Beside the lower words themselves, each without its lowest
+*k* bits is taken from 0, and the sum of the lower words without its lowest *k* bits is added to that. All that carried is missing in that sum, a
+multiple of 2^(64 - *k*) here, while the bits that were left out come to less than one for each number: so the highest *k* bits are the number of
+carries, negative. That is three instructions for each number, for a shift is part of a subtraction on Arm64. What one digit hands on to the
+next does not count as one of the four: the digits wait for each other there, and with three products and such a carry the longer way through the sum
+costs more than the fewer instructions save (Poly1305, 2% on the Apple M4).
+
+LLVM has all products of such a function before the first sum, for its back end puts them in another order; the JIT keeps the order that it is
+given, and 24 words of the 25 products went through memory. So a product that such a sum takes is put where it is first used. With both,
+signatures and key exchange run 1.20 to 1.26 of native code's instructions on Arm64, in 0.90 to 0.92 of the time before on the Apple M4.
 
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
@@ -3209,7 +3219,10 @@ block costs more, on several threads above all.
 makes an aligned block larger, and `_msize` of `ucrtbase.dll` on Windows. On Linux and macOS the name is looked up in the
 process as a whole, so an allocator that is preloaded in the place of the library's answers for its own blocks. Of an
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
-`NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.)
+`NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.) A program that counts its memory asks at each
+`malloc` and `free`, as QuickJS does, and on Linux the answer takes less time than to tell the garbage collector that the thread is away and
+back: glibc's function and musl's read a few words and take no lock, so they are called without that (`SuppressGCTransition`). QuickJS takes a tenth
+less time to put strings together. Windows' `_msize` and, for a large block, macOS' `malloc_size` take a lock of the heap, and are called in the ordinary way.
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
@@ -3386,7 +3399,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   after the end, and 50,000 threads one after the other leave the process as large as 20,000 did.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
-  stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
+  stay at the root (`/..`). Only where the system's own root is the program's (`FileSystemRoot`) does it stay there as
+  on Linux. As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
@@ -3442,12 +3456,18 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
   which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
   directory than the system's, there is nothing of this but what is in it.
-    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
-      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
-      such a link tells of the process's.
-    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
-      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
-      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
+      have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
+      number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
+      question to the system for each path of such a call (a `stat` takes 1.6 times as long: 0.9 µs for 0.6). A link that
+      cannot be followed to its end is an error (`ELOOP` after 40), and never left to the system.
+    - So does a link to their directory (`ln -s /proc/self/fd here`, `here/5`; `/proc/self/root/proc/self/fd/5`,
+      `TakeDescriptorBehindLink`). Only a name of digits can be one of them, so other paths need not be asked about:
+      with one it takes another question, which is whether the directory before it is in `/proc` at all.
+    - By a link to a directory's number with a name behind it (`ln -s /proc/self/fd/5 here`, `here/name`) the system
+      still finds the process's own, which is hardly ever a directory (`ENOTDIR`). Every name in the middle of every
+      path would have to be asked about. `openat` and `chdir` of `here` work. So is all else in `/proc/self` the
+      process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
     - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
