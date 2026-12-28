@@ -148,6 +148,11 @@ internal sealed partial class FunctionCompiler
 
     private void EmitBinary(Instruction instruction, ILOpCode op, Extension extension)
     {
+        if (EmitCutAndShift(instruction))
+        {
+            return;
+        }
+
         var type = CilTypes.Of(instruction.Type);
         EmitValue(instruction.Operands[0], extension);
         EmitValue(instruction.Operands[1], extension);
@@ -175,6 +180,51 @@ internal sealed partial class FunctionCompiler
             CilType.I128,
             CilType.I128,
             CilType.I128);
+    }
+
+    /// <summary>
+    /// Emits a number of 8, 16 or 32 bits that is shifted to the left, or returns false where an instruction does not compute one. LLVM shifts
+    /// first and cuts then, <c>(x &lt;&lt; 1) &amp; 0x1fffffffe</c>, and the JIT has one instruction of Arm64 for the two only the other way round,
+    /// where the cut is a conversion (<c>ubfiz</c>, in <c>Lowering::LowerShift</c>). x64 is spared a constant of 64 bits.
+    /// </summary>
+    private bool EmitCutAndShift(Instruction instruction)
+    {
+        if (instruction is not { Op: Opcode.And, Type: IntType { Bits: 32 or 64 } type, Operands: [Instruction { Op: Opcode.Shl, Operands: [var number, ConstantInt by] } shifted, ConstantInt mask] } ||
+            !IsInlined(shifted) || by.ZExtValue is 0 or >= 32 || by.ZExtValue >= (ulong)type.Bits)
+        {
+            return false;
+        }
+
+        // (bits of the mask that the shift has made zeros count for nothing)
+        ulong all = ulong.MaxValue >> (64 - type.Bits);
+        ulong kept = mask.ZExtValue & all;
+        int bits = (kept >> (int)by.ZExtValue) switch
+        {
+            byte.MaxValue => 8,
+            ushort.MaxValue => 16,
+            uint.MaxValue => 32,
+            _ => 0,
+        };
+        if (bits == 0 || bits + (int)by.ZExtValue > type.Bits)
+        {
+            return false;
+        }
+
+        EmitValue(number, Extension.Any);
+        _il.Emit(bits switch
+        {
+            8 => ILOpCode.Conv_u1,
+            16 => ILOpCode.Conv_u2,
+            _ => ILOpCode.Conv_u4,
+        });
+        if (type.Bits == 64)
+        {
+            _il.Emit(ILOpCode.Conv_u8);
+        }
+
+        _il.LoadConstant((int)by.ZExtValue);
+        _il.Emit(ILOpCode.Shl);
+        return true;
     }
 
     private void EmitShift(Instruction instruction, ILOpCode op, Extension extension)
@@ -821,6 +871,7 @@ internal sealed partial class FunctionCompiler
     {
         // The constant indices add up to one offset; an index that is a value is multiplied by its element's size
         EmitValue(gep.Operands[0]);
+        bool hasConstant = OffsetOf(gep).Constant != 0 || gep.Operands[0] is Constant || (gep.Operands[0] is GetElementPtrInst from && IsInlined(from) && OffsetOf(from) is (not 0, false));
         IRType type = gep.SourceElementType;
         for (int i = 1; i < gep.Operands.Length; i++)
         {
@@ -845,7 +896,7 @@ internal sealed partial class FunctionCompiler
                 continue;
             }
 
-            if (EmitScaledBits(index, size))
+            if (EmitScaledBits(index, size, isPartOfAccess: size <= 8 && _uses[gep.Id] <= 1 && !hasConstant))
             {
                 _il.Emit(ILOpCode.Add);
                 continue;
@@ -879,45 +930,62 @@ internal sealed partial class FunctionCompiler
     /// <remarks>
     /// The instructions of an interpreter name their variables so: <c>&amp;base[(code >> 16) &amp; 0xff]</c>, where a variable has 16
     /// bytes, is <c>base + ((code >> 12) &amp; 0xff0)</c>. The JIT makes neither one of the other nor what LLVM has for it on Arm64
-    /// (an extended register, shifted), and shifts twice. A size of up to 8 bytes is left alone: it is a part of an access.
+    /// (an extended register, shifted), and shifts twice. A size of up to 8 bytes is a part of an access where nothing else is
+    /// added to the address, as it is to one in the second of several tables.
     /// </remarks>
-    private bool EmitScaledBits(Value index, long size)
+    private bool EmitScaledBits(Value index, long size, bool isPartOfAccess)
     {
-        if (size <= 8 || !long.IsPow2(size))
+        if (size == 1 || isPartOfAccess || !long.IsPow2(size))
         {
             return false;
         }
 
         var bits = index is Instruction { Op: Opcode.ZExt, Type: IntType { Bits: 64 }, Operands: [{ Type: IntType { Bits: 32 } } narrow] } cast && IsInlined(cast) ? narrow : index;
         int scale = BitOperations.Log2((ulong)size);
-        if (bits is not Instruction { Op: Opcode.And, Type: IntType { Bits: 32 or 64 } type, Operands: [Instruction { Op: Opcode.LShr, Operands: [var value, ConstantInt by] } shifted, ConstantInt mask] } masked ||
-            !IsInlined(masked) || !IsInlined(shifted) || by.ZExtValue < (ulong)scale || by.ZExtValue >= (ulong)type.Bits)
+        if (bits is not Instruction { Op: Opcode.And, Type: IntType { Bits: 32 or 64 } type, Operands: [var number, ConstantInt mask] } masked || !IsInlined(masked))
         {
             return false;
         }
 
-        // (no bit of the mask is lost by its shift, once those are gone that the value has no bits for)
         var kind = CilTypes.Of(type);
-        ulong kept = (mask.ZExtValue & (ulong.MaxValue >> (64 - type.Bits + (int)by.ZExtValue))) << scale;
-        EmitValue(value);
-        if ((int)by.ZExtValue != scale)
+        if (number is Instruction { Op: Opcode.LShr, Operands: [var value, ConstantInt by] } shifted && IsInlined(shifted) && by.ZExtValue >= (ulong)scale && by.ZExtValue < (ulong)type.Bits)
         {
-            _il.LoadConstant((int)by.ZExtValue - scale);
-            _il.Emit(ILOpCode.Shr_un);
+            // (no bit of the mask is lost by its shift, once those are gone that the value has no bits for)
+            ulong kept = (mask.ZExtValue & (ulong.MaxValue >> (64 - type.Bits + (int)by.ZExtValue))) << scale;
+            EmitValue(value);
+            if ((int)by.ZExtValue != scale)
+            {
+                _il.LoadConstant((int)by.ZExtValue - scale);
+                _il.Emit(ILOpCode.Shr_un);
+            }
+
+            if (kind == CilType.I8)
+            {
+                _il.LoadConstant((long)kept);
+            }
+            else
+            {
+                _il.LoadConstant((int)(uint)kept);
+            }
+
+            _il.Emit(ILOpCode.And);
+            EmitConvert(kind, _module.PointerType, signed: false);
+            return true;
         }
 
-        if (kind == CilType.I8)
+        // The lowest 8 or 16 bits: a conversion and a shift are one instruction of Arm64 (as in EmitCutAndShift). To shift by up to 3 is a part of an
+        // address on x64, with an offset as well: a look-up would take one instruction more there (xz's CRC-64 7% more time)
+        if (mask.ZExtValue is byte.MaxValue or ushort.MaxValue && scale is > 3 and < 16)
         {
-            _il.LoadConstant((long)kept);
-        }
-        else
-        {
-            _il.LoadConstant((int)(uint)kept);
+            EmitValue(number, Extension.Any);
+            _il.Emit(mask.ZExtValue == byte.MaxValue ? ILOpCode.Conv_u1 : ILOpCode.Conv_u2);
+            _il.LoadConstant(scale);
+            _il.Emit(ILOpCode.Shl);
+            EmitConvert(CilType.I4, _module.PointerType, signed: false);
+            return true;
         }
 
-        _il.Emit(ILOpCode.And);
-        EmitConvert(kind, _module.PointerType, signed: false);
-        return true;
+        return false;
     }
 
     // ---- Memory ----

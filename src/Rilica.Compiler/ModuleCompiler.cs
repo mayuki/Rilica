@@ -757,6 +757,7 @@ internal sealed partial class ModuleCompiler
                     PhisApart.Run(target.Function);
                     ValuesKnownOnWays.Run(target.Function);
                     SteppedProducts.Run(this, target.Function);
+                    LateNumbersLast.Run(target.Function);
                     ChoicesWithoutJumps.Run(this, target.Function);
                     ValuesAtUses.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);

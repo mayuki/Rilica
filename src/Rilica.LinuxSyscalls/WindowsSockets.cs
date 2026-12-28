@@ -184,7 +184,8 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
 
     /// <summary>
     /// The path of an address that is one, or null. A path that leads nowhere is an address like others that nobody is at
-    /// for Windows, and Linux tells the two apart.
+    /// for Windows, and Linux tells the two apart. (As it is: .NET would look for the long names of short ones in it, which is not
+    /// for threads to do at once, <see cref="HostKernel.TemporaryDirectory"/>.)
     /// </summary>
     private static string? PathOf(ReadOnlySpan<byte> address)
     {
@@ -196,7 +197,7 @@ internal sealed unsafe partial class WindowsSockets : BsdSockets
 
         address = address[PathAt..];
         int end = address.IndexOf((byte)0);
-        return Encoding.UTF8.GetString(end < 0 ? address : address[..end]);
+        return WindowsPaths.AsItIs(Encoding.UTF8.GetString(end < 0 ? address : address[..end]));
     }
 
     public override long Listen(SafeHandle socket, int backlog) => Answer(listen(socket, backlog));

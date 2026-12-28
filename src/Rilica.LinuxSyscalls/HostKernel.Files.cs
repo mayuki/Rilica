@@ -216,6 +216,61 @@ internal static unsafe partial class HostKernel
         return place == -1 ? Answer(-1) : place;
     }
 
+    /// <summary>The directory for temporary files, as it was when it was first asked for, by a path for Windows to take as it is there.</summary>
+    /// <remarks>
+    /// It is asked for once. Where <c>TMP</c> has a short name in it (<c>C:\Users\LONGNA~1</c>), .NET has Windows find the long one
+    /// each time (<c>GetLongPathName</c>), and that sets the error mode of the whole process while it looks, and then sets what it
+    /// has found before. Of two threads that do so at once, one finds what the other has set for a moment, and leaves the process with
+    /// that: Windows shows its message box then when the program crashes, and the process stays until somebody answers it, though
+    /// whoever started it has asked for no such boxes (<c>SEM_NOGPFAULTERRORBOX</c>). .NET does the same for every path with
+    /// a <c>~</c> in it that is not to be taken as it is (<see cref="WindowsPaths.AsItIs"/>).
+    /// </remarks>
+    public static string TemporaryDirectory => Temporary.Directory;
+
+    /// <summary>What is asked for once. (Not a field beside the others: where there is no such directory, only what needs it is to fail.)</summary>
+    private static class Temporary
+    {
+        public static readonly string Directory = OperatingSystem.IsWindows() ? WindowsPaths.AsItIs(Path.GetTempPath()) : Path.GetTempPath();
+    }
+
+    /// <summary>Opens a file that has no name, is gone when it is closed, and has some bytes in it, of which none was read.</summary>
+    public static SafeFileHandle OpenNameless(ReadOnlySpan<byte> content)
+    {
+        SafeFileHandle file;
+        if (s_isLinux)
+        {
+            const uint CloseOnExecute = 1;
+            file = new(memfd_create("rilica", CloseOnExecute), ownsHandle: true);
+            if (file.IsInvalid)
+            {
+                throw new IOException("There is no file without a name to be had.", Marshal.GetLastPInvokeError());
+            }
+        }
+        else
+        {
+            string path = Path.Join(TemporaryDirectory, Path.GetRandomFileName());
+            file = File.OpenHandle(
+                path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, s_isWindows ? FileOptions.DeleteOnClose : FileOptions.None);
+            if (!s_isWindows)
+            {
+                File.Delete(path);
+            }
+        }
+
+        try
+        {
+            // (a file of Windows' is behind what was written then, wherever that was)
+            RandomAccess.Write(file, content, fileOffset: 0);
+            Seek(file, 0, FromStart);
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
 #pragma warning disable IDE1006 // The names are the C library's
     [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint readlink(string path, byte* target, nint length);
@@ -240,5 +295,8 @@ internal static unsafe partial class HostKernel
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial nint pwritev64(SafeFileHandle file, Buffer* buffers, int count, long place);
+
+    [LibraryImport("libc", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int memfd_create(string name, uint flags);
 #pragma warning restore IDE1006
 }
