@@ -2243,6 +2243,14 @@ in memory, in one area for all the calls of a function:
 A function that calls nothing does not move the stack pointer. A frame aligned beyond 16 bytes, or a variable of a
 size known only at run time, keeps the stack pointer of entry to restore it.
 
+**An exception that leaves the program** (a trap, one of the host's own that passes through) passes the functions that
+would have given their frames back. So an export notes the stack pointer before the call and puts it back in a `finally`
+(`ModuleCompiler.BeginGuard`): a host that catches the exception and calls the program again finds the stack as it was.
+Without that each such call would take some of the stack for good, until the program wrote below it. A function that
+returns may leave the stack pointer elsewhere than it was, and it stays there: so a host gets room on the program's stack
+for what it passes (`stackAlloc`). The export of a function that calls nothing has none of this, since such a function
+does not move the stack pointer, and the JIT inlines it as before. The other exports take up to a nanosecond more.
+
 `__builtin_frame_address(0)` is the stack pointer. Programs compare it with the address of a variable or with another
 frame's, to end a recursion before the stack does. With addresses of the host it is the address of a local of the method,
 which holds zero: a program that follows the chain of frames ends there. The frames of the functions that called this one

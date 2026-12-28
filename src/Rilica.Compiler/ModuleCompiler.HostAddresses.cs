@@ -388,68 +388,6 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     private bool HoldsLock => InitializesItself && _registerGlobals.Count > 0;
 
-    /// <summary>
-    /// Begins an export that one thread at a time runs. A program with a stack pointer of its own gets that back as it
-    /// was, whichever way the call ends: an exception passes the functions that would see to it.
-    /// </summary>
-    /// <returns>Where the export goes on when it has ended (<see cref="EndHeld"/>), and the locals it has.</returns>
-    private (ILLabel End, int Result, int Stack) BeginHeld(ILBuilder il, FunctionType type, MethodDef method)
-    {
-        var returns = Lower(type).Return;
-        var locals = new List<SigType>();
-        int result = -1, stack = -1;
-        if (returns != CilType.Void)
-        {
-            result = locals.Count;
-            locals.Add(ReturnsPointer(type) ? s_pointer : Sig(returns));
-        }
-
-        if (_registerGlobals.ContainsKey(StackPointerName))
-        {
-            stack = locals.Count;
-            locals.Add(Sig(PointerType));
-        }
-
-        method.LocalsSignature = locals.Count > 0 ? Signature.Locals(locals) : null;
-        method.LocalCount = locals.Count;
-
-        il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
-        il.EmitToken(ILOpCode.Callvirt, LockMethod("Enter"), 1, 0);
-        if (stack >= 0)
-        {
-            il.EmitToken(ILOpCode.Ldsfld, StackPointer.Field.Token, 0, 1);
-            il.StoreLocal(stack);
-        }
-
-        il.BeginTry();
-        return (il.DefineLabel(), result, stack);
-    }
-
-    private void EndHeld(ILBuilder il, (ILLabel End, int Result, int Stack) held)
-    {
-        if (held.Result >= 0)
-        {
-            il.StoreLocal(held.Result);
-        }
-
-        il.Branch(ILOpCode.Leave, held.End);
-        il.BeginFinally();
-        if (held.Stack >= 0)
-        {
-            il.LoadLocal(held.Stack);
-            il.EmitToken(ILOpCode.Stsfld, StackPointer.Field.Token, 1, 0);
-        }
-
-        il.EmitToken(ILOpCode.Ldsfld, _exportsLock!.Token, 0, 1);
-        il.EmitToken(ILOpCode.Callvirt, LockMethod("Exit"), 1, 0);
-        il.EndFinally();
-        il.MarkLabel(held.End);
-        if (held.Result >= 0)
-        {
-            il.LoadLocal(held.Result);
-        }
-    }
-
     private int LockMethod(string name) => Writer.GetMemberReference(_lockType, name, Signature.Method(SigType.Void, [], hasThis: true));
 
     /// <summary>
