@@ -76,6 +76,12 @@ public sealed unsafe partial class LinuxSyscallHost
     {
         private readonly List<ProgramThread> _threads = [];
 
+        /// <summary>
+        /// All numbers that a thread of the program has had. (.NET gives those of threads that are over again, so there are no more
+        /// than there were threads at once.) With the lock of the threads.
+        /// </summary>
+        private readonly HashSet<long> _numbers = [];
+
         /// <summary>What the threads have that call a library and are none of its own: each keeps its own itself.</summary>
         private readonly List<WeakReference<ThreadSignals>> _callers = [];
 
@@ -161,6 +167,7 @@ public sealed unsafe partial class LinuxSyscallHost
             lock (_threads)
             {
                 _threads.Add(thread);
+                _numbers.Add(thread.Number);
             }
         }
 
@@ -389,6 +396,15 @@ public sealed unsafe partial class LinuxSyscallHost
             lock (_threads)
             {
                 return _threads.Find(thread => thread.Number == number);
+            }
+        }
+
+        /// <summary>Whether a thread has the number, or one had it that is over.</summary>
+        public bool HasHad(long number)
+        {
+            lock (_threads)
+            {
+                return _numbers.Contains(number);
             }
         }
 

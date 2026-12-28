@@ -227,6 +227,8 @@ public abstract class FileSystemTests(AddressModel model) : IDisposable
                 if (copy(directory, 0, fd, 0, 1, 0) != -21 || copy(reading, 0, directory, 0, 1, 0) != -21) return 3;
                 if (copy(ends[0], 0, fd, 0, 1, 0) != -22 || copy(reading, 0, ends[1], 0, 1, 0) != -22) return 4;
                 if (copy(writing, 0, fd, 0, 1, 0) != -9 || copy(reading, 0, reading, 0, 1, 0) != -9 || copy(reading, 0, appending, 0, 1, 0) != -9) return 5;
+                long last = 0x7fffffffffffffff;
+                if (copy(reading, &last, fd, 0, 100, 0) != 0) return 6;
                 return copy(reading, &minus, fd, 0, 1, 0) != -75 || copy(reading, 0, fd, 0, 0, 0) || copy(reading, (long *)NOWHERE, fd, 0, 1, 0) != -14;
             }
             """);

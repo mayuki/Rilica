@@ -72,12 +72,19 @@ public sealed partial class LinuxSyscallHost
             return 0;
         }
 
-        if ((CurrentThread?.Group ?? _threadsOfLibraries).Find(number) is { } thread)
+        var threads = CurrentThread?.Group ?? _threadsOfLibraries;
+        if (threads.Find(number) is { } thread)
         {
             return HostKernel.HasPrioritiesOfThreads ? thread.SystemNumber : 0;
         }
 
-        return number == _processId ? 0 : HostKernel.HasProcesses && (IsTheProcess || IsChild(number)) ? number : null;
+        if (number == _processId)
+        {
+            return 0;
+        }
+
+        // (by the number of a thread that is over the system may know one of .NET's, or another process)
+        return HostKernel.HasProcesses && (IsChild(number) || (IsTheProcess && !threads.HasHad(number))) ? number : null;
     }
 
     private const long OfProcess = 0, OfUser = 2;
@@ -146,9 +153,16 @@ public sealed partial class LinuxSyscallHost
 
     private int OwnPriority => _priority ?? (IsTheProcess && OperatingSystem.IsWindows() ? HostKernel.PriorityOfProcess : 0);
 
-    /// <summary>Whether the program names itself, where it is the only process: by its number, by its group's or by its user's.</summary>
-    private bool IsOwn(long kind, int number) =>
-        number == 0 || (kind == OfUser ? number == (int)_user.User : kind == OfProcess ? NumberInTheSystem(number) == 0 : number == _processId);
+    /// <summary>
+    /// Whether the program names itself, where it is the only process: by its number or that of one of its threads, by its group's or by
+    /// its user's.
+    /// </summary>
+    private bool IsOwn(long kind, int number) => number == 0 || kind switch
+    {
+        OfProcess => number == _processId || number == ThreadId || (CurrentThread?.Group ?? _threadsOfLibraries).Find(number) is not null,
+        OfUser => number == (int)_user.User,
+        _ => number == _processId,
+    };
 
     /// <summary>
     /// How a thread is given processors (<c>sched_setscheduler</c> and the like), which on Linux is what the system does for a part of

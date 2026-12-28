@@ -222,8 +222,11 @@ public sealed class IsolatedSchedulingTests() : SchedulingTests(AddressModel.Iso
 public sealed class HostAddressSchedulingTests() : SchedulingTests(AddressModel.Host)
 {
     /// <summary>A thread of the program is one of the system's, which another thread names by the program's number.</summary>
-    [Fact]
-    public async Task HasThreadsWithPrioritiesOfTheirOwn()
+    /// <param name="isPartOfTheProcess">Whether it asks the system, or has a priority by which nothing is done.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HasThreadsWithPrioritiesOfTheirOwn(bool isPartOfTheProcess)
     {
         using var program = LinuxProgram.BuildWithLibc(
             """
@@ -247,18 +250,21 @@ public sealed class HostAddressSchedulingTests() : SchedulingTests(AddressModel.
                 struct sched_param given;
                 int policy;
                 pthread_barrier_init(&barrier, 0, 2);
-                if (pthread_create(&thread, 0, run, 0) || pthread_getschedparam(thread, &policy, &given) || policy) return 1;
+                if (pthread_create(&thread, 0, run, 0) || pthread_getschedparam(thread, &policy, &given) || policy) return 101;
                 pthread_barrier_wait(&barrier);
                 before = getpriority(PRIO_PROCESS, 0);
-                if (getpriority(PRIO_PROCESS, number) != before || setpriority(PRIO_PROCESS, number, before + 2)) return 2;
+                if (getpriority(PRIO_PROCESS, number) != before || setpriority(PRIO_PROCESS, number, before + 2)) return 102;
                 pthread_barrier_wait(&barrier);
                 pthread_join(thread, 0);
-                return after == before + 2 ? getpriority(PRIO_PROCESS, 0) - before : 3;
+                return after == before + 2 ? getpriority(PRIO_PROCESS, 0) - before : 103;
             }
             """, AddressModel.Host);
-        program.Host.TakeSurroundings();
+        if (isPartOfTheProcess)
+        {
+            program.Host.TakeSurroundings();
+        }
 
         // On Linux a thread has one of its own. (Elsewhere it is the process's, and here that of the part of it that the program is)
-        Assert.Equal(OperatingSystem.IsLinux() ? 0 : 2, await OwnThread.Run(program.Run));
+        Assert.Equal(OperatingSystem.IsLinux() && isPartOfTheProcess ? 0 : 2, await OwnThread.Run(program.Run));
     }
 }

@@ -215,7 +215,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.BadDescriptor);
         }
 
-        if (count < 0 || place < 0 || other < 0 || place > long.MaxValue - count || other > long.MaxValue - count)
+        if (count < 0 || place < 0 || other < 0 || other > long.MaxValue - count)
         {
             return Error(LinuxErrno.Overflow);
         }

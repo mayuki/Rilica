@@ -35,6 +35,52 @@ public sealed partial class ExecutableTests
             """);
     }
 
+    /// <summary>
+    /// A thread's number is none of the system's, which may have it for a thread of .NET's or for another process: one that is
+    /// over is nobody.
+    /// </summary>
+    [Fact]
+    public void LeavesOthersAloneThatHaveTheNumberOfAThreadThatIsOver()
+    {
+        const string Source =
+            """
+            #define _GNU_SOURCE
+            #include <errno.h>
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <sys/resource.h>
+            #include <unistd.h>
+            enum { COUNT = 30 };
+            static pthread_barrier_t all;
+            static int numbers[COUNT];
+            static void *run(void *number)
+            {
+                *(int *)number = gettid();
+                pthread_barrier_wait(&all);
+                return 0;
+            }
+            int main(void)
+            {
+                pthread_t threads[COUNT];
+                int found = 0, set = 0, own = getpriority(PRIO_PROCESS, 0);
+                pthread_barrier_init(&all, 0, COUNT);
+                for (int i = 0; i < COUNT; i++) if (pthread_create(&threads[i], 0, run, &numbers[i])) return 1;
+                for (int i = 0; i < COUNT; i++) pthread_join(threads[i], 0);
+                for (int i = 0; i < COUNT; i++)
+                {
+                    errno = 0;
+                    found += getpriority(PRIO_PROCESS, numbers[i]) != -1 || errno != ESRCH;
+                    set += setpriority(PRIO_PROCESS, numbers[i], own) != -1 || errno != ESRCH;
+                }
+                printf("%d %d %d\n", found, set, getpriority(PRIO_PROCESS, getpid()) == own);
+                return 0;
+            }
+            """;
+        Assert.Equal(0, Compile(Library.Musl, Source, "--executable"));
+        var (code, output, error) = Run();
+        Assert.Equal(("0 0 1\n", "", 0), (output, error, code));
+    }
+
     /// <summary>The lowest is 19 on Linux and 20 on macOS, and no ordinary program comes back from it.</summary>
     [Fact]
     public void StaysAtTheLowestPriority()

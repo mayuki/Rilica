@@ -99,6 +99,10 @@ public sealed partial class LinuxSyscallHost
     /// Has all threads of the program see in one order what they have written (<c>membarrier</c>), so that one of two that share
     /// something can do without a barrier of its own. .NET does the same for the whole process.
     /// </summary>
+    /// <remarks>
+    /// Linux refuses it to a process that has not registered (<c>EPERM</c>). musl would send signals then, to the threads that it
+    /// knows alone, and those that call a library are none of them.
+    /// </remarks>
     private static long OrderThreads(long command, long flags)
     {
         const long Query = 0, OfProcess = 8, RegisterProcess = 16;
