@@ -4272,6 +4272,8 @@ What is not as on a machine of its own:
 - **A socket that has tried an address outside is the system's from then on**, also where nobody was there. It does not reach what is
   inside after that (`ECONNREFUSED`), and does not listen there (`EINVAL`). On Linux it can do both. Who tries one address after
   another with a new socket for each, as programs mostly do, does not see it.
+- **Two threads that have one socket be bound to a port of `SystemPorts` and listen at the same time**: the `listen` is refused
+  (`EINVAL`) while the `bind` asks the system. On Linux one waits for the other.
 - **On Windows and macOS a port of `SystemPorts` stays open in the system after a `shutdown`** of who listens there, until that is closed:
   only Linux closes the port of a socket that is still there. Who connects from outside meanwhile waits for an answer.
 - **The port that a socket gets as it connects is its own only by name**: another one can be bound to it (Linux: `EADDRINUSE`).
