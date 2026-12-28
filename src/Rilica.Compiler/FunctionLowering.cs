@@ -77,6 +77,12 @@ internal sealed partial class FunctionLowering
             return;
         }
 
+        if (module.HasAtomics)
+        {
+            // (before a value that is wider than what a processor has becomes several accesses, which are not known for one)
+            ReportWideAtomicAccesses(module, function);
+        }
+
         var lowering = new FunctionLowering(module, function);
         HalfPromotion.Run(lowering);
         if (lowering.IsNeeded())
@@ -85,6 +91,34 @@ internal sealed partial class FunctionLowering
         }
 
         function.IsLowered = true;
+    }
+
+    /// <summary>
+    /// Reports the atomic loads and stores of more than 8 bytes. The code made of one would be several accesses, between
+    /// which another thread may write: the value can then be half of one and half of another, and nothing says so.
+    /// (<c>cmpxchg</c> and <c>atomicrmw</c> of such values are refused where they are compiled.)
+    /// </summary>
+    private static void ReportWideAtomicAccesses(ModuleCompiler module, Function function)
+    {
+        foreach (var block in function.Blocks)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                var (type, access) = instruction switch
+                {
+                    LoadInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Type, "load"),
+                    StoreInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Operands[0].Type, "store"),
+                    _ => default,
+                };
+                if (type?.StoreSize > FunctionCompiler.WidestAtomic)
+                {
+                    module.Report(
+                        function,
+                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}",
+                        instruction.Line);
+                }
+            }
+        }
     }
 
     // ---- What is rewritten ----

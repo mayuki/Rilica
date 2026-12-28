@@ -6,6 +6,17 @@ namespace Rilica.Compiler;
 
 internal sealed partial class FunctionCompiler
 {
+    /// <summary>
+    /// How many bytes .NET reads, writes or changes in one step (<see cref="Interlocked"/>). A lock around more would be no
+    /// answer: who reads or changes one half alone, as programs do that keep a counter beside a pointer, does not ask it, and
+    /// neither does another library of the process.
+    /// </summary>
+    internal const int WidestAtomic = 8;
+
+    /// <summary>What is said behind the name of an atomic operation that is not compiled, where its width is the reason.</summary>
+    internal static string WhyNotAtomic(IRType type) =>
+        type.StoreSize > WidestAtomic ? $": .NET has nothing that reads or changes {type.StoreSize} bytes in one step" : "";
+
     private int _addressLocal = -1;
 
     /// <summary>A local for the host address of an operation that uses it more than once.</summary>
@@ -147,7 +158,7 @@ internal sealed partial class FunctionCompiler
         long bytes = rmw.Type.StoreSize;
         if (type is not (CilType.I4 or CilType.I8) || bytes is not (1 or 2 or 4 or 8) || rmw.Operation == AtomicRMWOp.Unsupported)
         {
-            throw new CompileException($"atomicrmw {rmw.Operation} of {rmw.Type} is not supported");
+            throw new CompileException($"atomicrmw {rmw.Operation} of {rmw.Type} is not supported{WhyNotAtomic(rmw.Type)}");
         }
 
         Value pointer = rmw.Operands[0], value = rmw.Operands[1];
@@ -270,7 +281,7 @@ internal sealed partial class FunctionCompiler
         long bytes = valueType.StoreSize;
         if (type is not (CilType.I4 or CilType.I8) || bytes is not (1 or 2 or 4 or 8))
         {
-            throw new CompileException($"cmpxchg of {valueType} is not supported");
+            throw new CompileException($"cmpxchg of {valueType} is not supported{WhyNotAtomic(valueType)}");
         }
 
         Value pointer = exchange.Operands[0], expected = exchange.Operands[1], replacement = exchange.Operands[2];
