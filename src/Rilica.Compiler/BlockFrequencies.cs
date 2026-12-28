@@ -7,14 +7,20 @@ namespace Rilica.Compiler;
 /// from its loops, its branches and the weights that the program gives them (<c>__builtin_expect</c>).
 /// </summary>
 /// <remarks>
-/// A branch goes each way half of the time, but for one that leaves a loop, which it does an eighth as often as it stays, and one to a place from where
-/// the program only ends. A <c>switch</c> goes to each of its cases as often as to another. LLVM's own estimate
+/// A branch goes each way half of the time, but for one that leaves a loop, which it does an eighth as often as it stays, one to a place from where
+/// the program only ends, and one that a count which goes down takes at 0. A <c>switch</c> goes to each of its cases as often as to another. LLVM's own estimate
 /// (<c>BranchProbabilityInfo.cpp</c>) is made of the same rules, with some more.
 /// </remarks>
 internal static class BlockFrequencies
 {
     /// <summary>How often a way out of a loop is taken, for once that a way that stays in it is.</summary>
     private const double Leaving = 1.0 / 8;
+
+    /// <summary>
+    /// How often a count that goes down by one (<c>if (--left == 0)</c>) is 0, for once that it is not: what is counted so is the bits that
+    /// are left of a byte or a word, or the bytes of a buffer.
+    /// </summary>
+    private const double CountedDown = 1.0 / 16;
 
     /// <summary>How many times the ways around the loops are followed: no loop runs longer than that.</summary>
     private const int Rounds = 16;
@@ -95,6 +101,11 @@ internal static class BlockFrequencies
 
                 default:
                     Array.Fill(each, 1);
+                    if (AtZeroOfCount(blocks[block].Terminator) is { } atZero && !IsLeaving(atZero.Index))
+                    {
+                        each[Array.IndexOf(successors, atZero.Index)] = CountedDown;
+                    }
+
                     Reduce();
                     break;
             }
@@ -102,17 +113,26 @@ internal static class BlockFrequencies
             double all = each.Sum();
             return all > 0 ? Array.ConvertAll(each, way => way / all) : each;
 
+            bool IsLeaving(int successor) => loopOf[block] >= 0 && !loops[loopOf[block]].Contains(successor);
+
             void Reduce()
             {
-                bool isLeaving(int successor) => loopOf[block] >= 0 && !loops[loopOf[block]].Contains(successor);
                 if (successors.Length > 1)
                 {
                     for (int i = 0; i < each.Length; i++)
                     {
-                        each[i] *= ends[successors[i]] ? 0 : isLeaving(successors[i]) ? Leaving : 1;
+                        each[i] *= ends[successors[i]] ? 0 : IsLeaving(successors[i]) ? Leaving : 1;
                     }
                 }
             }
         }
     }
+
+    /// <summary>Where a branch goes if a number is 0 after 1 was taken from it, or null for any other branch.</summary>
+    private static BasicBlock? AtZeroOfCount(Instruction terminator) =>
+        terminator is BranchInst { FalseTarget: { } otherwise } branch && branch.TrueTarget != otherwise &&
+        branch.Operands is [ICmpInst { Predicate: IntPredicate.Eq or IntPredicate.Ne, Operands: [Instruction { Op: Opcode.Add } left, ConstantInt { IsZero: true }] } compare] &&
+        left.Operands is [_, ConstantInt { Bits: <= 64, SExtValue: -1 }]
+            ? compare.Predicate == IntPredicate.Eq ? branch.TrueTarget : otherwise
+            : null;
 }

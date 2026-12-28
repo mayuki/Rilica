@@ -47,7 +47,7 @@ public class SeldomCallTests
     [InlineData(9, "at[k] != 0", 0, true)]
     [InlineData(9, "1", 0, false)]
     [InlineData(9, "__builtin_expect(at[k] != 0, 0)", 0, true)]
-    [InlineData(30, "__builtin_expect(at[k] != 0, 0)", 0, false)]
+    [InlineData(30, "__builtin_expect(at[k] != 0, 0)", 0, true)]
     [InlineData(9, "at[k] != 0", 20, true)]
     [InlineData(9, "at[k] != 0", 32, false)]
     public unsafe void ValuesAreSetAsideWhereRegistersThatCallsKeepAreShort(int variables, string condition, int moreCalls, bool isSetAside)
@@ -99,6 +99,45 @@ public class SeldomCallTests
             Assert.Equal(moreCalls > 0, moreMade > 0);
             return (found * 31) + bits + v.Select(static (value, i) => value * i).Sum();
         }
+    }
+
+    /// <summary>
+    /// A coder that shifts out bits and writes a byte when it has eight: the count that goes down is seldom 0, which the estimate knows without
+    /// being told. Of any other comparison it knows nothing, and the end of a loop is one as well.
+    /// </summary>
+    [Theory]
+    [InlineData("--left == 0", 1, true)]
+    [InlineData("!(--left != 0)", 1, true)]
+    [InlineData("(--left & 7) == 0", 1, false)]
+    [InlineData("(left -= 2) == 0", 1, false)]
+
+    // (the calls are many, but few in each loop)
+    [InlineData("--left == 0", 20, true)]
+    public void ACountThatGoesDownIsSeldomZero(string isFull, int loops, bool isSetAside)
+    {
+        string source = $$"""
+            __attribute__((noinline)) long put(long bits) { static long sum; return sum = sum * 31 + bits; }
+            long run(long n, long x)
+            {
+                long left = 8, bits = 1, sum = 0;
+                {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"long v{i} = x * {i + 3};\n"))}}
+                {{string.Concat(Enumerable.Range(0, loops).Select(loop => $$"""
+                    for (long k = {{loop}}; k < n; k++)
+                    {
+                        bits = bits << 1 | (v{{loop % 12}} >> (k & 31) & 1);
+                        if ({{isFull}}) { sum ^= put(bits); left = 8; bits = 0; }
+                        {{(loops > 1 ? "if (__builtin_expect(bits == 0x5a, 0)) sum += put(k);" : "")}}
+                        sum += k {{string.Concat(Enumerable.Range(0, 12).Select(static i => $"^ (v{i} += k)"))}};
+                    }
+
+                    """))}}
+                return sum * 31 + bits {{string.Concat(Enumerable.Range(0, 12).Select(static i => $" + v{i} * {i}"))}};
+            }
+            """;
+        using var plain = Build(source, "-O0", Clang.TripleAArch64, AddressModel.Host);
+        using var program = Build(source, "-O1", Clang.TripleAArch64, AddressModel.Host);
+        Assert.Equal(isSetAside, PlacesIn(program, "run") > 0);
+        Assert.Equal(plain.Call<long>("run", 300L, 5L), program.Call<long>("run", 300L, 5L));
     }
 
     /// <summary>At <c>-O0</c> each variable is in memory, and nothing is set aside.</summary>
