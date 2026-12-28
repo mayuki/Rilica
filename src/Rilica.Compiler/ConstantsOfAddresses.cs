@@ -5,7 +5,8 @@ namespace Rilica.Compiler;
 
 /// <summary>
 /// Has a function compute the constants that are made of an address in another way than by adding to it, before it is compiled: C code hides
-/// a pointer so (<c>(uintptr_t)f ^ key</c>) or makes a hash of it, and only where the program runs is it known what that is.
+/// a pointer so (<c>(uintptr_t)f ^ key</c>) or makes a hash of it, and only where the program runs is it known what that is. Such a constant
+/// may be an element of a structure, an array or a vector: the others stay a constant, into which it is put.
 /// </summary>
 /// <remarks>With addresses of the host only. What is one address and a number stays a constant, as LLVM has it.</remarks>
 internal static class ConstantsOfAddresses
@@ -20,7 +21,12 @@ internal static class ConstantsOfAddresses
                 var user = block.Instructions[i];
                 for (int operand = 0; operand < user.Operands.Length; operand++)
                 {
-                    if (user.Operands[operand] is ConstantExpr constant && Compute(constant) is { } value)
+                    if (user is PhiInst { IncomingBlocks: var sources } && Array.IndexOf(sources, sources[operand]) is var first && first < operand)
+                    {
+                        // (two ways from one block, as two cases of a `switch` have them, bring one value)
+                        user.Operands[operand] = user.Operands[first];
+                    }
+                    else if (user.Operands[operand] is Constant constant && Compute(constant) is { } value)
                     {
                         user.Operands = [.. user.Operands];
                         user.Operands[operand] = value;
@@ -33,7 +39,7 @@ internal static class ConstantsOfAddresses
                     }
                 }
 
-                if (user is CallInst { Callee: ConstantExpr function } call && Compute(function) is { } callee)
+                if (user is CallInst { Callee: ConstantExpr function } call && ComputeExpression(function) is { } callee)
                 {
                     call.Callee = callee;
                 }
@@ -57,27 +63,69 @@ internal static class ConstantsOfAddresses
         }
 
         // The instruction that computes a constant, behind those for what it takes, or null for one that stays
-        Instruction? Compute(ConstantExpr constant)
+        Instruction? Compute(Constant constant) => constant switch
+        {
+            ConstantExpr expression => ComputeExpression(expression),
+            ConstantAggregate aggregate => ComputeElements(aggregate),
+            _ => null,
+        };
+
+        Instruction? ComputeExpression(ConstantExpr constant)
         {
             if (program.TryEvaluate(constant, out _))
             {
                 return null;
             }
 
-            Value[] operands = [.. constant.Operands.Select(operand => (operand is ConstantExpr inner ? Compute(inner) : null) ?? (Value)operand)];
-            Instruction? made = constant.Op switch
+            Value[] operands = [.. constant.Operands.Select(operand => Compute(operand) ?? (Value)operand)];
+            return Made(constant.Op switch
             {
                 Opcode.ICmp => new ICmpInst { Op = constant.Op, Type = constant.Type, Predicate = constant.Predicate, Operands = operands },
                 Opcode.GetElementPtr => new GetElementPtrInst { Op = constant.Op, Type = constant.Type, SourceElementType = constant.SourceElementType!, Operands = operands },
                 (>= Opcode.Add and <= Opcode.Xor) or (>= Opcode.Trunc and <= Opcode.AddrSpaceCast) => new Instruction { Op = constant.Op, Type = constant.Type, Operands = operands },
                 _ => null,
-            };
-            if (made is not null)
+            });
+        }
+
+        Instruction? ComputeElements(ConstantAggregate constant)
+        {
+            bool isVector = constant.Type is VectorType;
+            Value?[] computed = [.. constant.Elements.Select(element => Compute(element) ?? (isVector && !IsInAVector(element) ? (Value)element : null))];
+            if (!Array.Exists(computed, static value => value is not null))
             {
-                code.Add(made);
+                return null;
             }
 
-            return made;
+            Value all = new ConstantAggregate
+            {
+                Type = constant.Type,
+                Elements = [.. constant.Elements.Zip(computed, static (element, value) => value is null ? element : new ConstantUndef { Type = element.Type })],
+            };
+            for (int i = 0; i < computed.Length; i++)
+            {
+                if (computed[i] is { } value)
+                {
+                    all = Made(isVector
+                        ? new Instruction { Op = Opcode.InsertElement, Type = constant.Type, Operands = [all, value, new ConstantInt { Type = new IntType { Bits = 32 }, Value = (UInt128)i }] }
+                        : new InsertValueInst { Op = Opcode.InsertValue, Type = constant.Type, Operands = [all, value], Indices = [i] })!;
+                }
+            }
+
+            return (Instruction)all;
+        }
+
+        // Whether a vector can have the element as a constant: to one, the place of the data is only added, and to all of its bits
+        bool IsInAVector(Constant element) =>
+            element is not ConstantExpr || !program.TryEvaluate(element, out var value) || (!value.IsLessAddress && (!value.IsAddress || element.Type.StoreSize == sizeof(ulong)));
+
+        Instruction? Made(Instruction? instruction)
+        {
+            if (instruction is not null)
+            {
+                code.Add(instruction);
+            }
+
+            return instruction;
         }
     }
 }

@@ -279,7 +279,7 @@ public sealed class LinkedProgram
     /// </summary>
     public LinkedValue Evaluate(Constant constant) => _evaluator.Evaluate(constant);
 
-    /// <summary>The same, but false for a constant that is computed from an address and is none of these: only code can compute it.</summary>
+    /// <summary>The same, but false for a constant that is none of these, as what is computed from an address otherwise: only code can compute it.</summary>
     public bool TryEvaluate(Constant constant, out LinkedValue value)
     {
         try
@@ -287,7 +287,7 @@ public sealed class LinkedProgram
             value = _evaluator.Evaluate(constant);
             return true;
         }
-        catch (RelocationException)
+        catch (LinkException)
         {
             value = default;
             return false;

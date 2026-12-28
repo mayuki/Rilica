@@ -572,8 +572,10 @@ public unsafe class HostAddressTests
         Assert.Equal(program.Call<long>("place"), program.Call<long>("word", 1L));
     }
 
-    [Fact]
-    public void ATruthValueOfAMaskMayBeComputedFromAnAddress()
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void ATruthValueOfAMaskMayBeComputedFromAnAddress(AddressModel model)
     {
         const string Source =
             """
@@ -589,16 +591,10 @@ public unsafe class HostAddressTests
             }
             declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>)
             """;
-        static CompiledProgram Compile(AddressModel model) => CompiledProgram.Build(
+        using var program = CompiledProgram.Build(
             [ModuleLoader.Load(Encoding.UTF8.GetBytes(Source), "input.ll")],
             new CompiledProgram.Options { Link = options => options.AddressModel = model });
-
-        using var program = Compile(AddressModel.Isolated);
         Assert.Equal(1 + 32 + 4 + 128, program.Call<int>("sum"));
-
-        // Where the data is, is known only when the program runs, and a constant of a vector is written before
-        var error = Assert.Throws<CompileException>(() => Compile(AddressModel.Host));
-        Assert.Contains("address", Assert.Single(error.Problems).Message);
     }
 
     [Fact]
@@ -676,6 +672,7 @@ public unsafe class HostAddressTests
         Assert.Equal((byte)(b ^ 85), (byte)program.Call<int>("lowest_byte_flipped"));
         Assert.Equal((byte)(b ^ 85), (byte)program.Call<int>("lowest_byte_of_flipped"));
         Assert.Equal([a ^ 7, a ^ 7, 5, b ^ 9], Enumerable.Range(0, 4).Select(of => program.Call<long>("on_some_ways", of)));
+        Assert.Equal(2, MethodCode.Of(program, "on_some_ways").CountOf(OpCodes.Xor));
         Assert.Equal(b, program.Call<long>("called", 0L));
     }
 
@@ -775,30 +772,134 @@ public unsafe class HostAddressTests
     }
 
     [Fact]
-    public void ReportsWhatIsMadeOfAnAddressOtherThanByAddingInAVector()
+    public void CodeComputesTheElementsThatAreMadeOfAnAddress()
     {
-        // Each is a number that only the place of the program's data says, and that no sum with it gives
-        var error = Assert.Throws<CompileException>(() => BuildIr(
+        // (what the elements beside them are stays, and so do addresses and numbers in the same constant)
+        using var program = BuildIr(
             """
+            %pair = type { i64, i64 }
+            %nested = type { i32, i32, %pair, [2 x i64], <2 x i64> }
             @a = global i32 1
+            @b = global i32 2
+            define i64 @place_of_a() {
+              ret i64 ptrtoint (ptr @a to i64)
+            }
+            define i64 @place_of_b() {
+              ret i64 ptrtoint (ptr @b to i64)
+            }
+            define internal %pair @some_pair() noinline {
+              ret %pair { i64 xor (i64 ptrtoint (ptr @a to i64), i64 -1234567890123), i64 7 }
+            }
+            define void @pair(ptr %to) {
+              %pair = call %pair @some_pair()
+              %first = extractvalue %pair %pair, 0
+              %second = extractvalue %pair %pair, 1
+              store i64 %first, ptr %to
+              %place = getelementptr i64, ptr %to, i64 1
+              store i64 %second, ptr %place
+              ret void
+            }
+            define internal i64 @sum_of([2 x i64] %pair) noinline {
+              %first = extractvalue [2 x i64] %pair, 0
+              %second = extractvalue [2 x i64] %pair, 1
+              %sum = add i64 %first, %second
+              ret i64 %sum
+            }
+            define i64 @passed() {
+              %sum = call i64 @sum_of([2 x i64] [i64 5, i64 xor (i64 ptrtoint (ptr @b to i64), i64 99)])
+              ret i64 %sum
+            }
+            define void @nested(ptr %to) {
+              store %nested { i32 trunc (i64 xor (i64 ptrtoint (ptr @a to i64), i64 3) to i32), i32 11, %pair { i64 xor (i64 ptrtoint (ptr @b to i64), i64 5), i64 9 },
+                [2 x i64] [i64 ptrtoint (ptr @a to i64), i64 xor (i64 ptrtoint (ptr @a to i64), i64 6)],
+                <2 x i64> <i64 xor (i64 ptrtoint (ptr @b to i64), i64 7), i64 ptrtoint (ptr @b to i64)> }, ptr %to
+              ret void
+            }
+            define void @flipped_in_a_vector(ptr %to) {
+              store <2 x i64> <i64 12, i64 xor (i64 ptrtoint (ptr @a to i64), i64 1)>, ptr %to
+              ret void
+            }
             define void @negated_in_a_vector(ptr %to) {
-              store <2 x i64> <i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 0>, ptr %to
+              store <2 x i64> <i64 sub (i64 0, i64 ptrtoint (ptr @a to i64)), i64 ptrtoint (ptr @b to i64)>, ptr %to
               ret void
             }
             define void @cut_in_a_vector(ptr %to) {
-              store <2 x i32> <i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 0>, ptr %to
+              store <4 x i32> <i32 trunc (i64 ptrtoint (ptr @a to i64) to i32), i32 5, i32 trunc (i64 ptrtoint (ptr @b to i64) to i32), i32 6>, ptr %to
               ret void
             }
-            define void @bytes_in_a_vector(ptr %to) {
-              store <2 x i8> <i8 trunc (i64 ptrtoint (ptr @a to i64) to i8), i8 0>, ptr %to
+            define void @places_in_a_vector(ptr %to) {
+              store <2 x ptr> getelementptr (i8, ptr @a, <2 x i64> <i64 1, i64 2>), ptr %to
               ret void
             }
-            define ptr @right() {
-              ret ptr @a
+            define void @chosen(ptr %to, i1 %first) {
+            entry:
+              br i1 %first, label %join, label %other
+            other:
+              br label %join
+            join:
+              %pair = phi [2 x i64] [ [i64 xor (i64 ptrtoint (ptr @a to i64), i64 1), i64 2], %entry ], [ [i64 3, i64 xor (i64 ptrtoint (ptr @b to i64), i64 4)], %other ]
+              store [2 x i64] %pair, ptr %to
+              ret void
             }
-            """));
-        Assert.Equal(["bytes_in_a_vector", "cut_in_a_vector", "negated_in_a_vector"], error.Problems.Select(static p => p.Function).Order());
-        Assert.All(error.Problems, static problem => Assert.Contains("address", problem.Message));
+            """);
+        long a = program.Call<long>("place_of_a"), b = program.Call<long>("place_of_b");
+        Assert.Equal([a ^ -1234567890123, 7], Stored(2, "pair"));
+        Assert.Equal(5 + (b ^ 99), program.Call<long>("passed"));
+        long[] nested = Stored(10, "nested");
+        Assert.Equal([(uint)(a ^ 3) | 11L << 32, b ^ 5, 9, a, a ^ 6], nested[..5]);
+        Assert.Equal([b ^ 7, b], nested[6..8]);
+        Assert.Equal([a + 1, a + 2], Stored(2, "places_in_a_vector"));
+        Assert.Equal([12, a ^ 1], Stored(2, "flipped_in_a_vector"));
+        Assert.Equal([-a, b], Stored(2, "negated_in_a_vector"));
+        Assert.Equal([(uint)a | 5L << 32, (uint)b | 6L << 32], Stored(2, "cut_in_a_vector"));
+        Assert.Equal([a ^ 1, 2], Stored(2, "chosen", 1));
+        Assert.Equal([3, b ^ 4], Stored(2, "chosen", 0));
+
+        unsafe long[] Stored(int count, string function, params object[] arguments)
+        {
+            long* to = stackalloc long[count + 2];
+            to = (long*)(((nuint)to + 15) & ~(nuint)15);
+            program.Call(function, [(nint)to, .. arguments]);
+            return new Span<long>(to, count).ToArray();
+        }
+    }
+
+    /// <summary>A structure of a hidden pointer and a number, returned and passed: clang makes one constant of it.</summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O1")]
+    [InlineData("-O2")]
+    [InlineData("-O2 -fPIC")]
+    public void AStructureWithAHiddenPointerIsReturnedAndPassed(string level)
+    {
+        using var program = CompiledProgram.Build(
+            """
+            typedef unsigned long u;
+            struct pair { u hidden; long number; };
+            #define KEY 0x5a5a1234567855aaul
+            static long add_one(long x) { return x + 1; }
+            static int data[4];
+            __attribute__((noinline)) struct pair of_function(void) { return (struct pair){ (u)add_one ^ KEY, 7 }; }
+            __attribute__((noinline)) struct pair of_data(void) { return (struct pair){ (u)&data[1] ^ KEY, 8 }; }
+            __attribute__((noinline)) long shown(struct pair p) { return ((long (*)(long))(p.hidden ^ KEY))(p.number); }
+            long call(void) { struct pair p = of_function(); return ((long (*)(long))(p.hidden ^ KEY))(p.number); }
+            long pass(void) { return shown((struct pair){ (u)add_one ^ KEY, 20 }); }
+            __attribute__((noinline)) void fill(u *to) { to[0] = (u)add_one ^ KEY; to[1] = (u)&data[1] ^ KEY; to[2] = -(u)data; to[3] = (u)&data[3]; ((int *)to)[8] = (int)(u)data; ((int *)to)[9] = (int)(u)add_one; }
+            long filled(void)
+            {
+              u places[5];
+              void *volatile function = add_one, *volatile variable = data;
+              fill(places);
+              return (places[0] == ((u)function ^ KEY)) + 2 * (places[1] == ((u)variable + 4 ^ KEY)) + 4 * (places[2] == -(u)variable) + 8 * (places[3] == (u)variable + 12)
+                + 16 * (((int *)places)[8] == (int)(u)variable) + 32 * (((int *)places)[9] == (int)(u)function);
+            }
+            long write(void) { struct pair p = of_data(); *(int *)(p.hidden ^ KEY) = p.number; return data[1]; }
+            """,
+            new CompiledProgram.Options { ClangOptions = level.Split(' '), Triple = Clang.TripleAArch64, Link = static options => options.AddressModel = AddressModel.Host });
+        Assert.Equal(8, program.Call<long>("call"));
+        Assert.Equal(21, program.Call<long>("pass"));
+        Assert.Equal(63, program.Call<long>("filled"));
+        Assert.Equal(8, program.Call<long>("write"));
     }
 
     [Fact]

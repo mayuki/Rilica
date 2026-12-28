@@ -1804,7 +1804,9 @@ the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~
 `first` to the symbol `last` runs. Either may be cut to fewer bits, as `(char)-table` is where a program keeps an index as
 a byte, and may be the bits of a floating-point number, as in a value of a script language that is either a number or a
 pointer. (The image has no address that is subtracted or cut, since there the place is only added, and to a whole word.)
-What a constant expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled
+What a constant expression makes of an address otherwise, as `(uintptr_t)f ^ key` does, is computed by instructions in
+front of the one that has it, also where it is an element of a constant structure, array or vector
+(`ConstantsOfAddresses.cs`); in an initial value it is reported as not compiled. Blocks are copied and filled
 without the limit of 4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
