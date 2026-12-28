@@ -533,7 +533,10 @@ public sealed class Linker
             }
             else if (!symbol.IsWeak && !isWeak)
             {
-                throw new LinkException($"duplicate symbol: {value.Name} (in {symbol.Definition.Parent.Name} and in {module.Name})");
+                throw new LinkException($"duplicate symbol: {value.Name} (in {symbol.Definition.Parent.Name} and in {module.Name})")
+                {
+                    IsOfMachineCode = (symbol.Definition.Parent.MachineCode ?? module.MachineCode) is not null,
+                };
             }
         }
     }
@@ -1375,7 +1378,10 @@ public sealed class Linker
                 }
                 catch (RelocationException e)
                 {
-                    throw new LinkException($"the initial value of '{variable.Name}' ({chunk.Module.Name}) has what is not known before the program is loaded: {e.Message}");
+                    throw new LinkException($"the initial value of '{variable.Name}' ({chunk.Module.Name}) has what is not known before the program is loaded: {e.Message}")
+                    {
+                        IsOfMachineCode = chunk.Module.MachineCode is not null,
+                    };
                 }
 
                 relocations.AddRange(offsets.Select(at => address + at));

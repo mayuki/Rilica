@@ -284,4 +284,18 @@ public class InterpreterRegisterTests
         using var program = Build(Interpreter(constants, more), AddressModel.Host, instructions: 20_000);
         Assert.Equal(places, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Ldloca_S || code == OpCodes.Ldloca));
     }
+
+    /// <summary>A pair, of which a later block takes the parts, is in no register.</summary>
+    [Fact]
+    public unsafe void APairThatIsNeededAfterTheSwitchIsNoValueOfTheLoop()
+    {
+        string source = Interpreter(Constants, more: 0)
+            .Replace("define void @begin()", "declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)\ndefine void @begin()")
+            .Replace("  %this = load", "  %pair = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %x, i64 1000)\n  %this = load")
+            .Replace("%r = mul i64 %y, 31", "%r = extractvalue { i64, i1 } %pair, 0");
+        using var program = Build(source, AddressModel.Host, instructions: 20_000);
+        int end = 255;
+        long* constants = stackalloc long[Constants];
+        Assert.Equal(1010L, program.Call<long>("run", (nint)(&end), 5L, (nint)constants));
+    }
 }
