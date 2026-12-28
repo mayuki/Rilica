@@ -96,7 +96,7 @@ error with their name:
 | | | On a hit | |
 |---|---|---|---|
 | C++ without exceptions | Yes | | libc++ has to be built as bitcode. The sysroot of `eng/musl` has none, wasi-sdk's has |
-| **C++ exceptions**, and destructors that run as one passes | No | Error (`LLVMInvoke`, `LLVMLandingPad`) | |
+| **C++ exceptions**, and destructors that run as one passes | No | Error (`landingpad`, `resume`) | |
 | **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
 | Rust with `panic=unwind` (`catch_unwind`) | No | Error | |
 | `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design.md#going-back-to-a-place-setjmp-and-longjmp) |
