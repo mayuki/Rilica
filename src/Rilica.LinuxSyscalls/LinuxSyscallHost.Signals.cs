@@ -111,13 +111,13 @@ public sealed partial class LinuxSyscallHost
     /// <param name="sender">The thread that sends it, if it is one of them.</param>
     private void Raise(in SignalInfo signal, ThreadGroup group, ThreadSignals? to = null, ThreadSignals? sender = null)
     {
-        ForgetOpposite(signal.Number, group);
+        ulong bit = SignalSet.Of(signal.Number);
         ThreadSignals? taker;
-        List<ThreadSignals> woken;
-        bool endsProgram;
+        List<ThreadSignals> woken = [];
+        bool hasForgotten, hasCome = false, endsProgram = false;
         lock (_signalLock)
         {
-            ulong bit = SignalSet.Of(signal.Number);
+            hasForgotten = ForgetOpposite(signal.Number, group);
             var effect = _signalActions[signal.Number].EffectOf(signal.Number);
             taker = to ?? group.FindTaker(bit, sender);
             bool isTaken = taker is not null && ((taker.Mask | taker.Awaited) & bit) == 0;
@@ -130,29 +130,31 @@ public sealed partial class LinuxSyscallHost
                 {
                     StopProcess(signal.Number);
                 }
-
-                return;
             }
-
-            bool isAnother = (group.Pending.Set & bit) != 0;
-            if (!(to?.Pending ?? group.Pending).Add(signal))
+            else
             {
-                return;
-            }
+                bool isAnother = (group.Pending.Set & bit) != 0;
+                hasCome = (to?.Pending ?? group.Pending).Add(signal);
+                if (hasCome)
+                {
+                    _signals++;
 
-            _signals++;
-
-            // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its wait, and
-            // the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
-            woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
-            endsProgram = effect == SignalEffect.End && isTaken;
-            if (isTaken && taker != CurrentThread?.Signals)
-            {
-                group.HaveProgramLook();
+                    // (a thread that blocks it looks for it when it does so no longer. Woken before, it would go on with its
+                    // wait, and the system counts the time of a socket, SO_RCVTIMEO, from the beginning then)
+                    woken = to is null ? group.LeaveTo(taker, bit, sender, isAnother) : isTaken || (to.Awaited & bit) != 0 ? [to] : [];
+                    endsProgram = effect == SignalEffect.End && isTaken;
+                    if (isTaken && taker != CurrentThread?.Signals)
+                    {
+                        group.HaveProgramLook();
+                    }
+                }
             }
         }
 
-        TellSignalQueues(SignalSet.Of(signal.Number));
+        if (hasCome || hasForgotten)
+        {
+            TellSignalQueues(hasCome ? bit : 0);
+        }
 
         if (endsProgram && IsTheProcess && taker != CurrentThread?.Signals)
         {
@@ -167,25 +169,21 @@ public sealed partial class LinuxSyscallHost
 
     /// <summary>
     /// Forgets those that would stop a program that is to go on now, and the other way round. Linux does so as the signal
-    /// comes, whatever the program does about it and whoever blocks it.
+    /// comes, whatever the program does about it and whoever blocks it. With the lock of the signals, and at once with what
+    /// comes: .NET tells of two that come close together on two threads.
     /// </summary>
-    private void ForgetOpposite(int signal, ThreadGroup group)
+    /// <returns>Whether there were any.</returns>
+    private bool ForgetOpposite(int signal, ThreadGroup group)
     {
         ulong opposite = signal == SignalSet.Continue ? SignalSet.Stops : (SignalSet.Stops & SignalSet.Of(signal)) != 0 ? SignalSet.Of(SignalSet.Continue) : 0;
-        if (opposite == 0 || !HasSignals)
+        int count = 0;
+        for (; HasSignals && opposite != 0; opposite &= opposite - 1)
         {
-            return;
+            count += group.Forget(BitOperations.TrailingZeroCount(opposite) + 1);
         }
 
-        lock (_signalLock)
-        {
-            for (; opposite != 0; opposite &= opposite - 1)
-            {
-                _signals -= group.Forget(BitOperations.TrailingZeroCount(opposite) + 1);
-            }
-        }
-
-        TellSignalQueues();
+        _signals -= count;
+        return count != 0;
     }
 
     /// <summary>
@@ -627,7 +625,10 @@ public sealed partial class LinuxSyscallHost
 
         ulong signals = (ulong)_memory.ReadInt64(mask);
         ulong before = thread.Mask;
-        Keep(signals & ~before);
+
+        // (what is blocked again afterwards is kept too: the process may have been started to block it, and the system does
+        // not hold it back any more then)
+        Keep(signals | before);
         ChangeMask(thread, signals);
         thread.MaskAfterCall = before;
         return true;

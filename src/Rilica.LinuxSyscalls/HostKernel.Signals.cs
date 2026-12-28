@@ -75,6 +75,12 @@ internal static unsafe partial class HostKernel
         return !HasProcesses || pthread_sigmask(0, null, set) != 0 ? 0 : ReadSet(set);
     }
 
+    /// <summary>
+    /// Whether a signal that all threads of the process block waits for the first one of them alone, which is none of the
+    /// program's: macOS does not give it to another one that blocks it no longer, nor tell that one of it.
+    /// </summary>
+    public static bool LeavesBlockedToFirstThread => s_isMacOS;
+
     /// <summary>What has come to the process and all of its threads block (<see cref="FindBlocked"/>), a bit for each signal.</summary>
     public static ulong FindPending()
     {

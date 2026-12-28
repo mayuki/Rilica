@@ -67,7 +67,8 @@ public sealed partial class LinuxSyscallHost
     /// <summary>Has signals come to the program that it blocks, or that it is about to wait for.</summary>
     private void Keep(ulong signals)
     {
-        // (one that has the program go on takes back what would stop it, if that waits)
+        // (one that has the program go on takes back what would stop it, if that waits. The other way round nothing is to be
+        // seen of it: what has stopped goes on by another one that has it go on)
         signals |= (signals & SignalSet.Stops) != 0 ? SignalSet.Of(SignalSet.Continue) : 0;
         ulong others = signals & ~Volatile.Read(ref _kept);
         if (others == 0 || !(IsTheProcess || StartsProcesses) || (others &= HostKernel.SignalsToTell) == 0)
@@ -135,7 +136,7 @@ public sealed partial class LinuxSyscallHost
         }
 
         // (who has sent it is not told. To Linux 0 is a process that the program cannot know)
-        Raise(new SignalInfo(number, SignalInfo.ByUser, User: _user.User), program);
+        Raise(new SignalInfo(number, SignalInfo.ByUser, User: _user.User, IsFromOutside: true), program);
         if (effect != SignalEffect.None && HostKernel.EndsAfterTelling(number))
         {
             HostProcess.Stay();

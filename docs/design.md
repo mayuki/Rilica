@@ -4120,6 +4120,10 @@ What is not as natively:
 - **Several that come close together may be one.** So it is with `SIGCHLD` on Linux too, and a program asks in a loop who has
   ended (`waitpid` with `WNOHANG`). What a program went through that has ended meanwhile (it was stopped, and went on) may
   not be told.
+- **On macOS one that comes before the program has begun is lost** where whoever started the program had blocked it. macOS keeps
+  it for the first thread of the process, which is .NET's own.
+- **Two that come within a millisecond may change places**, since .NET tells of each on a thread of its own. So a program
+  that blocks `SIGTSTP` may be stopped once it does so no longer, though `SIGCONT` came right after it.
 
 ### Sockets, and what waits for them
 

@@ -345,6 +345,10 @@ public sealed partial class LinuxSyscallHost : IDisposable
             // (the program's memory is there until the process ends, as its threads are)
             _program = first.Group;
             _ = TryUse();
+            if (HostKernel.LeavesBlockedToFirstThread)
+            {
+                Keep(_blockedAtStart);
+            }
         }
 
         try

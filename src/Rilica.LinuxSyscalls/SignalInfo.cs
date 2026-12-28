@@ -9,7 +9,8 @@ namespace Rilica.LinuxSyscalls;
 /// <param name="User">The user of that process.</param>
 /// <param name="Value">What the sender gave with it, or the address that a fault is about, or the status of a process that has ended.</param>
 /// <param name="Error">The number of an error, which only a program gives (<c>si_errno</c>).</param>
-internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0, int Error = 0)
+/// <param name="IsFromOutside">Whether it has come to the process from another one, or from the system: who has sent it is not known.</param>
+internal readonly record struct SignalInfo(int Number, int Code, int Process = 0, uint User = 0, long Value = 0, int Error = 0, bool IsFromOutside = false)
 {
     /// <summary>What became of a process that the program has started (<c>CLD_EXITED</c> and those after it), with its status or a signal.</summary>
     public const int ChildEnded = 1, ChildWasKilled = 2, ChildDumped = 3, ChildStopped = 5, ChildGoesOn = 6;
@@ -22,9 +23,6 @@ internal readonly record struct SignalInfo(int Number, int Code, int Process = 0
 
     // (the members of siginfo_t that AArch64 and x64 have at one place: a union begins at 16)
     private const int ErrorAt = 4, CodeAt = 8, ProcessAt = 16, UserAt = 20, ValueAt = 24, AddressAt = 16;
-
-    /// <summary>Whether it has come to the process from another one, or from the system: who has sent it is not known.</summary>
-    public bool IsFromOutside => Code == ByUser && Process == 0;
 
     /// <summary>What a program sends itself with the bytes of its own (<c>rt_sigqueueinfo</c>).</summary>
     public static SignalInfo Read(int number, ReadOnlySpan<byte> from) => new(

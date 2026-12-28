@@ -323,6 +323,24 @@ public sealed partial class ExecutableTests
                 puts("lives");
             }
 
+            /* What it was started to block is blocked again after a wait that does not */
+            static void polls_once(void)
+            {
+                sigset_t blocked, none, pending;
+                sigprocmask(SIG_BLOCK, 0, &blocked);
+                if (!sigismember(&blocked, SIGTERM))
+                {
+                    change(SIG_BLOCK, SIGTERM);
+                    execvp(program[0], (char *[]) { program[0], program[1], "polls_once", 0 });
+                }
+
+                sigemptyset(&none);
+                ppoll(0, 0, &(struct timespec) { 0, 1000000 }, &none);
+                ask("TERM");
+                do sigpending(&pending); while (!sigismember(&pending, SIGTERM));
+                puts("lives");
+            }
+
             /* Whoever has started it is told that a signal has ended it, also where that waited */
             static void dies_late(void)
             {
@@ -369,7 +387,7 @@ public sealed partial class ExecutableTests
             int main(int argc, char **argv)
             {
                 static const struct { const char *name; void (*run)(void); } ways[] = {
-                    { "holds", holds }, { "suspends", suspends }, { "polls", polls }, { "starts", starts }, { "dies_late", dies_late },
+                    { "holds", holds }, { "suspends", suspends }, { "polls", polls }, { "polls_once", polls_once }, { "starts", starts }, { "dies_late", dies_late },
                     { "goes_on", goes_on }, { "waits_for_handler", waits_for_handler }, { "each", each }, { "server", server }, { "computes", computes }, { "blocks", blocks }, { "waits", waits }, { "reads", reads },
                     { "changes", changes }, { "once", once }, { "others", others }
                 };
@@ -403,6 +421,7 @@ public sealed partial class ExecutableTests
             holds: in, 143
             suspends: in, 143
             polls: in, 143
+            polls_once: lives, 0
             starts: 1 15, 0
             goes_on: on, 0
             waits_for_handler: posted, 0
