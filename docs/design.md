@@ -34,10 +34,10 @@ Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded 
 
 ## What is not there yet
 
-- **AArch64 Linux programs**: threads in isolated linear memory (`pthread_create` fails with `EAGAIN`), signals from
-  other processes, `fork`, [other programs](design/linux-syscalls.md#other-programs) on Windows, `timerfd`, `inotify`,
-  dynamic loading, and most assembly functions (only a subset of AArch64 machine code
-  is lifted; see [What is translated of it](design/aarch64.md#what-is-translated-of-it)). The compiler reports calls to
+- **AArch64 Linux programs**: threads in isolated linear memory (`pthread_create` fails with `EAGAIN`), `fork`,
+  [other programs](design/linux-syscalls.md#other-programs) on Windows, `timerfd`, `inotify`, dynamic loading, and most
+  assembly functions (only a subset of AArch64 machine code is lifted; see
+  [What is translated of it](design/aarch64.md#what-is-translated-of-it)). The compiler reports calls to
   unsupported APIs ([Calls that cannot work](design/compiler-packaging.md#calls-that-cannot-work)). Functions marked
   with C's `destructor` attribute are not run on exit (the linker warns), while `atexit` handlers are.
 

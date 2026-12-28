@@ -54,6 +54,9 @@ dotnet app.dll arg1 arg2
 - Uses `--address-model host` by default on Arm64 Linux (pass `--address-model isolated` for isolated linear memory).
 - Runs on Linux, Windows, and macOS using the host process's arguments, environment, standard streams, files, and exit
   code. Use `--main TYPE,ASSEMBLY` (with `--reference`) to supply a custom `Run` entry point.
+- Runs the program's signal handlers for signals sent to the process (Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGCHLD`, ...);
+  without a handler they have their usual effect. See
+  [Signals of other processes](design/linux-syscalls.md#signals-of-other-processes) for differences from native behavior.
 
 Publish as a standalone native binary with no .NET runtime:
 

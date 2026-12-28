@@ -20,7 +20,8 @@ implementations:
   `__rilica_call_host` (which lifted machine code can also call by name and signature): it attaches threads new to the
   library and dispatches [signal](#signals) handlers.
 - **Signals** (`sigaction.c`, `pthread_cancel.c`, `syscall_cp.c`) use musl's implementations except that the library
-  itself invokes handlers when the host indicates one in a syscall result.
+  itself invokes handlers when the host indicates one in a syscall result. When musl briefly blocks all signals for
+  internal use (`block.c`), it marks the call so the host does not treat it as a request by the program.
 - **Atomic operations** (`atomic_arch.h`) use compiler builtins; `a_crash` traps, since address 0 (which musl writes
   to) is valid memory here. **The thread pointer** (`pthread_arch.h`) is stored in `__rilica_thread_pointer`, which is
   thread-local in host-addressed programs. Code that reads the register directly gets the same value via
@@ -590,8 +591,6 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
   concurrently (with any `FileShare`) still blocks the program's `flock(LOCK_EX)` across processes and fails to open an
   `flock`-locked file. On macOS, where `flock` and `fcntl` conflict (unlike Linux), C# code opening an active database
   file interferes with `fcntl` locks too.
-- **Signals** cover self-sent signals and timers ([Signals](#signals)); signals can also be sent to other processes
-  ([Other programs](#other-programs)).
 - **Windows console encoding.** Windows consoles use UTF-16 while byte streams default to a non-UTF-8 code page. The
   host reads and writes console text directly (`ConsoleStream`) so UTF-8 works regardless of code page and lines end
   with LF as on a terminal. Changing the console code page would be simpler, but it affects every program in the console
@@ -623,9 +622,11 @@ current thread, and `LinuxSyscallHost.Run` returning the exit code.
 
 Programs can run handlers for self-sent signals (`raise`, `kill`, `pthread_kill`, `sigqueue`), timers (`setitimer`,
 `alarm`), and broken pipes (`SIGPIPE`), as well as block signals, wait for them (`sigsuspend`, `sigtimedwait`), read
-them from a descriptor (`signalfd`), and be terminated by them. This works in both address models on Windows and Linux
-alike: signals are implemented entirely by the host, not as OS signals. External signals sent to the host process still
-go to .NET as before.
+them from a descriptor (`signalfd`), and be terminated by them. This works in both address models on Linux, macOS, and
+Windows alike: the host implements these signals itself instead of using OS signals. In a standalone executable, signals
+sent to the process from outside are delivered the same way
+([Signals of other processes](#signals-of-other-processes)). Programs can also send signals to other processes
+([Other programs](#other-programs)).
 
 **Handlers run at syscall boundaries:** before a syscall executes, while it blocks, or when it returns. Nothing can
 preempt a .NET method mid-execution to invoke another. Incoming signals are recorded (`LinuxSyscallHost.Raise`),
@@ -681,8 +682,10 @@ temporary masks (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) apply them onl
 transferred partial data return the byte count; otherwise they return `EINTR`, or restart under `SA_RESTART` where Linux
 restarts them (reads, writes, connects, file locks, named-pipe `open`, `wait*`, and untimed futexes restart; `poll`,
 `select`, `epoll`, sleeps, and timed sockets with `SO_RCVTIMEO`—or `SO_SNDTIMEO` for sends and connects—do not).
-Unhandled fatal signals terminate the program with `128 + signal` (even while computing in a standalone process); stop
-signals are rejected.
+Unhandled self-sent fatal signals terminate the program with `128 + signal` (even while computing in a standalone
+process); those from other processes are described [below](#signals-of-other-processes). Stop signals (`SIGTSTP`,
+`SIGSTOP`, `SIGTTIN`, `SIGTTOU`) stop the whole process of a standalone executable on Linux and Arm64 macOS, and are
+rejected elsewhere.
 
 **Interrupting OS waits** (`SystemWait`, `WaitInterruption`). Managed waits (futexes, sleeps, emulated host descriptors)
 wake directly; blocking OS calls (`read`, `poll`, `flock` on OS descriptors on Linux and macOS) require an OS signal to
@@ -728,8 +731,6 @@ addresses remain .NET exceptions.
 
 - Loops that neither make syscalls nor read volatile or atomic variables are never interrupted, even by a handler that
   jumps out via `siglongjmp`.
-- Signals from other processes and `SIGCHLD` are not delivered. (The program can still send signals to other processes:
-  [Other programs](#other-programs).)
 - CPU-time timers (`ITIMER_VIRTUAL`, `ITIMER_PROF`) and `timer_create` return `ENOSYS`.
 - On Windows, timers align to the system clock tick (15.6 ms unless the process raises resolution), so signals may be
   late by up to a tick (or more under load) and a 10 ms timer fires only at that interval.
@@ -741,6 +742,73 @@ addresses remain .NET exceptions.
 - A `signalfd` reports readable to all threads once any thread-directed signal arrives (`pthread_kill`), whereas Linux
   marks it readable only for the target thread. A `read` by another thread blocks or returns `EAGAIN`, so another thread
   re-entering `epoll_wait` or `poll` wakes immediately in a busy loop until the target thread reads its signal.
+
+#### Signals of other processes
+
+`kill`, Ctrl+C, Ctrl+Z, terminal resizes (`SIGWINCH`), and child exits (`SIGCHLD`) are OS signals sent to the process.
+A standalone executable (`--executable`, `--main`) is the whole process, so they are meant for it. .NET installs a
+native handler that is safe to run anywhere and reports each signal on one of its own threads
+(`PosixSignalRegistration`), about 0.1 ms after it was sent. The host then raises it in the program as if the program
+had sent it itself, so everything above applies (`LinuxSyscallHost.OutsideSignals.cs`, `HostKernel.Signals.cs`). This
+is supported on Linux, Arm64 macOS, and, for console events, Windows. On Intel macOS the process keeps its default
+behavior: `kill` and Ctrl+C terminate it without running a handler.
+
+- **Only signals the program has expressed interest in are intercepted:** those it handles, blocks (including through
+  `sa_mask` while a handler runs, or the temporary mask of `sigsuspend` or `ppoll`), waits for (`sigwait`), or reads
+  from a `signalfd`. For all others the process keeps its previous behavior, so a program that never touches signals
+  still terminates on Ctrl+C immediately, even while computing. (A program with a `SIGINT` handler keeps running in a
+  loop that makes no syscalls and reads no volatile variables, where a native handler would run.) musl briefly blocks
+  all signals when starting a thread and flags that call as its own (`eng/musl/src/signal/block.c`); otherwise every
+  threaded program would intercept all signals.
+- **The host sets OS signal actions itself** (`sigaction`). .NET cannot ignore a signal, and does not install its
+  handler for one that was ignored at startup, so a program launched by `nohup` that installs a `SIGHUP` handler would
+  never have it called. The host installs .NET's own handler, copied from `SIGCONT`, where it is always present. That
+  .NET uses one handler for all signals is an implementation detail of .NET 10 and 11; a test fails if a later version
+  changes it.
+- **Signals blocked at startup** stay blocked by the OS until the program unblocks, handles, or waits for them. OS
+  signal masks are per-thread, so the host unblocks these signals on a dedicated thread that lives as long as the
+  process. If a program thread unblocked them and later exited, every remaining thread would still block them. On
+  macOS, a signal that all threads block is queued on the process's main thread only. The program runs on another
+  thread, so the host unblocks such signals as soon as the program starts.
+- **Unhandled fatal signals terminate the process by the signal itself**, even if the signal was blocked and pending
+  first, so the parent process sees which signal ended the program. (Self-sent signals exit with `128 + signal`.) A
+  signal arriving after the program has ended, while .NET shuts down, terminates the process only if it is still
+  running one second later.
+- **Self-stopping programs** stop with all their threads. A program that changes terminal settings handles Ctrl+Z,
+  restores the terminal, then triggers the default action (`raise(SIGTSTP)`), and resumes from there on `SIGCONT`.
+- **`SIGCHLD`** reports which child exited or stopped, and how (`si_pid`, `si_status`). .NET only reports that the
+  signal arrived, so the host checks each child the program started (`waitid` with `WNOWAIT`, which leaves its state
+  unconsumed). On Linux the handler has run by the time `waitpid` returns, but .NET may report the signal later. If a
+  wait returns a status change that has not been reported yet, the host raises `SIGCHLD` itself and drops .NET's later
+  report.
+- **Hosted programs and libraries** receive none of these signals: they belong to the application, which [sends a
+  program its own](#a-program-inside-of-an-application). The exception is `SIGCHLD` for children they started
+  themselves (`StartsProcesses`).
+- **The Windows console** provides four equivalents: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window
+  (`SIGHUP`), and system shutdown (`SIGTERM`). After the last two, Windows terminates the process as soon as the
+  notification returns, or after a few seconds. The host therefore does not return from it, leaving the program that
+  time to exit. Windows has no way for another process to send these signals, and does not report console resizes.
+
+Differences from native behavior:
+
+- **Some signals never reach a handler** because .NET or the host needs them: fault signals and `SIGABRT` sent by
+  another process, `SIGPIPE` (raised only by the program's own writes to a broken pipe), `SIGSTKFLT`, real-time
+  signals, and `SIGUSR1` on macOS.
+- **The sender is unknown:** `si_pid` is 0, which Linux uses for a process outside the program's PID namespace, and
+  `si_uid` is the user of the program's own process.
+- **Delivery is asynchronous.** A program that has a command signal it (`system("kill -USR1 $PPID")`) may continue
+  briefly before its handler runs. If it unblocks a pending signal in that interval, its handler runs twice where Linux
+  would have merged the two signals into one.
+- **`SIGCHLD` sent by another process** via `kill` is dropped once the program has started any children, because it
+  reports nothing about them. `SA_NOCLDWAIT` has no effect; the program must reap its children.
+- **Windows console reads** that began before the program installed any handler (which another thread then did) are
+  not interrupted by Ctrl+C. Characters typed on a line before Ctrl+C remain in it.
+- **Signals in quick succession may coalesce.** Linux also coalesces `SIGCHLD`, so programs reap in a loop (`waitpid`
+  with `WNOHANG`). State changes of a child that has since exited (stopped, continued) may go unreported.
+- **Signals within a millisecond of each other may be reordered**, because .NET reports each on a separate thread. A
+  program that blocks `SIGTSTP` may stop when it unblocks it even though `SIGCONT` followed immediately.
+- **On macOS, a signal blocked at startup is lost** if it arrives before the program starts running, because it stays
+  queued on the main thread.
 
 ### Sockets, and what waits for them
 
@@ -886,7 +954,6 @@ environment, file actions, and attributes to the host in one call, and the host 
 
 Differences from native behavior:
 
-- **No `SIGCHLD` handler runs** when a child exits (other [signals](#signals) still interrupt waits).
 - **`posix_spawn_file_actions_addopen`** opens files in the parent process: opening a file locked via `fcntl` drops the
   parent's locks, and opening a named pipe (`mkfifo`) blocks other threads from opening or closing files until the peer
   end opens.
@@ -897,8 +964,6 @@ Differences from native behavior:
   sockets—are closed in the child.
 - **In libraries**, `umask` and ignored signals are not propagated to children because both are process-wide OS
   settings.
-- **Signals blocked at process startup** sent by external processes stay held by the OS even after the program unblocks
-  them, since external signals are not delivered to the program.
 - **`SIGTERM`, `SIGPIPE`**, and protected signals ignored at startup: .NET replaces the first two before the program
   runs, so the program sees them as default and terminates when writing to a broken pipe.
 - **`ulimit -n`** is higher for children because .NET raises the process's descriptor limit to its maximum.
@@ -945,6 +1010,8 @@ Differences from native behavior:
 - **`/proc/self/exe`** is `dotnet` when launched as `dotnet program.dll`. Self-re-executing programs must be packaged as
   [a file that the system starts](compiler-packaging.md#files-that-the-system-starts).
 - **`fexecve`** works on Linux only.
+- **Pending blocked signals** are not passed to the new program, except, on Linux, those that were already blocked at
+  startup and that the program never handled, waited for, or unblocked.
 - **Full descriptor tables** fail with `EMFILE` because preparation requires temporary descriptors.
 - **Debuggers** locate .NET processes via diagnostic files (`/tmp/clr-debug-pipe-*`, `/tmp/dotnet-diagnostic-*`), which
   are removed before `execve`; if `execve` fails, debuggers can no longer attach.
