@@ -336,10 +336,13 @@ internal sealed partial class FunctionCompiler
                     continue;
                 }
 
-                // (every landing pad that nothing has made ordinary code of, and with it the exceptions that come to it)
+                // (for the one target that has them the linker has made ordinary code of these: Unwinding)
                 if (instruction.Op is Opcode.LandingPad or Opcode.Resume)
                 {
-                    Report($"the instruction '{(instruction.Op == Opcode.Resume ? "resume" : "landingpad")}' is not supported", instruction);
+                    Report(
+                        $"the instruction '{(instruction.Op == Opcode.Resume ? "resume" : "landingpad")}' is not supported: "
+                        + "functions that exceptions pass or that catch them are compiled for aarch64-unknown-linux-musl only",
+                        instruction);
                     continue;
                 }
 
@@ -408,6 +411,8 @@ internal sealed partial class FunctionCompiler
                         _uses[callee.Id]++;
                     }
 
+                    // (a landing pad may have a function called to say whether it takes what came)
+                    _callsOut |= call.IntrinsicName == Unwinding.Landed;
                     if (IsRealCall(call))
                     {
                         _callsOut = true;
@@ -1588,6 +1593,12 @@ internal sealed partial class FunctionCompiler
         if (!branch.IsConditional)
         {
             EmitEdge(block, branch.TrueTarget);
+            return;
+        }
+
+        if (branch.IsOfLanding)
+        {
+            EmitLanding(branch, (CallInst)branch.Operands[0]);
             return;
         }
 

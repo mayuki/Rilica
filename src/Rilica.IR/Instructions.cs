@@ -175,6 +175,12 @@ public sealed class BranchInst : Instruction
 
     public bool IsConditional => FalseTarget is not null;
 
+    /// <summary>
+    /// Whether it is no computation that decides, but whether an exception came out of the call before it: the true target is the
+    /// landing pad then (<see cref="Unwinding"/>).
+    /// </summary>
+    public bool IsOfLanding => Operands is [CallInst { IntrinsicName: Unwinding.Landed }];
+
     /// <summary>The weights of <c>!prof</c> for the true and the false target, or 0 when there are none.</summary>
     public uint TrueWeight { get; init; }
     public uint FalseWeight { get; init; }

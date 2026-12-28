@@ -166,6 +166,23 @@ internal sealed partial class FunctionCompiler
                 EmitRestoreRegion(arguments[0]);
                 return;
 
+            case "rilica.unwind.begin":
+                EmitBeginLanding();
+                return;
+
+            case "rilica.unwind.landed":
+                // (the branch on it is all that there is of it: EmitLanding)
+                return;
+
+            case "rilica.unwind.throw":
+                EmitThrowLanguageException(arguments[0]);
+                return;
+
+            case "rilica.unwind.left":
+                EmitAddress(arguments[0]);
+                EmitThrow("UnwindLeft", SigType.NativeInt);
+                return;
+
             case JumpTargets.Label:
                 _il.LoadLocal(_jumpLabelLocal);
                 break;

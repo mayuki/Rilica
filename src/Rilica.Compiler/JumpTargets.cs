@@ -93,6 +93,11 @@ internal sealed class JumpTargets
 
     private void Rewrite(List<(CallInst Call, Function? KeepsMask)> calls)
     {
+        foreach (var (call, _) in calls)
+        {
+            LeaveLanding(call);
+        }
+
         var entry = _function.Blocks[0];
         var dispatch = _function.InsertBlock(0, new BasicBlock { Type = _label });
         foreach (var variable in entry.Instructions.Where(static instruction => instruction is AllocaInst { Operands: [ConstantInt] }).ToList())
@@ -190,6 +195,36 @@ internal sealed class JumpTargets
         var nowhere = _function.AddBlock(new BasicBlock { Type = _label });
         Add(nowhere, new Instruction { Type = _nothing, Op = Opcode.Unreachable }, at: null);
         Add(dispatch, new SwitchInst { Type = _nothing, Op = Opcode.Switch, Operands = [label], DefaultTarget = nowhere, Cases = [.. cases] }, at: null);
+    }
+
+    /// <summary>
+    /// Has the way to the landing pad gone where a call of <c>setjmp</c> has one, as in a function of C++ with something to
+    /// destroy: no exception comes out of the noting of a place, and what a jump comes to is behind the call.
+    /// </summary>
+    private void LeaveLanding(CallInst call)
+    {
+        var block = call.Parent;
+        var code = block.Instructions;
+        int begin = code.FindLastIndex(static instruction => instruction is CallInst { IntrinsicName: Unwinding.Begin });
+        if (block.Terminator is not BranchInst { IsOfLanding: true, FalseTarget: { } normal, TrueTarget: var pad } branch || begin > code.IndexOf(call))
+        {
+            return;
+        }
+
+        code.Remove(branch);
+        code.Remove((Instruction)branch.Operands[0]);
+        code.RemoveAt(begin);
+        Add(block, Branch(normal), call);
+
+        // (a pad of no other call is left as it is, with nothing that leads there)
+        if (_function.Blocks.Exists(other => other != block && Dominators.SuccessorsOf(other.Terminator).Contains(pad)))
+        {
+            foreach (var phi in pad.Instructions.TakeWhile(static instruction => instruction is PhiInst).Cast<PhiInst>())
+            {
+                var ways = phi.Operands.Zip(phi.IncomingBlocks).Where(way => way.Second != block).ToArray();
+                (phi.Operands, phi.IncomingBlocks) = (Array.ConvertAll(ways, static way => way.First), Array.ConvertAll(ways, static way => way.Second));
+            }
+        }
     }
 
     /// <summary>Puts an instruction at the end of a block, as code of the line that another is of.</summary>

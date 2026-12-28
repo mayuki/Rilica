@@ -25,6 +25,9 @@ public static class ProgramTargets
     /// </summary>
     public static string StartOf(ProgramTarget target) => target == ProgramTarget.AArch64Linux ? "_start_c" : "_start";
 
+    /// <summary>The start of a library with its C library: what <c>crt1-reactor.o</c> has for either target.</summary>
+    public const string StartOfLibrary = "_initialize";
+
     /// <summary>The target a triple names, or null for one that is not supported. No triple names WebAssembly.</summary>
     public static ProgramTarget? Of(string triple)
     {
