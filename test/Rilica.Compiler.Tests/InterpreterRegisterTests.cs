@@ -285,6 +285,54 @@ public class InterpreterRegisterTests
         Assert.Equal(places, MethodCode.Of(program, "run").Count(static code => code == OpCodes.Ldloca_S || code == OpCodes.Ldloca));
     }
 
+    /// <summary>
+    /// A loop that begins with a constant of the interpreter's, after that has come to its end, has a local of its own: each constant's place
+    /// in memory is written once.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Host)]
+    [InlineData(AddressModel.Isolated)]
+    public unsafe void ALoopAfterTheInterpreterIsNotInMemory(AddressModel model)
+    {
+        string source = Interpreter(Constants, more: 0).Replace("%r = mul i64 %y, 31", """
+              br label %rest
+            rest:
+              %p = phi i64 [ %k0, %end ], [ %q, %rest ]
+              %t = phi i64 [ %y, %end ], [ %u, %rest ]
+              %v = mul i64 %t, 31
+              %u = xor i64 %v, %p
+              %q = add i64 %p, 16
+              %again = icmp ult i64 %q, %k1
+              br i1 %again, label %rest, label %after
+            after:
+              %r = add i64 %u, 0
+            """);
+        using var plain = Build(Interpreter(Constants, more: 0), model, instructions: 20_000);
+        using var program = Build(source, model, instructions: 20_000);
+        Assert.Equal(Once(plain), Once(program));
+        Assert.True(Once(program) >= Constants);
+
+        if (model == AddressModel.Host)
+        {
+            int end = 255;
+            long* constants = stackalloc long[Constants];
+            (constants[0], constants[1]) = (100, 141);
+            long expected = 0;
+            for (long p = 100; p < 141; p += 16)
+            {
+                expected = (expected * 31) ^ p;
+            }
+
+            Assert.Equal(expected + 5, program.Call<long>("run", (nint)(&end), 5L, (nint)constants));
+        }
+
+        static int Once(CompiledProgram program)
+        {
+            var (written, addressed) = MethodCode.LocalsOf(program, "run");
+            return addressed.Count(place => written.Count(local => local == place) == 1);
+        }
+    }
+
     /// <summary>A pair, of which a later block takes the parts, is in no register.</summary>
     [Fact]
     public unsafe void APairThatIsNeededAfterTheSwitchIsNoValueOfTheLoop()

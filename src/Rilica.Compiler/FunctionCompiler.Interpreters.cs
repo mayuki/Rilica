@@ -78,6 +78,7 @@ internal sealed partial class FunctionCompiler
             return (changing, atRest);
         }
 
+        var switches = new List<int>();
         foreach (var block in _function.Blocks)
         {
             if (block.Terminator is not (SwitchInst or IndirectBrInst) || Successors(block.Terminator).Distinct().Count() < LeastWaysOfInterpreter)
@@ -104,12 +105,58 @@ internal sealed partial class FunctionCompiler
                 changing.UnionWith(own);
                 changing.UnionWith(made);
                 atRest.UnionWith(carried.Except(made));
+                switches.Add(block.Index);
             }
         }
 
         // What has another value at each instruction of one loop is no value at rest in another
         atRest.ExceptWith(changing);
+        if (atRest.Count > 0)
+        {
+            PartFromValuesOfOtherLoops(tracked, united, live, atRest, switches);
+        }
+
         return (changing, atRest);
+    }
+
+    /// <summary>
+    /// Gives what a loop without the switch computes a local of its own, where it was to be held in that of a value at rest: a pointer that
+    /// goes on from there (<c>for (p = buffer; p &lt; top; p++)</c>, after the interpreter has come to its end) would be stored and loaded at each turn.
+    /// </summary>
+    private void PartFromValuesOfOtherLoops(List<Instruction> tracked, int[] united, Liveness live, HashSet<int> atRest, List<int> switches)
+    {
+        // By the block, the first of the loops around it that have none of the switches
+        var loopOf = new Dictionary<int, int>();
+        foreach (var (header, _, blocks) in new Dominators(_function).Loops())
+        {
+            if (!switches.Exists(blocks.Contains))
+            {
+                foreach (int block in blocks)
+                {
+                    loopOf.TryAdd(block, header);
+                }
+            }
+        }
+
+        // By what stood for all that were held together, and the loop: what stands for those that are apart now
+        var stands = new Dictionary<(int United, int Loop), int>();
+        int[] before = [.. united];
+        for (int v = 0; v < tracked.Count; v++)
+        {
+            if (atRest.Contains(before[v]))
+            {
+                int loop = loopOf.TryGetValue(tracked[v].Parent.Index, out int header) && !switches.Exists(b => live.IsOutOf(b, v)) ? header : -1;
+                if (!stands.TryGetValue((before[v], loop), out int first))
+                {
+                    stands[(before[v], loop)] = first = v;
+                }
+
+                united[v] = first;
+            }
+        }
+
+        atRest.Clear();
+        atRest.UnionWith(stands.Where(static pair => pair.Key.Loop < 0).Select(static pair => pair.Value));
     }
 
     private bool IsInLoop(BasicBlock block)
