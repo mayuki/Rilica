@@ -168,7 +168,7 @@ for libraries without sources: bitcode is smaller and faster.
 | Calls of `printf`, `open` and others with any number of arguments | Yes | |
 | `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends. A trap for one that compilers do not write: entries of two bytes that are read at any byte (`ldrh w9, [x10, x0]`) and overlap |
 | A function of the program's own named `__stack_chk_fail`, `__cxa_throw`, `__cxa_rethrow` or `_Unwind_Resume` that comes back to machine code | No | Trap: they are taken for functions that never do |
-| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT) and landing pads | Not planned | Error. Landing pads of Rust that only abort (those of `extern "C"` functions) are accepted |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), C++ templates (COMDAT) and landing pads | Not planned | Error. Rust's abort-only landing pads (from `extern "C"` functions) are accepted |
 | What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
 | Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
 

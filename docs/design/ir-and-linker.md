@@ -204,9 +204,10 @@ segment's runtime address—recorded in relocations; see The image, below.)
   `rilica compile` links the archives given with `--whole-archive` before all other files. Only C-library startup or the
   host calls it; programs with constructors and neither caller receive a warning. Functions named by a variable in the
   `.init_array` or `.init_array.N` section (priority 65535 or N) are constructors too: Rust has no other way to declare
-  one (the `ctor` crate does this). With a linker script the section is left alone, because the script places it where
-  the program's own startup code looks for it, as in a kernel. `llvm.global_dtors` (C `destructor` attributes) and the
-  functions named in `.fini_array`, `.preinit_array`, `.ctors`, and `.dtors` are not called and trigger a warning.
+  one (the `ctor` crate does this). `llvm.global_dtors` (C `destructor` attributes) and the functions named in
+  `.fini_array`, `.preinit_array`, `.ctors`, and `.dtors` are not called and trigger a warning. With a linker script all
+  of these sections are left alone, because the script places them where the program's own startup code looks for them,
+  as in a kernel.
 - **Imports and exports.** Undefined functions become imports using `"wasm-import-module"` and `"wasm-import-name"`
   (defaulting to `env` and the symbol name); undefined variables error. C declarations without prototypes
   (`int sched_yield()`, as in `wasi-libc`) appear in WebAssembly IR as variadic with `no-prototype`; as imports they

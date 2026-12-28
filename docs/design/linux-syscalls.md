@@ -128,10 +128,10 @@ musl sysroot. The file cargo expects becomes a shell script that starts the asse
 - **No unwinder library.** The script drops `-lunwind` and `-lgcc_eh`, since the linker synthesizes the unwinder
   functions. They report no frames, so backtraces are empty, and `-Zbuild-std-features=` omits the `backtrace` feature.
 - **C++ library.** Crates that request gcc's library (`-lstdc++`) get [`libc++`](#the-library-of-c-englibcxx) instead.
-- **Linker options.** `--whole-archive` applies to the libraries that follow it, as natively, so `+whole-archive` in
-  `#[link]` works. Libraries and objects inside `-Wl,` and `-Xlinker` are linked too. An option that would change the
-  program and has no equivalent (`-u`, `-T`, `--defsym`, `--wrap`) is an error. Options about machine code, such as
-  `--gc-sections`, are ignored.
+- **Linker options** (`-Wl,OPTION`, `-Xlinker OPTION`). `--whole-archive` applies to the libraries that follow it, as
+  natively, so `+whole-archive` in `#[link]` works. Libraries and objects named there are linked too. An option that
+  would change the program and has no equivalent (`-u`, `-T`, `--defsym`, `--wrap`) is an error. Options about machine
+  code, such as `--gc-sections`, are ignored.
 - **Script name.** rustc infers the linker's option syntax from its file name: the suffix `-cc` selects that of a C
   compiler.
 - **Panics leaving an export.** Rust does not allow a panic to escape to foreign callers. An `extern "C"` function

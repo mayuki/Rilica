@@ -91,7 +91,8 @@ cargo +1.98.0 run --release --target aarch64-unknown-linux-musl \
 - **Whole-program optimization:** set `lto = "fat"` in the Cargo profile, which makes quiche's assembly 30% smaller.
   `rilica compile --lto` has no effect on crates, because they are archive members.
 - **Source lines in stack traces:** set `debug = 1` in the Cargo profile and add `-Clink-arg=--debug=embedded` to
-  `RUSTFLAGS`. The script passes every `--option` on to `rilica compile`.
+  `RUSTFLAGS`. The script passes options that start with `--` on to `rilica compile`; options for a native linker
+  (`-Wl,OPTION`) are handled [separately](design/linux-syscalls.md#rust-programs-engrust).
 - **Libraries for C#:** build a `staticlib` crate with the same options and pass `libNAME.a` to `rilica compile` as in
   [Calling libraries from C#](#calling-libraries-from-c). The script is not involved. Exported functions must catch their
   panics (`catch_unwind`): a panic that leaves one aborts, and C# receives a `LinuxExitException` with exit code 134.
