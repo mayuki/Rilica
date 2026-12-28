@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Rilica.IR;
 
 namespace Rilica.Compiler;
@@ -25,13 +26,25 @@ internal sealed class VectorDivisions : FunctionRewriting
     {
         var divisions = new VectorDivisions(function);
         divisions.ReplaceEach((instruction, code) =>
-            instruction is { Op: Opcode.UDiv or Opcode.SDiv or Opcode.URem or Opcode.SRem, Type: VectorType { Element: IntType { Bits: 8 or 16 or 32 } } type } &&
-            FunctionCompiler.SplatConstant(instruction.Operands[1]) is { } by and not 0
-                ? divisions.Divide(code, instruction, type, by)
-                : null);
+            IsByOneConstant(instruction, out var type, out ulong by) ? divisions.Divide(code, instruction, type, by) : null);
     }
 
-    private Value? Divide(List<Instruction> code, Instruction division, VectorType type, ulong by)
+    /// <summary>Whether an instruction divides all elements of a vector by one number that this knows a product for.</summary>
+    public static bool IsByOneConstant(Instruction instruction, [NotNullWhen(true)] out VectorType? type, out ulong by)
+    {
+        type = instruction.Type as VectorType;
+        by = 0;
+        if (instruction.Op is Opcode.UDiv or Opcode.SDiv or Opcode.URem or Opcode.SRem && type is { Element: IntType { Bits: 8 or 16 or 32 } } &&
+            (type.Element.IntegerBits != 8 || type.Count <= 8 || type.Count % 2 == 0) && FunctionCompiler.SplatConstant(instruction.Operands[1]) is { } constant and not 0)
+        {
+            by = constant;
+            return true;
+        }
+
+        return false;
+    }
+
+    private Value Divide(List<Instruction> code, Instruction division, VectorType type, ulong by)
     {
         bool isSigned = division.Op is Opcode.SDiv or Opcode.SRem, isRemainder = division.Op is Opcode.URem or Opcode.SRem;
         int bits = type.Element.IntegerBits;
@@ -47,11 +60,6 @@ internal sealed class VectorDivisions : FunctionRewriting
             var wide = Aggregates.VectorOf(FunctionLowering.IntegerOf(16), type.Count);
             var widened = Append(code, new Instruction { Type = wide, Op = isSigned ? Opcode.SExt : Opcode.ZExt, Operands = [value] });
             return Append(code, new Instruction { Type = type, Op = Opcode.Trunc, Operands = [Of(widened, wide)] });
-        }
-
-        if (type.Count % 2 != 0)
-        {
-            return null;
         }
 
         // The even bytes are the lower halves of 16 bits, and the odd ones the upper halves
