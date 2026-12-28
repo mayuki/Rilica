@@ -472,7 +472,7 @@ Some of it is as it is because of what a program here is:
 - C cannot call a function of machine code that it does not declare as one that takes any number of arguments. Such a call
   ends the program.
 - Machine code cannot call functions of C that return twice (`setjmp`, `vfork`), or functions of the host that take any number
-  of arguments, of which `Rilica.LinuxSyscalls` has none.
+  of arguments, of which `Rilica.LinuxSyscalls` has none. A call of the latter through a pointer ends the program.
 - Of `v8` to `v15` a function of C keeps the lower halves for its caller, and nobody may count on the upper ones. Here they
   stay as they were.
 - `ABS32` and `ABS16` relocations of an address take its lower bits without a check, which an ELF linker makes: the

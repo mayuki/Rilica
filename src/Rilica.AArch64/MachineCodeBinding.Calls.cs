@@ -375,8 +375,9 @@ internal sealed partial class MachineCodeBinding
         foreach (var taken in FunctionsWithAddresses())
         {
             var attributes = AttributesOf(taken);
-            if (taken.TakesRegisters || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
+            if (taken.TakesRegisters || taken is { IsDeclaration: true, FunctionType.IsVarArg: true } || CallingConvention.ProblemOf(taken.FunctionType, attributes) is not null)
             {
+                // (nor can machine code call it by its name)
                 continue;
             }
 

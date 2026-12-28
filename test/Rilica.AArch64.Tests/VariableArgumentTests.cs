@@ -1,4 +1,5 @@
 using Rilica.Linker;
+using Rilica.Runtime;
 using static Rilica.AArch64.Tests.MachineCodeProgram;
 
 namespace Rilica.AArch64.Tests;
@@ -385,6 +386,46 @@ public sealed class VariableArgumentTests
         }
         """,
         model);
+
+    /// <summary>A function of the host has its variable arguments one after the other, which machine code cannot give it.</summary>
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void AFunctionOfTheHostIsNotCalledByAPointer(AddressModel model)
+    {
+        using var program = Build(
+            """
+                .globl by_pointer
+            by_pointer:
+                stp x29, x30, [sp, #-16]!
+                mov x9, x0
+                mov x0, #5
+                mov x1, #6
+                blr x9
+                ldp x29, x30, [sp], #16
+                ret
+            """,
+            [
+                """
+                long tell(long, ...), by_pointer(void *);
+                __attribute__((noinline)) long own(long first, ...)
+                {
+                    __builtin_va_list list;
+                    __builtin_va_start(list, first);
+                    return first * 10 + __builtin_va_arg(list, long);
+                }
+                long (*volatile pointer)(long, ...) = tell;
+                long c(void) { return pointer(5, 6L); }
+                long machine_code(int is_of_host) { return by_pointer(is_of_host ? (void *)tell : own); }
+                """,
+            ],
+            model);
+        program.BindImport("env", "tell", typeof(VariableArgumentTests).GetMethod(nameof(Tell))!);
+        Assert.Equal(50, program.Call<long>("c"));
+        Assert.Equal(56, program.Call<long>("machine_code", 0));
+        Assert.ThrowsAny<TrapException>(() => program.Call<long>("machine_code", 1));
+    }
+
+    public static long Tell(long first, long arguments) => first * 10;
 
     // Only then does a function look for what it was given
     [Theory]
