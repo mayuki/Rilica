@@ -4,70 +4,62 @@
 
 ## The runtime (`Rilica.Runtime`)
 
-- `LinearMemory`: the memory; guarded where the platform can reserve address space for it. A guarded memory can
-  grow where it is, up to the `Maximum` its host sets: a program's `memory.grow` (what a C library's allocator is
-  built on) asks the memory, and `memory.size` reads its size, so every instance on it sees it grow. `Maximum` is
-  the memory's size until the host says more: a kernel is given all of its memory at once and gets no more. On
-  Rulidot's host the size is a number in the state, and a request for more is refused.
-- `FunctionTable`: 16-byte entries, a method's address and the number of its type. After those of the program's
-  functions there may be some for exported functions that only the caller has pointers to, and some for methods of its
-  caller's (`AddCallback`, `RemoveCallback`), which are given out under a lock.
-- `Ops`: the helpers generated code calls, small and inlined. Their names and signatures are the interface between
-  the compiler and compiled assemblies: a method is added, never changed. A copy or a fill of more bytes than lie
-  behind a guarded memory's addresses (4 GiB) stops the program: a shorter one that leaves the memory ends in the
-  guard, and a longer one could reach the host's own memory. `CreateImage`, `CopyBlock` and `FillBlock` are for a
-  program with addresses of the host.
-- `ProgramLock`: what an export of a program with addresses of the host holds while it runs, where one thread at a time
-  is to run it.
-- `LongJumpException`: a `longjmp` on its way to the function that called `setjmp`
-  ([above](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)). A caller sees it only where no such function is there any more.
-- `UnwindException`: an exception of C++ or a panic of Rust's, on its way through the program or out of it
+- `LinearMemory`: linear memory, guarded where the platform can reserve virtual address space. Guarded memory grows
+  in place up to the host-configured `Maximum`: `memory.grow` (used by C allocators) queries the memory and
+  `memory.size` reads its current size, so all sharing instances observe growth. `Maximum` defaults to the initial size
+  until raised by the host; a kernel receives all of its memory upfront and cannot grow. On Rulidot's host, size is
+  stored in state and growth requests are refused.
+- `FunctionTable`: 16-byte entries storing a method address and its type ID. After the program's functions, trailing
+  slots hold exported functions whose pointers only the caller takes, plus host callbacks (`AddCallback`,
+  `RemoveCallback`) allocated under a lock.
+- `Ops`: small, inlined helpers called by generated code. Their names and signatures form the ABI between the compiler
+  and compiled assemblies: methods may be added, never changed. Copies or fills exceeding the guarded region (4 GiB)
+  trap: shorter out-of-bounds operations hit the guard, whereas longer ones could reach host memory. `CreateImage`,
+  `CopyBlock`, and `FillBlock` support host-addressed programs.
+- `ProgramLock`: lock held by exports of a host-addressed program when execution is serialized to one thread at a time.
+- `LongJumpException`: thrown by `longjmp` until caught by the matching `setjmp`
+  ([above](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)). Callers see it only if that frame
+  is no longer active.
+- `UnwindException`: carries a C++ exception or Rust panic through or out of the program
   ([above](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
-- `MachineCpu`: which instructions a program for AArch64 finds that not every processor has
+- `MachineCpu`: exposes optional AArch64 CPU features visible to the program
   ([above](aarch64.md#the-processor-that-a-program-finds)).
 - `TrapException`, `AtomicWaiters`.
 
 ## The host of WASI (`Rilica.Wasi`)
 
-A C program needs a C library, and a C library needs an operating system. wasi-libc is written to WASI
-(`wasi_snapshot_preview1`), 45 functions that a WebAssembly module imports, and wasi-sdk ships it as archives of
-bitcode (the sysroot's `lib/wasm32-wasip1/llvm-lto`), which are linked and compiled with the program like its own
-files: `crt1-command.o` is the start, `libc.a` the rest. What is left of the program's needs is those imports, and
-`Rilica.Wasi` answers them.
+`wasi-libc` targets WASI (`wasi_snapshot_preview1`), importing 45 functions. `wasi-sdk` ships it as bitcode archives
+(`lib/wasm32-wasip1/llvm-lto`), linked and compiled alongside the program (`crt1-command.o` for startup, `libc.a` for
+the rest). `Rilica.Wasi` implements those imports.
 
-- **The imports are static methods** of `WasiSnapshotPreview1`, named as the imports, which the program is
-  compiled to call (`--import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi`). They find
-  their `WasiHost` by the thread: the one that `WasiHost.Run` (or `Enter`) made the thread's, or `WasiHost.Default`.
-  A static method has nothing else to find it by, and a program compiled with its state in static fields is one
-  instance to an assembly anyway.
-- **What the host gives** is what it is told: arguments, environment, the three standard streams (the process's
-  unless set), a `TimeProvider` for the clocks, a source of random bytes, how to sleep. With all of them set a run
-  can be repeated exactly.
-- **Files** are under the directories the host opens for the program (`Preopen`), each under the name the program
-  knows it by; wasi-libc finds a path's directory by the longest such name. A path is followed name by name and
-  one that leaves its directory is refused (`ENOTCAPABLE`). A symbolic link of the host's file system is followed
-  wherever it leads, and none is made: the host is no sandbox against a directory that has links out of it.
-  `path_rename` of a directory is what the other host has
-  [there](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls).
-- **An error** of the host's own work (a file that is not there, a pointer outside the memory) is the number the
-  program expects (`WasiErrno`). There are no sockets and no signals: those functions answer `ENOTSUP`.
-- **The end.** `proc_exit` is an exception (`WasiExitException`) that `WasiHost.Run` turns into the code it
-  returns: nothing of the program runs after it, and nothing of the process ends.
+- **Static import methods.** `WasiSnapshotPreview1` exposes static methods matching the import names
+  (`--import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi`). Each resolves its `WasiHost` from
+  thread-local state set by `WasiHost.Run`/`Enter`, falling back to `WasiHost.Default` (static methods have no instance
+  parameter, and static-state assemblies have one instance per load anyway).
+- **Configurable environment.** Arguments, environment variables, standard streams (defaulting to the host process's),
+  `TimeProvider` for clocks, random source, and sleep behavior are all injectable, enabling deterministic runs.
+- **Files.** Accessible paths live under host-opened `Preopen` directories, matched by longest prefix in `wasi-libc`.
+  Paths are resolved component by component and traversal outside the directory fails with `ENOTCAPABLE`. Existing host
+  symlinks are followed regardless of target, and creating symlinks is disallowed—the host does not sandbox directories
+  containing outward symlinks. Directory `path_rename` matches the Linux host
+  ([there](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
+- **Errors.** Host failures (missing files, out-of-bounds pointers) return `WasiErrno`. Sockets and signals return
+  `ENOTSUP`.
+- **Exit.** `proc_exit` throws `WasiExitException`, which `WasiHost.Run` converts into the returned exit code without
+  running further program code or terminating the host process.
 
-A program without `main` (a library) is linked with `crt1-reactor.o` instead; its host calls `_initialize` once and
-then what it exports, inside `WasiHost.Enter`.
+Libraries without `main` link with `crt1-reactor.o`; the host calls `_initialize` once and then exports inside
+`WasiHost.Enter`.
 
-A `long double` is a number of 128 bits there (Values, above). wasi-libc's `printf` and `scanf` do not convert one
-unless `libc-printscan-long-double.a` is linked before `libc.a`, which is the library's own arrangement and not this
-tool's. Its `sinl`, `cosl` or `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a
-double under another name, in any runtime.
+`long double` is 128-bit IEEE quad precision (Values, above). `wasi-libc`'s `printf` and `scanf` convert `long double`
+only when `libc-printscan-long-double.a` is linked before `libc.a` (a `wasi-libc` convention, not Rilica's). `sinl`,
+`cosl`, and `sqrtl` compute all 113 significand bits; `expl`, `logl`, and `powl` alias the `double` versions on all
+runtimes.
 
-wasi-sdk's `libc.a` has one member that is no bitcode: `atexit.o`, which is kept out of LTO on purpose, since LLVM's
-WebAssembly back end makes calls of `__cxa_atexit` after it. It is read as the object it is (Objects of
-WebAssembly, above), so what a program registers for its end (`atexit`, the destructor of a C++ static object)
-runs when `main` returns or `exit` is called, the last registered first.
+`wasi-sdk`'s `libc.a` includes one non-bitcode member, `atexit.o`—intentionally kept out of LTO because LLVM's
+WebAssembly backend emits `__cxa_atexit` calls after LTO. Rilica reads it as a WebAssembly object (`Rilica.Wasm`), so
+`atexit` callbacks and C++ static destructors run in LIFO order when `main` returns or `exit` is called.
 
-A program of C++ is linked the same way, with `libc++.a` and `libc++abi.a` before `libc.a`, and compiled with
-`-fno-exceptions`, as the sysroot's libraries are: containers, strings, streams, classes with virtual functions
-and static objects work. Exceptions are there for programs of Linux only
-([above](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
+C++ programs link `libc++.a` and `libc++abi.a` before `libc.a` and compile with `-fno-exceptions` (matching the
+sysroot): containers, strings, streams, virtual dispatch, and static objects work. Exceptions are supported only for
+Linux programs ([above](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).

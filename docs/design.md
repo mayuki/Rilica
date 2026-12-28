@@ -1,22 +1,21 @@
 # Design
 
-Rilica takes a program as LLVM IR and makes a .NET assembly of it. This says how, and why it is the way it is.
-[kernel-direct-cil.md](kernel-direct-cil.md) is the study the design follows; [kernel.md](kernel.md) is how a kernel
-is built with it.
+Rilica compiles LLVM IR into a .NET assembly. This documentation explains how it works and why it is designed this way.
+[kernel-direct-cil.md](kernel-direct-cil.md) is the underlying study; [kernel.md](kernel.md) covers building a Linux
+kernel with it.
 
 ```text
 C files
-  │ clang --target=wasm64 -emit-llvm          (a front end and no more; or wasm32, or aarch64 for Linux)
+  │ clang --target=wasm64 -emit-llvm          (front end only; or wasm32, or aarch64 for Linux)
   ▼
-*.o (LLVM bitcode), archives, and a few objects of assembly
-  │ (--lto)        LLVM links the modules into one and optimizes them as one
-  │ rilica ld      symbols, the linker script's layout, the function table, the data image
-  │ rilica compile every function to a method; the assembly
+*.o (LLVM bitcode), archives, and assembly objects
+  │ (--lto)        LLVM links modules into one and optimizes them together
+  │ rilica ld      symbol resolution, linker-script layout, function table, data image
+  │ rilica compile compiles each function to a method in the output assembly
   ▼
-Program.dll  →  Rilica.Runtime (the memory, the table, the helpers), or in itself what it uses of it (--static-link)
-                and, for a program with a C library, Rilica.Wasi or Rilica.LinuxSyscalls (the hosts of WASI and of
-                Linux system calls)
-                or, compiled for it, Rulidot's host (an assembly for Rulidot's host)
+Program.dll  →  Rilica.Runtime (memory, function table, helpers), or embedded via --static-link
+                and, with a C library, Rilica.Wasi or Rilica.LinuxSyscalls (WASI / Linux syscall hosts)
+                or, when targeting it, Rulidot's host
 ```
 
 ## Contents
@@ -33,39 +32,36 @@ Program.dll  →  Rilica.Runtime (the memory, the table, the helpers), or in its
 
 ## What is not there yet
 
-- **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
-  `EAGAIN`), signals from other processes, `fork`, [other programs](design/linux-syscalls.md#other-programs) on Windows, `timerfd` and `inotify`,
-  dynamic loading, a libc++ that comes with the sysroot, and most functions in assembly: of their
-  machine code only a part is translated ([What is translated of it](design/aarch64.md#what-is-translated-of-it)). The compiler tells a call
-  of what is not there ([Calls that cannot work](design/compiler-packaging.md#calls-that-cannot-work)). Functions that C marks `destructor` are not
-  called at the end, which the linker warns of; those of `atexit` are.
+- **AArch64 Linux programs**: threads in isolated linear memory (`pthread_create` fails with `EAGAIN`), signals from
+  other processes, `fork`, [other programs](design/linux-syscalls.md#other-programs) on Windows, `timerfd`, `inotify`,
+  dynamic loading, a bundled `libc++` in the sysroot, and most assembly functions (only a subset of AArch64 machine code
+  is lifted; see [What is translated of it](design/aarch64.md#what-is-translated-of-it)). The compiler reports calls to
+  unsupported APIs ([Calls that cannot work](design/compiler-packaging.md#calls-that-cannot-work)). Functions marked
+  with C's `destructor` attribute are not run on exit (the linker warns), while `atexit` handlers are.
 
-- **For a library that is compiled already**: calls of `setjmp` from machine code, constructors in `.init_array`, variables
-  of each thread (`.tdata`), sections of which the linker takes one of several (C++), and the functions that compilers call
-  by themselves (`__udivti3`, `__floatditf`, `__clear_cache`, `__aarch64_ldadd8_rel`). What was compiled with the headers
-  of glibc also calls functions that musl does not have, such as `__printf_chk`.
+- **Precompiled libraries**: `setjmp` calls from machine code, `.init_array` constructors, per-thread variables
+  (`.tdata`), COMDAT/merged sections (C++), and compiler runtime helpers (`__udivti3`, `__floatditf`, `__clear_cache`,
+  `__aarch64_ldadd8_rel`). Objects compiled against glibc headers also call functions absent from musl, such as
+  `__printf_chk`.
 
-- **For a program that starts by itself**: the settings of its terminal (`tcgetattr`), so that no program reads keys
-  as they are pressed, and names of files that are not UTF-8.
+- **Standalone executables**: terminal settings (`tcgetattr`), so programs cannot read raw keypresses, and non-UTF-8
+  file names.
 
-- **For a program with addresses of the host**: destructors of a thread's keys when a thread of the caller's ends. On
-  macOS with a processor of Intel's, locks on files that other processes see (the host gives every lock that is asked
-  for, which is right while no other process has the file open) and files in memory (SQLite refuses
-  `PRAGMA journal_mode=WAL` with an I/O error).
+- **Host-addressed programs**: thread-key destructors when a caller-created thread exits. On Intel macOS, cross-process
+  file locks (the host grants every requested lock, which is safe only while no other process has the file open) and
+  in-memory files (SQLite rejects `PRAGMA journal_mode=WAL` with an I/O error).
 
-- **A kernel for Rulidot's host that needs no merge**, and one for a checked memory. See [kernel.md](kernel.md).
-- **Debug information beyond the lines.** A PDB says which line code is from ([The lines of the
-  source](design/compiler-codegen.md#the-lines-of-the-source)); the variables and types of C are not read.
-- **Branch weights.** `!prof` metadata of branches says which part of a large function is a method of its own ([A function as several methods](design/compiler-codegen.md#a-function-as-several-methods))
-  and nothing else; blocks are emitted in the IR's order.
-- **Parallel compilation.** Reading is parallel; code generation is one thread (4 seconds for the kernel).
-- **A thread-local variable for each thread in a program with a memory of its own**, or with its state in an object. It
-  is compiled as one variable, which all threads have. (Those of a program that an application runs, whose state is an
-  object too, do have their own.)
-- **For WebAssembly, exceptions and threads**: they are reported as not compiled, in bitcode and in an object of WebAssembly
-  alike. So are the instructions of vectors in an object of WebAssembly (`v128`); in bitcode they are compiled
-  ([Vectors](design/compiler-codegen.md#vectors)).
-- **Functions past what the JIT optimizes that have no parts.** A function is compiled as several methods where
-  blocks that one block dominates can be taken out of it ([A function as several
-  methods](design/compiler-codegen.md#a-function-as-several-methods)). One that is a single long block has no such parts and stays one method, which
-  the JIT does not optimize. None of the programs that are measured has such a function.
+- **Rulidot kernels**: a kernel that needs no merge, and one with checked memory. See [kernel.md](kernel.md).
+- **Debug info beyond source lines.** PDBs record source lines ([The lines of the
+  source](design/compiler-codegen.md#the-lines-of-the-source)); C variables and types are not emitted.
+- **Branch weights.** `!prof` branch metadata guides function splitting ([A function as several
+  methods](design/compiler-codegen.md#a-function-as-several-methods)) only; blocks are emitted in IR order.
+- **Parallel codegen.** Module reading is parallel; code generation is single-threaded (4 seconds for the kernel).
+- **Per-thread TLS in isolated or instance-state programs.** Thread-local variables compile as a single shared variable
+  across threads. (Hosted programs, whose state is also an object, do give each thread its own.)
+- **WebAssembly exceptions and threads**: rejected in both bitcode and WebAssembly objects, as are `v128` vector
+  instructions in WebAssembly objects (bitcode vectors are compiled; see
+  [Vectors](design/compiler-codegen.md#vectors)).
+- **Unsplittable oversized functions.** Large functions are split at single-entry dominated regions ([A function as
+  several methods](design/compiler-codegen.md#a-function-as-several-methods)). A single long basic block has no such
+  regions and stays one method, which the JIT will not optimize. None of the benchmarked programs contain one.

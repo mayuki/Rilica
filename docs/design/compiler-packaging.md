@@ -6,41 +6,42 @@
 
 | Type | |
 |---|---|
-| `State` | The memory, its address and its mask, the function table, and the register globals: in static fields, or in an object (below). With addresses of the host, `Memory` is the place of the program's data, there is neither a memory object nor a mask, and the thread pointer of a C library is a field that each thread has for itself |
-| `F0`, `F1`, ... | The program's functions as static methods named after their symbols, 2,048 to a class |
-| `Imports` | For each import that no type of the host is bound to: a pointer the host sets, and a method that calls it |
-| `Exports` | The exported functions under their exported names, and the exported addresses as constants. With addresses of the host: pointers as `void*`, an exported address is a method that returns it, and the first call initializes the program. The start of a [program that starts by itself](#a-program-that-starts-by-itself) is not public |
-| `Program` | In a program that starts by itself: `Main` |
-| `Callbacks` | `Create`, which makes a method of .NET a pointer to a function for the program, once for each type that the program calls through a pointer, and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). It is there with addresses of the host, unless the program starts by itself, and otherwise with `--callback-slots` |
-| `FunctionPointers` | For each exported function that the program could call through a pointer, a method of its name that returns the pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). It is there where `Callbacks` can be |
-| `Module` | `Initialize(LinearMemory)`: sets the state, fills the table, copies the image; `MemoryMinimum`, `TableSize`. With addresses of the host: `Initialize()`, `Base`, `ImageSize`, `TableSize` |
+| `State` | Program memory, base address and mask, function table, and register globals — stored in static fields or an instance object (below). In host-addressed mode, `Memory` holds the program's data address, there is no memory object or mask, and the C library's thread pointer is a per-thread field |
+| `F0`, `F1`, ... | Compiled functions as static methods named after their symbols, 2,048 per class |
+| `Imports` | For each import not bound to a host type: a function pointer set by the host and a method that calls it |
+| `Exports` | Exported functions under their exported names and exported addresses as constants. In host-addressed mode, pointers use `void*`, each exported address is a method returning it, and the first call initializes the program. The entry point of a [standalone executable](#a-program-that-starts-by-itself) is not public |
+| `Program` | `Main` in a standalone executable |
+| `Callbacks` | `Create` (wraps a .NET method as a function pointer for the program, one overload per signature the program calls indirectly) and `Free` ([Callbacks](compiler-memory-and-calls.md#callbacks)). Generated in host-addressed mode (except in standalone executables), and in linear-memory mode when `--callback-slots` is specified |
+| `FunctionPointers` | For each exported function the program can call indirectly, a method of the same name returning its pointer ([Pointers to exported functions](compiler-memory-and-calls.md#pointers-to-exported-functions)). Generated whenever `Callbacks` is |
+| `Module` | `Initialize(LinearMemory)` (sets state, populates the function table, copies the data image), `MemoryMinimum`, and `TableSize`. In host-addressed mode: `Initialize()`, `Base`, `ImageSize`, and `TableSize` |
 
 ## The state
 
-`CompilerOptions.StateMode` (`rilica compile --state`) says where the state is. The tool takes the static fields
-unless it is told otherwise, and the object for a program that was linked for a shared memory.
+`CompilerOptions.StateMode` (`rilica compile --state`) controls where program state lives. The CLI defaults to static
+fields, or to instance state for programs linked with shared memory.
 
-- **Static** (the default): in static fields of `State`. The assembly is one instance of the program each time
-  it is loaded. A kernel for one CPU is compiled so.
-- **Instance**: in an object that every function of the program takes as its last argument, as Rulidot's compiler
-  has it for its SMP kernel. `Module.Initialize` returns the first instance and `Module.Attach` makes a further one
-  on a memory that is initialized already: each has register globals and a function table of its own (with addresses of
-  the host the table is a part of the data and shared as that is), and all share the memory. The CPUs of a kernel for
-  several are such instances. A function of the host does not take the state: an import is called through a method of the
-  program's own that leaves it out.
+- **Static** (default): static fields on `State`. Each assembly load represents a single program instance, as used for a
+  uniprocessor kernel.
+- **Instance**: an instance object passed as the last argument to every compiled function, matching Rulidot's compiler
+  for its SMP kernel. `Module.Initialize` returns the first instance and `Module.Attach` creates additional instances on
+  already-initialized memory: all instances share the memory, while each has its own register globals and function table
+  (in host-addressed mode, the table is part of the data image and shared with it). Multi-CPU kernels use one instance
+  per CPU. Host functions do not take the state object; imports are invoked through generated wrapper methods that omit
+  it.
 
-The assembly is written with System.Reflection.Metadata, not Reflection.Emit: a reference is a name and a
-signature, so the tool needs no runtime that can load what its output references, and can itself be compiled
-ahead of time. Every method has its token before any code is generated. The same program compiles to the same
-file.
+Assemblies are emitted with `System.Reflection.Metadata` rather than `Reflection.Emit`: references are just names and
+signatures, so the compiler needs no runtime capable of loading referenced assemblies and can itself be AOT-compiled.
+Every method receives its metadata token before code generation begins. Compilation is deterministic: the same program
+always produces an identical file.
 
 ## One assembly with all that it uses
 
-An assembly refers to `Rilica.Runtime`, and to the assembly of its host where it has a C library: whoever uses a library
-of C has three files, and sees the types of all. `rilica compile --static-link` (`CompilerOptions.StaticLink`) puts what
-the program uses of them into its own assembly. What is left is one file that refers to .NET alone and shows what the
-program exports, as a native library linked statically with its C library is one. The assemblies are those of
-`--reference`, and `Rilica.Runtime.dll` is taken from beside them. Without the option the assembly is what it was.
+Normally, a compiled assembly references `Rilica.Runtime` and — when using a C library — its host assembly, so consumers
+ship three files and see public types from all three. `rilica compile --static-link` (`CompilerOptions.StaticLink`)
+embeds the parts of those assemblies that the program uses into the output assembly. The result is a single file that
+references only .NET and exposes only the program's exports, much like a native library statically linked with its C
+library. Candidate assemblies come from `--reference`, with `Rilica.Runtime.dll` resolved alongside them. Without
+`--static-link`, the assembly is emitted unchanged.
 
 ```sh
 rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dll
@@ -48,140 +49,145 @@ rilica compile ... --reference Rilica.LinuxSyscalls.dll --static-link -o ZLib.dl
 
 | zlib, five functions exported | Files | Bytes | Public types |
 |---|---|---|---|
-| Without | `ZLib.dll`, `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll` | 132,096 + 74,752 + 103,424 | the three assemblies' |
+| Without | `ZLib.dll`, `Rilica.Runtime.dll`, `Rilica.LinuxSyscalls.dll` | 132,096 + 74,752 + 103,424 | all three assemblies' |
 | `--static-link` | `ZLib.dll` | 239,616 | `Exports`, `Callbacks`, `FunctionPointers` |
 
-- **How.** The assembly is written as it always is, into memory, and `AssemblyMerger` copies it and what it refers to
-  into another, with System.Reflection.Metadata: no assembly is loaded, and the tool can still be compiled ahead of time.
-  The program's own types, fields and methods come first and keep their rows, so its PDB holds as it is. The same
-  program gives the same file.
-- **Only what is used is there.** From the program's code the merger follows every token, signature and attribute. A type
-  that something names has its instance fields, its virtual methods, its type initializer and its constructor without
-  arguments, which the runtime calls and no code names; its other members are there where something names them. An
-  enumeration, a delegate and the type of an attribute are whole. zlib's assembly has 77 types and 597 methods of
-  the two.
-- **What is seen.** What comes from other assemblies is internal, and what of the program's is for the inside is so too:
+- **How it works.** The assembly is emitted into memory as usual, and `AssemblyMerger` copies it along with its
+  referenced dependencies into a new assembly using `System.Reflection.Metadata`. No assembly is loaded, so the compiler
+  remains AOT-compatible. The program's own types, fields, and methods come first and keep their metadata row numbers,
+  so its PDB remains valid unchanged. Output is deterministic.
+- **Dead-code elimination.** Starting from the program's code, the merger traces every metadata token, signature, and
+  attribute. Any referenced type keeps its instance fields, virtual methods, type initializer, and parameterless
+  constructor (which the runtime invokes without explicit code references); all other members are included only when
+  referenced. Enums, delegates, and attribute types are copied whole. For zlib, the merged assembly pulls in 77 types
+  and 597 methods from the two dependencies.
+- **Visibility.** Types merged from external assemblies become `internal`, as do the program's internal helper types:
 
   | Public | |
   |---|---|
   | `Exports`, `Callbacks`, `FunctionPointers` | always |
-  | `Module` | where the caller initializes the program: with a memory of its own, or with its state in an object, unless it starts by itself |
-  | `State` | where it is an object |
-  | `Imports` | where there are imports that no type is bound to |
+  | `Module` | when the caller initializes the program: linear-memory or instance-state programs, except standalone executables |
+  | `State` | when using instance state |
+  | `Imports` | when there are unbound imports |
 
-  A type that a public one names in its base type, its members' signatures or its constraints is public as well: with a
-  memory of its own a program shows `LinearMemory`, which its `Initialize` takes. A function is made public by `--export`,
-  as without the option.
-- **The settings of the host.** A library that starts itself (`--start`) makes its host as it does otherwise. A caller that
-  is to give it another one needs the type: `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost`
-  (`CompilerOptions.PublicTypes`) leaves a type public with all of its public members, and `LinuxSyscallHost.Default` of
-  that assembly is set before the first call. So it is with an exception that a caller wants to catch by its type
-  (`Rilica.LinuxSyscalls.LinuxExitException`, `Rilica.Runtime.TrapException`): without that it is an internal type, which
-  `catch (Exception)` catches.
-- **Several such libraries** in one program have nothing to do with each other: each has its runtime and its host, as
-  native libraries that are linked statically have their C libraries. A descriptor of one is none of the other's, and each
-  has its `LinuxSyscallHost.Default`. A block of `aligned_alloc` is given back to the library that it is of (any other
-  block is the process's). On Windows, where the host itself keeps who has which locks on a file, the locks of
-  two libraries are to each other as those of two processes. Where two of them have the same type public, a C# project
-  names them by aliases (`extern alias`). Many small libraries that are used together are better without the option: they
-  share one runtime and one host then.
-- **A `longjmp`** of one library passes the functions of another as any exception does, and is taken by the function of
-  its own that called `setjmp` ([Going back to a place](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)): the exception is of
-  each library's own type, and where several share a runtime the place is told by an address that one call alone has. A
-  method of the caller's between the two that catches whatever is thrown lets a jump pass by its type, which
-  `--public-type Rilica.Runtime.LongJumpException` shows.
-- **A correction in the runtime or in the host** reaches such a library when it is compiled again. The assembly says which
-  versions it has in it, by an `AssemblyMetadata` attribute for each (`Rilica.Runtime` and its informational version).
-- **The versions have to be of one another.** A member that the program or the host names and the runtime does not have is
-  an error of the compilation, which without the option is a `MissingMethodException` when the program runs.
-- **What is refused**: an assembly with machine code (ReadyToRun, C++/CLI), with resources or with a module initializer,
-  a reference assembly, and one with an attribute that says something of all its code (`DisableRuntimeMarshalling`,
-  `DefaultDllImportSearchPaths`), which would be said of the program's code too, or be lost. Neither the runtime nor the
-  hosts have any of these. An assembly for Rulidot's host is not linked so: it is merged with parts of Rulidot's.
-- **What is not found** is what is looked for by its name when the program runs: a type that only reflection asks for is
-  there if `--public-type` names it. So it is with a type that only the value of an attribute names
-  (`[Handler(typeof(X))]`): the attribute is there and `X` is not, which matters to whoever reads the attribute by
-  reflection. Nothing in the runtime and the hosts does either; a host of one's own may.
-- **The lines** in a PDB are the program's. The methods of the runtime and the host are in a stack trace by their names.
+  Any type referenced by a public type's base type, member signatures, or generic constraints also stays public: for
+  example, a linear-memory program exposes `LinearMemory` because `Initialize` takes it. Functions are made public via
+  `--export`, as without `--static-link`.
+- **Host configuration.** A self-initializing library (`--start`) creates its host as usual. When a caller needs to
+  supply a custom host, `--public-type Rilica.LinuxSyscalls.LinuxSyscallHost` (`CompilerOptions.PublicTypes`) keeps that
+  type and all its public members public, allowing the caller to set `LinuxSyscallHost.Default` on that assembly before
+  the first call. The same applies to exception types the caller wants to catch by type
+  (`Rilica.LinuxSyscalls.LinuxExitException`, `Rilica.Runtime.TrapException`); otherwise they become internal and are
+  only catchable via `catch (Exception)`.
+- **Multiple statically linked libraries** in one application are completely isolated: each carries its own runtime and
+  host, like native libraries statically linked with their C libraries. File descriptors are not shared between them,
+  and each has its own `LinuxSyscallHost.Default`. A block from `aligned_alloc` must be freed by the library that
+  allocated it (all other allocations belong to the process). On Windows, where the host tracks file locks itself, locks
+  held by two libraries behave like locks from separate processes. If two libraries expose the same public type, C#
+  callers disambiguate them with `extern alias`. Many small libraries used together are better compiled without
+  `--static-link` so they share one runtime and host.
+- **`longjmp`** in one library unwinds through another library's functions like any exception and is caught by the
+  matching `setjmp` in its own library
+  ([Going back to a place](compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp)): each library has its
+  own exception type, and when libraries share a runtime, the target is identified by a per-call address. Caller code
+  between the two that catches exceptions can let jumps pass through by checking for `LongJumpException`, exposed via
+  `--public-type Rilica.Runtime.LongJumpException`.
+- **Runtime or host updates** require recompiling the statically linked library. The assembly records the embedded
+  versions via an `AssemblyMetadata` attribute for each (`Rilica.Runtime` and its informational version).
+- **Version mismatches fail at compile time.** A member referenced by the program or host that is missing from the
+  runtime causes a compile error rather than a runtime `MissingMethodException` as without `--static-link`.
+- **Rejected assemblies**: assemblies containing native code (ReadyToRun, C++/CLI), resources, or a module initializer;
+  reference assemblies; and assemblies with assembly-wide code attributes (`DisableRuntimeMarshalling`,
+  `DefaultDllImportSearchPaths`), which would either apply to the program's code as well or be lost. Neither the runtime
+  nor the built-in hosts have any of these. Assemblies for Rulidot's host do not use `--static-link`; they are merged
+  with parts of Rulidot instead.
+- **Reflection limitations.** Types looked up only by name at run time are omitted unless listed with `--public-type`.
+  Likewise, a type referenced only inside an attribute argument (`[Handler(typeof(X))]`) is omitted even though the
+  attribute itself is preserved, which affects callers reading the attribute via reflection. Neither the runtime nor the
+  built-in hosts rely on either pattern, though a custom host might.
+- **PDB line info** covers only the program's own code. Runtime and host methods still appear by name in stack traces.
 
-**Why not ILRepack**, which merges Rulidot's kernels? It works: the same three files make an assembly of 296,448 bytes
-that runs. But it takes whole assemblies, it is a tool besides `rilica` to install and to run, and which types stay public
-would be a file of patterns for it to read. The compiler knows what the program uses and what its caller needs. The
-IL Linker (`ILLink`) leaves out what is not used, but is made for the publishing of an application and merges nothing.
+**Why not ILRepack** (which merges Rulidot's kernels)? It works — the same three files merge into a working
+296,448-byte assembly — but it merges whole assemblies, requires installing and running a separate tool alongside
+`rilica`, and needs an external pattern file to control which types stay public. The compiler already knows what the
+program uses and what callers need. The IL Linker (`ILLink`) trims unused code, but targets application publishing and
+does not merge assemblies.
 
 ## A program that starts by itself
 
-A program with `main` needs somebody to give it a memory, a host and its arguments, and to end the process with its exit
-code. `rilica compile --executable` makes an assembly that does: `dotnet program.dll` runs it, and nothing is written for
-the program in C#.
+A program with `main` needs a harness to provide memory, a host, and command-line arguments, and to exit with its return
+code. `rilica compile --executable` produces a standalone executable assembly that handles this: `dotnet program.dll`
+runs it with no C# wrapper required.
 
 ```sh
 rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --executable -o program.dll
 dotnet program.dll ARGUMENTS
 ```
 
-- **What is written.** `program.dll`, which is linked statically with what it uses of the runtime and of its host
-  ([above](#one-assembly-with-all-that-it-uses)) and is no DLL by its header, and `program.runtimeconfig.json`, without
-  which `dotnet` runs no assembly. That file names .NET 10 or any later one, and turns off the collector's thread and the data of
-  the languages, which a program of C has no use for and would wait for when it starts.
-- **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is a few instructions: it hands its arguments and pointers to
-  the program's functions to `ProgramStart.Run` of the host's assembly, and returns what that returns.
+- **Output files.** `program.dll` — statically linked with the parts of the runtime and host it uses
+  ([above](#one-assembly-with-all-that-it-uses)) and marked as an executable rather than a DLL in its PE header — and
+  `program.runtimeconfig.json`, which `dotnet` requires to run an assembly. The runtime config targets .NET 10 or later
+  and disables the background GC thread and globalization data, which C programs do not use and would otherwise wait on
+  at startup.
+- **`Main`** (`CompilerOptions.Main`, `ModuleCompiler.Main.cs`) is only a few instructions: it passes command-line
+  arguments and function pointers for the program to `ProgramStart.Run` in the host assembly, and returns its exit code.
 
-  | Pointers | Host | `Run` |
+  | Address model | Host | `Run` |
   |---|---|---|
-  | Addresses of the host | `Rilica.LinuxSyscalls` | `(string[] arguments, delegate*<void*, void> start)` |
-  | A memory of its own | `Rilica.LinuxSyscalls` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start)` |
-  | A memory of its own | `Rilica.Wasi` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<void> start)` |
+  | Host addresses | `Rilica.LinuxSyscalls` | `(string[] arguments, delegate*<void*, void> start)` |
+  | Linear memory | `Rilica.LinuxSyscalls` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<long, void> start)` |
+  | Linear memory | `Rilica.Wasi` | `(string[] arguments, long minimum, delegate*<LinearMemory, void> initialize, delegate*<void> start)` |
 
-  So everything that a process is to a program is C# that can be read, tested and replaced, and none of it is generated.
-  The functions are given as pointers since nothing then looks for a type by its name, which is what a program that is
-  trimmed or compiled ahead of time loses.
-- **What the options would say** follows from what the modules are for, which is known when they are read and before they
-  are linked (`ExecutableRequest`): the start that is exported (`_start_c` of musl's `crt1.o`, `_start` of wasi-libc's
-  `crt1-command.o`), the type that the imports of the C library are bound to, the host, and the assemblies of both. These
-  are files beside the tool; those beside an assembly of `--reference` go before them. An `--import` for the same module
-  is taken as it is given.
-- **The program is the process** that it runs in. It has its arguments, its environment variables, its standard streams
-  and its exit code. A program of Linux has its files by its own paths, its current directory and its network, as [a library that starts
-  itself](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls) does. To one of WASI the current directory is `/`: wasi-libc
-  keeps no directory of the process's and cannot tell a relative path from one that begins at the root, so of the two only
-  one can be right, and programs are mostly given relative ones. Its name (`argv[0]`) is that of the assembly, or what
-  the process was started as where that is not `dotnet`: a program that is several commands (busybox) finds by that name
-  which one is meant.
-- **It is a command as a native program is**, of which .NET hides some:
-  - It ends when nobody reads any more what it writes (`yes | head -1`), with 141, as a shell says that `SIGPIPE`
-    ended a process. .NET has the process ignore that signal and its own stream takes the error for a success, so the
-    hosts write the descriptor themselves (`StandardOutputStream`). A program that ignores the signal, blocks it or has
-    a handler for it gets the error (`EPIPE`), as natively. WASI has no signals, and a program for it ends the same.
-  - A standard stream that is closed when it starts (`>&-`) is closed to it (`EBADF`), and its next `open` gets the
-    number. The runtime has often opened a file of its own there before any of this runs (a pipe, `/dev/urandom`), which
-    the program must neither read nor write. `HostProcess.ClosedStreams` tells it by `FD_CLOEXEC`: no descriptor that a process
-    is started with has that flag. A number that is still free is given to `/dev/null`, because what the runtime says of a
-    crash would go to whatever file .NET opens there next. (With its input closed no .NET program starts by `dotnet` of
-    .NET 11.0.0 on macOS: "Failed to create CoreCLR".)
-  - Its arguments have the bytes that they were given. .NET makes text of them, and one character of whatever is not
-    UTF-8, as a file's name need not be; the system still has the bytes (`/proc/self/cmdline` on Linux, `_NSGetArgv` on
-    macOS), and the host takes them from there where there is that character (`HostProcess.ArgumentsOf`), and the
-    program's name always. On Windows an argument is what .NET says. The names of files are text to the host's calls
-    all the same, so a file with such a name is not found by it.
-  - Its escape sequences (colors, bold text) are taken by a console of Windows, which is put back as it was at the end
+  All process setup lives in readable, testable, replaceable C# rather than generated IL. Passing functions as pointers
+  avoids reflection-based type lookup by name, which trimming and Native AOT remove.
+- **Inferred options.** The compiler infers startup options from the input modules as they are read, before linking
+  (`ExecutableRequest`): the exported entry point (`_start_c` from musl's `crt1.o`, `_start` from wasi-libc's
+  `crt1-command.o`), the host type bound to the C library's imports, the host, and both assemblies. Those assemblies are
+  located beside the compiler tool, with assemblies alongside any `--reference` taking precedence. An explicit
+  `--import` for the same module is used as given.
+- **Process integration.** The program owns the process it runs in, with its arguments, environment variables, standard
+  streams, and exit code. A Linux program uses the host's file paths, current directory, and network, like
+  [a self-initializing library](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls). For a WASI
+  program, the current directory is `/`: wasi-libc tracks no working directory and cannot distinguish relative paths
+  from root-based ones, so only one can match and programs mostly receive relative paths. `argv[0]` is the assembly
+  name, or the process invocation name when it is not `dotnet` — allowing multi-call binaries (such as busybox) to
+  identify which command was invoked.
+- **Native command behavior**, covering details .NET normally hides:
+  - Exits with code 141 when stdout/stderr loses its reader (`yes | head -1`), matching shell reporting for `SIGPIPE`.
+    Because .NET ignores `SIGPIPE` and its stream treats the error as success, the hosts write directly to the file
+    descriptor (`StandardOutputStream`). Programs that ignore, block, or install a handler for `SIGPIPE` receive `EPIPE`
+    as on native systems. WASI has no signals, and WASI programs exit the same way.
+  - Standard streams closed at startup (`>&-`) appear closed (`EBADF`), and the next `open` reuses that descriptor
+    number. The runtime often opens internal files (a pipe, `/dev/urandom`) on those descriptor numbers before user code
+    runs, which the program must not read or write. `HostProcess.ClosedStreams` detects these via `FD_CLOEXEC`, since no
+    inherited process descriptor has that flag. Any still-free descriptor is bound to `/dev/null` so runtime crash output
+    does not go to whatever file .NET opens next there. (On macOS with .NET 11.0.0, closing stdin prevents `dotnet` from
+    starting any .NET program: `"Failed to create CoreCLR"`.)
+  - Command-line arguments preserve their raw bytes. .NET decodes them as text and replaces invalid UTF-8 bytes (which
+    Unix filenames allow) with a replacement character; the OS retains the raw bytes (`/proc/self/cmdline` on Linux,
+    `_NSGetArgv` on macOS), so `HostProcess.ArgumentsOf` reads arguments from there whenever that character appears, and
+    always reads `argv[0]` from there. On Windows, arguments come from .NET. Host filesystem calls still treat filenames
+    as text, so files with non-UTF-8 names cannot be found through them.
+  - ANSI escape sequences (colors, bold text) work on the Windows console, which is restored to its prior mode on exit
     ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
-  - To a program of Linux the user, the groups and the number of the process are the system's, as is whose a file is
-    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and a terminal has its
-    size.
-- **The pointers of a program for Linux are addresses of the process** ([Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host))
-  unless `--address-model isolated` is given. It is faster, and what the isolation protects, the code that calls the
-  program, is not there: the process is the program's alone, as a native program's is. One for WASI has a memory of its own.
-- **The stack** is as deep as the 8 MiB that Linux gives a process, which C programs are written for. In a memory of
-  its own the linker gives the program as much (`--stack-size`), for 1 MiB otherwise. Its methods run on a thread of
-  its own, since the first one has what the system says, which on Windows is less, and that thread has 256 MiB: a
-  frame of .NET's is larger than a C compiler's, and with a memory of its own the program's variables are not even in
-  it. PostgreSQL's executor, which calls itself through seven functions, takes 12 times as much of it as natively, and
-  15 times what it takes of the 8 MiB in a memory of its own. What is not used of it takes no memory. A program that
-  asks how much it has (`getrlimit` with `RLIMIT_STACK`) is told so with addresses of the host, since it measures by
-  them, and 8 MiB in a memory of its own, whatever `--stack-size` says.
-- **Another host.** `--main TYPE,ASSEMBLY` names the type whose `Run` is called instead. It has the parameters above and
-  can leave the work to `ProgramStart`, which takes what is to be changed as one more argument:
+  - On Linux, the user, groups, PID, file ownership
+    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and
+    terminal size come from the OS.
+- **Address model.** Linux executables default to host addressing
+  ([Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)) unless `--address-model isolated` is
+  specified. It is faster, and there is no caller code to isolate because the program owns the process like a native
+  binary. WASI executables use linear memory.
+- **Stack size.** The stack supports the 8 MiB depth Linux provides by default, which C programs expect. In
+  linear-memory mode, the linker allocates 8 MiB (`--stack-size`, vs. 1 MiB otherwise). Compiled methods run on a
+  dedicated thread — because the initial thread uses the OS default stack size, which is smaller on Windows — with a
+  256 MiB managed stack: .NET stack frames are larger than a C compiler's, and in linear-memory mode C locals are not
+  even stored on it. PostgreSQL's executor (recursing through seven functions) uses 12 times as much managed stack as
+  native, and 15 times what it uses of the 8 MiB linear-memory stack. Unused stack pages consume no memory.
+  `getrlimit(RLIMIT_STACK)` reports 256 MiB in host-addressed mode (since the program measures stack usage via host
+  addresses), and 8 MiB in linear-memory mode regardless of `--stack-size`.
+- **Custom host.** `--main TYPE,ASSEMBLY` specifies an alternate type whose `Run` method is called instead. It takes the
+  same parameters as above and can delegate to `ProgramStart.Run`, which accepts a configuration callback as an extra
+  argument:
 
   ```csharp
   namespace Own;
@@ -197,22 +203,22 @@ dotnet program.dll ARGUMENTS
   rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --main Own.Host,Own --reference Own.dll -o program.dll
   ```
 
-  That assembly becomes a part of the program's too.
-- **What is refused**: a program without the start of its C library, one that is started as a library (`--start`), one whose
-  state is an object, and one for Rulidot's host, which starts it itself.
+  That host assembly is also merged into the output assembly.
+- **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
+  programs with instance state, and programs for Rulidot's host (which launches them itself).
 
 ### Files that the system starts
 
-`program.dll` is the same on every system and processor, and `dotnet` starts it. What the system starts by itself is made
-for one of them, by the .NET SDK. `eng/executable/Executable.csproj` hands it the assembly:
+`program.dll` is identical across OSes and architectures and runs via `dotnet`. Native OS executables for a specific
+platform are produced by the .NET SDK via `eng/executable/Executable.csproj`:
 
 ```sh
 dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=program.dll -o out -p:PublishAot=true
 out/program ARGUMENTS
 ```
 
-The options are those of [any application that is published](https://learn.microsoft.com/dotnet/core/deploying/). busybox
-with 34 commands, whose `program.dll` is 534 KB and takes 50 ms for `echo` by `dotnet`, comes to this on Linux x64 with .NET 11:
+All options of [any published .NET application](https://learn.microsoft.com/dotnet/core/deploying/) apply. For busybox
+with 34 commands (a 534 KB `program.dll` taking 50 ms for `echo` under `dotnet`), results on Linux x64 with .NET 11:
 
 | Options | What is in `out` | Needs .NET | `echo` |
 |---|---|---|---|
@@ -223,42 +229,45 @@ with 34 commands, whose `program.dll` is 534 KB and takes 50 ms for `echo` by `d
 | the same and `-p:PublishTrimmed=true -p:PublishReadyToRun=true` | 21 MB | no | 37 ms |
 | `-p:PublishAot=true` | 3.0 MB | no | 6 ms |
 
-`-r RID` (`win-x64`, `osx-arm64`) names another system or processor. Only Native AOT needs [the linker and the libraries of
-that system](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile), and so to run on it.
+`-r RID` (`win-x64`, `osx-arm64`) targets another OS or architecture. Only Native AOT requires
+[the target system's linker and libraries](https://learn.microsoft.com/dotnet/core/deploying/native-aot/cross-compile),
+and therefore must run on that OS.
 
-- **One project for every program.** It is an application of C# without C#: in place of its compiler (`CoreCompile`) the assembly
-  is copied to where the compiler would have written it, and its PDB with it. So everything after that step is the SDK's, and
-  what a later SDK can make besides, it makes of these programs too. The properties are those that `rilica` writes into
-  `program.runtimeconfig.json`, since the SDK writes that file anew.
-- **The name** is the assembly's, and what the SDK writes on its way is in a directory of that name in `artifacts/executable`.
-  Another assembly of the same name takes the place of the last one, even an older one: the SDK compares times, so the
-  project compares the content. Two assemblies of one name that are published at the same time need a directory each
-  (`--artifacts-path`). The path is a property of MSBuild, for which `;`, `,`, `$`, `%`, and quotation marks and
-  parentheses mean something: a program with such a character in its name is published under another.
-- **A path that is relative** is one from the current directory, though a project's are from its own.
-- **The name that the program is started by** (`argv[0]`) is the same as a native program's on Linux and macOS, in every form: it is
-  read from the system. On Windows it is what .NET tells. Compiled ahead, that is the same as well. Of the other forms it is so
-  [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name);
-  before it, a launcher's program has the name of its assembly and one in a single file the whole path of that file,
-  whichever link was started. So a program that finds by its name which command is meant (busybox) needs Native AOT there.
-- **On Windows** Native AOT needs the C++ tools of Visual Studio. Where the command that links ends with code 123 (MSB3073), a script
-  of Visual Studio's did not find `vswhere.exe`, which it calls by its name alone: `%ProgramFiles(x86)%\Microsoft Visual
-  Studio\Installer` has to be in `PATH`.
-- **On macOS** the SDK signs the file for the machine that it is made on (ad hoc). One that others download has to be [signed
-  with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper does not let it start.
-- **The program finds its host without reflection** (`Main`, above), so nothing of it is lost when it is trimmed, and
-  neither the trimmer nor the compiler of Native AOT warns.
+- **One project for every program.** `Executable.csproj` is a C# application project with no C# sources: instead of
+  `CoreCompile`, it copies the assembly and its PDB to the compiler output path. Everything after that step is standard
+  SDK machinery, so future SDK publishing features apply automatically. The project sets the same runtime properties
+  that `rilica` writes into `program.runtimeconfig.json`, since the SDK regenerates that file.
+- **Naming and incremental builds.** The output uses the assembly's name, and intermediate build files go into a
+  directory of that name under `artifacts/executable`. Replacing an assembly with another of the same name — even an
+  older one — triggers a rebuild because the project compares file contents instead of relying on SDK timestamp checks.
+  Publishing two assemblies of the same name concurrently requires separate `--artifacts-path` directories. Because the
+  path is an MSBuild property, special characters (`;`, `,`, `$`, `%`, quotes, parentheses) have syntactic meaning;
+  programs with such characters in their name must be published under another name.
+- **Relative paths** are resolved from the current working directory rather than the project directory.
+- **Invocation name (`argv[0]`).** On Linux and macOS, `argv[0]` matches a native executable in every publishing mode
+  because it is read from the OS. On Windows, it comes from .NET: Native AOT reports the invocation name; other modes do
+  so [from .NET 11 on](https://learn.microsoft.com/dotnet/core/compatibility/core-libraries/11/environment-getcommandlineargs-apphost-invocation-name).
+  Before .NET 11, an apphost launcher reports the assembly name and a single-file bundle reports its full path regardless
+  of which link was invoked, so multi-call binaries (such as busybox) require Native AOT there.
+- **On Windows**, Native AOT requires Visual Studio's C++ tools. If linking exits with code 123 (MSB3073), a Visual
+  Studio script failed to find `vswhere.exe` (which it invokes unqualified); add
+  `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH`.
+- **On macOS**, the SDK ad-hoc signs the binary for the local machine. Binaries distributed to others must be
+  [signed with a Developer ID and notarized](https://learn.microsoft.com/dotnet/core/deploying/macos), or Gatekeeper
+  blocks them.
+- **Trimming and AOT safety.** Because the program binds to its host without reflection (`Main`, above), trimming drops
+  nothing required, and neither the trimmer nor Native AOT emits warnings.
 
-**Why does `rilica` not write such a file itself?** For the first row it could: a launcher is a file of the SDK's with the
-name of the assembly written into it. But on macOS it then has to be signed anew, on Windows it has a kind
-(console or window) and resources, there is one for each system, and all of it would be a second way to what the
-SDK does. For the other rows the SDK is needed anyway.
+**Why doesn't `rilica` emit native launchers itself?** For the first row it could — a launcher is an SDK template binary
+with the assembly name patched in — but on macOS it must be re-signed, on Windows it carries a subsystem type (console
+or window) and resources, each OS needs its own binary, and implementing it would duplicate what the SDK already does.
+All other publishing modes require the SDK anyway.
 
 ## A program that an application runs
 
-An application of .NET starts a command such as `ffmpeg` as a process, talks to it by pipes and reads its exit code.
-`rilica compile --hosted NAMESPACE.CLASS` makes a class of such a program, whose methods run it inside of the
-application's own process, as often as it likes and several times at once:
+Normally, a .NET application launches a CLI tool such as `ffmpeg` as a child process, communicates over pipes, and reads
+its exit code. `rilica compile --hosted NAMESPACE.CLASS` compiles such a program into a class that runs inside the
+application's own process, repeatedly and concurrently:
 
 ```sh
 rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool -o Media.Tool.dll
@@ -268,7 +277,7 @@ rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --hosted Media.Tool 
 int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellationToken);
 ```
 
-- **What is written** is one assembly that shows one class and nothing else:
+- **Generated API.** Output is a single assembly exposing one static class and nothing else:
 
   ```csharp
   public static class Tool
@@ -280,98 +289,95 @@ int exitCode = await Media.Tool.RunAsync(["-i", "in.wav", "out.flac"], cancellat
   }
   ```
 
-  The methods are those of `HostedProgram`, by which an application passes a program on that it does not name. All
-  that they do is C# in `Rilica.LinuxSyscalls` ([A program inside of an
-  application](linux-syscalls.md#a-program-inside-of-an-application)), and none of it is generated, as with [a program that starts by
-  itself](#a-program-that-starts-by-itself).
-- **Each run has a state of its own** (`StateMode.Instance`), with its data and its function table. The class of the
-  state is derived from the host's `ProgramInstance`, so the object that the program passes to all of its functions is
-  what the host knows a run by: the functions that the C library imports are those of `HostedImports`, which take it
-  as one more parameter at the end. So a system call or a `malloc` looks for no host by its thread. That a program's
-  data is in an object and not in static fields costs no time that could be measured (zlib, LZ4, SQLite, Lua).
-- **Each thread of a run has an object too**, a copy of the first one's (`ProgramInstance.CreateThread`): the data and
-  the function table that the copies refer to are the same, and the thread pointer and the address of [the thread-local
-  variables](compiler-memory-and-calls.md#addresses-of-the-host) are fields that each thread sets anew as it begins (`RunThread`, which is
-  generated). They need no look at a `[ThreadStatic]` field, as those of other programs do.
-- **The assembly refers to `Rilica.LinuxSyscalls`**, and so does the application: its types are what several programs
-  and their application have in common, such as the options that a method of the application's makes for either of two
-  programs. What the program uses of `Rilica.Runtime` is in the assembly itself ([One assembly with all that it
-  uses](#one-assembly-with-all-that-it-uses)), since nobody outside has to do with it, and what is written for a
-  program by the compiler and what it calls there have to be of one version. What the assembly asks of
-  `Rilica.LinuxSyscalls` is little (`HostedProgram`, `ProgramInstance`, `HostedImports`), and stays as it is, so that
-  a program that was compiled before runs with a newer host.
-- **The program's pointers are addresses of the process**: a buffer is read and written where it is, and a memory of
-  its own would protect the application from little, since a recursion without an end or an access past that memory
-  ends the process in either case.
-- **It can be compiled ahead** (Native AOT) with the application, and trimmed: nothing looks for a type by its name.
-- **What is refused**: what `--executable` refuses, that option itself, `--static-link`, callbacks, a program with a
-  memory of its own, and one of WebAssembly.
+  These methods mirror `HostedProgram`, allowing an application to pass around a hosted program without naming its
+  concrete type. All implementation is C# in `Rilica.LinuxSyscalls`
+  ([A program inside of an application](linux-syscalls.md#a-program-inside-of-an-application)); none of it is generated
+  IL, just as with [standalone executables](#a-program-that-starts-by-itself).
+- **Per-run state.** Each run has its own instance state (`StateMode.Instance`) holding its data image and function
+  table. The state class derives from the host's `ProgramInstance`, so the object passed to every compiled function also
+  identifies the run to the host: C library imports bind to `HostedImports`, which accept it as a trailing parameter.
+  System calls and `malloc` therefore need no per-thread host lookup. Storing program data in an instance object rather
+  than static fields adds no measurable overhead (zlib, LZ4, SQLite, Lua).
+- **Per-thread state.** Each thread of a run also gets its own object, copied from the run's state
+  (`ProgramInstance.CreateThread`): all copies share the same data image and function table, while the thread pointer
+  and the address of [thread-local variables](compiler-memory-and-calls.md#addresses-of-the-host) are fields initialized
+  when each thread starts (in generated `RunThread`). This avoids `[ThreadStatic]` lookups used in other modes.
+- **Dependencies.** The assembly references `Rilica.LinuxSyscalls`, as does the application, sharing common types (such
+  as options objects constructed for multiple programs). Used parts of `Rilica.Runtime` are statically linked into the
+  assembly ([One assembly with all that it uses](#one-assembly-with-all-that-it-uses)), since callers do not interact
+  with it and generated code must match its runtime version. The assembly depends on only a small, stable surface of
+  `Rilica.LinuxSyscalls` (`HostedProgram`, `ProgramInstance`, `HostedImports`), so previously compiled programs run with
+  newer hosts.
+- **Address model.** Hosted programs use host process addresses: buffers are read and written in place, and isolated
+  linear memory would protect the application little, since unbounded recursion or out-of-bounds access ends the process
+  either way.
+- **AOT and trimming.** Hosted programs can be compiled with Native AOT and trimmed alongside the application, since
+  nothing looks up types by name.
+- **Rejected configurations**: everything `--executable` rejects, plus `--executable` itself, `--static-link`,
+  callbacks, linear-memory mode, and WebAssembly inputs.
 
 ## An assembly for Rulidot's host
 
-`CompilerOptions.Host` (`rilica compile --host rulidot`) says which host starts the assembly. The functions are
-compiled the same for either host; what is around them is what the host asks for. Rulidot's host starts an assembly
-of the shape that its own compiler of WebAssembly writes and asks it for nothing but that shape, so an assembly of
-the shape, with a description of the program in it, is a kernel that host starts as it is
-([the study](../kernel-direct-cil.md), The conventions of the generated code). Nothing of Rulidot is changed for it.
+`CompilerOptions.Host` (`rilica compile --host rulidot`) selects the host that loads the assembly. Functions compile
+identically for either host; only the surrounding scaffolding adapts to host conventions. Rulidot's host loads
+assemblies matching the layout its own WebAssembly compiler produces and requires nothing beyond that layout, so an
+assembly of that shape with an embedded program description boots directly as a kernel
+([the study](../kernel-direct-cil.md), *The conventions of the generated code*). Rulidot itself needs no changes.
 
 | | |
 |---|---|
-| `Wasm.State` | The state's fields under the host's names (`Mem`, `MemMask`, `Table`, ...), the globals by their numbers (`G0` is the stack pointer), a delegate for each import (`I0`, ...), the methods that call the imports, and literal fields that say what was compiled |
-| `Wasm.F0`, `Wasm.F1`, ... | The functions, as for any host |
-| `Wasm.Binding` | The host's `WasmBinding` for this code: the host sets and reads the state, binds the imports, fills the table and takes the exports through it, all by numbers |
-| `Wasm.Stub` | What an import that the host does not serve is bound to: a trap, or a value |
-| The resource `Wasm.Module` | The description that gives the numbers their meaning |
+| `Wasm.State` | State fields under Rulidot's names (`Mem`, `MemMask`, `Table`, ...), numbered globals (`G0` is the stack pointer), a delegate per import (`I0`, ...), import-calling methods, and literal fields recording compilation metadata |
+| `Wasm.F0`, `Wasm.F1`, ... | Compiled functions, identical to any other host |
+| `Wasm.Binding` | Rulidot's `WasmBinding` for this assembly: the host reads/writes state, binds imports, populates the table, and accesses exports through it by numeric index |
+| `Wasm.Stub` | Fallback bindings for imports the host does not supply: a trap or a default value |
+| Resource `Wasm.Module` | Module description giving those numeric indices their meaning |
 
-- **The description is a WebAssembly module without code**, which is what the host reads of a program it has the
-  compiled code of: the memory the program asks for, the imports and the exports by their numbers, the table's
-  functions, the globals and what they begin as, the initial memory, and custom sections (a kernel's initramfs,
-  command line and data disk: `--custom-section`). `ModuleDescription` writes it from the linked program, as the
-  module of a 64-bit memory and table that a linker for `wasm64` writes. Every function is in it with its name, in
-  the order of the methods: the host's tools find a function's method by its number. A function type is there
-  once, so that its number is its position, which is how the host numbers the types for the table's entries and
-  what a call through a pointer compares. A 128-bit integer in a signature is described as the format's vector
-  type: as wide, and no other type's.
-- **An import** is called through a delegate of the framework's `Func` or `Action` for its signature, which are the
-  types of the delegates the host gives. Or a type answers the import's module (`--provider`): its `Open()` gives
-  an object for an instance of the program, and the code calls that object's methods with nothing in between, as
-  Rulidot's kernels call their CPU for guest code and their drivers. A provider's assembly is read, not loaded,
-  and it names what it provides in its metadata (`Rulidot.ImportProvider`). The object may be of a class of
-  another assembly, which is read for its methods the same way (one of the provider assemblies given, or the file
-  beside the provider's). A module is answered once: a later `--provider` takes an earlier one's place for it.
-- **Libraries of C# for a kernel** (`KernelModules`, `rilica modules`) are linked by such providers. Rulidot
-  links a library's methods into a kernel as hooks of its initialization and as files of procfs, and a library's
-  class as its input driver; the libraries are read with System.Reflection.Metadata, the hooks numbered as
-  Rulidot's own linker numbers them, and two small assemblies are written with the compiler's own writer: one
-  whose `Open()` gives Rulidot's object for the hooks with a delegate for each, one whose `Open()` gives Rulidot's
-  object for the input with the library's driver. What the kernel's side needs is C that is linked with the
-  kernel, and gets the hooks as a list ([kernel.md](../kernel.md), Libraries of C#).
-- **The assembly is merged afterwards**, by ILRepack as Rulidot's own are, with the providers' assemblies and with
-  `Rilica.Runtime`: the host looks a provider's type up in the kernel's assembly, and its load context finds no
-  assembly for the kernel but its own runtime.
-- **What is the host's.** The function table is Rulidot's (its entries are laid out as Rilica's). A trap is the
-  host's exception (`WasmOps.Unreachable`, `IndirectCallTrap64`), which its other code knows. A wait on a word of
-  the memory and the wake-up are the host's (`WasmOps.AtomicWait32`, `AtomicNotify`): the host itself wakes a CPU
-  that waits so. Every other helper stays `Rilica.Runtime.Ops`.
-- **A memory that several instances run on** has its initial content put there once. The linker gives such a
-  program (`--shared-memory`) a word after its data, `__wasm_init_memory_flag`; the description's data segments
-  are passive, and its start function `__wasm_init_memory`, which the compiler writes, copies them under that
-  word: 0 before, 1 while an instance copies, 2 once the memory is initialized. It is how wasm-ld writes the start
-  of a shared memory, and the host is used to it: it reads the word before it makes an instance for another CPU.
-- **The identity.** The host takes an assembly for the program and the compiler it says it is of: `__compilation`
-  is a hash of the hash of the compiler's source, the description's length and the SHA-256 of each mebibyte of
-  it. The description carries a hash of the code (the custom section `rilica.code`) and of the providers
-  (`rulidot.modules`: their assemblies, and the assembly of the class a provider opens where that is another),
-  so other code is another compilation. The compiler's source is Rulidot.Runtime's, whose
-  hash is read from the runtime the assembly is made for (`--rulidot-runtime`): an assembly is for one build of
-  that source, and is compiled again when it changes, as Rulidot's own are saved again.
-- The assembly is for a guarded memory only (`__guardedMemory`), and has every function whole
-  (`__splitFunctions` is false: no method is past the JIT's limits, and crossgen2 takes them as they are).
+- **Module description.** Stored as a code-less WebAssembly module — what Rulidot reads for precompiled code — detailing
+  memory requirements, numbered imports and exports, table functions, globals and their initial values, initial memory,
+  and custom sections (such as a kernel's initramfs, command line, and data disk via `--custom-section`).
+  `ModuleDescription` generates it from the linked program in the 64-bit memory and table format produced by a `wasm64`
+  linker. Every function appears by name in method order so host tools can map function indices to methods. Each
+  distinct function signature appears once so its index equals its position, matching how Rulidot numbers types for
+  table entries and indirect-call checks. A 128-bit integer in a signature is encoded as WebAssembly's vector type
+  (matching width and distinct from other types).
+- **Imports and providers.** Imports are invoked through standard `Func` or `Action` delegates matching their
+  signatures, as supplied by Rulidot. Alternatively, a `--provider` assembly can implement an import module: its
+  `Open()` returns an object per program instance, and compiled code calls that object's methods directly without
+  delegate indirection (as Rulidot kernels call their guest CPU and drivers). Provider assemblies are read via metadata
+  rather than loaded, declaring what they provide via `Rulidot.ImportProvider`. The returned object may belong to a
+  class in another assembly, which is inspected the same way (from the given provider assemblies or beside the provider
+  assembly). Each module has one provider; a later `--provider` overrides an earlier one.
+- **C# kernel libraries** (`KernelModules`, `rilica modules`) are linked via such providers. Rulidot links C# library
+  methods into a kernel as initialization hooks and procfs files, and a C# class as its input driver. `rilica` inspects
+  those libraries with `System.Reflection.Metadata`, numbers hooks identically to Rulidot's linker, and writes two small
+  provider assemblies using its own writer: one whose `Open()` returns Rulidot's hooks object populated with delegates,
+  and one whose `Open()` returns Rulidot's input object wrapping the library's driver. On the kernel side, a C file
+  linked into the kernel receives the hooks list ([kernel.md](../kernel.md), *Libraries of C#*).
+- **Post-compile merging.** The output assembly is merged afterwards with `ILRepack` (matching Rulidot's own pipeline)
+  together with provider assemblies and `Rilica.Runtime`: Rulidot resolves provider types from the kernel assembly, and
+  its load context resolves no external assemblies for the kernel other than its own runtime.
+- **Host-owned components.** The function table is Rulidot's (matching Rilica's entry layout). Traps throw Rulidot's
+  exceptions (`WasmOps.Unreachable`, `IndirectCallTrap64`), which the rest of Rulidot recognizes. Atomic memory wait and
+  notify use Rulidot's helpers (`WasmOps.AtomicWait32`, `AtomicNotify`) so the host wakes waiting CPUs directly. All
+  other runtime helpers remain on `Rilica.Runtime.Ops`.
+- **Shared-memory initialization.** Memory shared across multiple instances is initialized once. For `--shared-memory`,
+  the linker appends a flag word `__wasm_init_memory_flag` after the data; the description marks data segments as
+  passive, and the compiler-generated start function `__wasm_init_memory` copies them under that flag: 0 before, 1 while
+  an instance copies, 2 once initialized. This matches `wasm-ld`'s shared-memory startup convention, which Rulidot
+  checks before creating instances for additional CPUs.
+- **Compilation identity.** Rulidot verifies that an assembly matches its program and compiler via `__compilation`, a
+  hash of the compiler source hash, the description's length, and the SHA-256 of each mebibyte of the description. The
+  description embeds hashes of the code (custom section `rilica.code`) and of all providers (`rulidot.modules`: provider
+  assemblies plus any separate assembly containing a class opened by a provider), so different code yields a different
+  identity. The compiler source hash comes from the target `Rulidot.Runtime` (`--rulidot-runtime`): each assembly targets
+  one build of that runtime and must be recompiled when it changes, just as Rulidot re-caches its own kernels.
+- The assembly supports guarded memory only (`__guardedMemory`) and keeps every function intact (`__splitFunctions` is
+  `false`: no method exceeds JIT limits, and `crossgen2` compiles them as-is).
 
 ## What is not compiled
 
-A program that has something the compiler does not compile gets no assembly, and the compiler says everything it
-found, not the first thing: what a new kind of program lacks is known from one run.
+When a program contains unsupported constructs, no assembly is emitted, and the compiler reports every issue found rather
+than stopping at the first — so a single run shows everything a new kind of program needs.
 
 ```text
 rilica: error: 3 functions have what is not supported (3 kinds):
@@ -381,24 +387,23 @@ rilica: error: 3 functions have what is not supported (3 kinds):
       in where (tls.c:6)
 ```
 
-- Every function is looked at (`ModuleCompiler.CompileBodies`), and every instruction of it: an instruction that
-  fails is noted with its function and its source line (`CompileProblem`), and the next one is compiled. The same
-  thing in one function is noted once.
-- An instruction, a type of value or inline assembly that is not supported would stop the analysis of its function
-  before any code: `FunctionCompiler.CheckValues` finds those first, with the code that compiles them (`CilTypes.Of`,
-  `InlineAssembly.TryParse`), so that nothing says twice what is supported.
-- A function whose signature has such a type is declared as a function of nothing, so that the functions that call
-  it are still compiled and report what they have themselves.
-- `CompileException.Problems` has the list; its message groups it by what is not supported, the most frequent first.
+- Every function (`ModuleCompiler.CompileBodies`) and every instruction in it is checked: each failing instruction is
+  recorded with its function and source line (`CompileProblem`), and compilation continues to the next. Duplicate
+  problems of the same kind within one function are reported once.
+- Unsupported instructions, value types, or inline assembly would otherwise abort function analysis before code
+  generation: `FunctionCompiler.CheckValues` checks them first using the same compilation routines (`CilTypes.Of`,
+  `InlineAssembly.TryParse`), so support rules are never duplicated.
+- Functions with unsupported signature types are declared with an empty signature (`void()`), allowing callers to still
+  be compiled and report their own issues.
+- `CompileException.Problems` holds the list; its message groups entries by unsupported construct, most frequent first.
 
 ## Calls that cannot work
 
-A program can call what is there and does not work where it is going to run: `fork` in a process of .NET's is
-compiled, linked and answered `ENOSYS`. The one who builds the program is to know that before it is run, so a header can
-say it: clang's attributes `warning("...")` and `error("...")` on a declaration, which the IR has as the function's
-attributes `dontcall-warn` and `dontcall-error`. clang leaves telling it to the code generator, which sees the calls
-that are left after the optimizations, and which does not run for `-emit-llvm`; so the compiler tells it, before it
-compiles the functions (`ModuleCompiler.CheckCalls`):
+A program can call functions that exist and link cleanly yet cannot work in the target environment: `fork` in a .NET
+process compiles, links, and returns `ENOSYS`. To report this at build time, headers can annotate declarations with
+Clang's `warning("...")` and `error("...")` attributes, which appear in IR as `dontcall-warn` and `dontcall-error`.
+Clang defers reporting these to its code generator (which sees only calls surviving optimization) and does not run it
+under `-emit-llvm`; Rilica therefore reports them before compiling functions (`ModuleCompiler.CheckCalls`):
 
 ```text
 warn: rilica[0] start (program.c:8) calls fork: it cannot work, since the process is that of .NET and cannot be copied; posix_spawn, system and popen start another program
@@ -407,38 +412,37 @@ rilica: error: 1 function has what is not supported (1 kind):
       in parse (parser.c:120)
 ```
 
-- A warning is logged once for each function and what it calls, with the line of the first such call where the program
-  has lines (`-g`); an error is one more thing that is not compiled (above), and no assembly is written.
-  `rilica compile --unsupported-calls error` (`CompilerOptions.UnsupportedCalls`) makes the warnings errors, and `ignore`
-  says nothing of either: a call is a call then, and does at run time what it does.
-- The mark is that of the declaration in the module of the call, or of what an alias of that module names, and not
-  that of the definition it is linked to: a library's own calls of `fork` were compiled without the header that marks
-  it, and are not told. A program that has a function of a marked name itself, and includes the header, is warned as
-  well, as it would be by clang.
-- An address that is taken is no call: what a program calls through a pointer or a table is not told.
-- A mark that begins with `[one thread]` is of what cannot work in a program that one thread runs. It is told only where
-  that is so: `pthread_create` works in a program whose pointers are addresses of the host, unless a register global or
-  its state in an object keeps it to one thread (`ModuleCompiler.RunsOnSeveralThreads`). [A program that an application
-  runs](#a-program-that-an-application-runs) has threads although its state is an object.
-- A [call that must be a tail call](compiler-memory-and-calls.md#calls-that-must-be-tail-calls) and passes the address of a variable of the caller is
-  told in the same way, without a mark, once for each function.
-- Where LLVM links the modules into one (`--lto`), one module's declaration takes the place of the others'. The marks of
-  all are put on it (`ModuleLoader.KeepMarks`), so there the calls of a module without the mark are told as well. Of a
-  function that is defined in one of those modules (a C library given with `--whole-archive`) the marks are lost.
+- Warnings are logged once per `(function, callee)` pair, showing the line of the first call when debug lines (`-g`) are
+  present; errors are treated as unsupported items (above) and prevent emitting an assembly.
+  `rilica compile --unsupported-calls error` (`CompilerOptions.UnsupportedCalls`) turns warnings into errors, and
+  `ignore` suppresses both so calls execute normally at run time.
+- Annotations come from the declaration in the calling module (or the target of an alias in that module), not from the
+  linked definition: a library's internal calls to `fork` compiled without the annotated header are not flagged. A
+  program that defines a function with a marked name and includes the header is still warned, matching Clang.
+- Taking a function's address is not a call: indirect calls through pointers or tables are not flagged.
+- Annotations beginning with `[one thread]` apply only to single-threaded programs and are reported only in that mode:
+  `pthread_create` works in host-addressed programs unless a register global or instance state restricts the program to
+  one thread (`ModuleCompiler.RunsOnSeveralThreads`). [Hosted programs](#a-program-that-an-application-runs) support
+  multiple threads despite using instance state.
+- A [mandatory tail call](compiler-memory-and-calls.md#calls-that-must-be-tail-calls) that passes the address of a
+  caller's local variable is reported the same way, without an annotation, once per function.
+- Under LLVM LTO (`--lto`), one module's declaration replaces the others'. `ModuleLoader.KeepMarks` merges annotations
+  from all modules onto it, so calls from unannotated modules are flagged too. Annotations on functions defined in one
+  of those modules (such as a C library linked with `--whole-archive`) are lost.
 
-**An import that nobody has.** An import module is bound to a type by names alone (`--import`), and the runtime looks a
-method up when the JIT first compiles a function that calls it: one that is not there is a `MissingMethodException` in
-the middle of a run. With the type's assembly at hand (`rilica compile --reference FILE`, as often as there are
-assemblies; `CompilerOptions.References`), the compiler reads it with System.Reflection.Metadata, without loading it, and
-fails with every import that the type has no public static method of the name for, and who refers to it:
+**Unresolved host imports.** Import modules bind to host types by name alone (`--import`), and the runtime resolves
+methods lazily when the JIT first compiles a calling function — so a missing method throws `MissingMethodException`
+mid-run. When host assemblies are supplied (`rilica compile --reference FILE`, repeatable;
+`CompilerOptions.References`), the compiler reads them with `System.Reflection.Metadata` without loading them and fails
+with every import missing a matching public static method, along with its referencing module:
 
 ```text
 rilica: error: Rilica.LinuxSyscalls.SyscallImports (Rilica.LinuxSyscalls) has no public static method for these imports of the module 'env':
   deflate (referenced by archive.bc)
 ```
 
-Only names are compared, not signatures. It serves any host's type, and what no header marks: a function that was
-forgotten in the link is an import too, and so is one that a library refers to by itself and does not have.
+Only method names are checked, not signatures. This works for any host type and catches issues no header marks — such as
+a function omitted from the link, or an internal reference a library itself does not define.
 
-musl's sysroot has marks (below). A kernel uses the same attributes for its checks at compile time
-(`BUILD_BUG_ON`), whose calls are gone after the optimizations where the check holds.
+musl's sysroot includes these annotations. Kernels use the same attributes for compile-time checks (`BUILD_BUG_ON`),
+whose calls are optimized away when the check holds.

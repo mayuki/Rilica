@@ -4,21 +4,20 @@
 
 ## A model of the IR of its own (`Rilica.IR`, `Rilica.Llvm`)
 
-Everything after the reader works on a managed model of the IR: modules, variables with their initializers,
-functions, blocks, instructions, constants, and types that carry their layout (size, alignment, the offsets of a
-structure's elements).
+Everything downstream of the reader operates on a managed IR model: modules, global variables with initializers,
+functions, basic blocks, instructions, constants, and types carrying resolved layout (size, alignment, and struct field
+offsets).
 
-- **libLLVM only parses,** unless it is asked for more (Link-time optimization, below). `Rilica.Llvm` reads bitcode
-  (or IR as text) through LLVM's C API and converts a module whole; nothing of LLVM is kept afterwards. Each read
-  has an LLVM context of its own, so modules are read on several threads: the kernel's 1,150 files in about 4
-  seconds on 4 cores.
-- **The linker and the compiler are plain C#.** They are tested without native code, and the native dependency is
-  one project. A reader of bitcode written in C# could take its place without anything else changing.
-- **Layout comes with the type.** The reader asks LLVM's data layout for every size and offset once, so nothing
-  later has to know the data layout string.
-- **A block ends with a branch,** and nothing but a branch, a `switch` or a return ends one. LLVM's `invoke`, a call
-  that an exception may come out of, is both: it gives a value and goes to one of two blocks. It is read as the call
-  between two marks and an ordinary branch (`Unwinding`), all in the block of the `invoke`:
+- **libLLVM only parses** unless `--lto` is requested (Link-time optimization, below). `Rilica.Llvm` reads bitcode or
+  textual IR via LLVM's C API, converts each module completely, and releases LLVM objects immediately. Each read uses
+  its own LLVM context so modules load in parallel—the kernel's 1,150 files take ~4 seconds on 4 cores.
+- **Pure C# linker and compiler.** Both are tested without native code, isolating the native dependency to one project;
+  a managed bitcode reader could replace `Rilica.Llvm` without touching downstream code.
+- **Precomputed layout.** The reader queries LLVM's data layout once per type, so later stages never parse data layout
+  strings.
+- **Uniform block terminators.** Every block ends in a branch, `switch`, or `return`. LLVM's `invoke`—which both
+  produces a value and branches on unwind—is lowered during reading to a normal call bracketed by two markers and a
+  plain branch (`Unwinding`) inside the same block:
 
   ```llvm
   call void @llvm.rilica.unwind.begin()
@@ -27,226 +26,183 @@ structure's elements).
   br i1 %landed, label %pad, label %normal
   ```
 
-  No analysis of the ways through a function needs to know of exceptions so: the block with the landing pad is reached
-  by a branch as any other, and a value it uses is live to the end of the block of the call. `landed` computes nothing.
-  A pass knows neither mark, and takes both for calls that read and write memory, so it moves no load or store over
-  them. What a pass puts at the end of such a block, though, is behind the call, and is not run where an exception came
-  out of it, which the compiler sees to. `landingpad` (`LandingPadInst`) and `resume` are instructions of the model until the
-  linker has made of them what is compiled ([Exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
-- **Which libLLVM.** The version of the library must be at least that of the clang that wrote the bitcode. It is
-  pinned to 22.1.8, the clang that builds Rulidot's kernel (`Directory.Packages.props`); the package of 23 needs a
-  libxml2 that current LTS distributions lack. On macOS the package's library does not load: it names Homebrew's z3 by
-  a version that Homebrew has no more. `LlvmLibrary` then takes the one of Homebrew's `llvm@22`, which is the same
-  release, and says what to install where that is not there either.
+  Control-flow analyses therefore need no exception-specific logic: the landing pad is reached via a normal branch, and
+  values it uses stay live through the call block. `landed` emits no code. Optimization passes treat both markers as
+  opaque memory-reading/writing calls, preventing loads or stores from moving across them; anything a pass appends at
+  the end of the block runs after the call and is skipped on unwind, which the compiler handles. `landingpad`
+  (`LandingPadInst`) and `resume` remain in the model until the linker lowers them
+  ([Exceptions](compiler-memory-and-calls.md#exceptions-of-the-programs-language)).
+- **libLLVM version.** libLLVM must be at least as new as the `clang` that produced the bitcode. It is pinned to
+  22.1.8, matching the `clang` used for Rulidot's kernel (`Directory.Packages.props`); the LLVM 23 package requires a
+  `libxml2` absent on current LTS distributions. On macOS, the NuGet package fails to load because it links a Homebrew
+  `z3` version no longer shipped; `LlvmLibrary` falls back to Homebrew's `llvm@22` (the same release) and prints
+  install instructions if that is missing too.
 
 ### Link-time optimization
 
-A C compiler inlines and simplifies what it sees, which is a file at a time. `rilica compile --lto` has LLVM see the
-program: before anything is read into the model, LLVM links the modules into one (`ModuleLoader.LoadLinked`, what
-`llvm-link` does) and runs the passes of `-O2` over it (`default<O2>`, what `opt` does), and that one module is
-read. A function is then inlined into its callers in other files, and what follows from that is done: a kernel
-runs 2.6% fewer instructions over twelve of its paths, each of them fewer ([kernel.md](../kernel.md), Counted).
+C compilers optimize one file at a time. `rilica compile --lto` links bitcode modules into one via LLVM
+(`ModuleLoader.LoadLinked`, equivalent to `llvm-link`) and runs `-O2` (`default<O2>`, equivalent to `opt`) before
+reading into the managed model. Cross-file inlining and follow-on simplifications cut kernel instruction counts by 2.6%
+across twelve measured paths, reducing every path ([kernel.md](../kernel.md), Counted).
 
-- **Which modules.** Those that are certainly of the program: the objects, and the members of archives given
-  whole. A member of another archive is of the program only if something refers to what it defines, which is the
-  linker's to find, so those are read one by one as before, and so is an object of assembly, which is no IR. The
-  one module is where the first of them was in the order of the link, under the name `lto.o`.
-- **The linker is the same.** The one module goes through it like any other, with the rest. LLVM's linking
-  decides among the modules it is given as a linker does (a strong definition over a weak one, one of several that
-  may be merged, an error for two strong ones), and it gives functions and variables of the same name that are
-  local to their files names of their own.
-- **What a link of files has and this has not.** Modules whose flags differ are not linked by LLVM (a file
-  compiled with `-fshort-wchar` and one without): the compilation stops and says which. A linker script that
-  places sections by the names of files finds one file. The data is laid out anew and the functions are numbered
-  anew, so a map or a list of symbols of the link without it (`rilica map`, `rilica nm`, a kernel's `System.map`)
-  is not that of the program compiled with it.
-- **The target.** The passes ask LLVM's description of the target what an operation costs and what the target
-  has, as they did when the files were compiled, so the module's triple is looked up among the targets libLLVM
-  has. Without that they take the target for one they know nothing of, and may make code of vectors for one that
-  has none; a module of no triple, or of one libLLVM does not know, is optimized so all the same.
-- **An error of LLVM is an error of the compilation.** LLVM reports through a handler of the context, and without
-  one of its caller's it prints an error and ends the process.
-- **Not more than `-O2`.** `-O3` gained nothing over it in a kernel (`fork` 4% more instructions, the mean the
-  same, 8% more code). LLVM's own pipeline for a link (`lto<O2>`) left one function of the kernel with an
-  instruction that is not compiled here (an `insertvalue` of a structure), and is made for a program of which LLVM
-  is told what its host calls, so that everything else is local to it; the exports are not told to LLVM here.
-  Neither is done.
-- **What it costs.** LLVM's time: 80 seconds more for a kernel that is otherwise linked and compiled in under 10,
-  on the machine of [kernel.md](../kernel.md), Counted. And code: the CIL of the kernel is 41% more (13.8 MB for
-  9.8 MB), since a function that is inlined is still there for its other callers and for whoever takes its
-  address. So it is asked for, and not the default.
+- **Included modules.** Only modules unconditionally part of the program: standalone objects and `--whole-archive`
+  members. Regular archive members are pulled on demand by the linker, so they are still read individually, as are
+  assembly objects (not IR). The combined module replaces the first included module in link order as `lto.o`.
+- **Unchanged linker.** `lto.o` passes through `Rilica.Linker` alongside the remaining inputs. LLVM resolves
+  inter-module conflicts among its inputs (strong over weak, mergeable definitions, duplicate-strong errors) and
+  disambiguates file-local symbols with colliding names.
+- **Differences from per-file linking.** LLVM refuses modules with mismatched module flags (e.g., `-fshort-wchar` vs.
+  not) and fails compilation naming the offender. Linker scripts matching sections by filename see only `lto.o`. Data
+  layout and function indices change, so symbol lists or maps from non-LTO links (`rilica map`, `rilica nm`,
+  `System.map`) do not match LTO builds.
+- **Target info.** Passes query LLVM's target machine for operation costs and features, so the module's triple is
+  resolved against libLLVM's registered targets. Without it, LLVM assumes an unknown target and may emit vector ops
+  for scalar targets; modules with missing or unknown triples are still optimized under that fallback.
+- **Error handling.** LLVM diagnostics are routed through a context handler so errors fail compilation instead of
+  printing and aborting the process.
+- **Why `-O2` only.** `-O3` brought no net kernel win (`fork` ran 4% more instructions, mean unchanged, code 8%
+  larger). LLVM's `lto<O2>` pipeline left an unsupported struct `insertvalue` in one kernel function and assumes all
+  non-exported symbols are internal, whereas Rilica does not pass export lists to LLVM. Both are skipped.
+- **Cost.** LTO adds ~80 seconds of LLVM time on a kernel that otherwise links and compiles in under 10 seconds (on the
+  [kernel.md](../kernel.md) Counted machine) and grows kernel CIL by 41% (13.8 MB vs. 9.8 MB) because inlined
+  functions remain emitted for other callers and address-taken references. It is therefore opt-in.
 
 ## Objects of WebAssembly (`Rilica.Wasm`)
 
-What is no bitcode in a link is an object of WebAssembly: the few files of assembly of a kernel port, which
-clang's assembler makes objects of, and what a library was shipped as (wasi-sdk's `libc.a` has one object among
-its bitcode, `atexit.o`). They are read into modules of the IR like everything else, so the kernel's sources and
-build need no change for them, and a library is linked as it is:
+Non-bitcode WebAssembly objects—a kernel port's assembly files from clang's assembler, or shipped library objects such
+as `wasi-sdk`'s `atexit.o` inside `libc.a`—are read into the same IR model, requiring no source or build changes:
 
-- A data segment (an `.incbin`, a table) becomes a variable in the segment's section; a symbol inside it is the
-  variable or an alias of a place in it; a relocation becomes a constant that names its symbol.
-- A function's code is translated in one pass. WebAssembly's code is for a stack and its control flow is nested
-  (blocks, loops, ifs, and branches out of them); the IR has values and basic blocks. The pass keeps the stack and
-  the locals as values of the IR. Where two ways meet (the end of a block, of an if) a local that is not the same
-  value on each of them becomes a phi, and so does the value that the block leaves. At the start of a loop the
-  locals that the loop sets are phis, which get their values at the loop's end, when the branches back to the
-  start are known. Code that is not reached (what follows a branch, up to the end of its block) is passed over.
-- An access to a global of the WebAssembly module (`__stack_pointer`, a port's `current`) becomes a call of
-  `rilica.global.get.NAME` or `rilica.global.set.NAME`. A call through the table is a call through a pointer: a
-  function's address is its number in the table for both.
-- The instructions are those of WebAssembly 1.0, the sign extensions, the conversions that do not trap and the
-  copying and filling of memory, which is what clang's back end writes of C and C++ for the features it has by default,
-  and the calls that return (`return_call`, `return_call_indirect`), which it writes with `-mtail-call`: each is a call
-  that [must be a tail call](compiler-memory-and-calls.md#calls-that-must-be-tail-calls).
-  WebAssembly's meaning is kept where the IR's is less: the count of a shift is taken modulo the width, the
-  remainder of a division by -1 is zero, the smaller and the larger of two numbers with a fraction are the IR's
-  `minimum` and `maximum`. A conversion to an integer of a number that the integer cannot hold does not trap, as it
-  does not in code from bitcode.
-- A function with anything else (vectors, threads, exceptions, references, a block that takes values or leaves
-  more than one) is one that is not compiled: the object is read all the same, and the compiler tells of the
-  function with everything else it does not compile if the function is in the program.
-- The constructors that the object lists become the module's `llvm.global_ctors`, which the linker reads.
-- The object's memory says whether its addresses are of 64 bits or of 32.
+- Data segments (`.incbin`, tables) become globals in their section; internal symbols become the global or an offset
+  alias; relocations become symbolic constants.
+- Functions are translated in a single pass from WebAssembly's stack machine and structured control flow (`block`,
+  `loop`, `if`, branches) to SSA IR values and basic blocks. Value stack and locals are tracked as IR values; at merge
+  points (block/`if` ends), diverging locals and block results become phis. Loop headers create phis for loop-modified
+  locals and populate back-edge operands at loop end. Unreachable code after a branch up to the block end is skipped.
+- WebAssembly global accesses (`__stack_pointer`, a port's `current`) lower to `rilica.global.get.NAME` /
+  `rilica.global.set.NAME` calls. Indirect calls through the table become function-pointer calls, using table indices
+  as function addresses for both.
+- Supported instructions cover WebAssembly 1.0, sign-extension ops, non-trapping float-to-int conversions, bulk memory
+  copy/fill (everything clang emits by default for C/C++), and tail calls (`return_call`, `return_call_indirect` under
+  `-mtail-call`), which lower to [mandatory tail calls](compiler-memory-and-calls.md#calls-that-must-be-tail-calls).
+  WebAssembly semantics are preserved where LLVM IR is weaker: shift counts wrap modulo bit width, signed remainder by
+  -1 yields 0, float min/max use IR `minimum`/`maximum`, and out-of-range float-to-int conversions do not trap (as in
+  bitcode).
+- Functions using unsupported features (vectors, threads, exceptions, reference types, multi-value/parameterized blocks)
+  are marked uncompilable; the object still loads, and the compiler reports them only if linked into the program.
+- Object init functions become `llvm.global_ctors` for the linker.
+- The object's memory section determines 32-bit vs. 64-bit addressing.
 
-The conformance programs are run from objects too (compiled by clang's back end in place of read as bitcode) and
-held against the same native runs.
+Conformance tests also run from WebAssembly objects (compiled by clang's backend instead of bitcode) against native
+runs.
 
-For a port's assembly it is a bridge. The study's direction is C with built-ins in place of the assembly, and the
-same register globals serve that: C code can call `rilica.global.get.NAME` by an `asm` label today.
+For port assembly this serves as a bridge; the long-term direction is C with built-ins, which can already access the
+same register globals via `asm` labels for `rilica.global.get.NAME`.
 
 ## The linker (`Rilica.Linker`)
 
-It does what a linker of objects does up to the point where that one would write code: nothing is relocated,
-because the compiler runs afterwards and has every address as a constant. (With addresses of the host an address is
-known but for one number, the place of the program's data, and the link says what that is to be added to: The image,
-below.)
+`Rilica.Linker` performs object linking up to code relocation: no code is patched because the compiler runs afterward
+and embeds every address as a constant. (With `--address-model host`, addresses are fixed up to one base—the data
+segment's runtime address—recorded in relocations; see The image, below.)
 
-- **Archives** are read in the format of GNU's `ar` and LLVM's, thin ones included, and in that of the BSDs, which the
-  `ar` of macOS writes: a member's name is there before its content. The tables of symbols that they have are not used.
-  Every member is read, which says what it defines.
-- **Symbols.** Strong, weak and local definitions, declarations, aliases, the members of an archive that are
-  needed. They are resolved here and not by LLVM's linking of modules, which refuses modules whose flags differ
-  (the kernel is built with `-fshort-wchar`, the CPU's imports are not) and loses which module a variable came from.
-  (With `--lto` LLVM links what it can before the linker runs, which then has one module in place of those: Link-time
-  optimization, above.)
-  A name that members of two archives define is taken from the first archive, whichever member asks for it, as
-  wasm-ld takes it: a library put before the C library replaces what it defines of that one's (wasi-libc's printf
-  of long doubles is such a library).
-  A weak reference (`extern_weak`) takes no member: a program that asks `if (hook)` finds out whether it is linked with
-  `hook`, and the question must not be what links it, as it is not for lld. The name is null unless something else needs
-  the member that defines it. The same goes for the functions that the linker makes in place of a library's (`setjmp` and
-  the others that go with it). wasi-libc names a `main` with arguments weakly, so an archive that has the program's `main`
-  is to be given whole (`--whole-archive`), as with wasm-ld.
-  An exported name (`--export`, `--export-if-defined`) takes the member that defines it, whether the program names it or not.
-  What a member needs of those before it in the archives is taken before anything after it. The order decides where several
-  members define a name weakly: the first that is taken has it, and it is the same one as with lld.
-  A variable that several files define without a value (`-fcommon`) has the largest size and the largest alignment of these
-  definitions. One with a value takes its place, whatever its size, but a weak one does not.
-- **Modules for one address model.** A line of module-level assembly, `.ident "rilica.address-model=host"` (or
-  `isolated`), says that a module is for programs of that model (`Linker.ModelOf`). One archive can so have a function
-  for either: a member for another model is left out, and one for the program's is found before those for any. An object
-  for another model is an error that names it. [The `malloc` of musl's sysroot](linux-syscalls.md#a-malloc-that-is-nets) is made so.
-- **The target.** The triple of the modules says which calling convention the program has (`ProgramTarget`):
-  WebAssembly's (`wasm32-*`, `wasm64-*`) or that of Linux on AArch64 (`aarch64-*-linux-*`). A module of another
-  triple, and modules of two targets, are errors that name the module; one without a triple takes the others'.
-- **The functions an intrinsic calls.** A compiler makes `llvm.sin.f64` of a call of `sin`, and a target with no
-  instruction for it calls `sin` again. The intrinsics that are such calls (`Libcalls`: the trigonometric and
-  exponential functions, `pow`, `ldexp`) ask an archive for the function as a call of it would, so a program linked
-  with a C library has the library's function to call. A program without one is not wrong for that. `llvm.sincos.*`,
-  which clang makes of `sincos` since its version 21, is a call of both functions, as no C has one that returns the
-  two; `llvm.modf.*` is none, as the parts of a number take no more than a subtraction. The thread pointer is asked of
-  musl in the same way, for the intrinsic and for the assembly that reads it
+- **Archives.** Supports GNU `ar`, LLVM `ar` (including thin archives), and BSD `ar` (used on macOS, where member names
+  precede contents). Archive symbol indices are ignored; every member is read directly to determine its definitions.
+- **Symbols.** Resolves strong, weak, and local definitions, declarations, aliases, and on-demand archive members.
+  Done in Rilica rather than LLVM's linker because LLVM rejects mismatched module flags (the kernel uses
+  `-fshort-wchar` while CPU imports do not) and drops per-module provenance. (With `--lto`, LLVM pre-links eligible
+  modules into one input; see Link-time optimization, above.)
+  When two archives define the same symbol, the earlier archive wins regardless of which member referenced it, matching
+  `wasm-ld` (so a library placed before `libc`, such as `wasi-libc`'s long-double `printf`, overrides it).
+  Weak references (`extern_weak`) do not pull archive members: checking `if (hook)` tests linkage without causing
+  `hook` to be linked, matching `lld`, and resolves to null unless another reference pulls the member. The same applies
+  to linker-synthesized replacements (`setjmp` and friends). Because `wasi-libc` weakly declares `main` with arguments,
+  an archive containing `main` must be passed with `--whole-archive`, as with `wasm-ld`.
+  Exported symbols (`--export`, `--export-if-defined`) pull their defining archive members even if unreferenced by code.
+  Dependencies of a pulled member on earlier archives are resolved before later archives; among competing weak
+  definitions, the first pulled wins, matching `lld`.
+  Tentative definitions (`-fcommon`) take the maximum size and alignment across files; any initialized strong
+  definition overrides them regardless of size, while a weak one does not.
+- **Address-model-specific modules.** Module-level assembly `.ident "rilica.address-model=host"` (or `isolated`) tags a
+  module for one address model (`Linker.ModelOf`). A single archive can ship variants for both: non-matching members are
+  skipped, and matching members take precedence over model-agnostic ones. Passing a mismatched standalone object is an
+  error naming it. [musl's `malloc`](linux-syscalls.md#a-malloc-that-is-nets) uses this mechanism.
+- **Target.** Module triples determine the calling convention (`ProgramTarget`): WebAssembly (`wasm32-*`, `wasm64-*`)
+  or AArch64 Linux (`aarch64-*-linux-*`). Unsupported or mixed triples error naming the module; triple-less modules
+  inherit the others' target.
+- **Intrinsic libcalls.** Compilers lower `sin` to `llvm.sin.f64`, which targets without a hardware instruction lower
+  back to a `sin` call. `Libcalls` (trig, exp, `pow`, `ldexp`) pull matching archive members just like explicit calls
+  when a C library is linked, without failing when none is present. `llvm.sincos.*` (emitted by clang 21+) pulls both
+  `sin` and `cos` since C has no dual-return function; `llvm.modf.*` needs no libcall (just subtraction). The thread
+  pointer is pulled from musl the same way for both the intrinsic and assembly reads
   ([AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)).
-- **Sections.** Bitcode does not say which section a variable is in unless the source names one. The others are
-  named as LLVM's back end names them in an object: `.rodata.NAME`, `.data.NAME`, `.bss.NAME`. A variable is
-  zeroed data (`.bss.NAME`) when the back end would make it so: its value is zero or undef, or an aggregate of
-  nothing but those. clang writes an empty structure as undef, alone or inside what holds it, and the locks of a
-  kernel without lock debugging are empty structures. Minus zero is not zero bits and is data.
-- **The linker script.** The subset of GNU ld's language that lays out data: assignments, `PROVIDE`, output
-  sections with input descriptions (`KEEP`, `SORT`, `EXCLUDE_FILE`, patterns with character classes), `ALIGN`,
-  `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`, `BYTE` to `QUAD`. Without a script a default layout is used: a stack,
-  constants, data, zeroed data, and what is left of the last page of 64 KiB for a C library's heap to begin in, under
-  the names wasm-ld gives (`__stack_low`, `__stack_high`, `__data_end`, `__heap_base`, `__heap_end`, and
-  `__dso_handle`, the address by which C++ names the program when it registers a destructor).
-- **What is used most is first in the data of a program with addresses of the host** (`NearVariables`). Such a program has
-  the place of its data in a local and adds a variable's offset to it. An x64 instruction has any offset in it. One of
-  Arm64 has 4 KiB for an access of a byte and 32 KiB for one of 8 bytes, and an address is one instruction within 4 KiB; up
-  to 64 KiB it is one instruction more, and further two, each time, since the JIT does not keep such numbers in registers.
-  So nothing is left unused at the start of this data, as it is in a memory of the program's own, where null would point
-  there: the first variable has the offset 0, which costs nothing at all. And the variables of up to 4 KiB that code uses
-  by their names come before the others, constants, data and zeroed data among each other, in the order of their uses for
-  each byte of their size. A use in a loop counts eight times one outside of it, by the order of the blocks alone, and an
-  access eight times an argument, which is mostly a message's text. A linker of machine code has small data in one place
-  for the same reason (`.sdata`). Zeroed variables stay where they were if the program asks for `edata` or `__bss_start`,
-  and what the program names a section for stays there. With a memory of the program's own the stack is before the data, so that
-  all of it is far, and the order is that of the link.
-- **The ends of the program.** `etext`, `edata` and `end`, each also with a `_` before it, are what linkers of machine code
-  call the end of the text, of the data that is not zero and of everything, and `__bss_start` the start of the zeroed data.
-  They are there where a program refers to one as a variable and defines it nowhere. mruby finds out by the first two whether
-  a string is a constant of the program, which it need not copy. Text has no address, so `etext` is where the constants
-  begin. A thread's own variables lie behind `edata`, as they are not before it in machine code either. So does what a
-  program puts in sections of its own, which a linker of machine code has before `edata`.
-- **The stack is before the data** (wasm-ld's `--stack-first`). It grows downwards, and nothing checks how far. A program
-  that needs more than it has (1 MiB, and 8 MiB for an executable, or `--stack-size`) goes through the 64 KiB before it,
-  which nothing is in, and out of the memory: where the memory is guarded the process ends there, with the function that
-  recursed in the stack trace.
-  Behind the data the stack would be written over that, and the program would go on with what it finds there.
-- **The bounds of a section.** A program that makes a table of what its files put in a section finds it by
-  `__start_NAME` and `__stop_NAME`, which a linker defines where the section's name could be one of C's. Where a
-  program refers to one of the two and defines it nowhere, the default layout gives the section a place of its own, so
-  that the pieces of all modules lie together; without that they lie with everything else that is in a section of its
-  own name, in the order of the modules. With a script the two bound the output section of that name, and a symbol the
-  script defines itself is the script's. A weak reference to a section that is not there is null, and another is an
-  error. The variables that are a thread's own have no such bounds with addresses of the host.
-- **Layout as wasm-ld's.** The kernel is linked today by unkernel's patched wasm-ld, and the layout follows it
-  where the two could differ: the variables of one module that name a section are one chunk; the patterns of a
-  description that stand next to each other (`*(.data .data.*)`) are one, and take the chunks that match any of
-  them in the order of the link, where a sort and `EXCLUDE_FILE` begin other patterns (`*(.a SORT(.b.*) .c)` is
-  three); what a sort holds is sorted as one, and chunks of one name keep the order of the link; what one
-  description matches is aligned as its most aligned chunk; a symbol the program defines itself keeps its
-  definition. A section that the script does not place is placed after everything else with a warning, as wasm-ld
-  does (`LinkOptions.PlaceOrphans`). With this the kernels have every piece of data at the address wasm-ld gives
-  it ([kernel.md](../kernel.md), Against wasm-ld).
-- **The map.** The link keeps every chunk it placed with its module, its section and its members
-  (`LinkedProgram.Chunks`), and `LinkMap` writes them with the columns of wasm-ld's `-Map`: an output section, the
-  pieces in it, each piece's symbols (a name where it is defined: a definition that lost to another keeps its place
-  and has no symbol), then the table of functions by their numbers. `rilica ld -Map=FILE` writes it at the link
-  (what Kbuild passes with `CONFIG_VMLINUX_MAP`), and `rilica map BUNDLE` of a link that was kept, with the memory
-  the program starts with (`--image`) and a comparison with another linker's map (`--compare`).
-- **Text has no address.** Functions are in no section: the symbols that bound text bound empty ranges, as with
-  wasm-ld. `__start_NAME` and `__stop_NAME` of a section that has functions are the exception, since a program compares
-  them with the address of a function: libc++ puts its own `operator new` in a section to find out whether the program
-  has another, and refuses `new (std::nothrow)` then. The address of a function is its number, or that of its entry in the
-  table, so the functions of such a section get the last numbers, one after another, and the two names are what is around them.
-- **The function table.** A function whose address is taken gets a number, from 1, in the order the program names
-  them (module by module, data before code). In a program for Linux it is from 3: Linux says with 1 and 2 in place of a
-  handler that a signal is ignored or held (`SIG_IGN`, `SIG_HOLD`), and a handler with such a number would never be called. The same program gets the same numbers: a snapshot of the memory
-  holds them. They are not wasm-ld's numbers, which follow the relocations of each object (its code before its
-  data, in the order of the machine code): the two tables hold the same functions in another order, and nothing
-  outside a link reads a number. Where pointers are addresses of the host, one to a function is the address of its entry
-  ([Pointers to functions](compiler-memory-and-calls.md#pointers-to-functions)), and the number only says which entry that is.
-- **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
-  is zero where no segment lies.
-- **Relocations**, for a program whose pointers are addresses of the host only (`LinkOptions.AddressModel`,
-  [Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)). The image has the addresses of the layout, and
-  `LinkedProgram.Relocations` lists the words of it that are addresses, to which the place of the data is added when
-  the program is initialized. `ConstantEvaluator` finds them by computing with two numbers: a constant is a number
-  and so many times the place of the data, each modulo the constant's width. An address and an offset have the place
-  once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
-  32 bits (the tables of distances that clang makes for AArch64); null never had it. The entries of the functions are before
-  the data, so a pointer to a function is an address too, of a negative number.
-  What has it otherwise (an address cut to 32 bits, two addresses added, one with bits turned by `xor`) cannot be
-  written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
-  one cut to fewer bits is a value like others, and sums and `xor` of addresses are computed there. A word may be at any
-  address: that of a packed structure is not aligned.
-- **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
-  initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
-  and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
-  library) or its host, and a program with constructors that can do neither gets a warning. The functions of
-  `llvm.global_dtors` (C's `destructor` attribute) are not called, and the linker says so.
-- **Imports and exports.** A function that nothing defines is an import, of the module and name of its
-  `"wasm-import-module"` and `"wasm-import-name"` attributes (`env` and the symbol without them). A variable that
-  nothing defines is an error. A function that C declares without its parameters (`int sched_yield()`, as wasi-libc
-  does) is variadic in the IR for WebAssembly, with the mark `no-prototype`. As an import it has the type of a declaration
-  that says more, or else that of its first call, as wasm-ld's has, since the host has no variadic function for it.
-  Exports are what the command line names and the functions with a `"wasm-export-name"` attribute.
+- **Sections.** Bitcode globals without explicit sections are named like LLVM's backend: `.rodata.NAME`, `.data.NAME`,
+  `.bss.NAME`. A global goes to `.bss.NAME` if its initializer is zero, `undef`, or an aggregate solely of those
+  (clang emits empty structs as `undef`, including kernel locks without lock debugging). `-0.0` has non-zero bits and
+  stays in `.data`.
+- **Linker scripts.** Implements the GNU `ld` data-layout subset: assignments, `PROVIDE`, output sections with input
+  rules (`KEEP`, `SORT`, `EXCLUDE_FILE`, character-class patterns), `ALIGN`, `ADDR`, `SIZEOF`, `/DISCARD/`, `ASSERT`,
+  and `BYTE`–`QUAD`. Without a script, the default layout places stack, constants, data, BSS, and the remainder of the
+  final 64 KiB page for heap startup, exporting `wasm-ld` symbols (`__stack_low`, `__stack_high`, `__data_end`,
+  `__heap_base`, `__heap_end`, and `__dso_handle` for C++ destructor registration).
+- **Near-variable ordering in host-addressed programs** (`NearVariables`). Host-addressed code holds the data base in a
+  local and adds each global's offset. x64 encodes arbitrary offsets, but Arm64 immediates cover only 4 KiB (1-byte
+  access / address computation) and 32 KiB (8-byte access); offsets up to 64 KiB cost one extra instruction and larger
+  ones cost two every time, since the JIT does not cache them in registers. Unlike isolated memory (which reserves low
+  addresses for null), host-addressed data starts at offset 0 for free. Globals ≤ 4 KiB referenced by name are placed
+  first—mixing constants, data, and BSS—sorted by weighted uses per byte (in-loop uses weigh 8× by block order alone;
+  memory accesses weigh 8× arguments, which are mostly string literals), analogous to `.sdata` in native linkers. BSS
+  globals stay unmoved if the program references `edata` or `__bss_start`, and explicitly sectioned globals keep their
+  sections. In isolated memory, the stack precedes data so all globals are far, keeping link order.
+- **Program end symbols.** `etext`, `edata`, `end` (with or without leading `_`), and `__bss_start` are synthesized
+  when referenced as variables without definitions. `mruby` uses `etext`/`edata` to test whether a string is a constant
+  avoiding a copy. Since text has no address, `etext` marks the start of constants. Thread-local variables follow
+  `edata` (as in native binaries), as do custom-section globals (which native linkers place before `edata`).
+- **Stack placement.** The stack sits before data (`wasm-ld`'s `--stack-first`) and grows downward unchecked. Overflowing
+  it (1 MiB default, 8 MiB for executables, or `--stack-size`) crosses a 64 KiB empty gap and exits linear memory,
+  hitting the guard page and terminating with the recursing function in the stack trace instead of silently corrupting
+  data.
+- **Section bounds.** `__start_NAME` and `__stop_NAME` are defined for C-identifier section names used to build
+  cross-file tables. When referenced without a definition, the default layout groups all modules' pieces of `NAME`
+  together (otherwise custom-section globals stay in module order). Under a linker script, they bound the matching
+  output section unless defined by the script. Weak references to absent sections resolve to null; strong ones error.
+  Thread-local sections have no bounds under `--address-model host`.
+- **`wasm-ld` layout parity.** To match `unkernel`'s patched `wasm-ld`: a module's globals in a named section form one
+  chunk; adjacent patterns (`*(.data .data.*)`) form one group matching in link order while `SORT` and `EXCLUDE_FILE`
+  start separate groups (`*(.a SORT(.b.*) .c)` is three); `SORT` sorts as one stable group preserving link order on
+  ties; each rule aligns to its most-aligned chunk; program-defined symbols keep their definitions; unplaced sections
+  are appended with a warning (`LinkOptions.PlaceOrphans`). Kernels thus get exact `wasm-ld` addresses
+  ([kernel.md](../kernel.md), Against wasm-ld).
+- **Link map.** `LinkedProgram.Chunks` records every placed chunk with its module, section, and members. `LinkMap`
+  emits `wasm-ld -Map` columns—output section, chunks, winning symbols (losing definitions keep their space without a
+  symbol), and the indexed function table. `rilica ld -Map=FILE` writes it during linking (`CONFIG_VMLINUX_MAP`);
+  `rilica map BUNDLE` inspects a saved link, including its initial memory image (`--image`) and diffs against another
+  linker's map (`--compare`).
+- **Text has no address.** Functions occupy no sections, so text-bounding symbols span empty ranges (as in `wasm-ld`).
+  The exception is `__start_NAME`/`__stop_NAME` for function sections compared against function pointers (e.g., `libc++`
+  places its `operator new` in a section to detect overrides and disable `new (std::nothrow)`): those functions receive
+  contiguous trailing table indices bounded by the two symbols.
+- **Function table.** Address-taken functions receive indices starting at 1 in encounter order (module by module, data
+  before code)—or starting at 3 for Linux programs, since Linux reserves 1 and 2 for `SIG_IGN` and `SIG_HOLD`.
+  Numbering is deterministic for memory snapshots. Indices differ in order from `wasm-ld` (which follows per-object
+  relocations, code before data), though both contain the same functions and nothing external inspects raw indices.
+  Under `--address-model host`, a function pointer is the address of its table entry
+  ([Pointers to functions](compiler-memory-and-calls.md#pointers-to-functions)), with the index selecting that entry.
+- **Image.** Initializers evaluate to bytes; zero runs are omitted across all sections since uninitialized memory is
+  zero.
+- **Relocations** (host-addressed programs only; `LinkOptions.AddressModel`,
+  [Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)). The image stores layout-relative
+  addresses, and `LinkedProgram.Relocations` records words that must have the data base added at initialization.
+  `ConstantEvaluator` tracks each constant as `(offset, base_count)` modulo bit width: `base_count == 1` produces a
+  relocation; address differences cancel to `base_count == 0` (including 32-bit truncated jump/offset tables emitted by
+  clang for AArch64); null has `base_count == 0`. Function table entries precede data, so function pointers relocate
+  with negative offsets. Unrepresentable expressions in static initializers (32-bit truncated addresses, sums of two
+  addresses, addresses modified by `xor`) fail linking naming the variable; in runtime code they evaluate normally once
+  the base is added. Relocated words may be unaligned (e.g., in packed structs).
+- **Constructors.** `llvm.global_ctors` (C `constructor` attributes, C++ static initializers) are invoked by a
+  linker-generated `__wasm_call_ctors` sorted by priority then link order, matching `wasm-ld`. Only C-library startup
+  or the host calls it; programs with constructors and neither caller receive a warning. `llvm.global_dtors` (C
+  `destructor` attributes) are not called and trigger a warning.
+- **Imports and exports.** Undefined functions become imports using `"wasm-import-module"` and `"wasm-import-name"`
+  (defaulting to `env` and the symbol name); undefined variables error. C declarations without prototypes
+  (`int sched_yield()`, as in `wasi-libc`) appear in WebAssembly IR as variadic with `no-prototype`; as imports they
+  adopt a typed declaration's signature or else the first call site's signature (matching `wasm-ld`), since hosts
+  cannot implement variadic imports. Exports come from CLI flags and `"wasm-export-name"` attributes.

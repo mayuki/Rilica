@@ -1,9 +1,8 @@
 # Rilica
 
-Rilica (**A**ssorted tools for **CIL** and **IR**, spelled backwards) compiles LLVM IR directly to CIL (.NET IL).
-It is a linker and compiler toolkit that turns C, C++, and Rust source code built for Arm64 Linux
-(`aarch64-unknown-linux-musl`)—along with AArch64 assembly and prebuilt static libraries—into .NET assemblies,
-with no WebAssembly or native shared library in between.
+Rilica (**A**ssorted tools for **CIL** and **IR**, spelled backwards) links and compiles LLVM IR directly to CIL
+(.NET IL). It turns C, C++, and Rust built for Arm64 Linux (`aarch64-unknown-linux-musl`)—along with AArch64 assembly
+and prebuilt static libraries—into .NET assemblies, without WebAssembly or native shared libraries.
 
 ```text
 C / C++ / Rust (aarch64-unknown-linux-musl)
@@ -11,78 +10,73 @@ C / C++ / Rust (aarch64-unknown-linux-musl)
                                       └─ rilica compile ──▶ .NET assembly (JIT / ReadyToRun / Native AOT)
 ```
 
-With it, you can:
+Use it to:
 
-- **Convert programs to .NET executables** (`--executable`) that run via `dotnet` or publish as self-contained
-  Native AOT binaries on Linux, Windows, and macOS.
-- **Run programs inside a .NET application's process** (`--hosted`) with managed `Stream` I/O, cancellation,
-  concurrent runs, and optional in-process networking (`ProgramNetwork`) instead of spawning subprocesses.
-- **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) and call their functions directly
-  with zero-copy buffers, callbacks, threads, and no P/Invoke or native binaries.
+- **Build .NET executables** (`--executable`) that run via `dotnet` or publish as self-contained Native AOT binaries on
+  Linux, Windows, and macOS.
+- **Host programs in-process** (`--hosted`) with managed `Stream` I/O, cancellation, concurrent instances, and optional
+  in-process networking (`ProgramNetwork`), without spawning subprocesses.
+- **Compile C/C++/Rust libraries for C#** (`--address-model host`, `--static-link`) with zero-copy buffers, callbacks,
+  threads, and no P/Invoke or native binaries.
 
-Rilica began as a way to compile [Rulidot](https://github.com/mayuki/Rulidot)'s Linux kernel (`arch/wasm` from
+Rilica started as a way to compile [Rulidot](https://github.com/mayuki/Rulidot)'s Linux kernel (`arch/wasm` from
 [unkernel](https://github.com/pithings/unkernel)) straight from LLVM IR to CIL instead of through WebAssembly
-([docs/kernel-direct-cil.md](docs/kernel-direct-cil.md)). Support for `wasm32-wasip1` (WASI) and Rulidot's
-`wasm64` Linux kernels remains actively maintained alongside the primary Arm64 Linux workflow.
+([docs/kernel-direct-cil.md](docs/kernel-direct-cil.md)). `wasm32-wasip1` (WASI) and Rulidot's `wasm64` Linux kernels
+remain supported alongside the primary Arm64 Linux workflow.
 
 ## Highlights
 
-For a full matrix of supported instructions, language features, system calls, and limitations, see
-[docs/support-status.md](docs/support-status.md).
+Full support matrix and limitations: [docs/support-status.md](docs/support-status.md).
 
-- **Arm64 Linux programs with musl (`aarch64-unknown-linux-musl`).** Programs are linked against musl built as bitcode
-  (`eng/musl/build.sh`) and run on `Rilica.LinuxSyscalls` across Linux, Windows, and macOS. Files, directories,
-  `malloc` (backed by .NET `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`,
-  `eventfd`, `setjmp`/`longjmp`, threads (`pthread_create` / C11 threads with `--address-model host`), process-local
-  signals (`signalfd`, `setitimer`), and `posix_spawn`/`system`/`popen` (non-Windows) work; `fork` is not planned.
-  Real-world programs such as nginx, Lua, and busybox run this way.
-- **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux including exceptions
-  ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)) with bitcode `libc++` and `libc++abi`
-  (and without exceptions on WebAssembly). Rust works with `panic=abort` (`-Zbuild-std=std,panic_abort` using a
-  `rustc` matching LLVM 22; `panic=unwind` is not yet tested). Unsupported IR or missing symbols are reported upfront
-  per function rather than silently miscompiled.
-- **Standalone executables and Native AOT.** `rilica compile --executable` produces a single self-contained assembly
-  that `dotnet program.dll` runs as a normal process (e.g., busybox with 34 applets in 534 KB). Published through
-  `eng/executable/Executable.csproj` with Native AOT, it becomes a standalone native binary with no .NET runtime
-  required (3.0 MB, ~6 ms startup for `echo`). *(Experimental; CLI/API may change.)*
-- **In-process hosted execution.** `rilica compile --hosted` wraps a program as a .NET class (`RunAsync` / `Start`)
-  taking any `Stream` for stdin/stdout/stderr, supporting cancellation and multiple concurrent instances in one process.
-  Servers such as nginx can run on an application-private `ProgramNetwork` without opening any OS port.
+- **Arm64 Linux with musl (`aarch64-unknown-linux-musl`).** Links against bitcode musl (`eng/musl/build.sh`) and runs on
+  `Rilica.LinuxSyscalls` across Linux, Windows, and macOS. Supports files, directories, `malloc` (backed by .NET
+  `NativeMemory`), `<math.h>`, `<complex.h>`, `atexit`, sockets, pipes, `poll`, `epoll`, `eventfd`, `setjmp`/`longjmp`,
+  threads (`pthread_create` / C11 threads with `--address-model host`), process-local signals (`signalfd`, `setitimer`),
+  and `posix_spawn`/`system`/`popen` (non-Windows); `fork` is not planned. Runs real programs including nginx, Lua, and
+  busybox.
+- **C, C++, and Rust.** C compiles broadly. C++ works on Arm64 Linux with exceptions
+  ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language))
+  using bitcode `libc++` and `libc++abi` (and without exceptions on WebAssembly). Rust works with `panic=abort`
+  (`-Zbuild-std=std,panic_abort` on a `rustc` matching LLVM 22; `panic=unwind` is untested). Unsupported IR and missing
+  symbols are reported upfront per function rather than silently miscompiled.
+- **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
+  `dotnet program.dll` (e.g., busybox with 34 applets in 534 KB). Published via `eng/executable/Executable.csproj` with
+  Native AOT, it becomes a standalone native binary with no .NET runtime (3.0 MB, ~6 ms startup for `echo`).
   *(Experimental; CLI/API may change.)*
-- **Libraries called directly from C#.** Compiled with `--address-model host`, `--start`, and `--static-link`, a C
-  library shares the process address space and .NET's `NativeMemory` heap
-  ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls and `_Thread_local`, accepts
-  C# static methods via `Callbacks`, and exposes exported function pointers via `FunctionPointers`
-  ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
-- **AArch64 assembly and prebuilt static libraries.** Assembly files (`.S`), inline `asm`/`asm goto` in C, and
-  prebuilt AArch64 static libraries (`.a`) compiled by gcc or clang are lifted to IR automatically—covering scalar,
-  floating-point, NEON vector, CRC32, and AES/SHA cipher instructions (FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP,
-  mbedTLS, PHP, and 26 of 39 Alpine static libraries tested).
+- **In-process hosted execution.** `rilica compile --hosted` emits a .NET class (`RunAsync` / `Start`) accepting any
+  `Stream` for stdin/stdout/stderr, with cancellation and concurrent instances in one process. Servers such as nginx can
+  run on an application-private `ProgramNetwork` without opening an OS port. *(Experimental; CLI/API may change.)*
+- **C#-callable libraries.** With `--address-model host`, `--start`, and `--static-link`, a C library shares the process
+  address space and .NET's `NativeMemory` heap
+  ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-malloc-that-is-nets)), supports multi-threaded calls
+  and `_Thread_local`, accepts C# static methods via `Callbacks`, and exposes exported function pointers via
+  `FunctionPointers` ([samples/ZlibFromCSharp](samples/ZlibFromCSharp)). *(Experimental; CLI/API may change.)*
+- **AArch64 assembly and prebuilt static libraries.** `.S` files, inline `asm`/`asm goto`, and prebuilt AArch64 `.a`
+  archives from gcc or clang are lifted to IR automatically—covering scalar, FP, NEON vector, CRC32, and AES/SHA cipher
+  instructions (FFmpeg, dav1d, x264, OpenSSL, OpenBLAS, GMP, mbedTLS, PHP, and 26 of 39 Alpine static libraries tested).
 - **Performance.** Across 11 benchmarked C programs (zlib, Zstandard, LZ4, bzip2, SQLite, libwebp, Lua, QuickJS, Opus,
   vector loops, and image filters), Arm64 Linux builds with `--address-model host` run around 1.1–1.2× native speed
-  under both .NET JIT and Native AOT on x64 and Arm64 (Apple M4), and `wasm32` builds match or beat Wasmtime and
-  Node.js (~1.30× native). See [docs/programs-benchmark.md](docs/programs-benchmark.md) and
+  under .NET JIT and Native AOT on x64 and Arm64 (Apple M4); `wasm32` builds match or beat Wasmtime and Node.js
+  (~1.30× native). See [docs/programs-benchmark.md](docs/programs-benchmark.md) and
   [docs/native-aot-comparison.md](docs/native-aot-comparison.md).
-- **WebAssembly and Linux kernel targets.** `wasm32-wasip1` programs run on `Rilica.Wasi` with `wasi-libc` and
-  `libc++`. Rulidot's UP and SMP Linux kernels build through Kbuild with `rilica ld` and run unmodified on Rulidot's
-  host (`--host rulidot`) or standalone on [samples/KernelBoot](samples/KernelBoot); see
-  [docs/kernel.md](docs/kernel.md).
+- **WebAssembly and Linux kernels.** `wasm32-wasip1` programs run on `Rilica.Wasi` with `wasi-libc` and `libc++`.
+  Rulidot's UP and SMP Linux kernels build through Kbuild with `rilica ld` and run unmodified on Rulidot's host
+  (`--host rulidot`) or standalone on [samples/KernelBoot](samples/KernelBoot); see [docs/kernel.md](docs/kernel.md).
 
 ## Usage
 
 ### 1. Build the musl sysroot
 
-Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux programs or libraries:
+Build the AArch64 musl bitcode sysroot once before compiling Arm64 Linux targets:
 
 ```sh
 eng/musl/build.sh
-# Outputs the sysroot to artifacts/musl-sysroot/aarch64 ($MUSL)
+# Outputs to artifacts/musl-sysroot/aarch64 ($MUSL)
 ```
 
 ### 2. Compile a standalone executable
 
-Compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link it with `crt1.o` and `libc.a`, and pass
-`--executable`:
+Compile C to LLVM bitcode for `aarch64-unknown-linux-musl`, link with `crt1.o` and `libc.a`, and pass `--executable`:
 
 ```sh
 MUSL=artifacts/musl-sysroot/aarch64
@@ -94,14 +88,14 @@ rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --executable -o he
 dotnet hello.dll world
 ```
 
-`hello.dll` bundles what it needs from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
+`hello.dll` bundles what it uses from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
 beside it, and runs on Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and
-exit code. Pointers use the host address model by default (pass `--address-model isolated` for an isolated linear
-memory). Use `--main TYPE,ASSEMBLY` to supply a custom entry point; see
+exit code. Pointers default to the host address model (pass `--address-model isolated` for isolated linear memory). Use
+`--main TYPE,ASSEMBLY` for a custom entry point; see
 [A program that starts by itself](docs/design/compiler-packaging.md#a-program-that-starts-by-itself) and
 [Windows path rules](docs/design/linux-syscalls.md#where-the-system-is-not-linux).
 
-To turn the portable assembly into a standalone native binary that requires no .NET installation:
+Publish as a standalone native binary with no .NET runtime:
 
 ```sh
 dotnet publish eng/executable/Executable.csproj -p:RilicaAssembly=hello.dll -o out -p:PublishAot=true
@@ -113,7 +107,7 @@ Other SDK publish modes (framework-dependent or self-contained) also work; see
 
 ### 3. Run a program inside a .NET application
 
-Use `--hosted` to generate a managed class that runs the program in-process without spawning a subprocess:
+`--hosted` generates a managed class that runs the program in-process without spawning a subprocess:
 
 ```sh
 rilica compile hello.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc.a" --hosted Tools.Hello -o Tools.Hello.dll
@@ -134,20 +128,19 @@ await using RunningProgram hello = Tools.Hello.Start(new ProgramOptions
 exitCode = await hello.Completion;
 ```
 
-Reference the generated assembly together with `Rilica.LinuxSyscalls.dll` (and `Rilica.Runtime.dll` beside it).
-Multiple runs can execute concurrently, each with isolated state and threads, and can be stopped via `StopAsync` or a
-`CancellationToken`. Passing `Network = new ProgramNetwork()` lets a server listen on any port solely inside the
-application—with no OS port opened—and be reached as a `Stream` via `hello.ConnectAsync(80)`
-([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because pointers are host
-addresses, memory errors in the compiled program can still affect the host process
+Reference the generated assembly with `Rilica.LinuxSyscalls.dll` (and `Rilica.Runtime.dll` beside it). Multiple
+instances run concurrently with isolated state and threads, and stop via `StopAsync` or a `CancellationToken`. Setting
+`Network = new ProgramNetwork()` lets a server listen on any port solely inside the application—opening no OS port—and
+accept `Stream` connections via `hello.ConnectAsync(80)`
+([A network inside of an application](docs/design/linux-syscalls.md#a-network-inside-of-an-application)). Because
+pointers are host addresses, memory errors in the compiled program can still affect the host process
 ([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#a-program-inside-of-an-application)).
 
 ### 4. Call a C library from C#
 
-A library without `main` links with `crt1-reactor.o`, uses `--address-model host` so caller buffers are passed directly
-without copying, and initializes itself lazily on first call via `--start`. Adding `--static-link` embeds the required
-parts of `Rilica.Runtime` and `Rilica.LinuxSyscalls` so consumers reference only the generated DLL (compatible with
-Native AOT):
+Libraries without `main` link with `crt1-reactor.o`, use `--address-model host` to pass caller buffers without copying,
+and initialize lazily on first call via `--start`. `--static-link` embeds the used parts of `Rilica.Runtime` and
+`Rilica.LinuxSyscalls` so consumers reference only one DLL (Native AOT compatible):
 
 ```sh
 rilica compile library.bc "$MUSL/lib/crt1-reactor.o" "$MUSL/lib/libc.a" \
@@ -167,13 +160,12 @@ static unsafe long Compress(ReadOnlySpan<byte> input, Span<byte> output)
 }
 ```
 
-For a complete example wrapping zlib 1.3.1 behind safe `Span` APIs, see
-[samples/ZlibFromCSharp](samples/ZlibFromCSharp).
+Complete example wrapping zlib 1.3.1 behind safe `Span` APIs: [samples/ZlibFromCSharp](samples/ZlibFromCSharp).
 
-- **Freestanding libraries** (no C library needed) can be compiled directly with just `--address-model host`:
-  `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
-- **C# callbacks.** Where a C function expects a function pointer, wrap a C# static method with `Callbacks.Create`
-  (256 slots by default; configurable via `--callback-slots`, [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#callbacks)):
+- **Freestanding libraries** (no C library): `rilica compile sum.bc --export sum --address-model host -o Sum.dll`.
+- **C# callbacks.** Wrap a C# static method as a C function pointer with `Callbacks.Create` (256 slots by default;
+  configure with `--callback-slots`,
+  [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#callbacks)):
 
   ```csharp
   static unsafe int Compare(void* a, void* b) => (*(int*)a).CompareTo(*(int*)b);
@@ -185,17 +177,18 @@ For a complete example wrapping zlib 1.3.1 behind safe `Span` APIs, see
   }
   ```
 
-- **Exported function pointers.** Pass a library's own exported function back into C via `FunctionPointers`
+- **Exported function pointers.** Pass an exported function back into C via `FunctionPointers`
   (e.g., `Library.FunctionPointers.sqlite3_free()`,
   [docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#pointers-to-exported-functions)).
-- **Host configuration & sharing.** Omit `--static-link` to share one `Rilica.Runtime` and `Rilica.LinuxSyscalls`
-  across multiple libraries ([docs/design/compiler-packaging.md](docs/design/compiler-packaging.md#one-assembly-with-all-that-it-uses)). Set
+- **Host configuration & sharing.** Omit `--static-link` to share one `Rilica.Runtime` and `Rilica.LinuxSyscalls` across
+  multiple libraries
+  ([docs/design/compiler-packaging.md](docs/design/compiler-packaging.md#one-assembly-with-all-that-it-uses)). Set
   `LinuxSyscallHost.Default` before the first call (exposed under `--static-link` via `--public-type`) to customize I/O
   or file visibility.
 
 ### 5. Isolated memory and custom hosts
 
-To sandbox a program in its own linear memory (where out-of-bounds pointers cannot touch the rest of the process) or
+To sandbox a program in isolated linear memory (preventing out-of-bounds pointers from touching the host process) or
 restrict file and network access, omit `--address-model host` and drive `LinuxSyscallHost` directly:
 
 ```sh
@@ -217,9 +210,9 @@ using var linux = new LinuxSyscallHost(memory, Hello.Module.MemoryMinimum)
 int exitCode = linux.Run(Hello.Exports._start_c);
 ```
 
-Without `RootDirectory`, the program sees no files; network access is controlled independently by `linux.HasNetwork`
-([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). For isolated libraries, export
-`_initialize` and use `LinuxSyscallHost.Initialize` / `Enter`.
+Without `RootDirectory`, the program sees no files; `linux.HasNetwork` controls network access independently
+([docs/design/linux-syscalls.md](docs/design/linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). For
+isolated libraries, export `_initialize` and use `LinuxSyscallHost.Initialize` / `Enter`.
 
 ### 6. Assembly, prebuilt libraries, and compiler options
 
@@ -230,18 +223,19 @@ Without `RootDirectory`, the program sees no files; network access is controlled
 - **LTO, inspection, and debug info.**
   - `--lto` optimizes multiple bitcode inputs together before compiling to CIL.
   - `rilica inspect program.bc` summarizes a module's IR.
-  - Compile with `clang -g` and pass `--debug portable` (separate `.pdb`) or `--debug embedded` to include C source
-    file names and line numbers in .NET stack traces.
-  - `--unsupported-calls error|warn|ignore` controls how calls to unsupported APIs (such as `fork`) are reported.
+  - Compile with `clang -g` and pass `--debug portable` (separate `.pdb`) or `--debug embedded` for C source file names
+    and line numbers in .NET stack traces.
+  - `--unsupported-calls error|warn|ignore` controls reporting of unsupported API calls (such as `fork`).
 - **CPU features and Native AOT tuning.**
-  - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on
-    x64; override runtime CPU feature reporting with `--machine-cpu`
+  - Pass `-march=armv8-a+crc` to clang so libraries like zlib use hardware CRC32 on Arm64 and folded equivalents on x64;
+    override runtime CPU feature reporting with `--machine-cpu`
     ([docs/design/aarch64.md](docs/design/aarch64.md#the-processor-that-a-program-finds)).
   - For assemblies built **only** for Native AOT, pass `--whole-functions` and `--widest-vector 128` to
     `rilica compile`. On x64 Native AOT, `-p:IlcInstructionSet=x86-64-v3` (or `x86-64-v3%2caes` for AES-heavy code)
-    improves floating-point and cipher throughput; on Apple Silicon, pass `-p:IlcInstructionSet=apple-m1%2caes` for
-    AES-heavy code and `-mtune=apple-m1` to clang for longer vector loops
-    ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors), [docs/programs-benchmark.md](docs/programs-benchmark.md)).
+    improves FP and cipher throughput; on Apple Silicon, pass `-p:IlcInstructionSet=apple-m1%2caes` for AES-heavy code
+    and `-mtune=apple-m1` to clang for longer vector loops
+    ([docs/design/compiler-codegen.md](docs/design/compiler-codegen.md#vectors),
+    [docs/programs-benchmark.md](docs/programs-benchmark.md)).
 
 ### WebAssembly (WASI) and Linux kernel
 
@@ -260,8 +254,8 @@ rilica compile shapes.bc "$LTO/crt1-command.o" "$LTO/libc++.a" "$LTO/libc++abi.a
 For custom WASI hosting, export `_start` with `--import wasi_snapshot_preview1=Rilica.Wasi.WasiSnapshotPreview1,Rilica.Wasi`
 and run via `WasiHost`.
 
-For building Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `rilica modules`, and
-[samples/KernelBoot](samples/KernelBoot)), see [docs/kernel.md](docs/kernel.md).
+Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --host rulidot`, `rilica modules`, and
+[samples/KernelBoot](samples/KernelBoot)): see [docs/kernel.md](docs/kernel.md).
 
 ## Documentation
 
@@ -282,11 +276,11 @@ For building Rulidot's `wasm64` Linux kernel (`rilica ld`, `rilica compile --hos
 | `Rilica.IR` | In-memory LLVM IR model shared by the linker and compiler |
 | `Rilica.Llvm` | Loads LLVM bitcode via libLLVM / LLVMSharp and assembles inline C assembly |
 | `Rilica.AArch64` | Reads AArch64 ELF objects (`.S` and prebuilt `.a`) and lifts scalar, FP, NEON, atomic, and cipher instructions to IR |
-| `Rilica.LinuxSyscalls` | Host implementing Linux system calls for Arm64 musl programs and libraries (files, memory, sockets, in-process networking, `epoll`, signals, threads) |
+| `Rilica.LinuxSyscalls` | Linux syscall host for Arm64 musl programs and libraries (files, memory, sockets, in-process networking, `epoll`, signals, threads) |
 | `Rilica.Linker` | Symbol resolution, linker scripts, data layout, relocations, and initial memory image |
 | `Rilica.Compiler` | Compiles linked IR to CIL assemblies using `System.Reflection.Metadata` |
 | `Rilica.Runtime` | Linear memory, function table, soft-float/vector/cipher helpers, and runtime support |
-| `Rilica.Wasm` | Reads WebAssembly object files (kernel assembly and non-bitcode archive members) into the IR model |
+| `Rilica.Wasm` | Reads WebAssembly objects (kernel assembly and non-bitcode archive members) into the IR model |
 | `Rilica.Wasi` | WASI preview 1 host for `wasm32-wasip1` programs linked with `wasi-libc` |
 | `Rilica.Cli` | The `rilica` CLI (`compile`, `inspect`, `ld`, `nm`, `map`, `section`, `modules`) |
 
@@ -297,18 +291,18 @@ dotnet build
 dotnet test
 ```
 
-- **SDK & runtime.** Requires the .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (earlier 10.0.0–10.0.15
-  and 11.0.0 runtimes can intermittently fail with *"was called on another thread"* due to a
+- **SDK & runtime.** Requires .NET 10 SDK or later. Run tests on .NET 10.0.16+ or 11.0.1+ (10.0.0–10.0.15 and 11.0.0 can
+  intermittently fail with *"was called on another thread"* due to a
   [runtime bug](docs/design/compiler-memory-and-calls.md#addresses-of-the-host)).
-- **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), which must support AArch64 and
-  WebAssembly targets.
-  - **Linux:** the NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
-  - **macOS:** Apple's clang lacks WebAssembly and the NuGet `libLLVM` does not load; install `brew install llvm@22`
-    and set `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
+- **Clang & LLVM.** Tests compile C with `clang` on `PATH` (or `RILICA_CLANG`), requiring AArch64 and WebAssembly
+  targets.
+  - **Linux:** NuGet `libLLVM` requires `libz3.so.4` (`apt-get install libz3-4`).
+  - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
+    `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`) and `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`); tests skip automatically when absent.
+  (`eng/wasi/fetch-sysroot.sh`); skipped automatically when absent.
 
-`rilica` itself can be published with Native AOT:
+Publish `rilica` itself with Native AOT:
 
 ```sh
 dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
@@ -316,11 +310,9 @@ dotnet publish src/Rilica.Cli -c Release -r linux-x64 -p:PublishAot=true
 
 ## License
 
-Rilica is licensed under the [MIT License](LICENSE). Third-party components and notices are listed in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT License ([LICENSE](LICENSE)). Third-party notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-An assembly produced by Rilica is a translation of its input program and remains under that program's license (for
-example, GPL-2.0 for a Linux kernel). The C shims for Rulidot's kernel host
-([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) are MIT-licensed.
-Assemblies linked statically (`--static-link`, `--executable`) embed parts of Rilica and must carry Rilica's copyright
-and permission notice.
+An output assembly translates its input program and stays under that program's license (e.g., GPL-2.0 for a Linux
+kernel). The C shims for Rulidot's kernel host ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c),
+[hooks.c](eng/kernel/rulidot/hooks.c)) are MIT-licensed. Statically linked assemblies (`--static-link`, `--executable`)
+embed parts of Rilica and must include Rilica's copyright and permission notice.
