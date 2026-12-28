@@ -94,6 +94,39 @@ public class WideAtomicTests
         Assert.Contains(error.Problems, p => p.Function == "set" && p.Message.Contains("an atomic store of i128"));
     }
 
+    /// <summary>
+    /// Rust's library has a function that prints an atomic number of 128 bits, which comes into every program with others of its
+    /// object. What nothing calls, exports or has the address of is not run.
+    /// </summary>
+    [Theory]
+    [InlineData(AddressModel.Isolated)]
+    [InlineData(AddressModel.Host)]
+    public void OneInAFunctionThatNothingUsesIsNoError(AddressModel model)
+    {
+        const string Load = "(ptr %p) { %v = load atomic i128, ptr %p seq_cst, align 16\n %h = trunc i128 %v to i64\n ret i64 %h }\n";
+        const string Unused =
+            "define internal i64 @unused" + Load +
+            "define internal void @unused_store(ptr %p) { store atomic i128 0, ptr %p seq_cst, align 16\n ret void }\n" +
+            "define i32 @seven() { ret i32 7 }\n";
+        using (var program = Build(Unused, model, atomics: true))
+        {
+            Assert.Equal(7, program.Call("seven"));
+        }
+
+        var error = Assert.Throws<CompileException>(() => Build(
+            Unused +
+            "define internal i64 @called" + Load +
+            "define i64 @calls(ptr %p) { %v = call i64 @called(ptr %p)\n ret i64 %v }\n" +
+            "define internal i64 @pointed_to" + Load +
+            "@pointer = global ptr @pointed_to\n" +
+            "define internal i64 @given" + Load +
+            "define void @gives(ptr %to) { store ptr @given, ptr %to\n ret void }\n" +
+            "define i64 @exported" + Load,
+            model,
+            atomics: true));
+        Assert.Equal(["called", "exported", "given", "pointed_to"], error.Problems.Select(static problem => problem.Function).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void OneThreadReadsAndWritesSuchAValueAsAnyOther()
     {

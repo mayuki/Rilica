@@ -77,13 +77,13 @@ internal sealed partial class FunctionLowering
             return;
         }
 
+        var lowering = new FunctionLowering(module, function);
         if (module.HasAtomics)
         {
             // (before a value that is wider than what a processor has becomes several accesses, which are not known for one)
-            ReportWideAtomicAccesses(module, function);
+            lowering.RefuseWideAtomicAccesses();
         }
 
-        var lowering = new FunctionLowering(module, function);
         HalfPromotion.Run(lowering);
         if (lowering.IsNeeded())
         {
@@ -98,25 +98,41 @@ internal sealed partial class FunctionLowering
     /// which another thread may write: the value can then be half of one and half of another, and nothing says so.
     /// (<c>cmpxchg</c> and <c>atomicrmw</c> of such values are refused where they are compiled.)
     /// </summary>
-    private static void ReportWideAtomicAccesses(ModuleCompiler module, Function function)
+    /// <remarks>
+    /// Not those of a function that nothing uses. Rust's library has one that prints an atomic number of 128 bits, in an object
+    /// that every program takes others from. Such a function ends the program in place of the access.
+    /// </remarks>
+    private void RefuseWideAtomicAccesses()
     {
-        string forOneThread = $", and a program that one thread runs is compiled {(module.UsesHostAddresses ? "with --address-model isolated" : "without --atomics")}";
-        foreach (var block in function.Blocks)
+        foreach (var block in _function.Blocks)
         {
-            foreach (var instruction in block.Instructions)
+            for (int i = 0; i < block.Instructions.Count; i++)
             {
+                var instruction = block.Instructions[i];
                 var (type, access) = instruction switch
                 {
                     LoadInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Type, "load"),
                     StoreInst { Ordering: not AtomicOrdering.NotAtomic } => (instruction.Operands[0].Type, "store"),
                     _ => default,
                 };
-                if (type?.StoreSize > FunctionCompiler.WidestAtomic)
+                if (type is null || type.StoreSize <= FunctionCompiler.WidestAtomic)
                 {
-                    module.Report(
-                        function,
-                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}{forOneThread}",
+                    continue;
+                }
+
+                if (_module.IsReferredTo(_function))
+                {
+                    string forOneThread = _module.UsesHostAddresses ? "with --address-model isolated" : "without --atomics";
+                    _module.Report(
+                        _function,
+                        $"an atomic {access} of {type} is not supported{FunctionCompiler.WhyNotAtomic(type)}, and a program that one thread runs is compiled {forOneThread}",
                         instruction.Line);
+                }
+                else
+                {
+                    var trap = At(instruction, Intrinsic("llvm.trap", _void, []));
+                    trap.Parent = block;
+                    block.Instructions.Insert(i++, trap);
                 }
             }
         }

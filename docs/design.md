@@ -2587,7 +2587,9 @@ several threads run the program: .NET 10 and 11 have nothing that reads, writes 
 halves can be half of what one thread wrote and half of what another did. A lock of the runtime's would not do either. Programs read or
 change one half of such a value alone, with a counter beside a pointer for instance, and another library in the process may have
 the value as well: none of them would ask for the lock, and nothing would say so. For one thread a load and a store are those of
-any number.
+any number. And a load or a store in a function that nothing calls, exports or has the address of is no error: Rust's library has
+a function that prints an atomic number of 128 bits, in an object that every program takes others from. Such a function ends the
+program in place of the access, should it be run after all.
 
 The same goes for machine code, whose `ldxp` and `casp` are refused. But clang writes a load of `_Atomic __int128` as `ldp` for
 processors from Armv8.4 on (`-march=armv8.4-a`), where one of 16 aligned bytes is one access. That is the instruction for any two
