@@ -502,7 +502,7 @@ code.
   instruction asks for another. A loop that adds up one number has it in one local as a number, and one in an FFT has its
   vectors of `float` as such.
 - **`fmla` and `fmadd` are rounded once**, by `llvm.fma`. That is one instruction on Arm64, and on x64 where that has FMA; else
-  the C library's or .NET's function for it, which is slow.
+  it is computed by several, or by the C library's function ([Vectors](#vectors)).
 - **A comparison** (`fcmp`) sets the four flags, and what is asked of them is asked of the numbers instead, as for integers:
   `b.gt` after it is a jump that compares. `NumberFlags` has which question each condition is, also where one of the two is no
   number (NaN): `b.lt` is then taken and `b.mi` is not.
@@ -1575,8 +1575,23 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
   the same by operations on the whole vector where it has not. An x64 processor without AVX2, which is what Native AOT
   compiles for unless it is told, shifts all elements by one count: 32 and 64 bits are shifted by the count of each
-  element in turn, and the elements put together. A shift by the width or more gives 0, or the sign (LLVM's result is then
+  element in turn, and the elements put together. Those of 16 bits are multiplied by powers of two, which a table of
+  bytes has (`pshufb`). A shift by the width or more gives 0, or the sign (LLVM's result is then
   poison, and an operator of .NET's takes the count modulo).
+- **A product and a sum that are rounded once** (`llvm.fma`, which `vfmaq_f32` of `arm_neon.h` is) are one instruction on Arm64
+  and on an x64 processor with FMA. Native AOT compiles for x64 processors without it unless it is told
+  (`IlcInstructionSet`), and does not ask when the program runs either: `Fma.IsSupported` is a constant there. .NET's
+  method is a call of the C library for each element then, with the elements in memory on the way. So the runtime does it otherwise
+  (`Ops.VectorProductsAndSums.cs`):
+  - Vectors of floats are multiplied and added as doubles, which have all digits of the product. The sum is rounded twice so, to a double and
+    to a float, which is another number only where the double is just between two floats. The digits that a float has not say so, and
+    those few are left to the C library, as are results so near to zero that a float has fewer digits.
+    A float alone goes there as well: the function of glibc asks the processor when it runs, and one call takes less time than the
+    conversions and the tests of one.
+  - Doubles whose factors are both floats, or integers of up to 24 bits, have all digits of the product too, so that an ordinary
+    product and sum is the same number, and .NET's `MultiplyAddEstimate`, which does one or the other, is exact. The compiler finds them
+    (`FloatsAsDoubles.cs`), also where a loop moves them from one vector to the next, as FLAC's autocorrelation does.
+  - Other doubles go to the C library in registers.
 - **By elements** (`FunctionLowering`): what no processor does with all of a vector at once is computed of one element after
   the other, each taken out of its vector, and the results are put into one. These are division and remainder by what is not such a
   constant, `frem`, integers of 64 bits that become floats (a way through a double would round twice), and the functions of the C
@@ -2619,6 +2634,20 @@ a number without an order reads it once more with one, in place of a fence), and
 the plain `ldr wzr` of it, and not `ldapr`. So a load with an order whose value is dropped has the barrier of `fence acquire`
 after it (`StoreResult`).
 
+**More than 8 bytes** (`_Atomic __int128`, a structure of a pointer and a counter, `_Atomic long double`) are not compiled where
+several threads run the program: .NET 10 and 11 have nothing that reads, writes or changes so many in one step, and a load in two
+halves can be half of what one thread wrote and half of what another did. A lock of the runtime's would not do either. Programs read or
+change one half of such a value alone, with a counter beside a pointer for instance, and another library in the process may have
+the value as well: none of them would ask for the lock, and nothing would say so. For one thread a load and a store are those of
+any number. And a load or a store in a function that nothing calls, exports or has the address of is no error: Rust's library has
+a function that prints an atomic number of 128 bits, in an object that every program takes others from. Such a function ends the
+program in place of the access, should it be run after all.
+
+The same goes for machine code, whose `ldxp` and `casp` are refused. But clang writes a load of `_Atomic __int128` as `ldp` for
+processors from Armv8.4 on (`-march=armv8.4-a`), where one of 16 aligned bytes is one access. That is the instruction for any two
+registers, so nothing tells it from others, and it is two accesses here. Such an object has to be compiled for an older
+processor, or to bitcode, to be refused.
+
 `Interlocked.MemoryBarrier()` is not used for the first: its operation is on the top of the thread's stack, where
 the return address is, and measured 10 ns there.
 
@@ -2627,6 +2656,10 @@ A full barrier is also written as an atomic operation that changes nothing on a 
 fences writes all its barriers so (Rulidot's patch `0012`). Such a word, which is otherwise only stored to, is
 recognized (`FindBarrierWords`): the operation is compiled as the full barrier above, or as nothing for one thread,
 and the word is no variable, so that a function with no other needs no frame for it.
+
+An operation that `Interlocked` has no method for is a loop of compare and exchange in the runtime (`AtomicReadModifyWrite`):
+`nand`, minimum and maximum, one of 1 or 2 bytes, and those of floating point (`atomic_fetch_add` of a `double`, OpenMP's
+`atomic`). The loop compares the bits of such a number. As a number NaN is not equal to itself, and the loop would not end.
 
 For one thread a `cmpxchg` is a load, a comparison that jumps, and a store on the way where they were equal (A
 branch on a comparison, below).

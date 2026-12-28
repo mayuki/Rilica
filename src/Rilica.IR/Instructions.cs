@@ -133,6 +133,12 @@ public enum AtomicRMWOp
     Min,
     UMax,
     UMin,
+    FAdd,
+    FSub,
+    FMax,
+    FMin,
+    FMaximum,
+    FMinimum,
     Unsupported,
 }
 

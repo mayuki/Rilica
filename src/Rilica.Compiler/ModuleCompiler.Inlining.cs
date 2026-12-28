@@ -125,6 +125,52 @@ internal sealed partial class ModuleCompiler
         }
     }
 
+    private HashSet<Function>? _referredTo;
+
+    /// <summary>
+    /// Whether anything can run a function: something calls it, has its address or makes it known to the host. A library's object
+    /// comes with all that is in it, and much of that no program uses.
+    /// </summary>
+    public bool IsReferredTo(Function function) => (_referredTo ??= FindReferredTo()).Contains(function);
+
+    private HashSet<Function> FindReferredTo()
+    {
+        var found = new HashSet<Function>(ReferenceEqualityComparer.Instance);
+        void Add(FunctionTarget? target)
+        {
+            if (target is DefinedFunction defined)
+            {
+                found.Add(defined.Function);
+            }
+        }
+
+        foreach (var entry in Program.Table)
+        {
+            Add(entry);
+        }
+
+        foreach (var export in Program.FunctionExports)
+        {
+            Add(export.Target);
+        }
+
+        foreach (var call in _inliningPositions.Keys.SelectMany(static function => function.Blocks).SelectMany(static block => block.Instructions).OfType<CallInst>())
+        {
+            Add(call.Callee switch
+            {
+                Function callee => Program.ResolveFunction(callee),
+                GlobalAlias alias => Program.ResolveFunction(alias),
+                _ => null,
+            });
+            if (call.ForMachineCode is { } other)
+            {
+                found.Add(other);
+            }
+        }
+
+        return found;
+    }
+
     /// <summary>
     /// Whether the method of the function that was just compiled, with a local for each value, comes to so many that they keep
     /// the JIT from inlining into it.
