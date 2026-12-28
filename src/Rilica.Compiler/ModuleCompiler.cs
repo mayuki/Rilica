@@ -742,6 +742,7 @@ internal sealed partial class ModuleCompiler
         int compiled = 0;
         long codeBytes = 0;
         CountCallSites();
+        var constants = new ConstantsInPlace(Program);
         foreach (var (_, classFunctions) in _classes)
         {
             foreach (var (target, method) in classFunctions)
@@ -763,6 +764,7 @@ internal sealed partial class ModuleCompiler
                     VectorGroups.Run(target.Function);
                     VectorExpansions.Run(target.Function);
                     FunctionLowering.Lower(this, target.Function);
+                    constants.Run(target.Function);
                     IntegersOfTwoWords.Run(target.Function);
                     VectorDivisions.Run(target.Function);
                     VectorIdioms.Run(target.Function);
@@ -798,6 +800,7 @@ internal sealed partial class ModuleCompiler
                     // Again where the method has more locals than are good for it, and where it is past what the JIT
                     // optimizes: as several methods then
                     bool sharesLocals = !UsesHostAddresses || _compiling.CallsItself, isToBeInlined = false;
+                    var writtenOnce = sharesLocals ? null : ValuesWrittenOnce.Run(target.Function);
                     for (MethodPlan? plan = null; ;)
                     {
                         _compiling.Calls.Clear();
@@ -811,12 +814,14 @@ internal sealed partial class ModuleCompiler
                             if (hasTooMany || isToBeInlined)
                             {
                                 sharesLocals = true;
+                                writtenOnce?.TakeBack();
                                 continue;
                             }
                         }
                         else if (plan is null && sharesLocals && isToBeInlined && !IsOfInlinedSize(method.Body))
                         {
                             sharesLocals = false;
+                            writtenOnce = ValuesWrittenOnce.Run(target.Function);
                             continue;
                         }
 

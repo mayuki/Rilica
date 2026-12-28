@@ -2745,6 +2745,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   the loop. A load goes over one jump if nothing is written behind it in its block. LZ4 runs 2.8% fewer instructions on Arm64
   and Zstandard 1.7%: they look at several places for a match, and find none in most of them. What a value is computed from is
   held longer for it, and to leave it where that takes more registers was no better.
+- **Not at all.** What a load gives is a number of the code where its address is that of a variable that is never written
+  (`constant`) and an offset that is known (`ConstantsInPlace`). LLVM does so within a file, but the coefficients of a C
+  library's `pow`, `exp` and `log` are in files of their own; here the whole program is known. The JIT has such a number in
+  one instruction, or as an operand of one, while Arm64 makes the variable's address first. Integers that take more than two
+  instructions there are loaded as before, and so are addresses, which are known only when the program is loaded, what is not
+  a number (its bits need not stay), and variables with a section of their own. On Arm64 musl's `pow` runs 6 to
+  11% fewer instructions, and its `exp` 12%.
 - **An index that leads to the next.** A loop that goes from element to element by what it finds, as zlib's search for a
   match does (`cur = prev[cur & mask]`), waits for each load before the next. Arm64 extends an index of 32 bits and
   multiplies it by the element's size in the instruction that loads. The JIT has that where the index is the second operand
@@ -2833,6 +2840,10 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   moment, each local is a place in its frame (368 bytes for forty values, and 64 with shared ones), and a function that goes
   deep right at the start would have thousands of those. Functions that call each other in a circle are not looked for: they
   have the larger frames until then.
+- **A copy of what several ways choose.** The phi of a variable that is set on several ways before a loop, and that the loop reads, is written at several
+  places all the same. So its block copies it, once, and all that comes after uses the copy (`ValuesWrittenOnce`), which has one definition. PCRE2 runs up
+  to 2% fewer instructions on Arm64, and takes up to 2.5% less time on an Apple M4. A phi of a loop has no copy: that would be a move and maybe a
+  store at each turn, and xz ran 4% more instructions with it. Nor is there one where a method's values share locals.
 - **Phis.** A phi is a local, assigned on each edge into its block. The copies of an edge happen at once: where
   one reads what another writes, all are read first.
 - **A phi and its values in one local.** A variable of the source that is assigned on several ways is a phi where
@@ -3008,7 +3019,8 @@ ten integers and pointers live through:
   again until it changes, and it is loaded where on some way a use is next, not where another call is. The call of a
   part (A function as several methods, below) is such a call too, unless the part hands the value back. So is what was computed for
   the one instruction before the `switch`, its number above all, where one needs it after a call.
-- **What the loop only carries along is at rest in memory**: each use loads it.
+- **What the loop only carries along is at rest in memory**: each use loads it. Another loop that goes on from such a value, once the interpreter has
+  come to its end (`for (p = buffer; p < top; p++) release(p)`), has a local of its own for it, and does not store and load it at each turn.
 
 A copy to a common local would do nothing: the JIT sees that both are the same, and drops the copy. So these places are locals whose
 address is used as a number, in a sum that nothing needs. The JIT takes such a local for one that others may know the address of,
