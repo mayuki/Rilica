@@ -9,7 +9,7 @@ public sealed partial class LinuxSyscallHost
     private const long AdviceDontNeed = 4;
 
     /// <summary>What a program may do with its memory: it runs none of it.</summary>
-    private const long ProtectionReadWrite = 3;
+    private const long ProtectionWrite = 2, ProtectionReadWrite = 3;
 
     private long Map(long length, long protection, long flags, long descriptor, long offset)
     {
@@ -28,6 +28,10 @@ public sealed partial class LinuxSyscallHost
                     return Error(LinuxErrno.BadDescriptor);
                 case not FileDescriptor:
                     return Error(LinuxErrno.NoDevice);
+
+                // (the host may have a file open for more than the program: OpenAuxiliaryVector)
+                case FileDescriptor { CanWrite: false } when kind == MapShared && (protection & ProtectionWrite) != 0:
+                    return Error(LinuxErrno.Access);
             }
 
             if (kind is not (MapShared or MapPrivate) || (offset & (PageSize - 1)) != 0)
