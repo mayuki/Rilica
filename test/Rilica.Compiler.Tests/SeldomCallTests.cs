@@ -147,6 +147,37 @@ public class SeldomCallTests
         Assert.Equal(plain.Call<long>("run", 300L, 5L), program.Call<long>("run", 300L, 5L));
     }
 
+    /// <summary>
+    /// Where the calls are for a count that goes down, a value that a round of the loop reads once stays where it is: with a call in every eighth
+    /// round, to store it and load it again costs as much.
+    /// </summary>
+    [Theory]
+    [InlineData("v{0}", 0)]
+    [InlineData("(v{0} += k)", 14)]
+    public void AValueIsSetAsideThatARoundUsesTwice(string use, int setAside)
+    {
+        string source = $$"""
+            __attribute__((noinline)) long put(long bits) { static long sum; return sum = sum * 31 + bits; }
+            long run(long n, long x)
+            {
+                long left = n & 15, sum = 0;
+                {{string.Concat(Enumerable.Range(0, 14).Select(static i => $"long v{i} = x * {i + 3};\n"))}}
+                for (long k = 0; k < n; k++)
+                {
+                    if (--left == 0) { put(k); left = 8; }
+                    {{string.Concat(Enumerable.Range(0, 14).Select(i => $"sum = sum * 5 ^ {string.Format(use, i)};\n"))}}
+                }
+                return sum {{string.Concat(Enumerable.Range(0, 14).Select(static i => $" + v{i} * {i}"))}} + put(0);
+            }
+            """;
+        using var plain = Build(source, "-O0", Clang.TripleAArch64, AddressModel.Host);
+        using var program = Build(source, "-O1", Clang.TripleAArch64, AddressModel.Host);
+        Assert.Equal(plain.Call<long>("run", 300L, 5L), program.Call<long>("run", 300L, 5L));
+
+        // (the loop's own numbers are used more often: the sum, and which round it is)
+        Assert.InRange(PlacesIn(program, "run"), setAside, setAside + 2);
+    }
+
     /// <summary>At <c>-O0</c> each variable is in memory, and nothing is set aside.</summary>
     [Fact]
     public void RandomFunctionsRunTheSameAsWithoutIt()

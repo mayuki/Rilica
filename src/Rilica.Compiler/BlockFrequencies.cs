@@ -122,13 +122,18 @@ internal static class BlockFrequencies
 
             bool IsLeaving(int successor) => loopOf[block] >= 0 && !loops[loopOf[block]].Contains(successor);
 
-            // Whether a count is one of a few in the loop
+            // Whether a count is one of a few in the loop, as far as that is seen
             bool IsSetToLittle(Value count)
             {
                 var seen = new HashSet<Value>(ReferenceEqualityComparer.Instance);
                 var open = new Stack<Value>([count]);
-                while (open.TryPop(out var value) && seen.Count < MostPhis)
+                while (open.TryPop(out var value))
                 {
+                    if (seen.Count == MostPhis)
+                    {
+                        return true;
+                    }
+
                     switch (value)
                     {
                         case ConstantInt number when number.Value < LeastCount:
