@@ -704,7 +704,7 @@ public abstract unsafe class WideVectorTests(int widest)
     [InlineData("maximumnum", 16)]
     public void TheLesserAndTheGreaterOfTwoNumbersAreNumbers(string operation, int count)
     {
-        using var program = Build(string.Join('\n', new[] { ("float", 32), ("double", 64) }.Select(type => $$"""
+        using var program = Build(string.Join('\n', new[] { ("half", 16), ("float", 32), ("double", 64) }.Select(type => $$"""
             declare <{{count}} x {{type.Item1}}> @llvm.{{operation}}.v{{count}}f{{type.Item2}}(<{{count}} x {{type.Item1}}>, <{{count}} x {{type.Item1}}>)
             define void @of_{{type.Item1}}(ptr %to, ptr %left, ptr %right) {
               %x = load <{{count}} x {{type.Item1}}>, ptr %left, align 1
@@ -717,6 +717,12 @@ public abstract unsafe class WideVectorTests(int widest)
 
         double signaling = BitConverter.UInt64BitsToDouble(0x7FF0_0000_0000_0001);
         double[] values = [0, -0.0, 1.5, -2.5, double.PositiveInfinity, double.NegativeInfinity, double.NaN, signaling];
+
+        // (a conversion makes a quiet one of what signals, so that each type has its own)
+        Half HalfOf(double value) => IsSignaling(value) ? BitConverter.UInt16BitsToHalf(0x7C01) : (Half)value;
+        float SingleOf(double value) => IsSignaling(value) ? BitConverter.UInt32BitsToSingle(0x7F80_0001) : (float)value;
+        bool IsSignaling(double value) => BitConverter.DoubleToUInt64Bits(value) == BitConverter.DoubleToUInt64Bits(signaling);
+
         foreach (var pairs in values.SelectMany(x => values.Select(y => (X: x, Y: y))).Chunk(count))
         {
             // (as text, by which zeros differ and what is no number is the same)
@@ -724,9 +730,13 @@ public abstract unsafe class WideVectorTests(int widest)
             byte[] left = BytesOf([.. pairs.Select(static pair => pair.X)]), right = BytesOf([.. pairs.Select(static pair => pair.Y)]);
             Assert.Equal(string.Join(' ', expected), string.Join(' ', Made<double>(program, "of_double", count, left, right)));
 
-            left = BytesOf([.. pairs.Select(static pair => (float)pair.X)]);
-            right = BytesOf([.. pairs.Select(static pair => (float)pair.Y)]);
+            left = BytesOf([.. pairs.Select(pair => SingleOf(pair.X))]);
+            right = BytesOf([.. pairs.Select(pair => SingleOf(pair.Y))]);
             Assert.Equal(string.Join(' ', expected), string.Join(' ', Made<float>(program, "of_float", count, left, right)));
+
+            left = BytesOf([.. pairs.Select(pair => HalfOf(pair.X))]);
+            right = BytesOf([.. pairs.Select(pair => HalfOf(pair.Y))]);
+            Assert.Equal(string.Join(' ', expected), string.Join(' ', Made<Half>(program, "of_half", count, left, right)));
         }
     }
 
