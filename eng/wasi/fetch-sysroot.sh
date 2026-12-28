@@ -17,10 +17,19 @@ fi
 mkdir -p "$target"
 echo "Fetching $release"
 curl --fail --location --retry 3 --output "$target/sysroot.tar.gz" "$release"
-echo "$sha256  $target/sysroot.tar.gz" | sha256sum -c - > /dev/null || {
+
+# (macOS has shasum, Linux and Git Bash have sha256sum)
+if command -v sha256sum > /dev/null; then
+    actual="$(sha256sum < "$target/sysroot.tar.gz")"
+else
+    actual="$(shasum -a 256 < "$target/sysroot.tar.gz")"
+fi
+
+if [ "${actual%% *}" != "$sha256" ]; then
     echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
     exit 1
-}
+fi
+
 tar -xzf "$target/sysroot.tar.gz" -C "$target"
 rm "$target/sysroot.tar.gz"
 echo "The sysroot is in $target/wasi-sysroot-$version.0"
