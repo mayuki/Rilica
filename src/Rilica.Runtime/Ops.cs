@@ -41,6 +41,41 @@ public static unsafe partial class Ops
             : new TrapException($"a call through a pointer: function {index} has type #{actual}, and the call is of type #{expectedType}");
     }
 
+    /// <summary>The same where a pointer to a function is the address of its entry (<see cref="FunctionTable"/>).</summary>
+    /// <param name="data">Where the program's data begins, before which the entries are.</param>
+    public static Exception PointerCallTrap(long pointer, nint data, int size, int expectedType)
+    {
+        if (pointer == 0)
+        {
+            return new TrapException("a call through a null pointer");
+        }
+
+        long distance = data - pointer;
+        if (distance <= 0 || distance > (long)size * FunctionTable.EntrySize || distance % FunctionTable.EntrySize != 0)
+        {
+            return new TrapException($"a call through a pointer: 0x{pointer:x} is no function");
+        }
+
+        long index = (distance / FunctionTable.EntrySize) - 1;
+        int actual = *(int*)((byte*)pointer + FunctionTable.TypeOffset);
+        return new TrapException(
+            actual == FunctionTable.NoType
+                ? $"a call through a pointer: entry {index} of the table is empty"
+                : $"a call through a pointer: function {index} has type #{actual}, and the call is of type #{expectedType}");
+    }
+
+    /// <summary>
+    /// The pointer whose lower half a number of 32 bits is, as WebAssembly's calls through pointers take it. A number that is not
+    /// of an entry stays as it is.
+    /// </summary>
+    /// <param name="data">Where the program's data begins, before which the entries of the function table are.</param>
+    /// <param name="size">How many entries there are.</param>
+    public static long PointerOfLowerHalf(long number, nint data, int size)
+    {
+        uint distance = (uint)data - (uint)number;
+        return distance - 1 < (ulong)size * FunctionTable.EntrySize ? data - distance : number;
+    }
+
     // ---- The memory an instance is made on ----
 
     /// <summary>
@@ -701,9 +736,14 @@ public static unsafe partial class Ops
     /// <param name="relocations">The offsets of the words to add the address to, 64 bits each. A word may be unaligned.</param>
     /// <param name="size">The size of the data, with what is zero and in no segment, and with the stack.</param>
     /// <param name="alignment">What the address is to be a multiple of, a power of two.</param>
-    public static nint CreateImage(nint image, long imageLength, nint relocations, int relocationCount, long size, long alignment)
+    public static nint CreateImage(nint image, long imageLength, nint relocations, int relocationCount, long size, long alignment) =>
+        CreateImage(image, imageLength, relocations, relocationCount, size, alignment, before: 0);
+
+    /// <param name="before">How much is to be before the data as well, for the function table: a multiple of the alignment.</param>
+    /// <inheritdoc cref="CreateImage(nint, long, nint, int, long, long)"/>
+    public static nint CreateImage(nint image, long imageLength, nint relocations, int relocationCount, long size, long alignment, long before)
     {
-        byte* memory = VirtualMemory.AllocateZeroed(checked((nuint)size), checked((nuint)alignment));
+        byte* memory = VirtualMemory.AllocateZeroed(checked((nuint)(before + size)), checked((nuint)alignment)) + before;
         CopyImage(image, imageLength, memory, size);
         for (int i = 0; i < relocationCount; i++)
         {
@@ -714,9 +754,12 @@ public static unsafe partial class Ops
         return (nint)memory;
     }
 
-    /// <summary>Gives the data of a program back that <see cref="CreateImage"/> made: no code of the program is to run after that.</summary>
+    /// <summary>Gives the data of a program back that <see cref="CreateImage(nint, long, nint, int, long, long, long)"/> made: no code of the program is to run after that.</summary>
     /// <param name="size">The size it was made with.</param>
-    public static void ReleaseImage(nint memory, long size) => VirtualMemory.ReleaseZeroed((byte*)memory, (nuint)size);
+    public static void ReleaseImage(nint memory, long size) => ReleaseImage(memory, size, before: 0);
+
+    /// <inheritdoc cref="ReleaseImage(nint, long)"/>
+    public static void ReleaseImage(nint memory, long size, long before) => VirtualMemory.ReleaseZeroed((byte*)memory - before, (nuint)(before + size));
 
     /// <summary>
     /// Makes the thread-local variables of a program for the thread that calls it: a copy of what every thread's begin

@@ -710,14 +710,15 @@ below.)
 - **Text has no address.** Functions are in no section: the symbols that bound text bound empty ranges, as with
   wasm-ld. `__start_NAME` and `__stop_NAME` of a section that has functions are the exception, since a program compares
   them with the address of a function: libc++ puts its own `operator new` in a section to find out whether the program
-  has another, and refuses `new (std::nothrow)` then. The address of a function is its number, so the functions of such
-  a section get the last numbers, one after another, and the two names are the numbers around them.
+  has another, and refuses `new (std::nothrow)` then. The address of a function is its number, or that of its entry in the
+  table, so the functions of such a section get the last numbers, one after another, and the two names are what is around them.
 - **The function table.** A function whose address is taken gets a number, from 1, in the order the program names
   them (module by module, data before code). In a program for Linux it is from 3: Linux says with 1 and 2 in place of a
   handler that a signal is ignored or held (`SIG_IGN`, `SIG_HOLD`), and a handler with such a number would never be called. The same program gets the same numbers: a snapshot of the memory
   holds them. They are not wasm-ld's numbers, which follow the relocations of each object (its code before its
   data, in the order of the machine code): the two tables hold the same functions in another order, and nothing
-  outside a link reads a number.
+  outside a link reads a number. Where pointers are addresses of the host, one to a function is the address of its entry
+  ([Pointers to functions](#pointers-to-functions)), and the number only says which entry that is.
 - **The image.** Initializers are evaluated to bytes. Zeros are not stored, whatever section they are in: memory
   is zero where no segment lies.
 - **Relocations**, for a program whose pointers are addresses of the host only (`LinkOptions.AddressModel`,
@@ -726,10 +727,12 @@ below.)
   the program is initialized. `ConstantEvaluator` finds them by computing with two numbers: a constant is a number
   and so many times the place of the data, each modulo the constant's width. An address and an offset have the place
   once and are relocated; a distance between two addresses has it no longer and is a number, also one that was cut to
-  32 bits (the tables of distances that clang makes for AArch64); null and the number of a function never had it.
-  What has it otherwise (an address cut to 32 bits, two addresses added, one with a bit set by `or`) cannot be
+  32 bits (the tables of distances that clang makes for AArch64); null never had it. The entries of the functions are before
+  the data, so a pointer to a function is an address too, of a negative number.
+  What has it otherwise (an address cut to 32 bits, two addresses added, one with bits turned by `xor`) cannot be
   written as a relocation, and the link says in which variable it is. In code, where the place is added when it runs,
-  one cut to fewer bits is a value like others. A word may be at any address: that of a packed structure is not aligned.
+  one cut to fewer bits is a value like others, and sums and `xor` of addresses are computed there. A word may be at any
+  address: that of a packed structure is not aligned.
 - **Constructors.** The functions the modules list in `llvm.global_ctors` (C's `constructor` attribute, the
   initializers of C++'s static objects) are called by a function the linker makes, `__wasm_call_ctors`, by priority
   and then in the order of the link, as wasm-ld's is. Nothing calls it but the program (the start of its C
@@ -766,9 +769,10 @@ unless it is told otherwise, and the object for a program that was linked for a 
   it is loaded. A kernel for one CPU is compiled so.
 - **Instance**: in an object that every function of the program takes as its last argument, as Rulidot's compiler
   has it for its SMP kernel. `Module.Initialize` returns the first instance and `Module.Attach` makes a further one
-  on a memory that is initialized already: each has register globals and a function table of its own, and all
-  share the memory. The CPUs of a kernel for several are such instances. A function of the host does not take the
-  state: an import is called through a method of the program's own that leaves it out.
+  on a memory that is initialized already: each has register globals and a function table of its own (with addresses of
+  the host the table is a part of the data and shared as that is), and all share the memory. The CPUs of a kernel for
+  several are such instances. A function of the host does not take the state: an import is called through a method of the
+  program's own that leaves it out.
 
 The assembly is written with System.Reflection.Metadata, not Reflection.Emit: a reference is a name and a
 signature, so the tool needs no runtime that can load what its output references, and can itself be compiled
@@ -1721,7 +1725,7 @@ With `--address-model host` a pointer of the program is an address of the proces
 | The address of a variable | A constant | `State.Memory` (where the data is) and a constant |
 | The program's data | Copied into the memory that the host gives | Allocated when an export is first called (or by `Module.Initialize()`), page aligned (or as its most aligned variable), for as long as the process runs |
 | Its stack | In the memory, before the data | That of the thread that runs it |
-| A pointer to a function | Its number in the function table | The same |
+| A pointer to a function | Its number in the function table | The address of its [entry in the table](#pointers-to-functions) |
 | Pointers of 32 bits | Yes | No: an error of the link |
 | An export's pointers | `long` or `int` | `void*` |
 | Threads that call exports at once | Not kept apart: the host's to see to | At once, as in a native library, with its C library too |
@@ -1862,15 +1866,42 @@ the constant less the place: clang makes `-4 - table` of `p - table - 4`, and `~
 `first` to the symbol `last` runs. Either may be cut to fewer bits, as `(char)-table` is where a program keeps an index as
 a byte, and may be the bits of a floating-point number, as in a value of a script language that is either a number or a
 pointer. (The image has no address that is subtracted or cut, since there the place is only added, and to a whole word.)
-What a constant expression makes of an address otherwise is reported as not compiled. Blocks are copied and filled
+What a constant expression makes of an address otherwise, as `(uintptr_t)f ^ key` does, is computed by instructions in
+front of the one that has it, also where it is an element of a constant structure, array or vector
+(`ConstantsOfAddresses.cs`); in an initial value it is reported as not compiled. Blocks are copied and filled
 without the limit of 4 GiB, which was the length of the guard (`Ops.CopyBlock`, `Ops.FillBlock`).
 
 **Exports** have `void*` where the function's type in the IR has a pointer, and for the address of a variadic
 function's arguments. clang passes a small structure as numbers where the calling convention says so (AArch64: a
 structure of two pointers is two `long`), and such a pointer is a number to the caller too. The program's own
 methods, and the imports that a host binds, have numbers in both models. A pointer to a function is a `void*` as well,
-though it is a number and no address: what is to be passed for one is made by `Callbacks`, or is one of
-`FunctionPointers` (both below).
+but not to code: what is to be passed for one is made by `Callbacks`, or is one of `FunctionPointers` (both below).
+
+### Pointers to functions
+
+With a memory of its own a program has the number of a function for a pointer to it. A call then loads where the table
+is, multiplies the number by the size of an entry and compares it with the size of the table, before it looks at the
+entry. With addresses of the host the pointer is the address of the entry, and the entry is all that a call looks at:
+its type, and the method. That is 7 instructions of Arm64 less for each call, and a register: Little CMS, which calls
+two or three small functions for each pixel, runs 0.92 to 0.96 of the instructions.
+
+- **The table is before the program's data**, in the same block of memory, and grows down from there: entry *n* is 16
+  (*n* + 1) bytes before the data (`LinkedProgram.PointerToEntry`, `FunctionTable`). So the linker knows where each
+  entry is, whatever number of callbacks the compiler makes room for behind the program's own functions, and a pointer
+  to a function in the data is relocated as every other address. A distance between a function and a variable is a
+  number.
+- **A pointer has its lowest four bits free**, which some programs keep something in, as those to machine code have two
+  on AArch64. A number had none.
+- **What is no pointer to a function** is looked at as if it were one, as an access looks at whatever a wrong pointer is
+  to. Null is a `NullReferenceException`. An address that is not the process's ends the process, as every access does. An
+  entry that is empty or of another type is a trap, and so is data or code (C#'s `&Method`, which was not given to
+  `Callbacks`), unless the number of the type that is called lies 8 bytes behind the place: then the call goes to whatever
+  the word there says. So the types do not have small numbers, which a structure of a pointer and a count has there, but odd
+  multiples of 4,096 from 3,149,824 on (`ModuleCompiler.TypeId`), which are no round sizes either. Arm64 compares with
+  such a number in one instruction. A call [whatever the function's type is](#threads-that-the-program-starts) looks first
+  whether the pointer is to an entry.
+- **An object of WebAssembly** calls by an instruction that takes 32 bits whatever addresses have, so clang cuts a pointer
+  before it. The half is made whole again by where the entries are (`Ops.PointerOfLowerHalf`): they take up less than 4 GiB.
 
 ### Threads that the program starts
 
@@ -1887,7 +1918,7 @@ and asks the host for a new thread with another number that is no system call's 
 in musl's files here are the compiler's:
 
 - `rilica.method.address` takes a function by its name and gives the address of its method (`ldftn`), which the host
-  can call. A pointer to a function is a number in the program's table, which means nothing to the host. Where one
+  can call. A pointer to a function is to an entry in the program's table, or its number, which means nothing to the host. Where one
   thread at a time runs the program it gives 0, by which `pthread_create` knows that it cannot work.
 - `rilica.call.by.registers` calls what a pointer points to with the arguments after it, whatever the function's type
   is. Programs start threads with functions that return nothing or take nothing, with a cast or without a prototype
@@ -2000,17 +2031,17 @@ a function that takes a callback and only stores it is served by the call elsewh
 out. A method that is given for a type of another call than it is made for (C's cast of a function pointer) is a trap
 at the call, as a function of the program's own is.
 
-- **A callback is a number of the function table**, as every pointer to a function is. The table has entries for them
+- **A callback is an entry of the function table**, as every pointer to a function is one. The table has entries for them
   after the program's own functions, `Create` writes the method's address and the number of its type into one, and what
   the program does to call it is what it does to call its own functions: nothing is added there, and the check of the
-  type stands. The one difference is the constant that is the size of the table.
+  type stands.
 - **The entries are as many as were asked for when the program was compiled** (`rilica compile --callback-slots`,
   `CompilerOptions.CallbackSlots`), 256 by default with addresses of the host, which is 4 KiB. The table does not grow,
-  since a call takes its address and size as they are. `Create` with none left is an `InvalidOperationException`. Each
+  since the pointers to it stay as they are. `Create` with none left is an `InvalidOperationException`. Each
   `Create` takes an entry, also for a method that has one already: a method is static, so its callback is made once, in
   a static field, and there are as many as there are such methods in the caller's source. `Free` is for a caller that
   makes them for a time. An entry that was freed is used again after all that never were, and the longest free first;
-  until then a call of the old number is a trap. Whether the program still has the number somewhere is the caller's to
+  until then a call of the old pointer is a trap. Whether the program still has that somewhere is the caller's to
   know, as with a native library. Several threads may call both at once.
 - **What belongs to one call is passed as C passes it**, by the `void *` that a function with a callback nearly always
   has for it. A delegate or a lambda has no address that a method has, and none is taken: `GCHandle` makes an object
@@ -2063,12 +2094,12 @@ Sqlite.Exports.sqlite3_bind_text(statement, 1, text, length, Sqlite.FunctionPoin
   is the program's own function, as from C, and not the export. `Callbacks.Create(&Exports.sqlite3_free)` works too,
   but makes another pointer each time and takes an entry of the callbacks for it.
 - **A function whose address the C code does not take gets an entry of the table for this**, between the program's own
-  functions and the callbacks. It has the number from the start and is written into the entry when the caller asks for
+  functions and the callbacks. It has its place there from the start and is written into it when the caller asks for
   the pointer. So a function that nobody asks for is not kept by the table when an application is trimmed, and the
   start has no more to do. There is nothing to free.
 - **Only a function of a type that the program calls through a pointer is there**, as with `Create`: any other would be
   a trap at the call.
-- **The pointer is for this program.** Another library has another table, and the number is of another function there.
+- **The pointer is for this program.** Another library has another table, and the same number is another type there.
   It is given the export as a callback: `Other.Callbacks.Create(&Sqlite.Exports.sqlite3_free)`.
 - **With a memory of its own** a program has the class where `--callback-slots` asks for callbacks, and the pointers are
   `long` or `int`. With the state as an object the methods take the `State`, and the pointer is one of that instance.
@@ -2238,7 +2269,7 @@ reads or writes there. The local is not cleared (`InitLocals` is off), as a vari
   (`CompilerOptions.ImportBindings`), or of the pointer the host stored for it.
 - A call through a pointer looks the number up in the function table, checks that the entry is a function of the
   type called, and is a `calli`. A null pointer, a number outside the table and a function of another type are
-  traps (`TrapException`).
+  traps (`TrapException`). With addresses of the host the pointer is [the entry itself](#pointers-to-functions).
 - A call through a variable that has only one function to hold is a call of that function (`KnownPointers`). A library with a
   version in C and others for the instructions of a processor calls them through pointers, which it sets at its start:
   compiled for one processor most have one function to be set to (67 of the 75 of libwebp). The variable, what sets it and the
@@ -2634,6 +2665,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
   several accesses are near of is masked once for all of them there.
+- **In each access.** The address of an element (`&p[i]`) that is loaded and stored, as `count[symbol]++` does, is made there
+  too, by the same class, as CodeGenPrepare does: a load has the pointer and the index in it (`ldr w5, [x0, x3, lsl #2]`), and
+  the address held for both is an instruction more. The index is held in the place of the address, and the pointer longer. So
+  the element has to be of the access's size, the pointer needed there for something else, and the block entered with no more
+  numbers and pointers than there are registers for (`MostHeld`): LZ4's best compression ran 3% more instructions with 35 to
+  42 of them. On Arm64 progressive JPEG runs 3.2% fewer to decode, Zstandard and Brotli 1 to 2%, OpenJPEG 1.2%; Zstandard's
+  loop that counts bytes takes 0.86 of them.
 - **In the branch that uses it.** What only one way behind a jump uses is computed on that way (`ValuesInBranches`, with
   addresses of the host): the last block that all its uses are behind, unless that is in a loop that the value is not in, or
   one that every way leads through. The optimizer computes ahead what is cheap, to join two conditions or for both ways, and
@@ -2908,15 +2946,19 @@ The compiler sets such values aside around the calls, as those of an interpreter
 estimated frequencies say that these are at most 0.3 of its reads and writes in loops, and that each of the calls is made at most 0.3 times as often as
 a block runs that has one. A half would not do: an `if` of which nothing is known counts for a half, and if its call is made each time the loop
 takes twice as long (x64, 12 values). Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
-interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls stays as it is, for the
-estimate of each may be right and that of all together wrong. Two kinds of functions are left as they are:
+interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls of one loop stays as it is,
+for the estimate of each may be right and that of all together wrong. A function in which no call has more values across it than calls keep
+registers (ten on Arm64) is left as it is.
 
-- Those in which no call has more values across it than calls keep registers (ten on Arm64).
-- Those in which one has more than 24: some of the values are in memory whatever is done, and the JIT chooses better which when all of them are
-  its own.
+The estimate knows of one condition more than LLVM's: a count that goes down by one (`if (--left == 0)`) is 0 once in 6 times, unless one of the two
+ways ends the loop (`BlockFrequencies.CountedDown`). So coders count the bits that are left of a byte or the bytes of a buffer, and call something when
+there are none. That is more often than any of them do: a value has to be read or written twice in a round then to be set aside. A count that the loop sets to less than 7 again is none of these. What a variable sets it to is not known. Of 80 loops
+with 9 to 24 values, those that call at every 8th round take 0.85 of the time on x64 with this, and at every 64th 0.82, though one in eight takes longer at every 8th, up to
+a third. If the variable is 1 they take 1.11 times as long, at worst 1.55. A loop that changes each of 12 to 40 values in every round takes longer:
+more than twice as long at 1, and 1.25 to 1.4 times at 8. The same estimate says where a large function is divided (`MethodPlan`).
 
 `decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
-this on Arm64.
+this on Arm64, and the coder of OpenJPEG (`opj_t1_cblk_encode_processor`, with 44 such calls and up to 38 values across them) 7% fewer.
 
 ### A branch on two conditions
 

@@ -1314,8 +1314,11 @@ public sealed class Linker
         {
             int first = ordered.FindIndex(target => SectionOf(target) == section);
             int start = first < 0 ? ordered.Count : first;
-            bounds[SectionStartPrefix + section] = start;
-            bounds[SectionStopPrefix + section] = start + ordered.Count(target => SectionOf(target) == section);
+            int stop = start + ordered.Count(target => SectionOf(target) == section);
+
+            // (where pointers are addresses the entry of a higher number has the lower address)
+            (bounds[SectionStartPrefix + section], bounds[SectionStopPrefix + section]) =
+                program.AddressModel == AddressModel.Host ? (stop - 1, start - 1) : (start, stop);
         }
 
         program.FunctionSectionBounds = bounds;
