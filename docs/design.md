@@ -3424,6 +3424,24 @@ reading one 0.6 to 1, against 0.15 and 0.06 to 0.08 with glibc's on the same x64
 Its `sinl` and `sqrtl` compute all 113 bits; its `expl`, `logl` and `powl` are the functions of a `double`, as in
 wasi-libc.
 
+### The library of C++ (`eng/libcxx`)
+
+`eng/libcxx/build.sh` adds LLVM's libc++ and libc++abi to that sysroot: `libc++.a` and `libc++abi.a` as archives of bitcode, and
+the headers in `include/c++/v1`. The sources are fetched as musl's are, and LLVM's CMake files are not run either: what they
+do for these two libraries is to write one header (`__config_site`, what the library has) and to compile each file.
+
+- **The version is that of the clang.** libc++ is written for the clang of its own version and the two before it: libc++ 22 is not
+  compiled by clang 18. So the script asks the clang which it is and takes the last release of that version. It knows 18 to 22.
+- **Nothing of it is changed.** What a file of it includes that is of the system's kernel is one header with two numbers
+  (`linux/futex.h`), which is here. All else is musl's.
+- **No unwinder is built**: its functions are those that [the linker makes](#exceptions-of-the-programs-language).
+- **What is not in it**: the parts that LLVM calls experimental, which have a library of their own. They are the algorithms that
+  take `std::execution::par` and the time zones of `<chrono>`, which its headers do not declare then, and nor are there modules
+  (`import std`).
+
+A program is linked with `libc++.a`, `libc++abi.a` and `libc.a`, in this order. `std::thread` throws a `std::system_error` in a
+program with a memory of its own, where [no thread starts](#threads-that-the-program-starts).
+
 ### A `malloc` that is .NET's
 
 A program whose pointers are addresses of the host (`--address-model host`) has its memory from .NET's `NativeMemory`,
@@ -4514,7 +4532,7 @@ What is not as on Linux there:
 
 - **For a program of Linux on AArch64**: threads in a program with a memory of its own (`pthread_create` fails with
   `EAGAIN`), signals from other processes, `fork`, [other programs](#other-programs) on Windows, `timerfd` and `inotify`,
-  dynamic loading, a libc++ that comes with the sysroot, and most functions in assembly: of their
+  dynamic loading, and most functions in assembly: of their
   machine code only a part is translated ([What is translated of it](#what-is-translated-of-it)). The compiler tells a call
   of what is not there ([Calls that cannot work](#calls-that-cannot-work)). Functions that C marks `destructor` are not
   called at the end, which the linker warns of; those of `atexit` are.
