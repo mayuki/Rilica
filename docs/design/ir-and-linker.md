@@ -135,7 +135,7 @@ segment's runtime address—recorded in relocations; see "Relocations" later in 
   when a C library is linked, without failing when none is present. `llvm.sincos.*` (emitted by clang 21+) pulls both
   `sin` and `cos` since C has no dual-return function; `llvm.modf.*` needs no libcall (just subtraction). The thread
   pointer is pulled from musl the same way for both the intrinsic and assembly reads
-  ([AArch64](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)).
+  ([Thread and synchronization instructions](compiler-codegen.md#thread-and-synchronization-instructions)).
 - **Sections.** Bitcode globals without explicit sections are named like LLVM's backend: `.rodata.NAME`, `.data.NAME`,
   `.bss.NAME`. A global goes to `.bss.NAME` if its initializer is zero, `undef`, or an aggregate solely of those
   (clang emits empty structs as `undef`, including kernel locks without lock debugging). `-0.0` has non-zero bits and

@@ -20,7 +20,8 @@ option.
 code and work the same way. Precompiled zlib, bzip2, expat, SQLite, and mbedTLS from such a distribution produce the
 same results as on hardware. This mode is for when source code is unavailable: the generated CIL is 17 to 45 times
 larger than the machine code, because every call passes registers explicitly and compiler type information is gone.
-Unsupported features of such libraries are listed under [What is not there yet](../design.md#what-is-not-there-yet).
+Unsupported features of such libraries are listed under
+[Objects of other compilers](../support-status.md#objects-of-other-compilers).
 
 As with any linker, a machine-code object carries the same weight as a C module, silently following standard resolution
 rules: its definitions override weak C definitions, an earlier machine-code archive member beats a later C member, and
@@ -320,9 +321,10 @@ File-local symbols may appear in both halves of a translation unit. The LLVM-ass
 external symbols; to keep them invisible to other files, the linker renames them with a suffix derived from the file's
 hash. Source line info maps to the call site.
 
-Templates the compiler recognizes directly (`Compiler.IsCompiled`: empty templates, barriers, CRC instructions, and a few
-others; see [The calling convention](compiler-memory-and-calls.md#aggregates-and-the-calling-convention-of-aarch64)) stay
-in the IR and compile inline instead of as a call.
+Templates the compiler recognizes directly (`Compiler.IsCompiled`) stay in the IR and compile inline instead of as a
+call: empty templates, barriers and a few others
+([Thread and synchronization instructions](compiler-codegen.md#thread-and-synchronization-instructions)), and
+[CRC instructions](compiler-codegen.md#crc-instructions).
 
 Assembly rejected by LLVM reports LLVM's own error message; untranslated instructions include the assembly text in the
 diagnostic. Unsupported cases:

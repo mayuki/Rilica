@@ -48,9 +48,9 @@ A 16- or 32-bit integer widened to a larger type is byte-swapped at full width a
 are compared 8 bytes at a time, overlapping the final chunk if needed (e.g., 7 bytes as two 4-byte loads):
 `(a ^ b) | (c ^ d)` tests zero with no branches beyond the caller's own. Ordering comparisons handle up to 8 bytes as a
 single big-endian integer. Longer comparisons call the runtime
-([The library](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). String literal bytes are inlined
-as constants. Functions are recognized by implementation (`rilica.memory.compare` or a wrapper that only forwards its
-three arguments to it), so a program's own `memcmp` stays a regular call.
+([musl for Linux on AArch64](linux-syscalls.md#musl-for-linux-on-aarch64-engmusl)). String literal bytes are inlined as
+constants. Functions are recognized by implementation (`rilica.memory.compare` or a wrapper that only forwards its three
+arguments to it), so a program's own `memcmp` stays a regular call.
 
 Together, both passes reduce Arm64 JIT instruction counts by 1.3% on SQLite and 6% on libsodium's SHA-512 (which reads
 its message as 64-bit big-endian integers).
