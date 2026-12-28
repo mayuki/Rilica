@@ -3435,9 +3435,10 @@ do for these two libraries is to write one header (`__config_site`, what the lib
 - **Nothing of it is changed.** What a file of it includes that is of the system's kernel is one header with two numbers
   (`linux/futex.h`), which is here. All else is musl's.
 - **No unwinder is built**: its functions are those that [the linker makes](#exceptions-of-the-programs-language).
-- **What is not in it**: the parts that LLVM calls experimental, which have a library of their own. They are the algorithms that
-  take `std::execution::par` and the time zones of `<chrono>`, which its headers do not declare then, and nor are there modules
-  (`import std`).
+- **What is not in it**: the parts that LLVM calls experimental, which have a library of their own and are not declared by the
+  headers then. They are the algorithms that take `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, and in the
+  versions 18 and 19 `std::jthread` with `std::stop_token`. Nor are there modules (`import std`). 18 and 19 do not have
+  `std::from_chars` for numbers of floating point yet.
 
 A program is linked with `libc++.a`, `libc++abi.a` and `libc.a`, in this order. `std::thread` throws a `std::system_error` in a
 program with a memory of its own, where [no thread starts](#threads-that-the-program-starts).

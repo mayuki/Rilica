@@ -95,7 +95,7 @@ error with their name:
 
 | | | On a hit | |
 |---|---|---|---|
-| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>` and `import std` ([why](design.md#the-library-of-c-englibcxx)) |
+| C++ without exceptions | Yes | | With LLVM's libc++ as bitcode: `eng/libcxx` builds it for Linux, and wasi-sdk's sysroot has it. Not there are `std::execution::par`, the time zones of `<chrono>`, `std::osyncstream`, `import std`, and with clang 18 and 19 `std::jthread` ([why](design.md#the-library-of-c-englibcxx)) |
 | **C++ exceptions**, and destructors that run as one passes | Partly | For WebAssembly an error (`landingpad`, `resume`) | [As exceptions of .NET](design.md#exceptions-of-the-programs-language), for Linux on AArch64. One that nothing catches destroys what it passes before `std::terminate` is called. C# gets an `UnwindException` |
 | **Rust** with `panic=abort` | Yes | | The standard library built as bitcode (`-Zbuild-std=std,panic_abort`), by a rustc with this LLVM (1.98) |
 | Rust with `panic=unwind` (`catch_unwind`) | Not tried yet | | What it is compiled to is what C++'s exceptions are |

@@ -53,7 +53,11 @@ case "$major" in
 esac
 
 if [ -n "${LLVM_AR:-}" ]; then
-    archiver="$LLVM_AR"
+    # (it is started from other directories below)
+    case "$LLVM_AR" in
+        */*) archiver="$(cd "$(dirname "$LLVM_AR")" && pwd)/$(basename "$LLVM_AR")" ;;
+        *) archiver="$LLVM_AR" ;;
+    esac
 else
     # (The archiver of the clang that is used, then whichever there is. Any will do that keeps members as they are.)
     archiver="$("$clang" -print-prog-name=llvm-ar)"
@@ -70,10 +74,18 @@ else
         rm -rf "$root/llvm-source"
         mkdir -p "$root/llvm-source/unpacked"
         curl --fail --location --retry 3 --output "$root/llvm.tar.xz" "$release"
-        echo "$sha256  $root/llvm.tar.xz" | sha256sum -c - > /dev/null || {
+
+        # (macOS has shasum, Linux and Git Bash have sha256sum)
+        if command -v sha256sum > /dev/null; then
+            actual="$(sha256sum < "$root/llvm.tar.xz")"
+        else
+            actual="$(shasum -a 256 < "$root/llvm.tar.xz")"
+        fi
+
+        if [ "${actual%% *}" != "$sha256" ]; then
             echo "The archive is not the one this script was written for (SHA-256 $sha256)" >&2
             exit 1
-        }
+        fi
 
         # (all of LLVM is in it. Of its C library it is a few headers, by which libc++ reads floating-point numbers)
         for directory in libcxx/include libcxx/src libcxx/vendor libcxx/LICENSE.TXT libcxxabi/include libcxxabi/src libc; do
@@ -150,11 +162,13 @@ echo "Compiling $(($(wc -l < "$list") / 3)) files of libc++ and libc++abi $versi
 jobs="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
 tr '\n' '\0' < "$list" | xargs -0 -n 3 -P "$jobs" sh "$here/build.sh" --compile
 
+(cd "$work/abi" && "$archiver" rcS "$work/libc++abi.a" *.o)
+(cd "$work/cxx" && "$archiver" rcS "$work/libc++.a" *.o)
+
+# (what was there before stays until all of the new is made)
 rm -rf "$sysroot/include/c++"
 cp -R "$work/include/c++" "$sysroot/include/"
-rm -f "$sysroot/lib/libc++.a" "$sysroot/lib/libc++abi.a"
-(cd "$work/abi" && "$archiver" rcS "$sysroot/lib/libc++abi.a" *.o)
-(cd "$work/cxx" && "$archiver" rcS "$sysroot/lib/libc++.a" *.o)
+cp "$work/libc++.a" "$work/libc++abi.a" "$sysroot/lib/"
 cp "$llvm/libcxx/LICENSE.TXT" "$sysroot/LICENSE.libcxx"
 rm -rf "$work"
 echo "libc++ $version is in $sysroot"
