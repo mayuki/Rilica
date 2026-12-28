@@ -1209,6 +1209,8 @@ without looking (a load, a comparison, an extension) is not extended again, and 
 known to have zeros above their width (`FindZeroExtendedPhis`). A loop's phi takes its own value back over others, so all
 are taken to be such first, and those that take a value that is not are struck out until none is left that does. A loop
 that carries a byte it has loaded, as zlib's search for a match has two, extended it at every turn before.
+A condition is 0 or 1, so all bits of it (`sext i1`, which every choice without a jump is made with) are its negative: two instructions
+less on Arm64 than shifts up and down and a widening.
 
 **An integer that no processor loads.** clang reads the bit fields that lie next to each other at once: those of a DNS
 header, 12 bytes, are an `i96`. Such an integer is loaded and stored by just its bytes, since those behind it may be

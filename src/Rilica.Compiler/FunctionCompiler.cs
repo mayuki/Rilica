@@ -794,7 +794,12 @@ internal sealed partial class FunctionCompiler
         }
 
         EmitValue(value);
-        if (KnownExtension(value, 0) != extension)
+        var known = KnownExtension(value, 0);
+        if (bits == 1 && extension == Extension.Sign && known == Extension.Zero && type == CilType.I4)
+        {
+            _il.Emit(ILOpCode.Neg);
+        }
+        else if (known != extension)
         {
             EmitExtend(bits, type, extension);
         }

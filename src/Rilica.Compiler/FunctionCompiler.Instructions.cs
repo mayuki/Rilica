@@ -466,6 +466,15 @@ internal sealed partial class FunctionCompiler
         // A pointer is an unsigned offset: widening one, or an integer to one, fills with zeros
         bool signed = cast.Op == Opcode.SExt;
         bool widens = cast.Type.IntegerBits > source.Type.IntegerBits;
+        if (signed && source is not Constant && source.Type.IntegerBits == 1 && to is CilType.I4 or CilType.I8 && KnownExtension(source, 0) == Extension.Zero)
+        {
+            // All bits of a condition, which is 0 or 1: two instructions, and no widening by the sign
+            EmitValue(source);
+            EmitConvert(from, to, signed: false);
+            _il.Emit(ILOpCode.Neg);
+            return;
+        }
+
         EmitValue(source, !widens ? Extension.Any : signed ? Extension.Sign : Extension.Zero);
         EmitConvert(from, to, signed);
     }
