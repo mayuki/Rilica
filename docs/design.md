@@ -3427,9 +3427,9 @@ a `LinuxSyscallHost.Run` that returns the exit code.
 - **The files of Windows** are in no one directory, so a program that is to have all of them, as a library that starts
   itself has, is given `LinuxSyscallHost.FileSystemRoot` for a root. Its `/` then holds the drives, and `C:\Users\x` is
   `/C:/Users/x`, which is how `getcwd`, `realpath` and `readlink` tell it. `/UNC/server/share` is a share of another
-  machine, `/tmp`, which C libraries know by that name, the directory for temporary files, and `/dev` has what programs
-  are told to write to; there is nothing else (`/etc/passwd` is not found). Upper and lower case are the file system's
-  matter. Under a directory that is given as a root nothing of this holds.
+  machine, `/tmp`, which C libraries know by that name, the directory for temporary files (`TMP`, as it was when it was first
+  asked for), and `/dev` has what programs are told to write to; there is nothing else (`/etc/passwd` is not found). Upper
+  and lower case are the file system's matter. Under a directory that is given as a root nothing of this holds.
 - **`/dev` on Windows** has `null`, which takes what is written to it, and `stdin`, `stdout` and `stderr`, also as
   `fd/0` to `fd/2`. To open one of the three is to have one more descriptor of the same (`dup`), as on macOS: what
   `access_log /dev/stdout` writes comes behind what the program has written there, and how the file is opened

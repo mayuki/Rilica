@@ -1088,6 +1088,69 @@ public sealed class WindowsPathTests : IDisposable
         Assert.Equal((0, "content"), Call("load", $"/tmp/{name}/file.txt"));
     }
 
+    /// <summary>
+    /// Whoever starts a program may have asked for no message boxes where it crashes. That is a setting of the whole process,
+    /// which Windows changes for a moment as it looks for the long form of a short name (<c>LONGNA~1</c>), and which stays changed where
+    /// two threads have it do so at once: with such a name in <c>TMP</c>, no file that is opened may be a reason to look for it.
+    /// </summary>
+    [Fact]
+    public void ThreadsThatOpenFilesLeaveTheErrorModeAsItIs()
+    {
+        SkipUnlessWindows();
+        const uint NoBoxes = 0x8003;
+        using var program = LinuxProgram.BuildWithLibc(
+            """
+            #include <fcntl.h>
+            #include <pthread.h>
+            #include <stdio.h>
+            #include <unistd.h>
+
+            static void *opens(void *unused)
+            {
+                for (int i = 0; i < 1000; i++) {
+                    if (close(open("file.txt", O_RDONLY))) return "no file";
+                }
+                return "";
+            }
+
+            int main(void)
+            {
+                pthread_t threads[4];
+                void *error;
+                for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, opens, 0);
+                for (int i = 0; i < 4; i++) pthread_join(threads[i], &error), printf("%s", (char *)error);
+                return 0;
+            }
+            """,
+            AddressModel.Host);
+        program.Host.RootDirectory = LinuxSyscallHost.FileSystemRoot;
+        program.Host.CurrentDirectory = _directory;
+
+        // (a name that looks like a short one is enough)
+        string? temporary = Environment.GetEnvironmentVariable("TMP");
+        string another = Path.Combine(_directory, "LONGNA~1");
+        Directory.CreateDirectory(another);
+        uint before = SetErrorMode(NoBoxes);
+        try
+        {
+            Environment.SetEnvironmentVariable("TMP", another);
+            Assert.Equal(0, program.Run());
+            Assert.Equal("", program.Output);
+            Assert.Equal($"0x{NoBoxes:X}", $"0x{GetErrorMode():X}");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TMP", temporary);
+            SetErrorMode(before);
+        }
+    }
+
+    [DllImport("kernel32")]
+    private static extern uint GetErrorMode();
+
+    [DllImport("kernel32")]
+    private static extern uint SetErrorMode(uint mode);
+
     [Fact]
     public void ALinkLeadsToAPathOfTheLibrarys()
     {

@@ -216,6 +216,16 @@ internal static unsafe partial class HostKernel
         return place == -1 ? Answer(-1) : place;
     }
 
+    /// <summary>The directory for temporary files, as it was when it was first asked for.</summary>
+    /// <remarks>
+    /// It is asked for once. Where <c>TMP</c> has a short name in it (<c>C:\Users\LONGNA~1</c>), .NET has Windows find the long one
+    /// each time (<c>GetLongPathName</c>), and that sets the error mode of the whole process while it looks, and then sets what it
+    /// has found before. Of two threads that do so at once, one finds what the other has set for a moment, and leaves the process with
+    /// that: Windows shows its message box then when the program crashes, and the process stays until somebody answers it, though
+    /// whoever started it has asked for no such boxes (<c>SEM_NOGPFAULTERRORBOX</c>).
+    /// </remarks>
+    public static string TemporaryDirectory { get; } = Path.GetTempPath();
+
     /// <summary>Opens a file that has no name, is gone when it is closed, and has some bytes in it, of which none was read.</summary>
     public static SafeFileHandle OpenNameless(ReadOnlySpan<byte> content)
     {
@@ -231,7 +241,7 @@ internal static unsafe partial class HostKernel
         }
         else
         {
-            string path = Path.Join(Path.GetTempPath(), Path.GetRandomFileName());
+            string path = Path.Join(TemporaryDirectory, Path.GetRandomFileName());
             file = File.OpenHandle(
                 path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read | FileShare.Delete, s_isWindows ? FileOptions.DeleteOnClose : FileOptions.None);
             if (!s_isWindows)
