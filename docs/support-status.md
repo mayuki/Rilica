@@ -59,14 +59,14 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 | `catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret` | No | Error | C++ for WebAssembly's own exceptions, and for Windows |
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
 | Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs, and in a function that nothing uses | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
-| Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point, and all intrinsics (`ctpop`, `ctlz`, `bswap`, `abs`, `smax`, `fshl`, `uadd.sat`, `umul.with.overflow` ...) | No | Error | `_BitInt(256)`; `--lto` makes such integers, but none of these were met |
+| Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point, and all intrinsics (`ctpop`, `ctlz`, `bswap`, `abs`, `smax`, `fshl`, `uadd.sat`, `umul.with.overflow` ...) | No | Error | `_BitInt(256)`, which clang allows with `-Xclang -fexperimental-max-bitint-width=256` alone; `--lto` makes such integers, but none of these were met |
 | `switch` of more than 64 bits | No | Error | `switch` of an `__int128` |
 | `va_arg` | No | Error | Nothing: clang writes its own code for it, which works |
 | `bfloat` | No | Error | `__bf16`, and what of `arm_neon.h` has it |
 | Vectors of any length (`<vscale x 4 x i32>`) | No | Error | `arm_sve.h`, `-march=...+sve` |
 | `target("aarch64.svcount")` | No | The compiler ends with `LLVM ERROR`, and names no function | `arm_sve.h` with SVE2.1 |
 | `x86_fp80`, `ppc_fp128`, `x86_amx` | No | Error | Other targets than those that are read |
-| Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | No C: clang writes the integer of all bits |
+| Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | Hardly any C: clang writes the integer of all bits. A `_Bool` vector (`ext_vector_type(16)`) that takes the result of `__builtin_convertvector` is one |
 | An `ifunc` | No | Error | `__attribute__((ifunc))`, `target_clones` |
 
 Integers up to 128 bits (with division), `half`, `fp128`, vectors of any other type and number of elements, computed
@@ -82,14 +82,14 @@ error with their name:
 | Vectors with a mask or a length | `masked.load`, `masked.store`, `masked.gather`, `masked.scatter`, `masked.expandload`, `masked.compressstore`, all `vp.*`, `get.active.lane.mask`, `vscale`, `stepvector` | The vectorizer, for processors that have such instructions; not for plain ARMv8 or WebAssembly |
 | Moves of vectors | `vector.reverse`, `vector.splice`, `vector.insert`, `vector.extract`, `vector.interleaveN`, `vector.deinterleaveN`, `vector.compress`, `matrix.*` | The same. For vectors of a known length clang writes `shufflevector`, which is there |
 | Integers | `sshl.sat`, `ushl.sat`, `*.fix`, `*.fix.sat`; `*.with.overflow` of vectors | `_Sat`, `_Accum` and `_Fract` of embedded C |
-| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize`, `minimumnum`, `maximumnum` of vectors; `modf` and `sincos` of `half` and of vectors | `__builtin_frexp` |
+| Floating point | `frexp` (but the function `frexp()` works), `sincospi`; `canonicalize`, `minimumnum`, `maximumnum` of vectors; `modf` and `sincos` of `half` and of vectors; **`is.fpclass` of vectors**; `powi` with an exponent of 64 bits | `__builtin_frexp`. The one in bold comes of plain C: a loop with `__builtin_isnormal` or `__builtin_issubnormal`, once it is vectorized. `isnormal` of `<math.h>` works |
 | How floating point behaves | `get.rounding`, `set.rounding`, `get.fpenv`, `set.fpenv`, `get.fpmode`, `set.fpmode`, `arithmetic.fence` | `__builtin_flt_rounds`, `FLT_ROUNDS`, `-fprotect-parens` |
 | Exceptions | `eh.*` | C++ |
 | Counters | `readcyclecounter`, `readsteadycounter` | `__builtin_readcyclecounter`. In assembly `cntvct_el0` works |
 | Registers and the stack by name | `read_register`, `write_register`, `read_volatile_register`, `sponentry` | `__arm_rsr64`, `register ... asm("sp")`, `__builtin_sponentry` |
 | Checks and marks | `type.test`, `type.checked.load`, `annotation`, `ptr.annotation`, `allow.ubsan.check`, `ptrauth.*`, `hwasan.*`, `xray.*` | `-fsanitize=cfi`, `__attribute__((annotate))` in a function, arm64e |
 | Code made at run time | `init.trampoline`, `adjust.trampoline` | Nested functions, which clang has not |
-| Garbage collectors and other languages | `gcroot`, `experimental.stackmap`, `experimental.guard`, `experimental.deoptimize`, `localescape` | Not C, C++ or Rust |
+| Garbage collectors and other languages | `gcroot`, `experimental.stackmap`, `experimental.guard`, `experimental.deoptimize`, `localescape`, `memcpy.element.unordered.atomic` and its like, `stackguard` | Not C, C++ or Rust |
 
 `coro.*` need not be there: clang makes plain functions of C++20's coroutines first, and they run.
 
@@ -111,7 +111,7 @@ error with their name:
 | An integer divided by zero, `INT_MIN / -1` | Undefined in C | Trap | A processor for AArch64 gives 0, and `INT_MIN`. Machine code here does so too |
 | An atomic operation at an address that is not aligned | Undefined in C | Trap on Arm64 (`DataMisalignedException`) | On x64 it works |
 | The `destructor` attribute | No | Warning by the linker | `atexit` works, and so do the destructors of C++'s static objects |
-| `ifunc`, `target_clones` | No | Error | |
+| `ifunc`, `target_clones` | No | Error. clang 22 ignores the first for musl, with a warning: then it is a name that nothing defines | |
 | Nested functions | No | clang refuses them | |
 | `__builtin_return_address` | No | **Silent**: 0 | |
 | `makecontext`, `swapcontext` | No | Error: a name that nothing defines | musl has none either |
@@ -149,6 +149,8 @@ FP16, and with AES, PMULL, SHA-1 and SHA-256 where the host has them. Of Arm's 4
 | Privileged ones (`hvc`, `smc`, `eret`, `msr` of a system's register) | No | Error |
 | Those of features that this processor lacks (SVE, SME, SHA-512, SHA-3, SM3, SM4, BF16, FHM, FCMA, JSCVT, FRINTTS, LRCPC, pointer authentication that is no hint, MTE, MOPS, CSSC, `rndr`) | No | Warning, and `SIGILL` when it runs, as on such a processor. Code that asks (`getauxval`) never comes to them |
 | How numbers are rounded, small numbers flushed to zero (`msr fpcr`) | No | Error for a constant, else a trap |
+| What happened to a result (`mrs fpsr`) | No | **Silent**: always 0 |
+| `stxr` without a `ldxr` before it, `msr tpidr_el0` | No | Error |
 | The lines of the source | No | Stack traces have the function alone |
 
 SHA-3 works from C (`veor3q_u8`) and not from assembly, since the processor does not say that it has it.
@@ -221,7 +223,9 @@ learns of it when the program runs. Of the 183 those are named that programs may
 | | `get_robust_list`, `futex_waitv` | No. `pthread_mutexattr_setrobust` and `setprotocol` fail |
 | **The system** | `mount`, `umount2`, `pivot_root`, `unshare`, `setns`, `ptrace`, `seccomp`, `bpf`, `perf_event_open`, `personality`, `sethostname`, `reboot`, `init_module`, `swapon`, `quotactl`, `landlock_*`, `userfaultfd`, `process_vm_readv`, `add_key`, `mbind` and the others for NUMA | No |
 
-`eng/musl/unsupported.txt` is the list of what is warned of. `sem_open` is on it too: it works within the process.
+`eng/musl/unsupported.txt` is the list of what is warned of. `sem_open` is on it too. On Linux it works within the process.
+On Windows and macOS it always fails, and so does `shm_open`, of which nothing warns: musl has both as files in
+`/dev/shm`, which those systems do not have. (On macOS that was not run.)
 
 ### By system
 
@@ -229,6 +233,7 @@ learns of it when the program runs. Of the 183 those are named that programs may
 |---|---|---|---|---|
 | Other programs | Yes | Yes | No | No: `ENOSYS` |
 | Files in memory, locks that other processes see | Yes | Yes | No: SQLite's WAL fails, and every lock is given | Yes; in memory only with addresses of the host |
+| Semaphores and shared memory with a name (`sem_open`, `shm_open`) | Yes; the first within the process | No: `ENOENT` | No | No |
 | Segments of memory with a key | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [By `poll`](design.md#where-the-system-is-not-linux) | By `poll` | By `WSAPoll` |
 | Interfaces of the network, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes | No | No | No |
@@ -349,7 +354,8 @@ Nothing of this is decided. It goes by the counts above, and by what the work is
 5. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
    would do for PostgreSQL's and Valkey's modules. A module compiled by itself is a larger question: its functions, its
    memory and the symbols that it shares with the program.
-6. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
+6. **Small things**: `is.fpclass` of vectors, which plain C comes to; `sem_open` and `shm_open` on Windows and macOS.
+7. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
    it.
 
 ## How this was found
