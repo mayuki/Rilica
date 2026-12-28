@@ -2412,7 +2412,8 @@ internal sealed partial class FunctionCompiler
                 EmitVector(arguments[0], type);
                 EmitVector(arguments[1], type);
                 EmitVector(arguments[2], type);
-                VecMethod(width, "FusedMultiplyAdd", vector, [vector, vector, vector]);
+                bool isOfFloats = CilTypes.LaneOf(type) == Lane.F64 && FloatsAsDoubles.IsFloat(arguments[0]) && FloatsAsDoubles.IsFloat(arguments[1]);
+                _il.EmitToken(ILOpCode.Call, _module.Ops(isOfFloats ? "VectorMultiplyAddOfFloats" : "VectorMultiplyAdd", vector, vector, vector, vector), 3, 1);
                 break;
             }
 

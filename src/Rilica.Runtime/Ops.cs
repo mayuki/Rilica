@@ -1118,11 +1118,6 @@ public static unsafe partial class Ops
 
     public static double MaximumF64(double left, double right) => double.Max(left, right);
 
-    /// <summary>A product and a sum, rounded once (<c>llvm.fma</c>).</summary>
-    public static float MultiplyAddF32(float left, float right, float addend) => MathF.FusedMultiplyAdd(left, right, addend);
-
-    public static double MultiplyAddF64(double left, double right, double addend) => Math.FusedMultiplyAdd(left, right, addend);
-
     /// <summary>
     /// A power whose exponent is an integer (<c>llvm.powi</c>): by squaring, in the order of the function a target
     /// without the instruction calls for it (compiler-rt's <c>__powidf2</c>), so that the last digit is that one's.

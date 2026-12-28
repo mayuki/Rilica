@@ -458,7 +458,7 @@ code.
   instruction asks for another. A loop that adds up one number has it in one local as a number, and one in an FFT has its
   vectors of `float` as such.
 - **`fmla` and `fmadd` are rounded once**, by `llvm.fma`. That is one instruction on Arm64, and on x64 where that has FMA; else
-  the C library's or .NET's function for it, which is slow.
+  it is computed by several, or by the C library's function ([Vectors](#vectors)).
 - **A comparison** (`fcmp`) sets the four flags, and what is asked of them is asked of the numbers instead, as for integers:
   `b.gt` after it is a jump that compares. `NumberFlags` has which question each condition is, also where one of the two is no
   number (NaN): `b.lt` is then taken and `b.mi` is not.
@@ -1521,8 +1521,21 @@ of more than 128 bits as well where the source has the types or the vectorizer i
   is generic in the element takes the instructions of AVX2, AVX-512 or Arm64 where the machine has them, and computes
   the same by operations on the whole vector where it has not. An x64 processor without AVX2, which is what Native AOT
   compiles for unless it is told, shifts all elements by one count: 32 and 64 bits are shifted by the count of each
-  element in turn, and the elements put together. A shift by the width or more gives 0, or the sign (LLVM's result is then
+  element in turn, and the elements put together. Those of 16 bits are multiplied by powers of two, which a table of
+  bytes has (`pshufb`). A shift by the width or more gives 0, or the sign (LLVM's result is then
   poison, and an operator of .NET's takes the count modulo).
+- **A product and a sum that are rounded once** (`llvm.fma`, which `vfmaq_f32` of `arm_neon.h` is) are one instruction on Arm64
+  and on an x64 processor with FMA. Native AOT compiles for x64 processors without it unless it is told
+  (`IlcInstructionSet`), and does not ask when the program runs either: `Fma.IsSupported` is a constant there. .NET's
+  method is a call of the C library for each element then, with the elements in memory on the way. So the runtime does it otherwise
+  (`Ops.VectorProductsAndSums.cs`):
+  - Floats are multiplied and added as doubles, which have all digits of the product. The sum is rounded twice so, to a double and
+    to a float, which is another number only where the double is just between two floats. The digits that a float has not say so, and
+    those few are left to the C library, as are results so near to zero that a float has fewer digits.
+  - Doubles whose factors are both floats, or integers of up to 24 bits, have all digits of the product too, so that an ordinary
+    product and sum is the same number. The compiler finds them (`FloatsAsDoubles.cs`), also where a loop moves them from one vector
+    to the next, as FLAC's autocorrelation does.
+  - Other doubles go to the C library in registers.
 - **By elements** (`FunctionLowering`): what no processor does with all of a vector at once is computed of one element after
   the other, each taken out of its vector, and the results are put into one. These are division and remainder by what is not such a
   constant, `frem`, integers of 64 bits that become floats (a way through a double would round twice), and the functions of the C

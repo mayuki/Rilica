@@ -1173,9 +1173,24 @@ is with .NET's own settings:
 | `opus.speech.decode` | 1.29 ms | 0.910 | 1.26 to 1.18 | 0.888 | 1.24 to 1.16 |
 | Geometric mean | | 0.900 | 1.54 to 1.43 | 0.887 | 1.31 to 1.19 |
 
-`musl` and Native AOT are with addresses of the host. For an x64 processor of any age, which is what Native AOT compiles for unless it is
-told, `opus.music.encode` takes 4.6 times native's time: `vfmaq_f32` of `arm_neon.h` rounds once, and without the instruction for that each
-is a call of the C library's `fmaf`. `-p:IlcInstructionSet=x86-64-v3` has it, and so has every Arm64 processor.
+`musl` and Native AOT are with addresses of the host. Native AOT compiles for an x64 processor of any age unless it is told
+(`-p:IlcInstructionSet=x86-64-v3`), and one without FMA has no instruction for `vfmaq_f32` and `vfmaq_f64` of `arm_neon.h`, which round once.
+Each of them was a call of the C library's `fmaf` or `fma` for every element: `opus.music.encode` took 4.6 times native's time. The runtime
+and the compiler do without most of the calls since ([Vectors](design.md#vectors)), and shift elements of 16 bits by products. Native AOT on a cloud
+machine (a Xeon, .NET 11.0.1, the least of three runs), the paths that this changes:
+
+| | before | after | x86-64-v3 | JIT |
+|---|---:|---:|---:|---:|
+| `flac.encode.5` | 36.1 ms | 0.20 | 0.15 | 0.15 |
+| `flac.encode.8` | 140.9 ms | 0.19 | 0.13 | 0.13 |
+| `opus.music.encode` | 58.4 ms | 0.43 | 0.23 | 0.25 |
+| `opus.music.decode` | 5.0 ms | 0.90 | 0.86 | 0.89 |
+| `opus.speech.encode` | 52.4 ms | 0.89 | 0.81 | 0.78 |
+| `jpeg.encode` | 4.9 ms | 0.77 | 0.72 | 0.59 |
+| `jpeg.pencode` | 10.4 ms | 0.91 | 0.88 | 0.81 |
+| `jpeg.aencode` | 8.6 ms | 0.88 | 0.95 | 0.82 |
+
+Over 49 paths of eight programs it is 0.91, and 0.88 with `x86-64-v3`.
 
 The bytes it makes of music differ between AArch64 and the others: its functions of `arm_neon.h` add the products of
 two rows of numbers up in another order than the ones in C do. What it makes of speech is the same everywhere. It is compiled with

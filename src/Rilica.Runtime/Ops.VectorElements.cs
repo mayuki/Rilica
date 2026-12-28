@@ -44,7 +44,12 @@ public static unsafe partial class Ops
             return sizeof(T) == 4 ? ShiftLeftEach(value.AsUInt32(), counts.AsUInt32()).As<uint, T>() : ShiftLeftEach(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
         }
 
-        return Avx2.IsSupported && sizeof(T) == 2 ? ShiftLeftWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftLeftByBits(value, counts);
+        if (Ssse3.IsSupported && sizeof(T) == 2)
+        {
+            return (Avx2.IsSupported ? ShiftLeftWidened(value.AsUInt16(), counts.AsUInt16()) : ShiftLeftByProducts(value.AsUInt16(), counts.AsUInt16())).As<ushort, T>();
+        }
+
+        return ShiftLeftByBits(value, counts);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -119,7 +124,12 @@ public static unsafe partial class Ops
             return sizeof(T) == 4 ? ShiftRightEach(value.AsUInt32(), counts.AsUInt32()).As<uint, T>() : ShiftRightEach(value.AsUInt64(), counts.AsUInt64()).As<ulong, T>();
         }
 
-        return Avx2.IsSupported && sizeof(T) == 2 ? ShiftRightWidened(value.AsUInt16(), counts.AsUInt16()).As<ushort, T>() : ShiftRightByBits(value, counts);
+        if (Ssse3.IsSupported && sizeof(T) == 2)
+        {
+            return (Avx2.IsSupported ? ShiftRightWidened(value.AsUInt16(), counts.AsUInt16()) : ShiftRightByProducts(value.AsUInt16(), counts.AsUInt16())).As<ushort, T>();
+        }
+
+        return ShiftRightByBits(value, counts);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -301,6 +311,26 @@ public static unsafe partial class Ops
         var upper = Sse41.Blend(third.AsUInt16(), fourth.AsUInt16(), 0b1100_0000);
         return Sse41.Blend(lower, upper, 0b1111_0000).AsUInt32();
     }
+
+    // (nor does one without AVX2 widen eight elements at once. It multiplies them by numbers of their own, though: a shift to the left is a product with a
+    // power of two, and one to the right the higher half of a product with the power that shifts the other bits out)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<ushort> ShiftLeftByProducts(Vector128<ushort> value, Vector128<ushort> counts) =>
+        value * PowersOfTwo(Vector128.Min(counts, Vector128.Create((ushort)16)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static Vector128<ushort> ShiftRightByProducts(Vector128<ushort> value, Vector128<ushort> counts) =>
+        Sse2.MultiplyHigh(value, PowersOfTwo(Sse2.SubtractSaturate(Vector128.Create((ushort)16), counts))) | (value & Vector128.Equals(counts, Vector128<ushort>.Zero));
+
+    /// <summary>Two to the power of each element, which is 16 at most, where it is zero.</summary>
+    /// <remarks>
+    /// Each byte of a power is looked up in a table by the exponent, in which the exponents from 8 on have none in the lower byte: the higher has them,
+    /// and is looked up with that bit the other way round. A byte whose highest bit is set, as only an exponent of 16 has it after the sum, gives zero.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> PowersOfTwo(Vector128<ushort> exponents) => Ssse3.Shuffle(
+        Vector128.Create(1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0),
+        (((exponents | (exponents << 8)) ^ Vector128.Create((ushort)0x0800)) + Vector128.Create((ushort)0x7070)).AsByte()).AsUInt16();
 
     /// <summary>For each bit of the counts, shifts the elements whose count has it by what the bit is worth.</summary>
     private static Vector128<T> ShiftLeftByBits<T>(Vector128<T> value, Vector128<T> counts) where T : unmanaged, IBinaryInteger<T>
