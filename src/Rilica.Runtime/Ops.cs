@@ -1118,6 +1118,22 @@ public static unsafe partial class Ops
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static long MultiplyHighSigned64(long left, long right) => Math.BigMul(left, right, out _);
 
+    /// <summary>
+    /// The product of two numbers of 32 bits without its lower <paramref name="bits"/> (1 to 32), where <paramref name="factor"/> is
+    /// what <see cref="FactorOfCutProduct"/> made of the second.
+    /// </summary>
+    /// <remarks>
+    /// On Arm64 the upper half of (left * 2^31) * (right * 2^(33 - bits)): the JIT makes one instruction of a widening and a shift by
+    /// less than 32 (<c>sbfiz</c>), and the product needs no shift after it (<c>smulh</c>).
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int MultiplyAndCut(int left, long factor, int bits) =>
+        ArmBase.Arm64.IsSupported ? (int)ArmBase.Arm64.MultiplyHigh((long)left << 31, factor) : (int)((left * factor) >> bits);
+
+    /// <summary>What <see cref="MultiplyAndCut"/> multiplies by.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long FactorOfCutProduct(long value, int bits) => ArmBase.Arm64.IsSupported ? value << (33 - bits) : value;
+
     // ---- Floating point ----
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

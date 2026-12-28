@@ -60,6 +60,42 @@ public static class MethodCode
         return [.. calls];
     }
 
+    /// <summary>
+    /// For each call of a method of a name, in the order of the code, how many loops it stands in: how many places of the code there are
+    /// to which a jump goes back over it.
+    /// </summary>
+    public static int[] LoopsAroundCalls(CompiledProgram program, string function, string name)
+    {
+        var method = program.Type("F0").GetMethod(function)!;
+        byte[] code = method.GetMethodBody()!.GetILAsByteArray()!;
+        var calls = new List<int>();
+        var back = new List<(int Target, int Jump)>();
+        for (int at = 0; at < code.Length;)
+        {
+            int start = at;
+            ushort number = code[at] == 0xFE ? (ushort)(0xFE00 | code[at + 1]) : code[at];
+            var op = s_opcodes[number];
+            at += op.Size;
+            int next = at + OperandSize(op, code, at);
+            switch (op.OperandType)
+            {
+                case OperandType.InlineMethod when method.Module.ResolveMethod(BitConverter.ToInt32(code, at))!.Name == name:
+                    calls.Add(start);
+                    break;
+                case OperandType.ShortInlineBrTarget:
+                    back.Add((next + (sbyte)code[at], start));
+                    break;
+                case OperandType.InlineBrTarget:
+                    back.Add((next + BitConverter.ToInt32(code, at), start));
+                    break;
+            }
+
+            at = next;
+        }
+
+        return [.. calls.Select(call => back.Where(jump => jump.Target <= call && call < jump.Jump).DistinctBy(static jump => jump.Target).Count())];
+    }
+
     private static int OperandSize(OpCode op, byte[] code, int at) => op.OperandType switch
     {
         OperandType.InlineNone => 0,

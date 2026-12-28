@@ -790,6 +790,7 @@ internal sealed partial class ModuleCompiler
                     }
 
                     ValuesAtUses.Run(this, target.Function);
+                    CutProducts.Run(target.Function);
                     TablesBeforeLoops.Run(this, target.Function);
                     ValuesInBranches.Run(this, target.Function);
                     JumpTargets.Run(this, target.Function);
