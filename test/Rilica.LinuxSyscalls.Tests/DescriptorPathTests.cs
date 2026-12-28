@@ -528,7 +528,9 @@ public sealed class DescriptorPathTests : IDisposable
             program.Host.Arguments.Add(self + "/auxv");
         }
 
+        // (macOS has no /proc for the system's links to lead to)
+        string byLinks = hasAllFiles && OperatingSystem.IsMacOS() ? "-2 -2" : "1 1";
         int code = program.Run();
-        Assert.Equal(("1 1 1 1 1 1 20 13 13 20 17\n", "", 0), (program.Output, program.Error, code));
+        Assert.Equal(($"1 1 1 1 {byLinks} 20 13 13 20 17\n", "", 0), (program.Output, program.Error, code));
     }
 }

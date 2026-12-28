@@ -1023,9 +1023,9 @@ public sealed partial class LinuxSyscallHost
         return 0;
     }
 
-    /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it.</summary>
+    /// <summary>Why there is nothing at a path: a name of it that is a file has nothing under it. (A link that leads nowhere is no file.)</summary>
     private static LinuxErrno MissingEntry(string hostPath) =>
-        File.Exists(Path.GetDirectoryName(hostPath)) ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry;
+        Path.GetDirectoryName(hostPath) is { } directory && File.Exists(directory) && IsThere(directory) ? LinuxErrno.NotDirectory : LinuxErrno.NoEntry;
 
     private long Close(long descriptor)
     {

@@ -453,8 +453,9 @@ public abstract class FileAttributeTests(AddressModel model) : IDisposable
             way/       0 21 21 21  0  0  0  0  0  0 22 21  0  0  0 20 20 17 17 17  1 20 20 20  2
             lost/      2  2 21 21  2  2  2  2  2  2  2  2  2  2  2 20 20 17 17 17  2 20 20 20  2
             way/.      0 21 21 17  0  0  0  0  0  0 22 21  0  0  0 21 22 17 17 17  1 16 16 16 16
+            lost/new   2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2  2
             """,
-            AnswersTo(["link/", "way/", "lost/", "way/."], withLinks: true));
+            AnswersTo(["link/", "way/", "lost/", "way/.", "lost/new"], withLinks: true));
     }
 
     /// <summary>A link that another process puts in the place of a file just as that is opened is not followed either (<c>O_NOFOLLOW</c>).</summary>
