@@ -5,10 +5,10 @@ name: Windows tests
 on:
   # (where only documentation changes there is no check at all: one that the repository requires would be waited for)
   pull_request:
-    paths-ignore: ['docs/**', README.md, AGENTS.md]
+    paths-ignore: ['docs/**', '**.md']
   push:
     branches: [main]
-    paths-ignore: ['docs/**', README.md, AGENTS.md]
+    paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
 
 permissions:
@@ -24,9 +24,53 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
 
 jobs:
+  # What a pull request changes is judged above by all of its commits together. Where the newest ones change nothing but
+  # documentation, the result of those before them stands
+  changes:
+    name: Changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tests: ${{ steps.changes.outputs.tests }}
+    steps:
+      - name: Look for changes to test
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          # Whatever cannot be found out here has the tests run
+          tests=true
+          if [ "$ACTION" = synchronize ]; then
+            # (only of commits that were added: what a push took away is not among the files. No more than 300 are told)
+            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '
+              select(.status == "ahead" and (.files | length) < 300) | .files[] | .filename, (.previous_filename // empty)') || files=
+            echo "Changed since $BEFORE:"
+            echo "$files"
+
+            # (the same as paths-ignore)
+            if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-tests.yml/runs?event=pull_request&status=success&head_sha=$BEFORE" \
+                --jq '.workflow_runs[0].html_url // empty') || passed=
+              if [ -n "$passed" ]; then
+                tests=false
+                echo "Only documentation has changed since $BEFORE, which passed: $passed" | tee -a "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+          fi
+
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
+
   # On Windows, where a process takes long to start, this would take two to three minutes in each of the jobs
   musl:
     name: musl
+    needs: changes
+    if: ${{ needs.changes.outputs.tests == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -150,9 +194,9 @@ jobs:
 
   results:
     name: Results
-    needs: test
+    needs: [changes, test]
     # (also when tests failed, but not for a commit that a newer one has taken the place of, which would be told as failed)
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.tests != 'false' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
