@@ -65,10 +65,11 @@ public class CutProductTests
         }
     }
 
-    private static (int Factors, int Products) Made(CompiledProgram program, string function = "run")
+    /// <summary>Checks in how many loops each factor is prepared, and each product computed.</summary>
+    private static void AreMadeIn(CompiledProgram program, int[] factors, int[] products)
     {
-        string[] calls = MethodCode.CallsOf(program, function);
-        return (calls.Count(static name => name == "FactorOfCutProduct"), calls.Count(static name => name == "MultiplyAndCut"));
+        Assert.Equal(factors, MethodCode.LoopsAroundCalls(program, "run", "FactorOfCutProduct"));
+        Assert.Equal(products, MethodCode.LoopsAroundCalls(program, "run", "MultiplyAndCut"));
     }
 
     [Theory]
@@ -83,7 +84,7 @@ public class CutProductTests
         foreach (string turn in (string[])["%m = mul i64 %w, %b\n%h = ashr i64 %m, #", "%m = mul nsw i64 %b, %w\n%h = lshr i64 %m, #"])
         {
             using var program = Build(Loop("%w = sext i32 %s to i64\n" + turn.Replace("#", $"{bits}", StringComparison.Ordinal) + "\n%v = trunc i64 %h to i32"));
-            Assert.Equal((1, 1), Made(program));
+            AreMadeIn(program, [0], [1]);
             HasResults(program, (s, _, k) => (int)(((long)s * k) >> bits));
         }
     }
@@ -95,7 +96,7 @@ public class CutProductTests
     public void AFactorMayHaveFewerBits(string before)
     {
         using var program = Build(Loop("%w = sext i32 %s to i64\n%m = mul nsw i64 %w, %b\n%h = lshr i64 %m, 16\n%v = trunc i64 %h to i32", before));
-        Assert.Equal((1, 1), Made(program));
+        AreMadeIn(program, [0], [1]);
         HasResults(program, static (s, _, k) => (int)(((long)s * (short)k) >> 16));
     }
 
@@ -118,7 +119,7 @@ public class CutProductTests
             %hu = lshr i64 %mu, 20
             %v = trunc i64 %hu to i32
             """));
-        Assert.Equal((2, 3), Made(program));
+        AreMadeIn(program, [0, 0], [1, 1, 1]);
         HasResults(program, static (s, a, k) => (int)(((long)((int)(((long)((int)(((long)s * k) >> 16) ^ a) * k) >> 16) + 5) * k) >> 20));
     }
 
@@ -147,7 +148,7 @@ public class CutProductTests
     public void OtherProductsStay(string turn, string first, Func<int, int, int, int> value)
     {
         using var program = Build(Loop(first + "\n" + turn));
-        Assert.Equal((0, 0), Made(program));
+        AreMadeIn(program, [], []);
         HasResults(program, value);
     }
 
@@ -164,7 +165,7 @@ public class CutProductTests
               ret i32 %v
             }
             """);
-        Assert.Equal((0, 0), Made(program));
+        AreMadeIn(program, [], []);
         Assert.Equal(unchecked((int)((123456789L * -987654321) >> 16)), program.Call<int>("run", 123456789, -987654321));
     }
 
@@ -202,7 +203,7 @@ public class CutProductTests
             }
             """;
         using var program = Build(Rows);
-        Assert.Equal((1, 1), Made(program));
+        AreMadeIn(program, [1], [2]);
         int expected = 99;
         foreach (int value in s_values)
         {
