@@ -693,7 +693,11 @@ internal sealed class ModuleConverter
                     cases[n - 1] = ((ConstantInt)ConvertConstant(i.GetSwitchCaseValue(n)), Block(i.GetSuccessor(n)));
                 }
 
-                return new SwitchInst { Type = type, Op = Opcode.Switch, DefaultTarget = Block(i.SwitchDefaultDest), Cases = cases };
+                return new SwitchInst
+                {
+                    Type = type, Op = Opcode.Switch, DefaultTarget = Block(i.SwitchDefaultDest), Cases = cases,
+                    IsAlwaysACase = i.SwitchDefaultDest.FirstInstruction.InstructionOpcode == LLVMOpcode.LLVMUnreachable,
+                };
             }
 
             case LLVMOpcode.LLVMIndirectBr:

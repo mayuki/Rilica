@@ -42,6 +42,11 @@ internal static class CompileCommand
         catch (Exception e) when (e is LinkException or CompileException or ScriptException or Llvm.ModuleLoadException or Wasm.WasmObjectException)
         {
             Console.Error.WriteLine($"rilica: error: {e.Message}");
+            if (request.AdviceFor(e) is { } advice)
+            {
+                Console.Error.WriteLine($"rilica: note: {advice}");
+            }
+
             return 1;
         }
     }

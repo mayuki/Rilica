@@ -117,16 +117,32 @@ same register globals serve that: C code can call `rilica.global.get.NAME` by an
 ## Machine code for AArch64 (`Rilica.AArch64`)
 
 Libraries of C have functions in assembly for AArch64: FFmpeg, dav1d and OpenSSL do for whole inner loops. Their builds
-make ELF objects of it, beside the bitcode of the C. A link leaves these objects out unless it is told to translate them
-(`rilica compile --machine-code lift`, and the same option of `rilica ld`): it says of each how many functions it has,
-and a function that is only there is undefined. **What is translated so far is code that calculates with integers, in general
-registers and in vectors, and the instructions for ciphers** ([What is translated](#what-is-translated-of-it)), which is why
-it has to be asked for.
+make ELF objects of it, beside the bitcode of the C. They are linked like the rest, and what the program uses of them is
+translated: code that calculates, with integers and floating point, in general registers and in vectors, the
+instructions for ciphers, and those for other threads and the system ([What is translated](#what-is-translated-of-it)).
+
+**A program can be linked without them** (`rilica compile --machine-code skip`, and the same option of `rilica ld`). The link
+says of each object how many functions it has, and a function that is only there is undefined, which matters only to a program
+that calls it. That is for programs that the objects keep from being linked, such as one whose C defines a name that an object
+has too. Where a function has an instruction that is not translated, `--machine-code-missing trap` is the smaller step: the
+rest of the objects is in the program then. An error that is of machine code alone names the option that helps.
+
+An object counts as much as a module of C, as with any linker, and nothing is said of what that decides: its definition is
+taken before a weak one of C, a member of machine code that comes first in the archives before a later one of C, and a weak
+reference finds it (`if (fast) fast();`).
+
+Left out in any case, and told of:
+
+- objects for AArch64 among those of a program for WebAssembly, and any object for another processor
+- the objects that a C compiler puts at the start and the end of a link by itself (`crti.o`, `crtbegin.o`, `crtend.o`, `crtn.o`
+  and the variants of them), which are known by their names. They have the beginnings and the ends of functions that a linker
+  puts together, for a start in machine code; the start of a program here is its C library's, which calls the constructors
+  itself.
+
 `rilica inspect` counts the instructions of such objects by the names of their encodings, and the features that they need,
 so that one can see what a library asks for.
 
-Assembly that is written into C goes the same way, and nobody has to ask for it
-([Assembly in C](#assembly-in-c)).
+Assembly that is written into C goes the same way ([Assembly in C](#assembly-in-c)).
 
 What is read is the machine code and not the text of the assembly: that comes in several dialects, and its macros and
 conditions are the assembler's work, which a build has done already.
@@ -366,9 +382,10 @@ A module of IR has assembly in three forms. LLVM's own assembler makes machine c
 - **`asm goto`** may go on at a label of the C. Its function gives the number of the place, and what calls it goes there
   by a `switch`.
 - **A function that is nothing but assembly** (`naked`) is taken as it is, with the returns that it has in it.
-- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does. It is
-  linked only with `--machine-code lift`, like such a file. Without that it is passed over, but for the `.set` that the linker
-  reads itself ([The linker](#the-linker-rilicalinker)).
+- **Assembly between the functions of a file** (`asm` at the top) defines names, as a file of assembly does, and is
+  linked like such a file. With `--machine-code skip` it is passed over, but for the `.set` that the linker reads itself
+  ([The linker](#the-linker-rilicalinker)). The versions of a shared library's functions (`.symver`) are passed over always:
+  they mean nothing in a program that is linked as a whole.
 
 Names that only the file knows are in both of its halves. The object that LLVM makes asks for the IR's as for any that
 is defined elsewhere, and no other file is to see them: they get names of their own in the link, which end with a part of
@@ -480,6 +497,13 @@ instructions, and is [several methods](#a-function-as-several-methods): as one i
   the loop stores and the address stays the same, and the loop would never end. `WaitingLoops` finds these loads and makes them
   volatile, and those of a function that consists of little else, which may be in a loop of its caller. That is one with no
   more than four loads: a loop in C around a function that comes to the place through more pointers than that does not end.
+  A loop may wait for the handler of a [signal](#signals) as well, for which the program looks before volatile loads. So where
+  a loop stores something, a load is volatile if a branch of the loop goes by it and by nothing else that changes in the loop,
+  such as a number that the loop counts, be it in a register or in memory. A loop that computes and loads the number of its
+  rounds each time (`i < c->limit`) would take twice as long with volatile loads. Of a function that stores something, the
+  loads are volatile that it gives back, for a loop of its caller. A loop that stores something does not see what a
+  handler has written if it looks at another place in each round, through a table of flags for instance, or compares the flag
+  together with a number that it counts (`stop & mask`, where the mask changes).
 - **A system call** (`svc #0`) is the call of the C library's `__rilica_call_host`, or of `__rilica_syscall` where there is no
   C library ([The host of Linux system calls](#the-host-of-linux-system-calls-rilicalinuxsyscalls)), with `w8` and `x0` to
   `x5`. The other registers stay as they were.
@@ -1253,7 +1277,17 @@ dropped, as the lower word of a product is of which only the upper is taken.
 The integer is put together (`Ops.Create128`) where it is an argument or a result, and for what stays a helper: a division, a conversion from or to
 floating point, an intrinsic, an integer of another width. What comes from there is taken apart after it. libsodium's signatures and key
 exchange run 0.5 to 0.6 of the instructions on Arm64 that they did, 1.41 to 1.49 of native code's.
-There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two.
+There is no carry flag in CIL, so a sum of 128 bits is five instructions there and `adds` and `adc` are two. Most such sums are of four numbers
+or more, the products of one digit, and what they carry can be found at once in the end. Beside the lower words themselves, each without its lowest
+*k* bits is taken from 0, and the sum of the lower words without its lowest *k* bits is added to that. All that carried is missing in that sum, a
+multiple of 2^(64 - *k*) here, while the bits that were left out come to less than one for each number: so the highest *k* bits are the number of
+carries, negative. That is three instructions for each number, for a shift is part of a subtraction on Arm64. What one digit hands on to the
+next does not count as one of the four: the digits wait for each other there, and with three products and such a carry the longer way through the sum
+costs more than the fewer instructions save (Poly1305, 2% on the Apple M4).
+
+LLVM has all products of such a function before the first sum, for its back end puts them in another order; the JIT keeps the order that it is
+given, and 24 words of the 25 products went through memory. So a product that such a sum takes is put where it is first used. With both,
+signatures and key exchange run 1.20 to 1.26 of native code's instructions on Arm64, in 0.90 to 0.92 of the time before on the Apple M4.
 
 **An integer of more than 128 bits.** No C for WebAssembly or AArch64 has one (clang's `_BitInt` ends at 128 bits
 there), but LLVM makes them of vectors: where `--lto` has inlined functions into each other, a part of a `<32 x i32>`
@@ -2527,11 +2561,13 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   the condition of a branch whose two ways are one, an index of elements that have no size. Optimized IR has next to none
   of them. Clang's `-O0` has many: `(void)!write(…)` is a comparison that nothing uses.
 - **At each use.** The IR has a value once, where every use can take it from, and that may be far from some. With addresses
-  of the host three kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
-  number, and a pointer and a constant. None of them costs more there than a copy: a jump compares by itself, half a
-  register is there with the whole, and the last is one `lea`. Between its place and its uses each took a register, or went
-  to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate registers
-  (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
+  of the host four kinds are computed again at each use instead (`ValuesAtUses`): a comparison, the lower 32 bits of a
+  number, a pointer as a number of 64 bits or such a number as a pointer, and a pointer and a constant. None of them costs more there
+  than a copy: a jump compares by itself, half a register is there with the whole, a pointer is the number, and the last is one
+  `lea`. (A pointer and its number are one value in two registers where both are held. Where the pointer is needed no more its number
+  stays the value: LZ4's best compression ran 3% more instructions with the pointer held for it.) Between its place and its uses
+  each took a register, or went to the stack and back where the JIT had none left. LLVM's back ends do the same before they allocate
+  registers (CodeGenPrepare). A value that is called stays, and so does a pointer that an index is added to, as the start of a table
   in a structure is: AArch64 has no address of a pointer, an index and a constant, and one load of LZ4's tables had become
   four instructions. What several phis take from one block is computed there once. bzip2 runs a ninth fewer instructions to
   compress, Zstandard and SQLite 2 to 6%, zlib as many. In a memory of the program's own it is not done: an address that
@@ -2563,6 +2599,22 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   bitcode, had SQLite and libwebp take longer on an Apple M4. So it is for products alone, at most four in a loop, and not
   where the loop calls a function or where more than 16 instructions would be computed before it (what several products take is
   computed there once). With addresses of the host only: in a memory of the program's own each access masks its address anew.
+- **The order of a sum.** Numbers that are all added, or combined by `xor`, `|` or `&`, may be so in any order, and the program has them in the
+  order of its source: a checksum that looks its next value up in eight tables (xz's CRC-32) begins with the four entries that are found by the value
+  before. Of that a processor waits in each turn of the loop, while it has the other four long before, and then it has all eight still to combine. So
+  what comes late is put last (`LateNumbersLast`): one chain in the order in which the numbers are there. LLVM does that in its back ends
+  (`MachineCombiner`), the JIT keeps the order that it is given. When a number is there is estimated by going through each loop four times
+  with a processor's usual times: what each turn hands on to the next is later each time by as much as a turn takes, and an address that moves on
+  hardly so. A sum stays as it is where another order gains no cycle. It stays a chain, for the JIT makes one of a tree in any case (`fgMoveOpsLeft`);
+  constants stay last, where the JIT puts them too; and the first is a number that is neither a product nor shifted, if there is one, for those are part of the
+  instruction that adds them on Arm64.
+- **Some bits of a number at another place.** LLVM shifts first and cuts then: `(x << 1) & 0x1fffffffe` is twice the lower half of `x`. The JIT has one
+  instruction of Arm64 for the two (`ubfiz`) only where the number is cut first, by a conversion. So a cut to 8, 16 or 32 bits is one here, before the
+  shift (`EmitCutAndShift`): Argon2 runs 0.91 of the instructions. An index that is a part of a number, `table[(x >> 8) & 0xff]`, is
+  taken to where the size of an entry puts it by one shift and one mask (`EmitScaledBits`), where the JIT cuts, extends and shifts it. That is so
+  for entries of more than 8 bytes, as the variables of an interpreter are, and for smaller ones where the address has a constant as well, as in the second of
+  several tables: without one the shift is a part of the access. The lowest bits of a number stay as they are there, since x64 has
+  the shift and the constant in the access, and would have an instruction more.
 - **A choice in a loop.** Processors have an instruction that takes one of two values (`csel`, `cmov`). The JIT makes it of a
   jump over an assignment, but not where a way leads back to that (`optIfConversion` leaves out the blocks that reach
   themselves), so each `select` of a loop was a jump, which is often predicted wrongly where data decides. A jump that
@@ -2572,7 +2624,8 @@ A method should have few locals: the JIT tracks a limited number and optimizes t
   predicted well, as most are, so it is for the kinds that are cheap this way and that programs decide by data: the amount of
   a number (`llvm.abs`), a value or 0, one of two constants, and of two pointers of which a loop around does not change one,
   as a compressor has them that looks for a match in one of the two halves of its window. What the
-  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. The least and the greatest
+  two are apart is computed before a loop that changes neither, and otherwise where one is chosen. Where only a place in what the
+  chosen one leads to is taken, that place in the other is computed beside the choice, and what is kept or cleared is added to it. The least and the greatest
   of two numbers stay jumps: with 65535 it had LZ4's best compression run 1.7% longer. So do two pointers that both change,
   which took 0.8% there.
 - **Shared locals.** Values whose lifetimes do not overlap share a local. A lifetime is one stretch of the
@@ -2708,6 +2761,17 @@ For a JIT-only run, the timing of call counting and loop replacement can also be
 [The measurements](programs-benchmark.md#packed-subtraction-and-jit-timing) include a configuration that
 changes both without disabling dynamic PGO. These settings affect the entire process.
 
+### Where a `switch` goes
+
+A `switch` of the IR is one of CIL, with a table of places, from ten runs of cases on (a run is cases that follow each other and go to one
+place), if the values that have one lie close enough together. The JIT's code for one is a comparison with the table's length, a load from the table
+and a jump to an address: nine instructions on Arm64 and seven on x64. So fewer runs are comparisons, of which each halves what is
+left (`FunctionCompiler.EmitSwitchRuns`): two or three find one of four. LLVM makes a table on AArch64 from ten on too. A
+run at the end of what the comparisons before have left is one comparison and not two, and where the program says that there is no other
+value (`default: __builtin_unreachable()`) the last run is not asked for (`SwitchInst.IsAlwaysACase`: LLVM's `unreachable` says so, while
+WebAssembly's is a trap). Zstandard's search for matches asks at each position which of four
+hashes it uses: with this 3% fewer instructions run there.
+
 ### A jump to the address of a block
 
 GNU C has the address of a label (`&&label`, LLVM's `blockaddress`) and a jump to one (`goto *`, `indirectbr`), by which
@@ -2768,6 +2832,29 @@ keeps it in memory, and leaves nothing of the sum in the code.
 Loops with fewer values stay as they are (Lua's has seven, which the JIT keeps in registers), and so do those in which more than four
 change with each instruction: SQLite's has eight, nearly all of its instructions call something, and the copies were 8%
 more instructions in its function.
+
+### The registers around a call that a loop seldom makes
+
+Other loops call something now and then: a decoder asks for more of its input, a search tells of what it found. More values may be
+needed after such a call than there are registers that calls keep. The JIT stores the others once, where they were
+read or written last before the call by the order of the code (`LinearScan::spillInterval`), and for a call off the loop's
+own way that is in the loop itself. Its counter is stored in each round then and, where registers are short, loaded again by the next. LLVM
+puts the store into the block that calls.
+
+The compiler sets such values aside around the calls, as those of an interpreter's `switch`
+(`FunctionCompiler.SeldomCalls.cs`). That costs a store and a load at each call for each, so it is done for a value only where the
+estimated frequencies say that these are at most 0.3 of its reads and writes in loops, and that each of the calls is made at most 0.3 times as often as
+a block runs that has one. A half would not do: an `if` of which nothing is known counts for a half, and if its call is made each time the loop
+takes twice as long (x64, 12 values). Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
+interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls stays as it is, for the
+estimate of each may be right and that of all together wrong. Two kinds of functions are left as they are:
+
+- Those in which no call has more values across it than calls keep registers (ten on Arm64).
+- Those in which one has more than 24: some of the values are in memory whatever is done, and the JIT chooses better which when all of them are
+  its own.
+
+`decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
+this on Arm64.
 
 ### A branch on two conditions
 
@@ -3122,7 +3209,10 @@ block costs more, on several threads above all.
 makes an aligned block larger, and `_msize` of `ucrtbase.dll` on Windows. On Linux and macOS the name is looked up in the
 process as a whole, so an allocator that is preloaded in the place of the library's answers for its own blocks. Of an
 aligned block it is the size asked for, which the table has. Where the system has no such function the call throws a
-`NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.)
+`NotSupportedException`. (Tried on Linux, with glibc and with musl, and on macOS.) A program that counts its memory asks at each
+`malloc` and `free`, as QuickJS does, and on Linux the answer takes less time than to tell the garbage collector that the thread is away and
+back: glibc's function and musl's read a few words and take no lock, so they are called without that (`SuppressGCTransition`). QuickJS takes a tenth
+less time to put strings together. Windows' `_msize` and, for a large block, macOS' `malloc_size` take a lock of the heap, and are called in the ordinary way.
 
 **One heap for C and .NET.** The process has these blocks among its own, .NET's among them. An error of the C code's
 with them (a block that is freed twice or was never allocated, a write past its end) damages the heap that .NET itself
@@ -3241,10 +3331,24 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   reads, of a pipe or a socket too, where Linux may say `EFAULT` and keep what there is to read. It does not know which
   pages are after a mapped file's end: what the host does there itself ends the process, where Linux says `EFAULT`.
 - **Several threads** may make system calls of one host, since libraries share it and each is called on whichever
-  thread, and since a program starts some. The host answers one at a time what is about its own state: opening and
-  closing, paths, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
+  thread, and since a program starts some. The host answers one at a time what is about its own state: which descriptors
+  there are, mappings. What may have to wait is answered beside the others: a sleep, `sched_yield`, a futex, a lock
   on a file, all reads and writes, and all that is done with a socket or a pipe
-  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often.
+  ([Sockets, and what waits for them](#sockets-and-what-waits-for-them)). So are the clocks, which threads ask often,
+  and all that the system is asked about files and their paths (`stat`, `open`, `close`, `unlink`, `fsync`). That
+  takes Windows long, and .NET does not have a lock go to whoever waited longest for it: threads that asked for files
+  again and again kept the host's to themselves so, and `getppid` beside six of them took up to 1.8 s there.
+  Only a call whose path is of a descriptor (`/dev/fd/5`) keeps the lock to its end, but for an `open` that waits,
+  since the number may be another's otherwise.
+- **Threads that change the same name** (`mkdir`, `unlink`, `rename`, `link`, `symlink`) do so one after the other, in
+  all programs that the process runs, and one of them is told that it did. Linux and macOS see to that themselves.
+  Windows opens a file and renames or deletes what it has opened, so that two threads can both have done it: other
+  processes there may still be told so. What does not change a name does not wait for it.
+- **A name that is replaced** (`rename`) is there all the time for the programs that the process runs. Windows has
+  moments without either file, some of 15 ms, also where one takes the place of another in one step, and puts no
+  directory in the place of another at all, which are two steps then. So a call there that finds nothing while a thread
+  renames, whatever that is, asks once more when none does, for which it waits for what is under way, and only other
+  renames wait for it. Other processes may still find nothing for a moment.
 - **The place in an open file**, and whether it is written behind its end (`O_APPEND`), are the operating system's: the
   host reads and writes by calls that use them, and counts none of its own. So they are common to all that have the same
   open file, among them other processes, as a shell's commands have that share one output (`{ a; b; } > file`). Windows
@@ -3285,7 +3389,8 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   after the end, and 50,000 threads one after the other leave the process as large as 20,000 did.
 - **Files** are under one directory of the host (`RootDirectory`), which is the program's `/`; without it there are
   none. A path is followed by its text, and one that leaves the root is refused (`EACCES`), also where Linux would
-  stay at the root (`/..`). As with WASI a symbolic link of the host is followed wherever it leads: this is no
+  stay at the root (`/..`). Only where the system's own root is the program's (`FileSystemRoot`) does it stay there as
+  on Linux. As with WASI a symbolic link of the host is followed wherever it leads: this is no
   sandbox against a directory that has links out of it. A descriptor of a directory is its path as well: where the
   directory is given another name, or a link is put in its place, what is opened by the descriptor (`openat`) is what
   has the path then.
@@ -3341,14 +3446,25 @@ a `LinuxSyscallHost.Run` that returns the exit code.
   later, that directory itself among them. `readlink` tells the path of what is open, as Linux does, also on macOS,
   which has no links there, and of `/dev/stdout`, which on Linux leads to `/proc/self/fd/1`. Where the root is another
   directory than the system's, there is nothing of this but what is in it.
-    - A link to one of these is known where it is opened: images of containers have a server's `access.log` lead to
-      `/dev/stdout`. That is one more question to the system for each file that is opened (0.8 µs of 3.2). `stat` of
-      such a link tells of the process's.
-    - By any other way there the system finds the process's: a link to the directory (`ln -s /proc/self/fd here`,
-      `here/5`) or `/proc/self/root/proc/self/fd/5`. A name in the middle of a path would have to be looked up for
-      itself each time. So is all else in `/proc/self` the process's (`cwd`, `exe`).
+    - A link to one of these (`FollowToDescriptor`) leads there for every call that follows links: images of containers
+      have a server's `access.log` lead to `/dev/stdout`. The system would follow it to what the process has by the
+      number, and a `truncate` would cut off a file of .NET's or the memory of its compiled code. That is one more
+      question to the system for each path of such a call (a `stat` takes 1.6 times as long: 0.9 µs for 0.6). A link that
+      cannot be followed to its end is an error (`ELOOP` after 40), and never left to the system.
+    - So does a link to their directory (`ln -s /proc/self/fd here`, `here/5`; `/proc/self/root/proc/self/fd/5`,
+      `TakeDescriptorBehindLink`). Only a name of digits can be one of them, so other paths need not be asked about:
+      with one it takes another question, which is whether the directory before it is in `/proc` at all.
+    - By a link to a directory's number with a name behind it (`ln -s /proc/self/fd/5 here`, `here/name`) the system
+      still finds the process's own, which is hardly ever a directory (`ENOTDIR`). Every name in the middle of every
+      path would have to be asked about. `openat` and `chdir` of `here` work. So is all else in `/proc/self` the
+      process's (`cwd`, `exe`).
     - What a program has started with `posix_spawn` opens by such a path is what the program itself has by the number,
       not what an action before has put there (`adddup2`).
+    - On macOS the host asks for what is open by its number and not by the path (`HostKernel.DescriptorAt`). All
+      processes have one node of a number there: while two ask for `/dev/fd/1` at once, each for its own, `stat` tells
+      one of them now and then of the other's kind, or that there is nothing (3 to 5 of 100 times with 12 processes).
+      What it tells is then also the mode of the file, as on Linux, and not only what the descriptor is open for. And
+      `truncate`, which macOS refuses there, works where the descriptor is open to write.
 - **A path as Windows writes it** (`C:\data`, `..\x`) is what a user has, and who calls a library. But the same text
   may come from anybody: a server puts what it is asked for behind the name of its directory, once it has seen that no
   `..` leaves that, and `tar` does so with the names in an archive. To a program for Linux `C:` and `..\x` are names
@@ -3513,9 +3629,16 @@ before each read of a volatile or atomic variable, whatever its type (`SignalLoo
 its address goes elsewhere), of `__rilica_look_for_signals` in `sigaction.c`: that looks at a variable of the
 library's, whose address the host got with the first handler and to which it gives another number whenever a signal
 has come that another thread than the one that sent it may take. Only then it makes a system call, one that does
-nothing. Without `sigaction` in the program nothing is put anywhere. With it, the method is small enough for the JIT
-to put it in line, a load and a jump that is not taken: PostgreSQL's queries take the time that they took without.
-There is no look in every loop: it would cost the short ones, and only a program that is wrong by C's rules needs it.
+nothing. Without `sigaction` in the program nothing is put anywhere. With it, that variable is looked at in place, a
+load and a jump that is not taken, and the function is called only where it is another number than 0: PostgreSQL's
+queries take the time that they took without. (The function is small enough for the JIT to put it in line, but in a
+large function the JIT does that only until its budget is spent. Lua reads such a variable at each call of a function
+and each return, and an eighth of what `fib` ran were these calls.) There is no look in every loop: it would cost the
+short ones, and what a handler writes for a loop to see is volatile or atomic by C's rules. (So a loop that reads
+nothing of the kind and calls nothing, `for (;;) { }`, does not end where a handler would end the program itself.)
+
+Machine code does not say what is volatile. There it is before the loads by which a loop waits
+([Other threads and the system in machine code](#other-threads-and-the-system-in-machine-code)).
 
 The library has one such variable for all threads, and the one that sees it first may not be the one that the signal
 is for. So the number stays until no thread has a signal to take, and each thread keeps the one for which it has
@@ -3535,18 +3658,22 @@ answer, and one that has musl but not `sigaction` has nothing that would call th
 enough for that. It is not put into every program with `syscall`, since each read of a volatile or atomic variable looks
 for signals where it is.
 
-**What is as on Linux.** Each thread has a mask and what was sent to it alone; the rest is for the first thread that
-takes it. A thread that has taken one and does not take the others any more (it waited for one with `sigwait`, or its
-handler blocks them) leaves them to the other threads. A signal below 32 that comes twice before it is taken comes once,
-those from 32 on are queued. While a handler runs its signal is blocked and what `sa_mask` says, `SA_NODEFER`,
-`SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in `uc_sigmask` is the mask afterwards. Of
-several that come at once the handler of the highest runs first, as Linux puts one on top of the other. The calls that
-wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`) have it for just as long. A call that
-has moved some bytes says how many; one that has not ends with `EINTR`, or begins anew with `SA_RESTART` where Linux
-does that: reads, writes, connections, locks of files, the `open` of a pipe that has a name, waits for other programs and
-futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with `SO_RCVTIMEO` do not. A signal without
-a handler ends the program with 128 and its number, in a process of its own also while it computes; those that would stop
-it are refused.
+**What is as on Linux.** Each thread has a mask and what was sent to it alone. The rest is for one thread that does not
+block it: one that waits for just that signal (`sigwait`), or else the oldest of those that wait and the one that sends
+it. That one is woken, and the others leave the signal to it (`ThreadGroup.LeaveTo`), as they may end a system call
+before it is awake. A first thread that waits to be told to end (`while (!got) pause();`) would wait on if the handler
+ran on the sender's thread. Where none waits that can be woken (all compute, or are in a stream that the caller has
+set), the first that looks takes it. A thread that has taken one and does not take the others any more (it waited for
+one with `sigwait`, or its handler blocks them) leaves them to the other threads. A signal below 32 that comes twice
+before it is taken comes once, those from 32 on are queued. While a handler runs its signal is blocked and what
+`sa_mask` says, `SA_NODEFER`, `SA_RESETHAND` and `SA_SIGINFO` do what they do, and what the handler leaves in
+`uc_sigmask` is the mask afterwards. Of several that come at once the handler of the highest runs first, as Linux puts
+one on top of the other. The calls that wait with a mask of their own (`ppoll`, `pselect`, `epoll_pwait`, `sigsuspend`)
+have it for just as long. A call that has moved some bytes says how many; one that has not ends with `EINTR`, or begins
+anew with `SA_RESTART` where Linux does that: reads, writes, connections, locks of files, the `open` of a pipe that has
+a name, waits for other programs and futexes without a time do, `poll`, `select`, `epoll`, sleeping and a socket with
+`SO_RCVTIMEO` do not. A signal without a handler ends the program with 128 and its number, in a process of its own also
+while it computes; those that would stop it are refused.
 
 **Ending a wait** (`SystemWait`, `WaitInterruption`). What a thread waits in is .NET's own (a futex, a sleep, the host's
 own descriptors), which is woken as any other, or a call of the system's (`read`, `poll`, `flock` of a descriptor of the

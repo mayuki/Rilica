@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
@@ -92,6 +94,59 @@ internal static unsafe partial class HostKernel
     public static string? PathOf(int descriptor) =>
         OperatingSystem.IsLinux() ? new FileInfo($"/proc/self/fd/{descriptor}").LinkTarget : s_isMacOS ? MacOS.PathOf(descriptor) : null;
 
+    /// <summary>What the system's paths of the process's descriptors begin with. (A container of Linux may do without <c>/dev/fd</c>.)</summary>
+    public static readonly string PathsOfDescriptors = OperatingSystem.IsLinux() ? "/proc/self/fd/" : "/dev/fd/";
+
+    /// <summary>
+    /// The descriptor of the process's that a path is of on macOS, or null, also on other systems. All processes have one
+    /// node of a number there (<c>/dev/fd/5</c>), and while two ask for it by the path at once, each for its own, one may be
+    /// told of the other's kind, or <c>EBADF</c>. (<c>stat</c> alone: to open it or to ask by <c>access</c> is safe.)
+    /// </summary>
+    private static SafeFileHandle? DescriptorAt(string path) =>
+        s_isMacOS && path.StartsWith(PathsOfDescriptors, StringComparison.Ordinal)
+            && int.TryParse(path.AsSpan(PathsOfDescriptors.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int number)
+            ? new SafeFileHandle(number, ownsHandle: false) : null;
+
+    /// <summary>Whether there is a directory at a path, also at the end of a link.</summary>
+    public static bool IsDirectory(string path) =>
+        DescriptorAt(path) is { } open ? GetStatus(open, out var status) == 0 && status.IsDirectory : Directory.Exists(path);
+
+    /// <summary>Whether there is anything else than a directory at a path. (A link that leads nowhere is that too.)</summary>
+    public static bool IsFile(string path) =>
+        DescriptorAt(path) is { } open ? GetStatus(open, out var status) == 0 && !status.IsDirectory : File.Exists(path);
+
+    /// <summary>What a symbolic link says that it leads to, or null for what is none. Not for Windows.</summary>
+    public static string? LinkTargetOf(string path)
+    {
+        // (not FileInfo.LinkTarget, which takes 0.8 µs in place of 0.3 to say that something is no link)
+        const int MostBytes = 4096;
+        byte* target = stackalloc byte[MostBytes];
+        nint length = readlink(path, target, MostBytes);
+        return length < 0 ? null : Encoding.UTF8.GetString(target, (int)length);
+    }
+
+    /// <summary>The path of what is there without a link in it, or null where nothing is. Not for Windows.</summary>
+    public static string? RealPathOf(string path)
+    {
+        const int MostBytes = 4096;
+        byte* real = stackalloc byte[MostBytes];
+        return realpath(path, real) is null ? null : Marshal.PtrToStringUTF8((nint)real);
+    }
+
+    /// <summary>
+    /// Whether a directory is in the file system that has those of the process's descriptors (<c>/proc</c>, and <c>/dev</c> on
+    /// macOS), which few others are in.
+    /// </summary>
+    public static bool IsWhereDescriptorsAre(string directory) =>
+        !HasStatus || (GetStatus(directory, 0, out var status) == 0 && (status.DeviceMajor, status.DeviceMinor) == DescriptorsOfTheProcess.Device);
+
+    /// <summary>What is asked for once. (Not a field beside the others: what asks for it needs some of them set before.)</summary>
+    private static class DescriptorsOfTheProcess
+    {
+        public static readonly (uint Major, uint Minor) Device =
+            GetStatus(OperatingSystem.IsLinux() ? "/proc/self/fd" : "/dev/fd", 0, out var status) == 0 ? (status.DeviceMajor, status.DeviceMinor) : default;
+    }
+
     /// <summary>Reads at the place that the file has: how many bytes there were, 0 at the end, or an error.</summary>
     public static long ReadFile(SafeFileHandle file, ReadOnlySpan<Buffer> buffers) =>
         buffers.IsEmpty ? 0 : OperatingSystem.IsWindows() ? Windows.Read(file, buffers) : Read(file, buffers);
@@ -162,6 +217,12 @@ internal static unsafe partial class HostKernel
     }
 
 #pragma warning disable IDE1006 // The names are the C library's
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint readlink(string path, byte* target, nint length);
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial byte* realpath(string path, byte* real);
+
     [LibraryImport("libc", SetLastError = true)]
     private static partial long lseek(SafeFileHandle file, long offset, int from);
 
