@@ -2967,8 +2967,8 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   lead to (the end of an outer loop, what handles an error) is a part as well, since a part is entered at one place. FFmpeg's
   Fourier transforms are such functions, with the code for every size in one. Where no choice makes every method fit (a
   function that is one long block), the function stays one method.
-- **Every method has the function's locals**, and a value has the same local in each. A part's method takes the arguments of the
-  function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
+- **A value has the same local in every method** while the function is compiled, and a part's method has only those of the locals that its code
+  names. It takes the arguments of the function that its code reads and, after them, the locals that hold something where it is entered and that it may read, or hand back,
   before it has written them. It returns a number: 0 where the function returned, and otherwise in which way it did. A way is a block
   outside it that the code goes on at, with the locals that the part wrote before it came there and that hold something at that
   block. It writes those to a place in the function's frame (so the value the function returns), and the function's method reads
@@ -2986,7 +2986,17 @@ several methods (`MethodPlan`, `CompilerOptions.MethodLimits`; `--whole-function
   single instruction writes and reads never is.
 - **The methods are measured** once they are made, and where one is still past a limit the function is planned
   again with smaller methods, by as much as that one was too large, and at last left whole. The parts are methods of the
-  assembly's last class, named as the function with `$` and a number, and are not inlined.
+  assembly's last class, named as the function with `$` and a number.
+- **The JIT puts the likeliest parts back.** It looks at its limits before it inlines, so a method that is just below them may become a larger one
+  that is optimized all the same. The parts that run most often are marked `AggressiveInlining`, as many as make the function three times the limits
+  (`MethodLimits.InlinedParts`), and the others `NoInlining`. The JIT inlines in the order of the code until the method has about 920 locals, so the calls
+  are in the order in which the parts are likely to run. What is inlined needs no call and hands nothing over in memory, and the JIT takes longer for it the
+  first time: PCRE2's `match`, 2.5 times the limits, takes 0.62 to 0.95 of the time on x64 and 0.84 to 0.97 on an Apple M4, and its first call 0.12 s instead of 0.06 s.
+  A function that calls itself, or something that comes to call it (`ModuleCompiler.IsRecursive`), has fewer and larger parts, and none of them put back
+  (`MethodCostOfRecursive`): it is entered as often as it does something, and each entry pays for the registers and the frame of all its code. Each level of the
+  recursion has that frame as well, which was 2,700 bytes instead of 500 in two functions with 37 and 104 parts put back: a parser would come to the end of the
+  stack in a fifth of the depth. (A recursion through a pointer is not seen.) QuickJS's calls took 1.10 to 1.13 of the time with them on the M4. (Some 0.06 of that is chance:
+  the same program with stores that never run at the begin of `JS_CallInternal` takes 0.94 to 1.03, whichever way it is divided.)
 
 A frame whose size is known only when the function runs (a variable-length array, `alloca`) is split as any other where the
 stack is in the program's memory: the stack pointer is the program's, and a part may move it. With addresses of the host such
