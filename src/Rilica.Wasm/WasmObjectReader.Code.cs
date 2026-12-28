@@ -716,9 +716,14 @@ public static partial class WasmObjectReader
 
                     case 0x11 or 0x13:
                     {
-                        // A function's address is its number in the table, which is what a pointer to it is
+                        // A function's address is its number in the table, which is what a pointer to it is. The instruction takes
+                        // the lower half of one of 64 bits: where that was cut off for it the whole one is taken
                         var type = _owner.TypeOfShape((int)operation.Operand);
-                        var callee = Append(Opcode.IntToPtr, _typesOf.Pointer, AsAddress(Pop()));
+                        var number = Pop();
+                        var callee = Append(
+                            Opcode.IntToPtr,
+                            _typesOf.Pointer,
+                            number is Instruction { Op: Opcode.Trunc, Operands: [var whole] } && whole.Type == _typesOf.Address ? whole : AsAddress(number));
                         CallOrReturnCall(callee, type, isTail: code == 0x13);
                         break;
                     }

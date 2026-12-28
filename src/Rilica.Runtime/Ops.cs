@@ -64,6 +64,18 @@ public static unsafe partial class Ops
                 : $"a call through a pointer: function {index} has type #{actual}, and the call is of type #{expectedType}");
     }
 
+    /// <summary>
+    /// The pointer whose lower half a number of 32 bits is, as WebAssembly's calls through pointers take it. A number that is not
+    /// of an entry stays as it is.
+    /// </summary>
+    /// <param name="data">Where the program's data begins, before which the entries of the function table are.</param>
+    /// <param name="size">How many entries there are.</param>
+    public static long PointerOfLowerHalf(long number, nint data, int size)
+    {
+        uint distance = (uint)data - (uint)number;
+        return distance - 1 < (ulong)size * FunctionTable.EntrySize ? data - distance : number;
+    }
+
     // ---- The memory an instance is made on ----
 
     /// <summary>

@@ -252,6 +252,12 @@ internal sealed partial class ModuleCompiler
 
     public bool IndirectCallTrapTakesType { get; }
 
+    /// <summary>
+    /// The method that makes a pointer to a function of the lower half of one, of that, the data's place and the function table's size.
+    /// </summary>
+    public int PointerOfLowerHalfToken =>
+        Ops("PointerOfLowerHalf", SigType.Int64, SigType.Int64, SigType.NativeInt, SigType.Int32);
+
     /// <summary>The methods that wait on a word of the memory, and wake those that wait.</summary>
     public int AtomicWait32Token { get; }
 

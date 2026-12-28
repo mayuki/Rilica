@@ -67,4 +67,17 @@ public unsafe class FunctionTableTests
         Assert.Contains("entry 2 of the table is empty", Of(data - 48));
         Assert.All([data, data + 8, data - 24, data - 96, -1], pointer => Assert.Contains($"0x{pointer:x} is no function", Of(pointer)));
     }
+
+    /// <summary>WebAssembly's calls name an entry by 32 bits; the entries may lie on both sides of a multiple of 4 GiB.</summary>
+    [Theory]
+    [InlineData(0x7f12_3456_0000)]
+    [InlineData(0x7f12_8000_0010)]
+    [InlineData(0x7f12_0000_0020)]
+    public void APointerIsFoundByItsLowerHalf(long data)
+    {
+        Assert.All(Enumerable.Range(1, 5), i => Assert.Equal(data - (16 * i), Ops.PointerOfLowerHalf((uint)(data - (16 * i)), (nint)data, size: 5)));
+
+        // What is before the entries or after them is no pointer to one, and stays what it is
+        Assert.All([data, data + 16, data - 96], pointer => Assert.Equal((uint)pointer, Ops.PointerOfLowerHalf((uint)pointer, (nint)data, size: 5)));
+    }
 }

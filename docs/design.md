@@ -1832,6 +1832,9 @@ two or three small functions for each pixel, runs 0.92 to 0.96 of the instructio
   that is empty or of another type are traps, since the types have small numbers from 1 on, which is seldom what lies 8
   bytes behind. An address that is not the process's ends it, as every access does. A call [whatever the function's type
   is](#threads-that-the-program-starts) looks first whether the pointer is to an entry.
+- **An object of WebAssembly** calls by an instruction that takes 32 bits whatever addresses have, so clang cuts a pointer
+  before it. The reader takes the pointer from before the cut. Where it does not see one, the half is made whole again by
+  where the entries are (`Ops.PointerOfLowerHalf`): they take up less than 4 GiB.
 
 ### Threads that the program starts
 

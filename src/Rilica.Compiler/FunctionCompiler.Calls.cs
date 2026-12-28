@@ -249,6 +249,14 @@ internal sealed partial class FunctionCompiler
         var ok = _il.DefineLabel();
         EmitValue(pointer);
         EmitConvert(_module.PointerType, CilType.I8, signed: false);
+        if (_module.UsesHostAddresses && pointer is Instruction { Op: Opcode.IntToPtr, Operands: [Instruction { Op: Opcode.ZExt, Operands: [{ Type: IntType { Bits: 32 } }] }] })
+        {
+            // (WebAssembly's instruction takes 32 bits also where addresses have 64)
+            EmitLoadState(_module.PlaceOfTableField);
+            _il.LoadConstant(_module.TableSize);
+            _il.EmitToken(ILOpCode.Call, _module.PointerOfLowerHalfToken, 3, 1);
+        }
+
         _il.StoreLocal(_indexLocal);
         if (_module.TableField is { } table)
         {
