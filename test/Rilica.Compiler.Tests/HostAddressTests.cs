@@ -300,7 +300,8 @@ public unsafe class HostAddressTests
         program.Call("both", (nint)to);
         Assert.Equal([a + 8, b], new ReadOnlySpan<nint>(to, 2).ToArray());
         program.Call("mixed", (nint)to);
-        Assert.Equal([0, b, program.Linked.Table.Single(static f => f?.Name == "f")!.TableIndex, -4096], new ReadOnlySpan<nint>(to, 4).ToArray());
+        nint f = program.Base + (nint)program.Linked.PointerToEntry(program.Linked.Table.Single(static f => f?.Name == "f")!.TableIndex);
+        Assert.Equal([0, b, f, -4096], new ReadOnlySpan<nint>(to, 4).ToArray());
         program.Call("numbers", (nint)to);
         Assert.Equal([5, a], new ReadOnlySpan<nint>(to, 2).ToArray());
     }
