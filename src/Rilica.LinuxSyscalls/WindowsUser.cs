@@ -9,7 +9,7 @@ namespace Rilica.LinuxSyscalls;
 /// <remarks>
 /// As much of it as can be is told to the program as Linux has it, and need not be known then. For what is known may be
 /// asked for by somebody else as well: who starts a server with <c>--key ..\tls\key.pem</c> does not mean that anybody
-/// may have <c>/..\tls\key.pem</c>. The host's lock is held where any of this is asked.
+/// may have <c>/..\tls\key.pem</c>. Any thread may ask once the program has begun.
 /// </remarks>
 /// <param name="start">The directory that the program starts in.</param>
 /// <param name="look">Tells whether a directory (true), a file (false) or nothing (null) of the host's is at a path.</param>
@@ -33,6 +33,7 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, Fu
     /// <summary>Whether an argument names <c>nul</c>, which is a device in every directory of Windows.</summary>
     public bool NamesNull { get; private set; }
 
+    /// <summary>The servers that somebody has named. The program may come to more of them, so it is its own lock.</summary>
     private readonly HashSet<string> _servers = new(start is [WindowsPaths.Shares, var server, ..] ? [server] : [], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Takes the arguments, and tells them as the program is to have them.</summary>
@@ -131,7 +132,7 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, Fu
         string share = path[2..].Replace('\\', '/');
         if (!isOfAClient)
         {
-            _servers.Add(share[..share.IndexOf('/')]);
+            Add(share[..share.IndexOf('/')]);
         }
 
         return lengthen(start, $"/{WindowsPaths.Shares}/{share}");
@@ -239,12 +240,31 @@ internal sealed class WindowsUser(string[] start, Func<string[], bool?> look, Fu
     /// Whether a path leads to no server that nobody named. To ask one is more than to find no file there: Windows tells
     /// it who the user is, and proves it.
     /// </summary>
-    public bool MayAsk(string[] parts) => parts is not [WindowsPaths.Shares, var server, ..] || _servers.Contains(server);
+    public bool MayAsk(string[] parts)
+    {
+        if (parts is not [WindowsPaths.Shares, var server, ..])
+        {
+            return true;
+        }
+
+        lock (_servers)
+        {
+            return _servers.Contains(server);
+        }
+    }
 
     /// <summary>Takes the server that a link leads to, whose maker has named it.</summary>
     public void TakeServerOf(string[] parts)
     {
         if (parts is [WindowsPaths.Shares, var server, ..])
+        {
+            Add(server);
+        }
+    }
+
+    private void Add(string server)
+    {
+        lock (_servers)
         {
             _servers.Add(server);
         }
