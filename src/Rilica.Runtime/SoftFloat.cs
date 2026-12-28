@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Rilica.Runtime;
 
@@ -7,31 +8,90 @@ namespace Rilica.Runtime;
 /// and the bits of its exponent. A number of it is a sign, the exponent and the digits after the first, in that
 /// order from the highest bit.
 /// </summary>
-internal readonly record struct BinaryFormat(int Precision, int ExponentBits)
+/// <remarks>A format is a type and no value, so that the JIT compiles the arithmetic for each with its numbers as constants.</remarks>
+internal interface IBinaryFormat
 {
-    public static readonly BinaryFormat Half = new(11, 5);
-    public static readonly BinaryFormat Single = new(24, 8);
-    public static readonly BinaryFormat Double = new(53, 11);
-    public static readonly BinaryFormat Quad = new(113, 15);
+    static abstract int Precision { get; }
 
-    public int Bits => Precision + ExponentBits;
+    static abstract int ExponentBits { get; }
+}
 
-    public int FractionBits => Precision - 1;
+internal readonly struct HalfFormat : IBinaryFormat
+{
+    public static int Precision => 11;
+
+    public static int ExponentBits => 5;
+}
+
+internal readonly struct SingleFormat : IBinaryFormat
+{
+    public static int Precision => 24;
+
+    public static int ExponentBits => 8;
+}
+
+internal readonly struct DoubleFormat : IBinaryFormat
+{
+    public static int Precision => 53;
+
+    public static int ExponentBits => 11;
+}
+
+internal readonly struct QuadFormat : IBinaryFormat
+{
+    public static int Precision => 113;
+
+    public static int ExponentBits => 15;
+}
+
+/// <summary>What follows from the two numbers of a format.</summary>
+internal static class BinaryFormat<TFormat>
+    where TFormat : struct, IBinaryFormat
+{
+    public static int Bits
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => TFormat.Precision + TFormat.ExponentBits;
+    }
+
+    public static int FractionBits
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => TFormat.Precision - 1;
+    }
 
     /// <summary>The exponent's field of an infinity and of what is not a number.</summary>
-    public int MaxExponentField => (1 << ExponentBits) - 1;
+    public static int MaxExponentField
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (1 << TFormat.ExponentBits) - 1;
+    }
 
-    public int Bias => (1 << (ExponentBits - 1)) - 1;
+    /// <summary>What the exponent's field has more than the exponent.</summary>
+    public static int Bias
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (1 << (TFormat.ExponentBits - 1)) - 1;
+    }
 
-    /// <summary>The exponent of the least normal number; below it a number has fewer digits.</summary>
-    public int MinExponent => 1 - Bias;
+    public static UInt128 SignBit
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => UInt128.One << (Bits - 1);
+    }
 
-    public UInt128 SignBit => UInt128.One << (Bits - 1);
-
-    public UInt128 Infinity => (UInt128)MaxExponentField << FractionBits;
+    public static UInt128 Infinity
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (UInt128)(uint)MaxExponentField << FractionBits;
+    }
 
     /// <summary>What is not a number, with the first bit of its fraction set: the quiet one.</summary>
-    public UInt128 NaN => Infinity | (UInt128.One << (FractionBits - 1));
+    public static UInt128 NaN
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => Infinity | (UInt128.One << (FractionBits - 1));
+    }
 }
 
 /// <summary>How a number with a fraction becomes an integer.</summary>
@@ -46,13 +106,16 @@ internal enum Rounding
 
 /// <summary>
 /// The arithmetic of IEEE 754 in software, for a format that the processor has none of: binary128, which is the
-/// <c>long double</c> of a C program for WebAssembly and LLVM's <c>fp128</c>. A number is its bits in an integer.
+/// <c>long double</c> of a C program for WebAssembly or AArch64 and LLVM's <c>fp128</c>. A number is its bits in an integer.
 /// </summary>
 /// <remarks>
-/// Every operation computes its exact result as an integer of any length and an exponent of two, and rounds it once
-/// to the nearest number of the format, to the even one of two as near. That is slow and plain: a program for which
-/// the time of its long doubles matters is rare, and a wrong last digit in a C library's conversion of a number is
-/// not. The format is a parameter, so the same code is checked against the processor's own doubles and floats.
+/// <para>musl's <c>printf</c> and <c>strtod</c> compute with a <c>long double</c> for every number with a fraction, so what a program
+/// writes and reads depends on this, both on its last digit and on its time.</para>
+/// <para>A number is taken apart into the digits of its significand in 128 bits (as two halves, which the JIT keeps in registers), the
+/// first of them in the highest bit, and the exponent of that one. A result is made in the same form, with more digits than any format
+/// has, and with one in the lowest bit where there is anything below: that decides between two numbers as a longer row of digits
+/// would. It is rounded once, by <see cref="Round{TFormat}"/>. The format is a type parameter, so the same code is checked against
+/// the processor's own doubles and floats.</para>
 /// </remarks>
 internal static class SoftFloat
 {
@@ -62,6 +125,8 @@ internal static class SoftFloat
     public const int Less = 4;
     public const int Unordered = 8;
 
+    private const ulong First = 1UL << 63;
+
     private enum Kind
     {
         Zero,
@@ -70,294 +135,543 @@ internal static class SoftFloat
         NaN,
     }
 
-    /// <summary>A number taken apart: a finite one is <c>Significand</c> × 2^<c>Exponent</c>, with its sign apart.</summary>
-    private readonly record struct Number(Kind Kind, bool IsNegative, BigInteger Significand, int Exponent);
+    /// <summary>A number taken apart. A finite one is <c>High:Low</c> × 2^(<c>Exponent</c> − 127), with the highest bit set.</summary>
+    private readonly record struct Number(Kind Kind, ulong High, ulong Low, int Exponent);
 
-    private static Number Unpack(UInt128 bits, in BinaryFormat format)
+    // ---- Apart and together ----
+
+    /// <summary>A number's bits from the highest on, so that its sign is there in each format.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (ulong High, ulong Low) Align<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat
     {
-        UInt128 fraction = bits & ((UInt128.One << format.FractionBits) - 1);
-        int exponent = (int)(uint)(bits >> format.FractionBits) & format.MaxExponentField;
-        bool isNegative = (bits & format.SignBit) != 0;
-        if (exponent == format.MaxExponentField)
+        if (BinaryFormat<TFormat>.Bits > 64)
         {
-            return new Number(fraction == 0 ? Kind.Infinity : Kind.NaN, isNegative, BigInteger.Zero, 0);
+            value <<= 128 - BinaryFormat<TFormat>.Bits;
+            return ((ulong)(value >> 64), (ulong)value);
         }
 
-        if (exponent == 0)
-        {
-            // Below the least normal number: no digit before the point, and the least exponent
-            return fraction == 0
-                ? new Number(Kind.Zero, isNegative, BigInteger.Zero, 0)
-                : new Number(Kind.Finite, isNegative, fraction, format.MinExponent - format.FractionBits);
-        }
-
-        return new Number(
-            Kind.Finite, isNegative, fraction | (UInt128.One << format.FractionBits), exponent - format.Bias - format.FractionBits);
+        return ((ulong)value << (64 - BinaryFormat<TFormat>.Bits), 0);
     }
 
-    private static UInt128 Zero(bool isNegative, in BinaryFormat format) => isNegative ? format.SignBit : UInt128.Zero;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNegative<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat =>
+        (long)Align<TFormat>(value).High < 0;
 
-    private static UInt128 Infinity(bool isNegative, in BinaryFormat format) => format.Infinity | Zero(isNegative, format);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int ExponentField<TFormat>(ulong high)
+        where TFormat : struct, IBinaryFormat =>
+        (int)(high << 1 >> (64 - TFormat.ExponentBits));
 
     /// <summary>
-    /// The number of the format nearest to <paramref name="significand"/> × 2^<paramref name="exponent"/>, which is
-    /// above zero; of two as near, the one whose last digit is even.
+    /// Whether a number is a normal one, and if so its digits and its exponent. Most are, and each operation is there for two of
+    /// them in place; for others it asks <see cref="Unpack{TFormat}"/>.
     /// </summary>
-    private static UInt128 Round(bool isNegative, BigInteger significand, int exponent, in BinaryFormat format)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNormal<TFormat>(UInt128 value, out ulong high, out ulong low, out int exponent)
+        where TFormat : struct, IBinaryFormat
     {
-        int length = (int)significand.GetBitLength();
-        long leading = (long)exponent + length - 1;
+        (high, low) = Align<TFormat>(value);
+        int field = ExponentField<TFormat>(high);
 
-        // The digits there is room for: the format's, or fewer where the number is below the least normal one
-        long kept = leading >= format.MinExponent ? format.Precision : format.Precision - (format.MinExponent - leading);
-        if (kept < 0)
+        // The digits after the first move up to where the exponent's last bit is, which the first one takes
+        high = (high << TFormat.ExponentBits) | (low >> (64 - TFormat.ExponentBits)) | First;
+        low <<= TFormat.ExponentBits;
+        exponent = field - BinaryFormat<TFormat>.Bias;
+        return (uint)(field - 1) < (uint)(BinaryFormat<TFormat>.MaxExponentField - 1);
+    }
+
+    private static Number Unpack<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat
+    {
+        if (IsNormal<TFormat>(value, out ulong high, out ulong low, out int exponent))
         {
-            return Zero(isNegative, format);
+            return new Number(Kind.Finite, high, low, exponent);
         }
 
-        int dropped = (int)(length - kept);
-        BigInteger digits;
-        if (dropped <= 0)
+        high &= ~First;
+        if (exponent > 0)
         {
-            digits = significand << -dropped;
+            return new Number((high | low) == 0 ? Kind.Infinity : Kind.NaN, 0, 0, 0);
+        }
+
+        if ((high | low) == 0)
+        {
+            return new Number(Kind.Zero, 0, 0, 0);
+        }
+
+        // Below the least normal number: no digit before the point, and the least exponent
+        (high, low, int places) = Normalize(high, low);
+        return new Number(Kind.Finite, high, low, 1 - BinaryFormat<TFormat>.Bias - places);
+    }
+
+    /// <summary>Digits moved up until the first is in the highest bit, and by how many places. One of them is not zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (ulong High, ulong Low, int Places) Normalize(ulong high, ulong low)
+    {
+        if (high == 0)
+        {
+            int more = BitOperations.LeadingZeroCount(low);
+            return (low << more, 0, 64 + more);
+        }
+
+        int places = BitOperations.LeadingZeroCount(high);
+        return ((high << places) | (low >> 1 >> (63 - places)), low << places, places);
+    }
+
+    /// <summary>Digits moved down by one place or more. Where any that is not zero is lost, the lowest bit is set for it.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (ulong High, ulong Low) MoveDown(ulong high, ulong low, int places)
+    {
+        if (places < 64)
+        {
+            return (high >> places, (high << (64 - places)) | (low >> places) | (low << (64 - places) != 0 ? 1UL : 0));
+        }
+
+        if (places < 128)
+        {
+            return (0, (high >> (places - 64)) | (((high << 1 << (127 - places)) | low) != 0 ? 1UL : 0));
+        }
+
+        return (0, 1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 Zero<TFormat>(bool isNegative)
+        where TFormat : struct, IBinaryFormat => isNegative ? BinaryFormat<TFormat>.SignBit : UInt128.Zero;
+
+    private static UInt128 Infinity<TFormat>(bool isNegative)
+        where TFormat : struct, IBinaryFormat => BinaryFormat<TFormat>.Infinity | Zero<TFormat>(isNegative);
+
+    /// <summary>
+    /// The number of the format nearest to <c>high:low</c> × 2^(<paramref name="exponent"/> − 127), whose highest bit is set; of two
+    /// as near, the one whose last digit is even.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 Round<TFormat>(bool isNegative, ulong high, ulong low, int exponent)
+        where TFormat : struct, IBinaryFormat
+    {
+        int field = exponent + BinaryFormat<TFormat>.Bias;
+        if ((uint)(field - 1) >= (uint)(BinaryFormat<TFormat>.MaxExponentField - 1))
+        {
+            if (field > 0)
+            {
+                return Infinity<TFormat>(isNegative);
+            }
+
+            // Fewer digits, and none before the point
+            (high, low) = MoveDown(high, low, 1 - field);
+            field = 1;
+        }
+
+        // The digits under the exponent's field. The first digit of a normal number is one more of the field, which counts from
+        // the least normal exponent; so is a carry out of the digits, of either kind of number.
+        if (TFormat.Precision > 64)
+        {
+            int dropped = 128 - TFormat.Precision;
+            ulong digits = (low >> dropped) | (high << (64 - dropped)), rounded = digits + RoundsUp(low << (64 - dropped), digits);
+            high = (high >> dropped) + ((ulong)(uint)(field - 1) << (BinaryFormat<TFormat>.FractionBits - 64)) + (rounded < digits ? 1UL : 0);
+            return new UInt128(high | (isNegative ? First >> (128 - BinaryFormat<TFormat>.Bits) : 0), rounded);
         }
         else
         {
-            digits = significand >> dropped;
-            BigInteger rest = significand & ((BigInteger.One << dropped) - 1);
-            int toHalf = rest.CompareTo(BigInteger.One << (dropped - 1));
-            if (toHalf > 0 || (toHalf == 0 && !digits.IsEven))
-            {
-                digits += BigInteger.One;
-            }
+            int dropped = 64 - TFormat.Precision;
+            ulong digits = high >> dropped, rounded = digits + RoundsUp((high << (64 - dropped)) | (low != 0 ? 1UL : 0), digits);
+            return (rounded + ((ulong)(uint)(field - 1) << BinaryFormat<TFormat>.FractionBits)) | (isNegative ? First >> (64 - BinaryFormat<TFormat>.Bits) : 0);
         }
 
-        // The digits under the exponent's field. The first digit of a normal number is one more of the field, which
-        // counts from the least normal exponent; so is a carry out of the digits, of either kind of number.
-        BigInteger encoding = ((BigInteger)Math.Max(leading - format.MinExponent, 0) << format.FractionBits) + digits;
-        if (encoding >= (BigInteger)format.Infinity)
-        {
-            return Infinity(isNegative, format);
-        }
-
-        return (UInt128)encoding | Zero(isNegative, format);
+        // (what is dropped, from the highest bit on; it has zeros below, so that one more is no carry)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static ulong RoundsUp(ulong rest, ulong digits) => rest + (digits & 1) > First ? 1UL : 0;
     }
 
-    /// <summary>
-    /// The sum of two numbers that are not zero, each a significand of any length. Where one is far below the other
-    /// it is not added digit by digit: all it decides is on which side of the other the sum is.
-    /// </summary>
-    private static UInt128 Sum(
-        bool isNegative, BigInteger significand, int exponent, bool otherIsNegative, BigInteger other, int otherExponent, in BinaryFormat format)
+    // ---- Arithmetic ----
+
+    public static UInt128 Add<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
     {
-        long leading = exponent + significand.GetBitLength() - 1, otherLeading = otherExponent + other.GetBitLength() - 1;
-        if (leading < otherLeading)
+        if (IsNormal<TFormat>(left, out ulong high, out ulong low, out int exponent) &
+            IsNormal<TFormat>(right, out ulong otherHigh, out ulong otherLow, out int otherExponent))
         {
-            (isNegative, otherIsNegative) = (otherIsNegative, isNegative);
-            (significand, other) = (other, significand);
-            (exponent, otherExponent) = (otherExponent, exponent);
-            otherLeading = leading;
+            return Sum<TFormat>(IsNegative<TFormat>(left), high, low, exponent, IsNegative<TFormat>(right), otherHigh, otherLow, otherExponent);
         }
 
-        // The greater one's last digit is put below where a result is rounded; what is below that digit is small
-        int more = format.Precision + 3 - (int)significand.GetBitLength();
-        if (more > 0)
-        {
-            significand <<= more;
-            exponent -= more;
-        }
-
-        if (otherLeading < exponent - 3)
-        {
-            other = BigInteger.One;
-            otherExponent = exponent - 4;
-        }
-
-        int common = Math.Min(exponent, otherExponent);
-        BigInteger left = significand << (exponent - common), right = other << (otherExponent - common);
-        BigInteger sum = (isNegative ? -left : left) + (otherIsNegative ? -right : right);
-
-        // Two that cancel: zero, and not the negative one
-        return sum.IsZero ? UInt128.Zero : Round(sum.Sign < 0, BigInteger.Abs(sum), common, format);
+        return AddOthers<TFormat>(left, right);
     }
 
-    public static UInt128 Add(UInt128 left, UInt128 right, in BinaryFormat format)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static UInt128 AddOthers<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
     {
-        var a = Unpack(left, format);
-        var b = Unpack(right, format);
+        var a = Unpack<TFormat>(left);
+        var b = Unpack<TFormat>(right);
+        bool aIsNegative = IsNegative<TFormat>(left), bIsNegative = IsNegative<TFormat>(right);
         if (a.Kind == Kind.NaN || b.Kind == Kind.NaN)
         {
-            return format.NaN;
+            return BinaryFormat<TFormat>.NaN;
         }
 
         if (a.Kind == Kind.Infinity || b.Kind == Kind.Infinity)
         {
             // An infinity and its opposite have no sum
-            return a.Kind == b.Kind && a.IsNegative != b.IsNegative ? format.NaN : a.Kind == Kind.Infinity ? left : right;
+            return a.Kind == b.Kind && aIsNegative != bIsNegative ? BinaryFormat<TFormat>.NaN : a.Kind == Kind.Infinity ? left : right;
         }
 
         if (a.Kind == Kind.Zero)
         {
-            return b.Kind == Kind.Zero ? Zero(a.IsNegative && b.IsNegative, format) : right;
+            return b.Kind == Kind.Zero ? Zero<TFormat>(aIsNegative && bIsNegative) : right;
         }
 
-        if (b.Kind == Kind.Zero)
-        {
-            return left;
-        }
-
-        return Sum(a.IsNegative, a.Significand, a.Exponent, b.IsNegative, b.Significand, b.Exponent, format);
+        return b.Kind == Kind.Zero ? left : Sum<TFormat>(aIsNegative, a.High, a.Low, a.Exponent, bIsNegative, b.High, b.Low, b.Exponent);
     }
 
-    public static UInt128 Subtract(UInt128 left, UInt128 right, in BinaryFormat format) => Add(left, right ^ format.SignBit, format);
-
-    public static UInt128 Multiply(UInt128 left, UInt128 right, in BinaryFormat format)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 Sum<TFormat>(
+        bool isNegative, ulong high, ulong low, int exponent, bool otherIsNegative, ulong otherHigh, ulong otherLow, int otherExponent)
+        where TFormat : struct, IBinaryFormat
     {
-        var a = Unpack(left, format);
-        var b = Unpack(right, format);
-        bool isNegative = a.IsNegative != b.IsNegative;
-        if (a.Kind == Kind.NaN || b.Kind == Kind.NaN)
+        if (exponent < otherExponent || (exponent == otherExponent && (high < otherHigh || (high == otherHigh && low < otherLow))))
         {
-            return format.NaN;
+            (isNegative, otherIsNegative) = (otherIsNegative, isNegative);
+            (high, otherHigh) = (otherHigh, high);
+            (low, otherLow) = (otherLow, low);
+            (exponent, otherExponent) = (otherExponent, exponent);
         }
 
-        if (a.Kind == Kind.Infinity || b.Kind == Kind.Infinity)
+        // One place down, for a carry: no format has as many digits as would lose one. The lesser number goes to its place below the
+        // greater, and what it loses there is far below what the result is rounded at
+        low = (low >> 1) | (high << 63);
+        high >>= 1;
+        (otherHigh, otherLow) = MoveDown(otherHigh, otherLow, exponent - otherExponent + 1);
+        if (isNegative == otherIsNegative)
         {
-            return a.Kind == Kind.Zero || b.Kind == Kind.Zero ? format.NaN : Infinity(isNegative, format);
-        }
-
-        if (a.Kind == Kind.Zero || b.Kind == Kind.Zero)
-        {
-            return Zero(isNegative, format);
-        }
-
-        return Round(isNegative, a.Significand * b.Significand, a.Exponent + b.Exponent, format);
-    }
-
-    public static UInt128 Divide(UInt128 left, UInt128 right, in BinaryFormat format)
-    {
-        var a = Unpack(left, format);
-        var b = Unpack(right, format);
-        bool isNegative = a.IsNegative != b.IsNegative;
-        if (a.Kind == Kind.NaN || b.Kind == Kind.NaN)
-        {
-            return format.NaN;
-        }
-
-        if (a.Kind == Kind.Infinity)
-        {
-            return b.Kind == Kind.Infinity ? format.NaN : Infinity(isNegative, format);
-        }
-
-        if (b.Kind == Kind.Infinity)
-        {
-            return Zero(isNegative, format);
-        }
-
-        if (b.Kind == Kind.Zero)
-        {
-            return a.Kind == Kind.Zero ? format.NaN : Infinity(isNegative, format);
-        }
-
-        if (a.Kind == Kind.Zero)
-        {
-            return Zero(isNegative, format);
-        }
-
-        // A quotient of more digits than the format has, and one more that says whether anything is left over
-        int shift = 2 * format.Precision + 2;
-        var quotient = BigInteger.DivRem(a.Significand << shift, b.Significand, out var remainder);
-        int exponent = a.Exponent - b.Exponent - shift;
-        if (!remainder.IsZero)
-        {
-            quotient = (quotient << 1) | BigInteger.One;
-            exponent--;
-        }
-
-        return Round(isNegative, quotient, exponent, format);
-    }
-
-    /// <summary>What is left of a division whose quotient is cut to an integer (C's <c>fmod</c>): exact.</summary>
-    public static UInt128 Remainder(UInt128 left, UInt128 right, in BinaryFormat format)
-    {
-        var a = Unpack(left, format);
-        var b = Unpack(right, format);
-        if (a.Kind == Kind.NaN || b.Kind == Kind.NaN || a.Kind == Kind.Infinity || b.Kind == Kind.Zero)
-        {
-            return format.NaN;
-        }
-
-        if (b.Kind == Kind.Infinity || a.Kind == Kind.Zero)
-        {
-            return left;
-        }
-
-        BigInteger rest;
-        int exponent;
-        if (a.Exponent >= b.Exponent)
-        {
-            rest = BigInteger.Remainder(a.Significand << (a.Exponent - b.Exponent), b.Significand);
-            exponent = b.Exponent;
-        }
-        else if (b.Exponent - a.Exponent > format.Precision)
-        {
-            // The divisor is above every digit of the dividend
-            return left;
+            low += otherLow;
+            high += otherHigh + (low < otherLow ? 1UL : 0);
         }
         else
         {
-            rest = BigInteger.Remainder(a.Significand, b.Significand << (b.Exponent - a.Exponent));
-            exponent = a.Exponent;
+            high -= otherHigh + (low < otherLow ? 1UL : 0);
+            low -= otherLow;
+            if ((high | low) == 0)
+            {
+                // Two that cancel: zero, and not the negative one
+                return UInt128.Zero;
+            }
         }
 
-        return rest.IsZero ? Zero(a.IsNegative, format) : Round(a.IsNegative, rest, exponent, format);
+        (high, low, int places) = Normalize(high, low);
+        return Round<TFormat>(isNegative, high, low, exponent + 1 - places);
     }
 
-    /// <summary>A product and a sum, rounded once (<c>fma</c>).</summary>
-    public static UInt128 MultiplyAdd(UInt128 left, UInt128 right, UInt128 addend, in BinaryFormat format)
+    public static UInt128 Subtract<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat => Add<TFormat>(left, right ^ BinaryFormat<TFormat>.SignBit);
+
+    public static UInt128 Multiply<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
     {
-        var a = Unpack(left, format);
-        var b = Unpack(right, format);
-        var c = Unpack(addend, format);
-        bool isNegative = a.IsNegative != b.IsNegative;
-        if (a.Kind == Kind.NaN || b.Kind == Kind.NaN || c.Kind == Kind.NaN)
+        if (IsNormal<TFormat>(left, out ulong high, out ulong low, out int exponent) &
+            IsNormal<TFormat>(right, out ulong otherHigh, out ulong otherLow, out int otherExponent))
         {
-            return format.NaN;
+            return Product<TFormat>(IsNegative<TFormat>(left ^ right), high, low, exponent, otherHigh, otherLow, otherExponent);
+        }
+
+        return MultiplyOthers<TFormat>(left, right);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static UInt128 MultiplyOthers<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(left);
+        var b = Unpack<TFormat>(right);
+        bool isNegative = IsNegative<TFormat>(left ^ right);
+        if (a.Kind == Kind.NaN || b.Kind == Kind.NaN)
+        {
+            return BinaryFormat<TFormat>.NaN;
         }
 
         if (a.Kind == Kind.Infinity || b.Kind == Kind.Infinity)
         {
-            if (a.Kind == Kind.Zero || b.Kind == Kind.Zero || (c.Kind == Kind.Infinity && c.IsNegative != isNegative))
-            {
-                return format.NaN;
-            }
-
-            return Infinity(isNegative, format);
+            return a.Kind == Kind.Zero || b.Kind == Kind.Zero ? BinaryFormat<TFormat>.NaN : Infinity<TFormat>(isNegative);
         }
 
-        if (c.Kind == Kind.Infinity)
-        {
-            return addend;
-        }
-
-        if (a.Kind == Kind.Zero || b.Kind == Kind.Zero)
-        {
-            return c.Kind == Kind.Zero ? Zero(isNegative && c.IsNegative, format) : addend;
-        }
-
-        var product = a.Significand * b.Significand;
-        int exponent = a.Exponent + b.Exponent;
-        return c.Kind == Kind.Zero
-            ? Round(isNegative, product, exponent, format)
-            : Sum(isNegative, product, exponent, c.IsNegative, c.Significand, c.Exponent, format);
+        return a.Kind == Kind.Zero || b.Kind == Kind.Zero
+            ? Zero<TFormat>(isNegative)
+            : Product<TFormat>(isNegative, a.High, a.Low, a.Exponent, b.High, b.Low, b.Exponent);
     }
 
-    public static UInt128 Sqrt(UInt128 value, in BinaryFormat format)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static UInt128 Product<TFormat>(
+        bool isNegative, ulong high, ulong low, int exponent, ulong otherHigh, ulong otherLow, int otherExponent)
+        where TFormat : struct, IBinaryFormat
     {
-        var a = Unpack(value, format);
-        if (a.Kind == Kind.NaN || (a.IsNegative && a.Kind != Kind.Zero))
+        // All 256 bits of it, from the lowest quarter on; of the lower two all that counts is whether they are zero
+        ulong second = Math.BigMul(low, otherLow, out ulong lowest);
+        ulong third = Math.BigMul(high, otherLow, out ulong part), alsoThird = Math.BigMul(low, otherHigh, out ulong alsoPart);
+        ulong highest = Math.BigMul(high, otherHigh, out ulong product);
+        second += part;
+        ulong carry = second < part ? 1UL : 0;
+        second += alsoPart;
+        carry += second < alsoPart ? 1UL : 0;
+        product += third;
+        highest += product < third ? 1UL : 0;
+        product += alsoThird;
+        highest += product < alsoThird ? 1UL : 0;
+        product += carry;
+        highest += product < carry ? 1UL : 0;
+        product |= (second | lowest) != 0 ? 1UL : 0;
+
+        // Two numbers from one to two: the product is below four, and below two has its first digit one place lower
+        exponent += otherExponent + 1;
+        if ((highest & First) == 0)
         {
-            return format.NaN;
+            highest = (highest << 1) | (product >> 63);
+            product <<= 1;
+            exponent--;
+        }
+
+        return Round<TFormat>(isNegative, highest, product, exponent);
+    }
+
+    public static UInt128 Divide<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(left);
+        var b = Unpack<TFormat>(right);
+        bool isNegative = IsNegative<TFormat>(left ^ right);
+        if (a.Kind != Kind.Finite || b.Kind != Kind.Finite)
+        {
+            return a.Kind == Kind.NaN || b.Kind == Kind.NaN || a.Kind == b.Kind ? BinaryFormat<TFormat>.NaN
+                : a.Kind == Kind.Infinity || b.Kind == Kind.Zero ? Infinity<TFormat>(isNegative)
+                : Zero<TFormat>(isNegative);
+        }
+
+        // The dividend is made less than the divisor, so that the quotient of it with 128 zeros after it has 128 digits
+        ulong high = a.High, low = a.Low, rest = 0;
+        int exponent = a.Exponent - b.Exponent;
+        if (high > b.High || (high == b.High && low >= b.Low))
+        {
+            rest = low << 63;
+            low = (low >> 1) | (high << 63);
+            high >>= 1;
+        }
+        else
+        {
+            exponent--;
+        }
+
+        ulong upper = DivideOnce(ref high, ref low, rest, b.High, b.Low), lower = DivideOnce(ref high, ref low, 0, b.High, b.Low);
+        return Round<TFormat>(isNegative, upper, lower | ((high | low) != 0 ? 1UL : 0), exponent);
+    }
+
+    /// <summary>
+    /// One step of a division as on paper, with digits of 64 bits: <c>high:low:next</c> by a divisor of two digits that is above
+    /// <c>high:low</c> and has its highest bit set. <c>high:low</c> becomes what is left.
+    /// </summary>
+    private static ulong DivideOnce(ref ulong high, ref ulong low, ulong next, ulong divisorHigh, ulong divisorLow)
+    {
+        // By the divisor's first digit: it is as much, or one or two more
+        ulong quotient, rest;
+        bool isMore = true;
+        if (high == divisorHigh)
+        {
+            quotient = ulong.MaxValue;
+            rest = low + divisorHigh;
+            isMore = rest >= divisorHigh;
+        }
+        else
+        {
+            quotient = Divide(high, low, divisorHigh, out rest);
+        }
+
+        ulong productHigh = Math.BigMul(quotient, divisorLow, out ulong productLow);
+        while (isMore && (productHigh > rest || (productHigh == rest && productLow > next)))
+        {
+            quotient--;
+            productHigh -= productLow < divisorLow ? 1UL : 0;
+            productLow -= divisorLow;
+            rest += divisorHigh;
+            isMore = rest >= divisorHigh;
+        }
+
+        low = next - productLow;
+        high = rest - productHigh - (next < productLow ? 1UL : 0);
+        return quotient;
+    }
+
+    /// <summary>128 bits by 64: a divisor above <paramref name="high"/> whose highest bit is set. As on paper, with digits of 32 bits.</summary>
+    private static ulong Divide(ulong high, ulong low, ulong divisor, out ulong rest)
+    {
+        ulong upper = Step(high, low >> 32, divisor, out high), lower = Step(high, (uint)low, divisor, out rest);
+        return (upper << 32) + lower;
+
+        static ulong Step(ulong high, ulong next, ulong divisor, out ulong rest)
+        {
+            ulong first = divisor >> 32, second = (uint)divisor, quotient = high / first, left = high - (quotient * first);
+            while (quotient >> 32 != 0 || quotient * second > ((left << 32) | next))
+            {
+                quotient--;
+                left += first;
+                if (left >> 32 != 0)
+                {
+                    break;
+                }
+            }
+
+            rest = ((high << 32) | next) - (quotient * divisor);
+            return quotient;
+        }
+    }
+
+    /// <summary>What is left of a division whose quotient is cut to an integer (C's <c>fmod</c>): exact.</summary>
+    public static UInt128 Remainder<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(left);
+        var b = Unpack<TFormat>(right);
+        if (a.Kind is Kind.NaN or Kind.Infinity || b.Kind is Kind.NaN or Kind.Zero)
+        {
+            return BinaryFormat<TFormat>.NaN;
+        }
+
+        if (a.Kind == Kind.Zero || b.Kind == Kind.Infinity || a.Exponent < b.Exponent)
+        {
+            return left;
+        }
+
+        // Digit by digit, each number one place down so that twice what is left has room
+        ulong high = a.High >> 1, low = (a.Low >> 1) | (a.High << 63), divisorHigh = b.High >> 1, divisorLow = (b.Low >> 1) | (b.High << 63);
+        for (int places = a.Exponent - b.Exponent; ; places--)
+        {
+            if (high > divisorHigh || (high == divisorHigh && low >= divisorLow))
+            {
+                high -= divisorHigh + (low < divisorLow ? 1UL : 0);
+                low -= divisorLow;
+                if ((high | low) == 0)
+                {
+                    return Zero<TFormat>(IsNegative<TFormat>(left));
+                }
+            }
+
+            if (places == 0)
+            {
+                break;
+            }
+
+            high = (high << 1) | (low >> 63);
+            low <<= 1;
+        }
+
+        (high, low, int up) = Normalize(high, low);
+        return Round<TFormat>(IsNegative<TFormat>(left), high, low, b.Exponent + 1 - up);
+    }
+
+    /// <summary>The integer a number is rounded to, as a number of the format (<c>floor</c>, <c>trunc</c>, <c>rint</c>, ...).</summary>
+    public static UInt128 RoundToIntegral<TFormat>(UInt128 value, Rounding rounding)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(value);
+        if (a.Kind == Kind.NaN)
+        {
+            return BinaryFormat<TFormat>.NaN;
+        }
+
+        if (a.Kind != Kind.Finite || a.Exponent >= BinaryFormat<TFormat>.FractionBits)
+        {
+            return value;
+        }
+
+        // The integer, and the fraction from the highest bit on, which is a half
+        var digits = new UInt128(a.High, a.Low);
+        UInt128 integer = a.Exponent < 0 ? 0 : digits >> (127 - a.Exponent), fraction = a.Exponent < -1 ? 1 : digits << (a.Exponent + 1);
+        UInt128 half = new(First, 0);
+        bool isNegative = IsNegative<TFormat>(value), up = rounding switch
+        {
+            Rounding.ToEven => fraction > half || (fraction == half && UInt128.IsOddInteger(integer)),
+            Rounding.AwayFromZero => fraction >= half,
+            Rounding.Down => isNegative && fraction != 0,
+            Rounding.Up => !isNegative && fraction != 0,
+            _ => false,
+        };
+        return FromInteger<TFormat>(isNegative, integer + (up ? 1u : 0u));
+    }
+
+    /// <summary>A number times a power of two (<c>ldexp</c>).</summary>
+    public static UInt128 Scale<TFormat>(UInt128 value, int exponent)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(value);
+
+        // Past where every number is an infinity or a zero, the power says no more
+        int limit = 2 * ((1 << TFormat.ExponentBits) + TFormat.Precision);
+        return a.Kind switch
+        {
+            Kind.NaN => BinaryFormat<TFormat>.NaN,
+            Kind.Finite => Round<TFormat>(IsNegative<TFormat>(value), a.High, a.Low, a.Exponent + Math.Clamp(exponent, -limit, limit)),
+            _ => value,
+        };
+    }
+
+    // ---- Seldom used, and by integers of any length ----
+
+    /// <summary>A product and a sum, rounded once (<c>fma</c>).</summary>
+    public static UInt128 MultiplyAdd<TFormat>(UInt128 left, UInt128 right, UInt128 addend)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(left);
+        var b = Unpack<TFormat>(right);
+        var c = Unpack<TFormat>(addend);
+        if (a.Kind != Kind.Finite || b.Kind != Kind.Finite || c.Kind != Kind.Finite)
+        {
+            // Nothing is rounded twice here: either there is no product to round, or its sum is with a zero, an infinity or what is not a number
+            return a.Kind != Kind.Finite || b.Kind != Kind.Finite || c.Kind == Kind.NaN ? Add<TFormat>(Multiply<TFormat>(left, right), addend)
+                : c.Kind == Kind.Infinity ? addend
+                : Multiply<TFormat>(left, right);
+        }
+
+        bool isNegative = IsNegative<TFormat>(left ^ right), addendIsNegative = IsNegative<TFormat>(addend);
+        BigInteger product = (BigInteger)new UInt128(a.High, a.Low) * new UInt128(b.High, b.Low), other = new UInt128(c.High, c.Low);
+        int exponent = a.Exponent + b.Exponent - 254, otherExponent = c.Exponent - 127;
+
+        // Where one is far below the other it is not added digit by digit: all it decides is on which side of the other the sum is
+        if (otherExponent + 130 < exponent)
+        {
+            (other, otherExponent) = (BigInteger.One, exponent - 2);
+        }
+        else if (exponent + 258 < otherExponent)
+        {
+            (product, exponent) = (BigInteger.One, otherExponent - 2);
+        }
+
+        int common = Math.Min(exponent, otherExponent);
+        BigInteger sum = (isNegative ? -product : product) << (exponent - common);
+        sum += (addendIsNegative ? -other : other) << (otherExponent - common);
+        return sum.IsZero ? UInt128.Zero : RoundInteger<TFormat>(sum.Sign < 0, BigInteger.Abs(sum), common);
+    }
+
+    /// <summary>The number nearest to <paramref name="significand"/> × 2^<paramref name="exponent"/>, which is above zero.</summary>
+    private static UInt128 RoundInteger<TFormat>(bool isNegative, BigInteger significand, int exponent)
+        where TFormat : struct, IBinaryFormat
+    {
+        int dropped = (int)significand.GetBitLength() - 128;
+        BigInteger digits = dropped > 0 ? significand >> dropped : significand << -dropped;
+        if (dropped > 0 && digits << dropped != significand)
+        {
+            digits |= BigInteger.One;
+        }
+
+        var bits = (UInt128)digits;
+        return Round<TFormat>(isNegative, (ulong)(bits >> 64), (ulong)bits, exponent + dropped + 127);
+    }
+
+    public static UInt128 Sqrt<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat
+    {
+        var a = Unpack<TFormat>(value);
+        if (a.Kind == Kind.NaN || (IsNegative<TFormat>(value) && a.Kind != Kind.Zero))
+        {
+            return BinaryFormat<TFormat>.NaN;
         }
 
         if (a.Kind != Kind.Finite)
@@ -366,18 +680,16 @@ internal static class SoftFloat
         }
 
         // An even exponent, and digits enough that the root has more than the format; then one for what is left over
-        int shift = Math.Max(2 * (format.Precision + 2) - (int)a.Significand.GetBitLength(), 0);
-        shift += (a.Exponent - shift) & 1;
-        var square = a.Significand << shift;
-        var root = IntegerSqrt(square);
-        int exponent = (a.Exponent - shift) / 2;
+        int exponent = a.Exponent - 127, shift = 128 + (exponent & 1);
+        BigInteger square = (BigInteger)new UInt128(a.High, a.Low) << shift, root = IntegerSqrt(square);
+        exponent = (exponent - shift) / 2;
         if (root * root != square)
         {
             root = (root << 1) | BigInteger.One;
             exponent--;
         }
 
-        return Round(false, root, exponent, format);
+        return RoundInteger<TFormat>(false, root, exponent);
     }
 
     /// <summary>The greatest integer whose square is not above a number (Newton's iteration from above).</summary>
@@ -396,178 +708,138 @@ internal static class SoftFloat
         }
     }
 
-    /// <summary>The integer a number is rounded to, as a number of the format (<c>floor</c>, <c>trunc</c>, <c>rint</c>, ...).</summary>
-    public static UInt128 RoundToIntegral(UInt128 value, Rounding rounding, in BinaryFormat format)
-    {
-        var a = Unpack(value, format);
-        if (a.Kind == Kind.NaN)
-        {
-            return format.NaN;
-        }
-
-        if (a.Kind != Kind.Finite || a.Exponent >= 0)
-        {
-            return value;
-        }
-
-        var integer = RoundToInteger(a, rounding);
-        return integer.IsZero ? Zero(a.IsNegative, format) : Round(a.IsNegative, integer, 0, format);
-    }
-
-    /// <summary>The magnitude of a finite number as an integer, its fraction rounded away.</summary>
-    private static BigInteger RoundToInteger(in Number number, Rounding rounding)
-    {
-        if (number.Exponent >= 0)
-        {
-            return number.Significand << number.Exponent;
-        }
-
-        // The fraction against a half: -1, 0 or 1; and whether there is one
-        int dropped = -number.Exponent;
-        BigInteger integer;
-        int toHalf;
-        bool isExact = false;
-        if (dropped > number.Significand.GetBitLength())
-        {
-            integer = BigInteger.Zero;
-            toHalf = -1;
-        }
-        else
-        {
-            integer = number.Significand >> dropped;
-            var fraction = number.Significand & ((BigInteger.One << dropped) - 1);
-            toHalf = fraction.CompareTo(BigInteger.One << (dropped - 1));
-            isExact = fraction.IsZero;
-        }
-
-        bool up = rounding switch
-        {
-            Rounding.ToEven => toHalf > 0 || (toHalf == 0 && !integer.IsEven),
-            Rounding.AwayFromZero => toHalf >= 0,
-            Rounding.Down => number.IsNegative && !isExact,
-            Rounding.Up => !number.IsNegative && !isExact,
-            _ => false,
-        };
-        return up ? integer + BigInteger.One : integer;
-    }
+    // ---- What a number is ----
 
     /// <summary>How two numbers compare: one of <see cref="Equal"/>, <see cref="Greater"/>, <see cref="Less"/>, <see cref="Unordered"/>.</summary>
-    public static int Compare(UInt128 left, UInt128 right, in BinaryFormat format)
+    public static int Compare<TFormat>(UInt128 left, UInt128 right)
+        where TFormat : struct, IBinaryFormat
     {
-        UInt128 magnitudeOf = format.SignBit - 1;
-        UInt128 a = left & magnitudeOf, b = right & magnitudeOf;
-        if (a > format.Infinity || b > format.Infinity)
+        var (high, low) = Align<TFormat>(left);
+        var (otherHigh, otherLow) = Align<TFormat>(right);
+        ulong magnitude = high & ~First, otherMagnitude = otherHigh & ~First;
+        ulong infinity = (ulong)(uint)BinaryFormat<TFormat>.MaxExponentField << (63 - TFormat.ExponentBits);
+        if (magnitude > infinity || (magnitude == infinity && low != 0) || otherMagnitude > infinity || (otherMagnitude == infinity && otherLow != 0))
         {
             return Unordered;
         }
 
-        if ((a | b) == 0)
+        if ((high == otherHigh && low == otherLow) || (magnitude | low | otherMagnitude | otherLow) == 0)
         {
-            // The two zeros are equal
+            // (the two zeros are equal)
             return Equal;
         }
 
-        bool aIsNegative = (left & format.SignBit) != 0, bIsNegative = (right & format.SignBit) != 0;
-        if (aIsNegative != bIsNegative)
+        bool isNegative = (long)high < 0;
+        if ((long)(high ^ otherHigh) < 0)
         {
-            return aIsNegative ? Less : Greater;
+            return isNegative ? Less : Greater;
         }
 
         // The bits of a number without its sign are in the order of the numbers
-        return a == b ? Equal : (a < b) != aIsNegative ? Less : Greater;
+        return (magnitude < otherMagnitude || (magnitude == otherMagnitude && low < otherLow)) != isNegative ? Less : Greater;
     }
 
-    public static bool IsNaN(UInt128 value, in BinaryFormat format) => (value & (format.SignBit - 1)) > format.Infinity;
+    public static bool IsNaN<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat => (value & (BinaryFormat<TFormat>.SignBit - 1)) > BinaryFormat<TFormat>.Infinity;
 
     /// <summary>
     /// The kind of a number, as the bit that LLVM's <c>is.fpclass</c> has for it: 1 and 2 for what is not a number
     /// (signaling, quiet), then from negative infinity to positive a bit each for infinite, normal, subnormal and
     /// zero (4, 8, 16, 32, and 64, 128, 256, 512 for the same in the other order).
     /// </summary>
-    public static int ClassOf(UInt128 value, in BinaryFormat format)
+    public static int ClassOf<TFormat>(UInt128 value)
+        where TFormat : struct, IBinaryFormat
     {
-        UInt128 fraction = value & ((UInt128.One << format.FractionBits) - 1);
-        int exponent = (int)(uint)(value >> format.FractionBits) & format.MaxExponentField;
-        bool isNegative = (value & format.SignBit) != 0;
-        if (exponent == format.MaxExponentField)
+        var (high, _) = Align<TFormat>(value);
+        int exponent = ExponentField<TFormat>(high);
+        bool isNegative = (long)high < 0;
+        bool isWhole = (value & ((UInt128.One << BinaryFormat<TFormat>.FractionBits) - 1)) == 0;
+        if (exponent == BinaryFormat<TFormat>.MaxExponentField)
         {
-            return fraction == 0 ? (isNegative ? 4 : 512) : (fraction >> (format.FractionBits - 1)) != 0 ? 2 : 1;
+            return isWhole ? (isNegative ? 4 : 512) : (value & (UInt128.One << (BinaryFormat<TFormat>.FractionBits - 1))) != 0 ? 2 : 1;
         }
 
         if (exponent == 0)
         {
-            return fraction == 0 ? (isNegative ? 32 : 64) : isNegative ? 16 : 128;
+            return isWhole ? (isNegative ? 32 : 64) : isNegative ? 16 : 128;
         }
 
         return isNegative ? 8 : 256;
     }
 
-    /// <summary>A number times a power of two (<c>ldexp</c>).</summary>
-    public static UInt128 Scale(UInt128 value, int exponent, in BinaryFormat format)
-    {
-        var a = Unpack(value, format);
-        if (a.Kind == Kind.NaN)
-        {
-            return format.NaN;
-        }
-
-        if (a.Kind != Kind.Finite)
-        {
-            return value;
-        }
-
-        // Past where every number is an infinity or a zero, the power says no more
-        int limit = 2 * ((1 << format.ExponentBits) + format.Precision);
-        return Round(a.IsNegative, a.Significand, a.Exponent + Math.Clamp(exponent, -limit, limit), format);
-    }
+    // ---- Of another format, and integers ----
 
     /// <summary>The number of another format nearest to a number.</summary>
-    public static UInt128 Convert(UInt128 value, in BinaryFormat from, in BinaryFormat to)
+    public static UInt128 Convert<TFrom, TTo>(UInt128 value)
+        where TFrom : struct, IBinaryFormat
+        where TTo : struct, IBinaryFormat
     {
-        var a = Unpack(value, from);
-        return a.Kind switch
+        bool isNegative = IsNegative<TFrom>(value);
+        if (IsNormal<TFrom>(value, out ulong high, out ulong low, out int exponent))
         {
-            Kind.NaN => to.NaN | Zero(a.IsNegative, to),
-            Kind.Infinity => Infinity(a.IsNegative, to),
-            Kind.Zero => Zero(a.IsNegative, to),
-            _ => Round(a.IsNegative, a.Significand, a.Exponent, to),
+            return Round<TTo>(isNegative, high, low, exponent);
+        }
+
+        var other = Unpack<TFrom>(value);
+        return other.Kind switch
+        {
+            Kind.NaN => BinaryFormat<TTo>.NaN | Zero<TTo>(isNegative),
+            Kind.Infinity => Infinity<TTo>(isNegative),
+            Kind.Zero => Zero<TTo>(isNegative),
+            _ => Round<TTo>(isNegative, other.High, other.Low, other.Exponent),
         };
     }
 
-    public static UInt128 FromInteger(BigInteger value, in BinaryFormat format) =>
-        value.IsZero ? UInt128.Zero : Round(value.Sign < 0, BigInteger.Abs(value), 0, format);
+    public static UInt128 FromInteger<TFormat>(bool isNegative, UInt128 magnitude)
+        where TFormat : struct, IBinaryFormat
+    {
+        ulong high = (ulong)(magnitude >> 64), low = (ulong)magnitude;
+        if ((high | low) == 0)
+        {
+            return Zero<TFormat>(isNegative);
+        }
+
+        (high, low, int places) = Normalize(high, low);
+        return Round<TFormat>(isNegative, high, low, 127 - places);
+    }
 
     /// <summary>
     /// A number cut to an integer of a width, in two's complement. A number the integer has no room for is the
     /// nearest one it has, and what is not a number is zero: what C leaves open, and what LLVM's saturating
     /// conversions say.
     /// </summary>
-    public static UInt128 ToInteger(UInt128 value, int bits, bool isSigned, in BinaryFormat format)
+    public static UInt128 ToInteger<TFormat>(UInt128 value, int bits, bool isSigned)
+        where TFormat : struct, IBinaryFormat
     {
-        var a = Unpack(value, format);
-        BigInteger maximum = (BigInteger.One << (isSigned ? bits - 1 : bits)) - 1;
-        BigInteger minimum = isSigned ? -maximum - 1 : BigInteger.Zero;
-        BigInteger integer;
-        switch (a.Kind)
+        var a = Unpack<TFormat>(value);
+        if (a.Kind is Kind.NaN or Kind.Zero || (a.Kind == Kind.Finite && a.Exponent < 0))
         {
-            case Kind.NaN or Kind.Zero:
-                return UInt128.Zero;
-
-            case Kind.Finite when a.Exponent + a.Significand.GetBitLength() <= 128:
-                integer = RoundToInteger(a, Rounding.TowardZero);
-                integer = BigInteger.Clamp(a.IsNegative ? -integer : integer, minimum, maximum);
-                break;
-
-            default:
-                integer = a.IsNegative ? minimum : maximum;
-                break;
+            return UInt128.Zero;
         }
 
-        if (integer.Sign < 0)
+        bool isNegative = IsNegative<TFormat>(value);
+        UInt128 most = isSigned ? (UInt128.One << (bits - 1)) - (isNegative ? 0u : 1u) : isNegative ? 0 : UInt128.MaxValue >> (128 - bits);
+        UInt128 magnitude = a.Kind == Kind.Infinity || a.Exponent > 127 ? most : UInt128.Min(new UInt128(a.High, a.Low) >> (127 - a.Exponent), most);
+        return isNegative ? UInt128.Zero - magnitude : magnitude;
+    }
+
+    /// <summary>The same for an integer of 64 bits at most.</summary>
+    public static long ToInt64<TFormat>(UInt128 value, int bits, bool isSigned)
+        where TFormat : struct, IBinaryFormat
+    {
+        if (!IsNormal<TFormat>(value, out ulong high, out _, out int exponent) || exponent > 62)
         {
-            integer += BigInteger.One << 128;
+            return (long)(ulong)ToInteger<TFormat>(value, bits, isSigned);
         }
 
-        return (UInt128)integer;
+        if (exponent < 0)
+        {
+            return 0;
+        }
+
+        bool isNegative = IsNegative<TFormat>(value);
+        ulong magnitude = high >> (63 - exponent);
+        magnitude = Math.Min(magnitude, isSigned ? (1UL << (bits - 1)) - (isNegative ? 0UL : 1UL) : isNegative ? 0 : ulong.MaxValue >> (64 - bits));
+        return isNegative ? -(long)magnitude : (long)magnitude;
     }
 }
