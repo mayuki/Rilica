@@ -137,7 +137,8 @@ public class ModuleLoaderTests
     [Fact]
     public void ReadsWhereInTheSourceAnInstructionIsFrom()
     {
-        // (clang names the file as it was given it: input.c, in a directory of the test's own)
+        // (clang names the file as it was given it: input.c, in a directory of the test's own, whose path clang for Windows
+        // has as Windows writes it)
         var module = Clang.CompileToModule(
             """
             extern void host_log(long);
@@ -156,7 +157,7 @@ public class ModuleLoaderTests
         var run = Assert.Single(module.Functions, f => f.Name == "run");
         Assert.NotNull(run.Location);
         Assert.Equal(6, run.Location.Line);
-        Assert.EndsWith("/input.c", run.Location.File!.Path);
+        Assert.Matches(@"[/\\]input\.c$", run.Location.File!.Path);
         Assert.Equal("input.c", System.IO.Path.GetFileName(run.Location.File.Name));
 
         var calls = run.Blocks.SelectMany(b => b.Instructions).OfType<CallInst>().Where(c => c.Callee is Function { Name: "host_log" }).ToArray();
