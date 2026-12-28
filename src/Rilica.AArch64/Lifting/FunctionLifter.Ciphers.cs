@@ -39,12 +39,61 @@ internal sealed partial class FunctionLifter
     /// <summary>Whether an instruction multiplies polynomials of 64 bits. (Those of 8 bits every processor has.)</summary>
     private static bool IsLongProduct(A64Instruction instruction) => instruction.size == 3 && instruction.Mnemonic == "pmull";
 
-    private static CipherInstructions[] FindChecks(CodeGraph graph)
+    /// <summary>
+    /// Which are checked at the function's start: those that it comes to on every way, before it has done anything that shows. A
+    /// loop's round keys are loaded before it, and with the check after them the JIT has them in memory, not in registers, for the call in it.
+    /// </summary>
+    private static CipherInstructions FindFirst(CodeGraph graph)
+    {
+        var block = graph.Blocks[0];
+        for (int i = 0; i < graph.Blocks.Count; i++)
+        {
+            foreach (var instruction in block.Instructions)
+            {
+                if (CiphersOf(instruction) is not CipherInstructions.None and var first)
+                {
+                    return first;
+                }
+
+                if (!OnlyComputes(instruction))
+                {
+                    return CipherInstructions.None;
+                }
+            }
+
+            if (block.Followers.ToArray() is not [var next])
+            {
+                break;
+            }
+
+            block = next;
+        }
+
+        return CipherInstructions.None;
+    }
+
+    /// <summary>Whether an instruction changes no more than registers. (One that loads may find no memory, but the program ends then as well.)</summary>
+    private static bool OnlyComputes(A64Instruction instruction) => A64Processor.Has(instruction) && instruction.Group switch
+    {
+        A64Group.addsub_imm or A64Group.addsub_shift or A64Group.addsub_ext or A64Group.addsub_carry or A64Group.log_imm or A64Group.log_shift or
+            A64Group.movewide or A64Group.bitfield or A64Group.extract or A64Group.condsel or A64Group.condcmp_imm or A64Group.condcmp_reg or
+            A64Group.dp_1src or A64Group.dp_2src or A64Group.dp_3src or A64Group.pcreladdr or A64Group.loadlit or A64Group.hints or A64Group.branch_imm or
+            A64Group.asimdsame or A64Group.asimdmisc or A64Group.asimddiff or A64Group.asimdshf or A64Group.asisdshf or A64Group.asimdext or
+            A64Group.asimdperm or A64Group.asimdins or A64Group.asimdimm or A64Group.asimdtbl => instruction.Mnemonic != "bl",
+        A64Group.ldst_pos or A64Group.ldst_unscaled or A64Group.ldst_immpre or A64Group.ldst_immpost or A64Group.ldst_regoff or
+            A64Group.ldstpair_off or A64Group.ldstpair_pre or A64Group.ldstpair_post or
+            A64Group.asisdlse or A64Group.asisdlsep or A64Group.asisdlso or A64Group.asisdlsop => instruction.Mnemonic.StartsWith("ld", StringComparison.Ordinal),
+        _ => false,
+    };
+
+    /// <param name="first">Which are checked where the function begins.</param>
+    private static CipherInstructions[] FindChecks(CodeGraph graph, CipherInstructions first)
     {
         // (from all that there is to less, until nothing changes)
         const CipherInstructions all = CipherInstructions.Aes | CipherInstructions.Sha2;
         var made = graph.Blocks.Select(static block => block.Instructions.Aggregate(CipherInstructions.None, static (sum, instruction) => sum | CiphersOf(instruction))).ToArray();
         var before = new CipherInstructions[made.Length];
+        before[0] = first;
         if (Array.TrueForAll(made, static one => one == CipherInstructions.None))
         {
             return before;
@@ -68,10 +117,10 @@ internal sealed partial class FunctionLifter
         return before;
     }
 
-    /// <summary>Has the program find out whether there is such an instruction, where it has not come by another before.</summary>
-    private void CheckFor(A64Instruction instruction)
+    /// <summary>Has the program find out whether there are such instructions, where it has not come by one of them before.</summary>
+    private void CheckFor(CipherInstructions instructions)
     {
-        var needed = CiphersOf(instruction) & ~_checked;
+        var needed = instructions & ~_checked;
         if (needed == CipherInstructions.None)
         {
             return;

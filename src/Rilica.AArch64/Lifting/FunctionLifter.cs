@@ -139,7 +139,7 @@ internal sealed partial class FunctionLifter
         (_context, _source, _graph, _function, _expected, _doubted, _findings) = (context, source, graph, function, expected, doubted, findings);
         _result = CallingConvention.Result(function.FunctionType.Return);
         _build = new InstructionBuilder(context.Builtin);
-        _checkedBefore = FindChecks(graph);
+        _checkedBefore = FindChecks(graph, FindFirst(graph));
 
         // The function's first block is one that nothing leads back to
         _entry = function.AddBlock(new BasicBlock { Type = IRTypes.Label });
@@ -283,6 +283,7 @@ internal sealed partial class FunctionLifter
             ReadArguments();
         }
 
+        CheckFor(_checkedBefore[0]);
         _build.Branch(_blocks[0]);
         for (int i = 0; i < _blocks.Length; i++)
         {
@@ -562,7 +563,7 @@ internal sealed partial class FunctionLifter
             return;
         }
 
-        CheckFor(instruction);
+        CheckFor(CiphersOf(instruction));
         switch (instruction.Group)
         {
             case A64Group.addsub_imm:

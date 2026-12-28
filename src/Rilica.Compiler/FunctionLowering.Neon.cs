@@ -849,6 +849,15 @@ internal sealed partial class FunctionLowering
             });
         }
 
+        /// <summary>A vector of two elements the other way round.</summary>
+        public Value Exchanged(Value vector) => Append(code, at, new ShuffleVectorInst
+        {
+            Type = vector.Type,
+            Op = Opcode.ShuffleVector,
+            Mask = [1, 0],
+            Operands = [vector, new ConstantUndef { Type = vector.Type, IsPoison = true }],
+        });
+
         /// <summary>What an operation makes of all elements, in no order that is told.</summary>
         public Value Reduce(string operation, Value vector) => Append(
             code, at, lowering.Intrinsic($"{ReductionPrefix}{operation}.{SuffixOf(vector.Type)}", ((VectorType)vector.Type).Element, [vector]));

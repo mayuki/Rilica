@@ -26,7 +26,7 @@ internal sealed partial class FunctionLowering
     [
         "smax", "smin", "umax", "umin", "sadd.sat", "ssub.sat", "uadd.sat", "usub.sat", "abs", "fshl", "fshr",
         "ctpop", "ctlz", "cttz", "bswap", "bitreverse",
-        "fabs", "copysign", "sqrt", "fma", "fmuladd", "minnum", "maxnum", "minimum", "maximum",
+        "fabs", "copysign", "sqrt", "fma", "fmuladd", "minnum", "maxnum", "minimum", "maximum", "minimumnum", "maximumnum",
         "floor", "ceil", "trunc", "rint", "nearbyint", "round", "roundeven", "fptosi.sat", "fptoui.sat",
     ];
 

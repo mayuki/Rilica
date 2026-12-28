@@ -15,6 +15,7 @@ internal static class VectorInstructions
 
         // (each piece has the values that its number gives it, so what is new comes last)
         "fmov d0, d1", "fmov s0, s1", "fmov d0, d0; fmov s1, s1",
+        .. Halves(),
     ];
 
     private static int SizeOf(string element) => element[^1] switch { 'b' => 1, 'h' => 2, 's' => 4, _ => 8 };
@@ -308,5 +309,14 @@ internal static class VectorInstructions
         yield return "stp q0, q1, [sp, #-32]!; add v0.16b, v0.16b, v1.16b; ldp q2, q3, [sp], #32";
         yield return "stp d0, d1, [sp, #-16]!; str x1, [sp, #8]; ldr q2, [sp], #16";
         yield return "sub sp, sp, #64; st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [sp]; ld1 {v4.16b, v5.16b}, [sp], #32; ld1 {v6.16b, v7.16b}, [sp], #32";
+    }
+
+    private static IEnumerable<string> Halves()
+    {
+        // (a half that stays in its place, one of the vector itself, and several)
+        yield return "ins v0.d[0], v1.d[0]";
+        yield return "ins v0.d[1], v1.d[1]";
+        yield return "ins v0.d[0], v0.d[1]; ins v1.d[1], v1.d[0]; ins v2.d[1], v2.d[1]";
+        yield return "ins v0.d[0], v1.d[1]; ins v0.d[1], v2.d[1]; ins v3.d[1], v0.d[0]; ins v3.d[0], v1.d[0]";
     }
 }
