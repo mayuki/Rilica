@@ -4,7 +4,8 @@ What Rilica compiles and what its hosts answer, what they do not, and how one fi
 program can go this way, and what would be worth doing next. How things are made, and why so, is in
 [design.md](design.md); this page links there and does not repeat it.
 
-The state is that of `eb8cd20` (2026-12-28). It was asked of the code and by running it, not taken from memory: [How
+The state is that of `8a756f4` (2026-12-28) with [#197](https://github.com/mayuki/rilica/pull/197) and
+[#198](https://github.com/mayuki/rilica/pull/198). It was asked of the code and by running it, not taken from memory: [How
 this was found](#how-this-was-found) says how, so that it can be done again.
 
 | Word | Meaning |
@@ -18,13 +19,13 @@ this was found](#how-this-was-found) says how, so that it can be done again.
 
 | | | Missing |
 |---|---|---|
-| C | Yes | Atomic sums of floating point; atomic 128 bits; how numbers are rounded ([C, C++ and Rust](#c-c-and-rust)) |
+| C | Yes | Atomic 128 bits; how numbers are rounded ([C, C++ and Rust](#c-c-and-rust)) |
 | C++ | Partly | **Exceptions**, so all of it is compiled with `-fno-exceptions` |
 | Rust | Partly | Unwinding: `panic=abort`, and the standard library built as bitcode |
 | Vectors | Yes | Those of the IR whose length a processor decides (SVE), and operations with a mask |
 | `arm_neon.h` | Yes | Four small extensions and three kinds of ciphers ([AArch64](#aarch64)) |
 | Assembly for AArch64 | Yes | 16-byte atomic operations; what the processor that a program finds does not have |
-| Prebuilt static libraries of C | Partly | Calls of `printf` and its like; more is not planned |
+| Prebuilt static libraries of C | Partly | Those with `setjmp`, constructors or thread-local variables, and more is not planned: 26 of 39 that were tried compile ([Objects of other compilers](#objects-of-other-compilers)) |
 | Threads | Partly | Only with addresses of the host |
 | Files, memory, sockets, `epoll`, signals of the program's own | Yes | Small things ([System calls](#system-calls)) |
 | Starting programs (`posix_spawn`, `execve`) | Partly | Windows |
@@ -39,7 +40,7 @@ What is missing shows in one of these ways, from the earliest to the latest. The
 
 | | What one sees |
 |---|---|
-| **Error** | `rilica compile` writes no assembly, and lists all that it does not compile with the functions that have it ([What is not compiled](design.md#what-is-not-compiled)), or the names that nothing defines |
+| **Error** | `rilica compile` writes no assembly, and lists all that it does not compile with the functions that have it ([What is not compiled](design.md#what-is-not-compiled)), or the names that nothing defines. Each function of a file of bitcode counts, whether something calls it or not; of machine code only what something uses |
 | **Warning** | It compiles, and names the function that calls what cannot work ([Calls that cannot work](design.md#calls-that-cannot-work)). `--unsupported-calls error` makes these errors |
 | **`ENOSYS`** | The system call fails, and `the system call N is not supported (ENOSYS)` is written once to the standard error, or to `LinuxSyscallHost.Log` |
 | **Refused** | It fails with another error (`ENOTSUP`, `EPERM`, `ENOMEM`), as on a Linux that does not allow it. Mostly nothing is written |
@@ -56,18 +57,16 @@ One function was compiled for each instruction, type and intrinsic. What is not 
 |---|---|---|---|
 | `invoke`, `landingpad`, `resume` | No | Error | C++ with exceptions, Rust with `panic=unwind`, C's `cleanup` attribute with `-fexceptions` |
 | `catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret` | No | Error | C++ for WebAssembly's own exceptions, and for Windows |
-| `atomicrmw` of floating point (`fadd`, `fsub`, `fmax`, `fmin`, `fmaximum`, `fminimum`, `xchg`) | No | Error | `+=` of an `_Atomic double`, `std::atomic<float>::fetch_add`, `#pragma omp atomic`. For `atomic_exchange` clang 18 writes an integer's, which works |
 | `atomicrmw` with `uinc_wrap`, `udec_wrap`, `usub_cond`, `usub_sat` | No | Error | Hardly anything in C |
-| `cmpxchg` and `atomicrmw` of `i128` | No | Error | `_Atomic __int128`, lists without a lock that keep a counter beside a pointer |
-| `load atomic` and `store atomic` of `i128` | Wrong | **Silent** | The same: [two halves](#different-without-a-word) |
-| Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point | No | Error | `_BitInt(256)`; `--lto` makes such integers, but none of these were met |
+| Atomic operations on more than 8 bytes: `cmpxchg`, `atomicrmw`, `load atomic`, `store atomic` | No | Error. The last two compile for a program that one thread runs | `_Atomic __int128`, `_Atomic long double`, lists without a lock that keep a counter beside a pointer |
+| Integers of more than 128 bits: `udiv`, `sdiv`, `urem`, `srem`, `switch`, conversions from and to floating point, and all intrinsics (`ctpop`, `ctlz`, `bswap`, `abs`, `smax`, `fshl`, `uadd.sat`, `umul.with.overflow` ...) | No | Error | `_BitInt(256)`; `--lto` makes such integers, but none of these were met |
 | `switch` of more than 64 bits | No | Error | `switch` of an `__int128` |
 | `va_arg` | No | Error | Nothing: clang writes its own code for it, which works |
 | `bfloat` | No | Error | `__bf16`, and what of `arm_neon.h` has it |
 | Vectors of any length (`<vscale x 4 x i32>`) | No | Error | `arm_sve.h`, `-march=...+sve` |
 | `target("aarch64.svcount")` | No | The compiler ends with `LLVM ERROR`, and names no function | `arm_sve.h` with SVE2.1 |
 | `x86_fp80`, `ppc_fp128`, `x86_amx` | No | Error | Other targets than those that are read |
-| `<4 x i4>` in memory | No | Error | No C |
+| Vectors in memory whose elements are not whole bytes (`<8 x i1>`, `<4 x i4>`, `<3 x i7>`, `<2 x i12>`) | No | Error | No C: clang writes the integer of all bits |
 | An `ifunc` | No | Error | `__attribute__((ifunc))`, `target_clones` |
 
 Integers up to 128 bits (with division), `half`, `fp128`, vectors of any other type and number of elements, computed
@@ -87,7 +86,7 @@ error with their name:
 | How floating point behaves | `get.rounding`, `set.rounding`, `get.fpenv`, `set.fpenv`, `get.fpmode`, `set.fpmode`, `arithmetic.fence` | `__builtin_flt_rounds`, `FLT_ROUNDS`, `-fprotect-parens` |
 | Exceptions | `eh.*` | C++ |
 | Counters | `readcyclecounter`, `readsteadycounter` | `__builtin_readcyclecounter`. In assembly `cntvct_el0` works |
-| Registers by name | `read_register`, `write_register`, `read_volatile_register` | `__arm_rsr64`, `register ... asm("sp")` |
+| Registers and the stack by name | `read_register`, `write_register`, `read_volatile_register`, `sponentry` | `__arm_rsr64`, `register ... asm("sp")`, `__builtin_sponentry` |
 | Checks and marks | `type.test`, `type.checked.load`, `annotation`, `ptr.annotation`, `allow.ubsan.check`, `ptrauth.*`, `hwasan.*`, `xray.*` | `-fsanitize=cfi`, `__attribute__((annotate))` in a function, arm64e |
 | Code made at run time | `init.trampoline`, `adjust.trampoline` | Nested functions, which clang has not |
 | Garbage collectors and other languages | `gcroot`, `experimental.stackmap`, `experimental.guard`, `experimental.deoptimize`, `localescape` | Not C, C++ or Rust |
@@ -104,10 +103,10 @@ error with their name:
 | Rust with `panic=unwind` (`catch_unwind`) | No | Error | |
 | `setjmp`, `longjmp` | Yes | | [As exceptions of .NET](design.md#going-back-to-a-place-setjmp-and-longjmp) |
 | Threads, `_Thread_local` | Partly | Warning, then `EAGAIN` | In a program with addresses of the host. One with a memory of its own has one thread |
-| Atomic integers and pointers up to 64 bits | Yes | | |
-| `_Atomic float` and `double` | Partly | Error | Loads, stores and `atomic_exchange` work, `+=` and `fetch_add` do not |
-| `_Atomic __int128` | No | Error, and **silent** for loads and stores | .NET has nothing that changes 16 bytes in one step |
-| `fesetround`, `fetestexcept`, `FLT_ROUNDS` | No | **Silent**; the last is an error | Always to the nearest, and no flags |
+| Atomic integers, pointers and floating point up to 64 bits | Yes | | With `#pragma omp atomic` |
+| `_Atomic __int128` and other values of 16 bytes | No | Error | .NET has nothing that reads or changes 16 bytes in one step ([why no lock](design.md#atomic-operations)). For a program that one thread runs loads and stores work |
+| `fesetround`, `fetestexcept`, `FLT_ROUNDS` | No | **Silent**; the last is an error | Always to the nearest, and no flags, also with `#pragma STDC FENV_ACCESS ON` and `-ffp-exception-behavior=strict`, which compile |
+| `dlopen` | No | Warning, then `NULL` | `dlerror` says `Dynamic loading not supported` |
 | A call through a pointer cast to another type | No | Trap | But where only the types of pointers differ. musl's `ftw` is such a call |
 | An integer divided by zero, `INT_MIN / -1` | Undefined in C | Trap | A processor for AArch64 gives 0, and `INT_MIN`. Machine code here does so too |
 | The `destructor` attribute | No | Warning by the linker | `atexit` works, and so do the destructors of C++'s static objects |
@@ -145,7 +144,7 @@ FP16, and with AES, PMULL, SHA-1 and SHA-256 where the host has them. Of Arm's 4
 | | | On a hit |
 |---|---|---|
 | The instructions of that processor that programs may use | Yes, but for the next row | |
-| Atomic operations on 16 bytes (`casp` and `ldxp`/`stxp` of two `x` registers) | No | Error: .NET has nothing for it |
+| Atomic operations on 16 bytes (`casp` and `ldxp`/`stxp` of two `x` registers) | No | Error: .NET has nothing for it. An object for Armv8.4 or later has plain `ldp` and `stp` in their place, which are [two accesses](#different-without-a-word) |
 | Privileged ones (`hvc`, `smc`, `eret`, `msr` of a system's register) | No | Error |
 | Those of features that this processor lacks (SVE, SME, SHA-512, SHA-3, SM3, SM4, BF16, FHM, FCMA, JSCVT, FRINTTS, LRCPC, pointer authentication that is no hint, MTE, MOPS, CSSC, `rndr`) | No | Warning, and `SIGILL` when it runs, as on such a processor. Code that asks (`getauxval`) never comes to them |
 | How numbers are rounded, small numbers flushed to zero (`msr fpcr`) | No | Error for a constant, else a trap |
@@ -161,9 +160,16 @@ for libraries without sources: bitcode is smaller and faster.
 | | | On a hit |
 |---|---|---|
 | Calls in both directions, `malloc`, the string functions, variables | Yes | |
-| `switch` by a table | Partly | Error where the table's size does not show from the code ([#188](https://github.com/mayuki/rilica/pull/188), open, has more of them) |
-| Calls of `printf`, `open` and others with any number of arguments | No | Error ([#192](https://github.com/mayuki/rilica/pull/192), open) |
-| `setjmp`, thread-local variables, constructors (`.init_array`), templates of C++ (COMDAT), `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
+| Calls of `printf`, `open` and others with any number of arguments | Yes | |
+| `switch` by a table | Yes | Error for two rare forms, where the code does not show which table it is or where it ends |
+| `setjmp`, thread-local variables (`.tdata`), constructors (`.init_array`), templates of C++ (COMDAT) | Not planned | Error |
+| What gcc or clang have in a library of their own: `__int128` division, `long double`, `__clear_cache`, atomic operations out of line | Not planned | Error. The last goes with `-mno-outline-atomics` |
+| Functions of glibc alone (`__printf_chk`, which `-D_FORTIFY_SOURCE` makes) | No | Error: a name that nothing defines |
+
+Of 39 static libraries of Alpine 3.22 that were tried, 26 compile with all of their functions. What stops the others:
+`setjmp` or `vfork` in libpng, FreeType, Lua, readline, libedit and libarchive; constructors in liblzma, libuv, libxml2
+and OpenSSL's libcrypto; thread-local variables in libjpeg; `__clear_cache` in PCRE2; and in Oniguruma a function that
+is taken for one that changes the stack.
 
 `--machine-code-missing trap` makes the errors of single functions traps in them, for a library of which one needs only
 a part.
@@ -208,7 +214,7 @@ learns of it when the program runs. Of the 183 those are named that programs may
 | | `setresuid`, `setresgid`, `getresuid`, `getresgid`, `setgroups`, `chroot`, `capget`, `capset` | No |
 | **Scheduling** | `getpriority`, `setpriority`, `sched_setaffinity`, `getcpu` | Yes |
 | | `sched_setscheduler`, `sched_getscheduler`, `sched_setparam`, `sched_getparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval` | No. `pthread_getschedparam` and `pthread_setschedparam` fail by them |
-| **Memory** | `sysinfo`, `mlock`, `mlockall` | Yes. `sysconf(_SC_PHYS_PAGES)` is 0 by the first |
+| **Memory** | `sysinfo`, `mlock`, `mlockall` | Yes, but not of `sysconf(_SC_PHYS_PAGES)` and `_SC_AVPHYS_PAGES`, which [make up a number](#different-without-a-word) by the first |
 | | `mlock2`, `munlock`, `mincore`, `membarrier`, `memfd_secret`, `pkey_*`, `process_madvise` | No |
 | **Between processes** | `semget`, `msgget`, `mq_open` and what goes with them | Yes |
 | | `get_robust_list`, `futex_waitv` | No. `pthread_mutexattr_setrobust` and `setprotocol` fail |
@@ -240,8 +246,9 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 
 | | What happens | |
 |---|---|---|
-| **`_Atomic __int128`: a load, a store** | Two halves of 8 bytes. With one thread that writes and one that reads, 11,547 of 20,000,000 reads had a half of each value. **A loop that waits for such a variable does not end**, since the loads are not volatile either | A fault. A compare and exchange is an error |
+| Machine code for Armv8.4 or later that loads or stores an `_Atomic __int128` | clang writes a plain `ldp` for it, which such a processor does in one step. Here it is two of 8 bytes: with one thread that writes and one that reads, 11,081 of 20,000,000 reads had a half of each value | The instruction is that of any two registers, so that nothing tells it from others. As bitcode, or for an older processor, it is an error |
 | `fesetround` | Returns 0, for success, and changes nothing. Round numbers come out as to the nearest | |
+| `sysconf(_SC_PHYS_PAGES)`, `sysconf(_SC_AVPHYS_PAGES)` | A number without sense (8,958,047,845,961 pages): musl computes it of what `sysinfo` should have written, and does not look whether it failed. Only the line of `ENOSYS` tells of it | A fault |
 | `fetestexcept` | Always 0: no division by zero, no overflow is told | |
 | `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
 | A handler for `SIGSEGV` | Is taken and never called: an access near null ends the program with an exception of .NET | |
@@ -259,8 +266,11 @@ By the project's owner. Not to be begun without being asked for:
 | | Decided | What was known then |
 |---|---|---|
 | **`fork`** and what is built on it (`vfork`, `daemon`) | 2026-12-27 | The process is .NET's. A copy of it has one thread of all: those that collect garbage and compile methods are missing, and locks that they held stay held. A trial on Linux worked, but only with a setting of .NET's that is made before the process starts, and by trying until every other thread sleeps; on macOS a copy can start no threads at all. `posix_spawn`, `system`, `popen` and `execve` were made in its place ([Other programs](design.md#other-programs)) |
-| **More of prebuilt static libraries** than calls with any number of arguments | 2026-12-28 | Those calls alone were chosen of what was missing. With the two open changes all 21 libraries of a distribution that were tried compile |
-| **More of [programs inside of an application](design.md#a-program-inside-of-an-application)** than to run and stop them and to have their streams | 2026-12-27 | That was chosen as the first stage. A network and files of a program's own and a limit of its memory are later ones, which wait to be asked for |
+| **More of prebuilt static libraries** than calls with any number of arguments | 2026-12-28 | Those calls alone were chosen of what was missing |
+
+Chosen by the owner as a first stage, and not decided against: [programs inside of an
+application](design.md#a-program-inside-of-an-application) are run and stopped, and have their streams (2026-12-27). A
+network and files of a program's own and a limit of its memory are later stages, which wait to be asked for.
 
 Chosen while the thing was made, for the reason given. The owner was not asked, or not for this alone, so each is open
 to change:
@@ -319,29 +329,25 @@ what their packages depend on.
 
 Nothing of this is decided. It goes by the counts above, and by what the work is taken to be.
 
-1. **Atomic 128 bits: an error, or a right answer.** The one fault among what is [silent](#different-without-a-word).
-   Small: to report loads and stores as `cmpxchg` is reported.
-2. **Atomic sums of floating point.** A loop around a compare and exchange, as LLVM writes it for processors without
-   such an instruction. Small, and what adds up numbers by OpenMP's `atomic` or by `std::atomic<double>` is not
-   compiled without it.
-3. **C++ exceptions and Rust's unwinding.** The largest gap that nothing goes around. `invoke` and `landingpad` can be
+1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing goes around. `invoke` and `landingpad` can be
    a `try` and a `catch` of .NET's, as [`longjmp`](design.md#going-back-to-a-place-setjmp-and-longjmp) is an exception
    already; the runtime of libc++abi and Rust's (`_Unwind_RaiseException`, the tables of types) needs a counterpart,
    and the sysroot a libc++. Large. Not known is what the code within a `try` loses: variables that are used on both
    sides of it are not in registers for the JIT.
-4. **The small system calls in one go**: `statfs`, `fchdir`, `mkfifo`, `getpriority`, `sysinfo`, `getresuid`, the
+2. **The small system calls in one go**: `statfs`, `fchdir`, `mkfifo`, `getpriority`, `sysinfo`, `getresuid`, the
    questions of scheduling, `memfd_create`, `copy_file_range`, `RLIMIT_CORE`, and marks for the functions that are not
-   warned of. Each is a call of the system's on Linux; what macOS and Windows have for it differs.
-5. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
+   warned of. Each is a call of the system's on Linux; what macOS and Windows have for it differs. With `sysinfo` the
+   numbers of `sysconf` that are made up today are right.
+3. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in
    order.
-6. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
+4. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
    Windows the console has them in another shape.
-7. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
+5. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
    would do for PostgreSQL's and Valkey's modules. A module compiled by itself is a larger question: its functions, its
    memory and the symbols that it shares with the program.
-8. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
+6. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
    it.
 
 ## How this was found
