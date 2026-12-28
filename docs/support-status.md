@@ -105,7 +105,7 @@ intrinsic:
 | Rust's unstable `carryless_mul` | No | Error (`llvm.clmul`) | |
 | `setjmp`, `longjmp` | Yes | | [As .NET exceptions](design/compiler-memory-and-calls.md#going-back-to-a-place-setjmp-and-longjmp) |
 | Threads (`pthread_create`) | Partly | Warning, then `EAGAIN` | Only in host-addressed programs. A linear-memory program has one thread |
-| `_Thread_local` | Partly | **Silent**: one copy for all threads | One copy per thread in host-addressed programs. In linear-memory programs, and with `--instance-state`, all threads share one; hosted programs do have one per thread |
+| `_Thread_local` | Partly | **Silent**: one copy for all threads | One copy per thread in host-addressed programs. In linear-memory programs, and with `--state instance`, all threads share one; hosted programs do have one per thread |
 | `pthread_key_create` destructors | Partly | **Silent**: not called | They run for the program's own threads, but not when [a thread that C# created](design/compiler-memory-and-calls.md#addresses-of-the-host) ends |
 | Atomic integers, pointers, and floating point up to 64 bits | Yes | | Including `#pragma omp atomic` |
 | `_Atomic __int128` and other 16-byte values | No | Error | .NET cannot read or change 16 bytes in one step ([why no lock](design/compiler-codegen.md#atomic-operations)). Loads and stores work in single-threaded programs |
@@ -249,7 +249,7 @@ one of each family.
 |---|---|---|---|---|
 | Starting other programs | Yes | Yes | No | No: `ENOSYS` |
 | [Signals from other processes](design/linux-syscalls.md#signals-of-other-processes), in standalone executables | Yes | Yes, except `SIGUSR1` | No | Console events only: Ctrl+C (`SIGINT`), Ctrl+Break (`SIGQUIT`), closing the window (`SIGHUP`), shutdown (`SIGTERM`) |
-| In-memory files, and file locks between processes | Yes | Yes | No: SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; in-memory files only in host-addressed programs |
+| [File-backed mappings](design/linux-syscalls.md#memory) (`mmap` of a descriptor), and file locks between processes | Yes | Yes | No: mapping a file fails (`ENODEV`), and with it SQLite's `PRAGMA journal_mode=WAL` fails with an I/O error. Every requested lock is granted, which is safe only while no other process has the file open | Yes; file-backed mappings only in host-addressed programs |
 | Named semaphores and shared memory (`sem_open`, `shm_open`) | Yes; semaphores only within the process | No: `ENOENT` | No | No |
 | Shared memory segments with a key (`shmget`) | The system's | Within the process | Within the process | Within the process |
 | Sockets, `epoll` | The system's | [Through `poll`](design/linux-syscalls.md#where-the-system-is-not-linux) | Through `poll` | Through `WSAPoll` |
