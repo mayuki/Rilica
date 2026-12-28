@@ -587,10 +587,178 @@ public sealed class CompiledJumpTests
 
     [Theory]
     [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void ATableMayGoByASum(AddressModel model) => Check(
+        """
+            .globl of_two, never, near_highest, by_lower_half
+            .macro choose
+            cmp x8, #1
+            b.hi 9f
+            adrp x9, .Ltable
+            add x9, x9, :lo12:.Ltable
+            ldrb w10, [x9, x8]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov x0, #10
+            ret
+        2:  mov x0, #11
+            ret
+        9:  mov x0, #-1
+            ret
+            .endm
+            .macro four
+            adrp x9, .Lfour
+            add x9, x9, :lo12:.Lfour
+            ldrb w10, [x9, x8]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov x0, #10
+            ret
+        2:  mov x0, #11
+            ret
+        3:  mov x0, #12
+            ret
+        4:  mov x0, #13
+            ret
+            .endm
+
+        of_two:
+            // x += y & 1 ? 2 : -1; switch (x), of which 3 is the first case
+            mov x9, #2
+            tst x1, #1
+            csinv x9, x9, xzr, ne
+            add x8, x9, x0
+            sub x8, x8, #3
+            choose
+        never:
+            // if ((unsigned char)x > 200) return -2; switch ((unsigned char)x - 221)
+            and x8, x0, #0xff
+            cmp x8, #200
+            b.hi 8f
+            sub x8, x8, #221
+            choose
+        8:  mov x0, #-2
+            ret
+        near_highest:
+            // if ((int)x > 0x7fffffff - 1) return -2; switch ((unsigned)x - 0x7ffffffe), where 0x80000000 is a case too
+            mov w9, #0x7ffffffe
+            cmp w0, w9
+            b.gt 8b
+            sub w8, w0, w9
+            four
+        by_lower_half:
+            // if (x > 4) return -2; switch ((unsigned)x - 3)
+            cmp x0, #4
+            b.gt 8b
+            sub x8, x0, #3
+            mov w8, w8
+            four
+            .section .rodata, "a"
+        .Ltable: .byte 0, 2
+            .section .rodata.four, "a"
+        .Lfour: .byte 0, 2, 4, 6
+        """,
+        """
+        long of_two(long, long), never(long), near_highest(int), by_lower_half(long);
+        int check(void)
+        {
+            CHECK(of_two(4, 0) == 10 && of_two(5, 0) == 11 && of_two(1, 1) == 10 && of_two(2, 1) == 11 && of_two(1, 0) == -1 && of_two(3, 1) == -1);
+            CHECK(never(5) == -1 && never(200) == -1 && never(222) == -2);
+            CHECK(near_highest(0x7ffffffe) == 10 && near_highest(0x7fffffff) == -2 && near_highest(0x80000000) == 12 && near_highest(0x80000001) == 13);
+            CHECK(by_lower_half(3) == 10 && by_lower_half(4) == 11 && by_lower_half(5) == -2 && by_lower_half(5 - (1L << 32)) == 12);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
+    public void TheNumberMayBeWrittenAfterItWasKnown(AddressModel model) => Check(
+        """
+            .globl by_call, by_pointer, by_what_was_there
+            .macro choose
+            cmp x8, #3
+            b.hi 9f
+            adrp x9, .Ltable
+            add x9, x9, :lo12:.Ltable
+            ldrb w10, [x9, x8]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov x0, #10
+            ret
+        2:  mov x0, #11
+            ret
+        3:  mov x0, #12
+            ret
+        4:  mov x0, #13
+            ret
+        9:  mov x0, #-1
+            ret
+            .endm
+
+        by_call:
+            // int k = x & 1; change(&k); switch (k)
+            stp x29, x30, [sp, #-32]!
+            and w8, w0, #1
+            str w8, [sp, #28]
+            add x0, sp, #28
+            bl change
+            ldr w8, [sp, #28]
+            ldp x29, x30, [sp], #32
+            choose
+        by_pointer:
+            // int k = x & 1; *(p ? p : &k) = y; switch (k)
+            sub sp, sp, #16
+            and w8, w0, #1
+            str w8, [sp, #12]
+            add x9, sp, #12
+            cmp x1, #0
+            csel x9, x9, x1, eq
+            str w2, [x9]
+            ldr w8, [sp, #12]
+            add sp, sp, #16
+            choose
+        by_what_was_there:
+            stp x29, x30, [sp, #-32]!
+            str x0, [sp, #16]
+            add sp, sp, #16
+            bl 6f
+            sub sp, sp, #16
+            ldp x29, x30, [sp], #32
+            ret
+        6:  // What came on the stack is put back where it was
+            mov x10, #3
+        5:  ldr x8, [sp]
+            str x8, [sp]
+            subs x10, x10, #1
+            b.ne 5b
+            ldr x8, [sp]
+            choose
+            .section .rodata, "a"
+        .Ltable: .byte 0, (2b - 1b) / 4, (3b - 1b) / 4, (4b - 1b) / 4
+        """,
+        """
+        void change(int *k) { *k += 2; }
+        long by_call(long), by_pointer(long, int *, int), by_what_was_there(long);
+        int check(void)
+        {
+            int other = 0;
+            CHECK(by_call(0) == 12 && by_call(1) == 13);
+            CHECK(by_pointer(0, 0, 3) == 13 && by_pointer(1, 0, 2) == 12 && by_pointer(1, &other, 7) == 11 && other == 7);
+            CHECK(by_what_was_there(3) == 13 && by_what_was_there(4) == -1);
+            return 0;
+        }
+        """,
+        model);
+
+    [Theory]
+    [MemberData(nameof(Models), MemberType = typeof(MachineCodeProgram))]
     public void AnElementForWhatNeverComesMayLeadAnywhere(AddressModel model) => Check(
         """
             .section .text.last, "ax"
-            .globl masked
+            .globl masked, not_compared
         masked:
             // switch (x & 9)
             mov w8, #9
@@ -610,16 +778,33 @@ public sealed class CompiledJumpTests
         4:  mov w0, #19
             ret
         5:
+            .section .text.last_too, "ax"
+        not_compared:
+            // switch (x), which is one of the cases
+            adrp x9, .Lnot_compared
+            add x9, x9, :lo12:.Lnot_compared
+            ldrb w10, [x9, w0, uxtw]
+            adr x11, 1f
+            add x10, x11, w10, uxtb #2
+            br x10
+        1:  mov w0, #20
+            ret
+        2:  mov w0, #23
+            ret
+        3:
+            .section .rodata.not_compared, "a"
+        .Lnot_compared: .byte 0, (3b - 1b) / 4, (3b - 1b) / 4, (2b - 1b) / 4
             .section .rodata, "a"
         .Lmasked: .byte 0, (2b - 1b) / 4
-            .fill 6, 1, (5b - 1b) / 4
-            .byte (3b - 1b) / 4, (4b - 1b) / 4
+            .fill 6, 1, 8
+            .byte 4, 6
         """,
         """
-        int masked(int);
+        int masked(int), not_compared(int);
         int check(void)
         {
             CHECK(masked(0) == 10 && masked(1) == 11 && masked(8) == 18 && masked(9) == 19 && masked(6) == 10 && masked(-1) == 19);
+            CHECK(not_compared(0) == 20 && not_compared(3) == 23);
             return 0;
         }
         """,

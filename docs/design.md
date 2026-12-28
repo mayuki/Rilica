@@ -347,9 +347,10 @@ element that is neither a place in the code nor 0, which may stand for what ther
 - **A table without a name** is what compilers of C write, one after the other, so that what comes after its end is a place
   in the code as well, of another `switch` or another function. Its end is what the code before the jump says of the
   element's number: a comparison on each way there, or a mask. (Code that is not optimized puts the number into the frame
-  before it compares it, and takes it from there for the jump.) A comparison counts only if it is of all the bits that the
-  number is of: `if ((signed char)x > 5) return;` before a `switch (x)` says nothing of the cases above 255. Where nothing
-  is said, what is after the end only makes the function larger.
+  before it compares it, and takes it from there for the jump. That is the same number only if no call, and no store through
+  a pointer, comes in between.) A comparison counts only if it is of all the bits that the number is of:
+  `if ((signed char)x > 5) return;` before a `switch (x)` says nothing of the cases above 255. Where nothing is said, what
+  is after the end only makes the function larger.
 - **The table's address may be older than a call**, since compilers compute it once before a loop, and have it in a register
   that a called function has to leave as it was, or in the frame. Of a call through a pointer nobody knows what it does to
   either. So where a jump is not understood otherwise, it is looked for as if calls left what the calling convention says
