@@ -40,9 +40,11 @@ Full support matrix and limitations: [docs/support-status.md](docs/support-statu
   bitcode (`eng/libcxx/build.sh`) and with exceptions
   ([docs/design/compiler-memory-and-calls.md](docs/design/compiler-memory-and-calls.md#exceptions-of-the-programs-language)),
   running llama.cpp with native-matching output and passing the 18 tested cases (C++ without exceptions also works on
-  WebAssembly). Rust works with `panic=abort` (`-Zbuild-std=std,panic_abort` on a `rustc` matching LLVM 22;
-  `panic=unwind` is untested). Unsupported IR and missing symbols are reported upfront per function rather than silently
-  miscompiled.
+  WebAssembly). Rust works on Arm64 Linux with its standard library built as bitcode, including unwinding panics
+  (`catch_unwind`); `cargo run` and `cargo test` work through a linker wrapper script
+  ([docs/usage.md](docs/usage.md#rust-programs)). Rust's own `core` and `alloc` tests pass, as do all 1,292 tests of
+  quiche, which includes BoringSSL. Unsupported IR and missing symbols are reported upfront per function rather than
+  silently miscompiled.
 - **Standalone executables and Native AOT.** `rilica compile --executable` emits a single assembly runnable with
   `dotnet program.dll` (e.g., busybox with 34 applets in 534 KB). Published via `eng/executable/Executable.csproj` with
   Native AOT, it becomes a standalone native binary with no .NET runtime (3.0 MB, ~6 ms startup for `echo`).
@@ -104,6 +106,9 @@ clang++ --target=aarch64-unknown-linux-musl -nostdinc -isystem "$MUSL/include/c+
 rilica compile shapes.bc "$MUSL/lib/crt1.o" "$MUSL/lib/libc++.a" "$MUSL/lib/libc++abi.a" \
     "$MUSL/lib/libc.a" --executable -o shapes.dll
 ```
+
+For Rust, `eng/rust/rilica-cc.sh` serves as rustc's linker, so that `cargo run` and `cargo test` work; see
+[Rust programs](docs/usage.md#rust-programs).
 
 `hello.dll` bundles what it uses from `Rilica.Runtime` and `Rilica.LinuxSyscalls`, writes `hello.runtimeconfig.json`
 beside it, and runs on Linux, Windows, and macOS with the host process's arguments, environment, streams, files, and
@@ -318,7 +323,8 @@ dotnet test
   - **macOS:** Apple's clang lacks WebAssembly and NuGet `libLLVM` fails to load; install `brew install llvm@22` and set
     `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`.
 - **Whole-program tests.** Require the musl sysroot (`eng/musl/build.sh`), `wasi-sdk` sysroot
-  (`eng/wasi/fetch-sysroot.sh`), and—for C++ tests—`eng/libcxx/build.sh`; skipped automatically when absent.
+  (`eng/wasi/fetch-sysroot.sh`), for C++ tests `eng/libcxx/build.sh`, and for Rust tests rustc 1.98 with `rust-src`
+  ([docs/Guidelines.md](docs/Guidelines.md#building-and-testing)); skipped automatically when absent.
 
 Publish `rilica` itself with Native AOT:
 
