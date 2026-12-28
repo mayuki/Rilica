@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
@@ -137,8 +138,15 @@ internal static unsafe class HostAllocator
         // wait for a lock of the heap, and a thread that is not away must not: the collector would wait for it
         return (long)(OperatingSystem.IsLinux()
             ? ((delegate* unmanaged[Cdecl, SuppressGCTransition]<void*, nuint>)usableSize)((void*)block)
-            : ((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block));
+            : Elsewhere(usableSize, block));
     }
+
+    /// <summary>
+    /// The same call with a transition. (In a method of its own: the JIT prepares the frame of a method for such a call when it is
+    /// entered, whether the call is made or not.)
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static nuint Elsewhere(nint usableSize, long block) => ((delegate* unmanaged[Cdecl]<void*, nuint>)usableSize)((void*)block);
 
     /// <summary>
     /// The allocator that <see cref="NativeMemory"/> takes its memory from, which .NET has no other question for. It is the
