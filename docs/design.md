@@ -372,13 +372,15 @@ element that is neither a place in the code nor 0, which may stand for what ther
   zeros are only put where an element is the jump's for certain: up to the first 0, and up to the next place that something
   in the object has the address of. What comes after that stays as it is, though the jump could go there.
 - `adr x30, 1f` and a `ret` elsewhere in the function is a jump of this kind.
-- **Nothing runs after a call that does not come back**: of `abort`, `exit` and such, if the program has no others by these
-  names, of `__stack_chk_fail`, of a function that C says it of, or of one whose every way ends in such a call. Compilers write nothing after it, so that
-  another function follows, or a case of a `switch` for which the registers have something else.
-- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from another
-  function, from a variable, or from constants that have addresses of functions: as with a branch, the arguments stay where they are, also those on the stack. What is loaded
-  from memory may be where the caller goes on as well, saved on the stack and loaded into any register. That shows only
-  when the program runs, so such a jump looks for it first and is a return then.
+- **Nothing runs after a call that does not come back**: of `abort`, `exit` and such, if the program has no others by
+  these names, of `__stack_chk_fail`, of a function that C says it of, or of one whose every way ends in such a call.
+  Compilers write nothing after it, so that another function follows, or a case of a `switch` for which the registers
+  have something else.
+- **A jump to another function** is a call through a pointer and a return, if the address is from the caller, from
+  another function, from a variable, or from constants that have addresses of functions: as with a branch, the arguments
+  stay where they are, also those on the stack. What is loaded from memory may be where the caller goes on as well,
+  saved on the stack and loaded into any register. That shows only when the program runs, so such a jump looks for it
+  first and is a return then.
 - A jump that is not understood is an error: one to an address that is computed, or is from a table that nothing writes. In
   twelve libraries in assembly (dav1d's 169 tables among them) there is none but musl's `longjmp`, which is
   [another matter here](#going-back-to-a-place-setjmp-and-longjmp). In 21 libraries in C that a distribution has compiled
