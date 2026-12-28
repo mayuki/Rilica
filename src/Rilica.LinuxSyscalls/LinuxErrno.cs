@@ -50,6 +50,7 @@ public enum LinuxErrno
     FamilyNotSupported = 97,
     AddressInUse = 98,
     AddressNotAvailable = 99,
+    NetworkUnreachable = 101,
     ConnectionAborted = 103,
     ConnectionReset = 104,
     NoBufferSpace = 105,

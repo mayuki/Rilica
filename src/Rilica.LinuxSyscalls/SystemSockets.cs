@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// What a system that is not Linux has of sockets, for <see cref="EmulatedDescriptors"/> to make a program's of: none of
+/// What a system has of sockets, for <see cref="EmulatedDescriptors"/> to make a program's of: none of
 /// them ever waits, and <see cref="Poll"/> does for all. Numbers and structures are Linux's, and a call answers an
 /// error's number as its negative.
 /// </summary>
@@ -29,7 +29,8 @@ internal abstract unsafe class SystemSockets
     /// <summary>The sockets of this system, or null where it has none that are known here.</summary>
     public static SystemSockets? OfThisSystem { get; } =
         OperatingSystem.IsWindows() && Environment.Is64BitProcess ? new WindowsSockets() :
-        OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? new MacOSSockets() : null;
+        OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? new MacOSSockets() :
+        HostKernel.HasDescriptors ? new LinuxSockets() : null;
 
     /// <summary>
     /// Whether what is no socket can be waited for by its number too: a standard stream of the process's, and a pipe.
