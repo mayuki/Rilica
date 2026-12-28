@@ -2900,15 +2900,19 @@ The compiler sets such values aside around the calls, as those of an interpreter
 estimated frequencies say that these are at most 0.3 of its reads and writes in loops, and that each of the calls is made at most 0.3 times as often as
 a block runs that has one. A half would not do: an `if` of which nothing is known counts for a half, and if its call is made each time the loop
 takes twice as long (x64, 12 values). Reads and writes in blocks that fewer than a quarter of a loop's rounds come through do not count, and nor do those of an
-interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls stays as it is, for the
-estimate of each may be right and that of all together wrong. Two kinds of functions are left as they are:
+interpreter's loop: what runs there is not to be told from the code. A value that is needed after more than 32 calls of one loop stays as it is,
+for the estimate of each may be right and that of all together wrong. A function in which no call has more values across it than calls keep
+registers (ten on Arm64) is left as it is.
 
-- Those in which no call has more values across it than calls keep registers (ten on Arm64).
-- Those in which one has more than 24: some of the values are in memory whatever is done, and the JIT chooses better which when all of them are
-  its own.
+The estimate knows of one condition more than LLVM's: a count that goes down by one (`if (--left == 0)`) is 0 once in 6 times, unless one of the two
+ways ends the loop (`BlockFrequencies.CountedDown`). So coders count the bits that are left of a byte or the bytes of a buffer, and call something when
+there are none. That is more often than any of them do: a value has to be read or written twice in a round then to be set aside. A count that the loop sets to less than 7 again is none of these. What a variable sets it to is not known. Of 80 loops
+with 9 to 24 values, those that call at every 8th round take 0.85 of the time on x64 with this, and at every 64th 0.82, though one in eight takes longer at every 8th, up to
+a third. If the variable is 1 they take 1.11 times as long, at worst 1.55. A loop that changes each of 12 to 40 values in every round takes longer:
+more than twice as long at 1, and 1.25 to 1.4 times at 8. The same estimate says where a large function is divided (`MethodPlan`).
 
 `decode_mcu_AC_refine` of libjpeg-turbo, which calls for more bits now and then, runs a fifth fewer instructions with
-this on Arm64.
+this on Arm64, and the coder of OpenJPEG (`opj_t1_cblk_encode_processor`, with 44 such calls and up to 38 values across them) 7% fewer.
 
 ### A branch on two conditions
 
