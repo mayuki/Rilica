@@ -57,8 +57,10 @@ What is supported and what is not, by instructions, system calls and features of
   sends itself and its timer (`setitimer`) have their handlers called at its next system call or read of a volatile
   variable, or are read from a descriptor (`signalfd`) ([docs/design.md](docs/design.md#signals)). Other programs are
   started by `posix_spawn`, `system` and `popen`, but not on Windows, and not by `fork`, of which a program is told when
-  it is compiled. C++ works with a libc++ and a libc++abi built as bitcode, which `eng/musl` does not make, and so do its
-  exceptions ([docs/design.md](docs/design.md#exceptions-of-the-programs-language)).
+  it is compiled. So does C++ with its standard library, which `eng/libcxx/build.sh` builds as bitcode (LLVM's libc++), and
+  with exceptions, which are .NET's with one of C++ in them
+  ([docs/design.md](docs/design.md#exceptions-of-the-programs-language)). llama.cpp writes the text that it writes natively
+  so, and passes the 18 of its tests that were tried.
 - **Such a program starts by itself.** `rilica compile --executable` makes one assembly of a program and its C library
   that `dotnet program.dll` runs as the process that it is in, with no host to be written for it. It is a command like
   any other: in a pipe it ends when nobody reads it any more, and it has the process's user. busybox with 34 commands
@@ -166,6 +168,15 @@ clang --target=aarch64-unknown-linux-musl -nostdinc -isystem $MUSL/include \
     -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm hello.c -o hello.bc
 rilica compile hello.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --executable -o hello.dll
 dotnet hello.dll world
+```
+
+One of C++ has two libraries more, and their headers before all others:
+
+```sh
+eng/libcxx/build.sh                             # once, and again whenever eng/musl/build.sh has made the sysroot anew
+clang++ --target=aarch64-unknown-linux-musl -nostdinc -isystem $MUSL/include/c++/v1 -isystem $MUSL/include \
+    -isystem $(clang -print-resource-dir)/include -O2 -c -emit-llvm shapes.cpp -o shapes.bc
+rilica compile shapes.bc $MUSL/lib/crt1.o $MUSL/lib/libc++.a $MUSL/lib/libc++abi.a $MUSL/lib/libc.a --executable -o shapes.dll
 ```
 
 The program is the process that it runs in, on Linux, Windows and macOS: it has the arguments, the environment, the
@@ -369,7 +380,7 @@ PATH, or `RILICA_CLANG`), which must have the WebAssembly and AArch64 targets. O
 On macOS that libLLVM does not load and Apple's clang has no WebAssembly target: `brew install llvm@22` has both, and
 `RILICA_CLANG=/opt/homebrew/opt/llvm@22/bin/clang` names its clang.
 The tests of whole C programs need wasi-sdk's sysroot, which `eng/wasi/fetch-sysroot.sh` fetches, and musl's, which
-`eng/musl/build.sh` builds, and are skipped without them.
+`eng/musl/build.sh` builds, those of C++ also `eng/libcxx/build.sh`, and are skipped without them.
 
 The tool can be compiled ahead of time:
 
@@ -387,3 +398,7 @@ a kernel's assembly is under the kernel's, GPL-2.0. The C that goes into a kerne
 ([eng/kernel/rulidot/modules.c](eng/kernel/rulidot/modules.c), [hooks.c](eng/kernel/rulidot/hooks.c)) is under the
 MIT License like the rest, which the kernel's license lets it be linked under. An assembly that is linked statically
 (`--static-link`, `--executable`) contains parts of Rilica, whose copyright and permission notice goes with it.
+
+An assembly also contains what the program uses of the libraries that it is linked with, under their licenses, which whoever
+passes the assembly on has to follow: musl is under the MIT License ([its notice](eng/musl/COPYRIGHT)), and LLVM's libc++ and
+libc++abi, in a program of C++, are under the [Apache License 2.0 with LLVM Exceptions](https://llvm.org/LICENSE.txt).

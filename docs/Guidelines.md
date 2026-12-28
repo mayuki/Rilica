@@ -104,7 +104,10 @@ matter to a C library.
 Those of programs for Linux on AArch64 (`Rilica.LinuxSyscalls.Tests`) link musl, which `eng/musl/build.sh` builds as
 bitcode in `artifacts/musl-sysroot` (or `RILICA_MUSL_SYSROOT` names a sysroot it built). It takes half a minute,
 fetches musl's sources unless `RILICA_MUSL_SOURCE` names them, and is skipped like the other: build it as well
-before such a change, and again after a change of `eng/musl`.
+before such a change, and again after a change of `eng/musl`. Those of C++ (`CxxLibraryTests`) link LLVM's libc++, which
+`eng/libcxx/build.sh` adds to that sysroot, and has to add again each time that `eng/musl/build.sh` has made it anew. It
+takes the version of the clang that is used, 18 to 22, and fetches all of LLVM's sources for it once (130 to 170 MB, of
+which 60 MB stay), unless `RILICA_LLVM_SOURCE` names them; the build itself takes 10 seconds.
 
 `src/Rilica.AArch64/A64Encodings.g.cs` is written by `eng/aarch64/encodings.sh`: run it after a change of
 `eng/aarch64/encodings` and commit what it writes, never a change made by hand. It fetches Arm's description of the
@@ -146,7 +149,7 @@ all tests start again.
   artifacts for 14 days.
 - A test that takes longer than a minute is named in the log of its job once a minute, so that one which never ends can be
   found when the job is stopped after 20 minutes.
-- The clang is the one that comes with GitHub's image of Windows (20.1.8 in December 2026), and musl is built once, on
-  Linux, by the same version.
+- The clang is the one that comes with GitHub's image of Windows (20.1.8 in December 2026), and musl and libc++ are built
+  once, on Linux, by the same version.
 - The machines are shared ones of four processors, of more than one kind: not all have the same vectors, and none is one
   to measure speed on.
