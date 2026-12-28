@@ -178,49 +178,55 @@ a part.
 
 ## System calls
 
-`Rilica.LinuxSyscalls` has an answer to 134 of the 317 system calls that Linux 6.8 has for AArch64 ([The host of Linux
-system calls](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The other 183 answer `ENOSYS`; each was
+`Rilica.LinuxSyscalls` has an answer to 159 of the 317 system calls that Linux 6.8 has for AArch64 ([The host of Linux
+system calls](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)). The other 158 answer `ENOSYS`; each was
 called.
 
 ### Answered
 
 | | Calls | But |
 |---|---|---|
-| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `lseek`, `sendfile`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `fadvise64`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` has the size of a terminal and what sockets need, nothing else |
-| Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `getdents64`, `getcwd`, `chdir`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | |
+| Files | `openat`, `close`, `read`, `write`, `readv`, `writev`, `pread64`, `pwrite64`, `preadv`, `pwritev`, `preadv2`, `pwritev2`, `lseek`, `sendfile`, `copy_file_range`, `ftruncate`, `truncate`, `fallocate`, `fsync`, `fdatasync`, `sync_file_range`, `sync`, `syncfs`, `fadvise64`, `readahead`, `memfd_create`, `dup`, `dup3`, `fcntl`, `flock`, `ioctl` | `ioctl` has the size of a terminal and what sockets need, nothing else. `preadv2` and `pwritev2` take no flags (`EOPNOTSUPP`) |
+| Paths | `newfstatat`, `fstat`, `faccessat`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `readlinkat`, `mknodat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fchmod`, `fchmodat`, `fchmodat2`, `fchown`, `fchownat`, `umask`, `utimensat` | `mknodat` makes pipes (`mkfifo`) and empty files; a device or a socket is `EPERM` |
 | Attributes of files | `getxattr` and the 11 others | Always `ENOTSUP`, as from a file system that has none |
 | Memory | `mmap`, `munmap`, `mprotect`, `madvise`, `msync`, `brk`, `mremap`, `shmget`, `shmat`, `shmctl`, `shmdt` | `MAP_FIXED` is refused (`ENOTSUP`), and `mremap` always (`ENOMEM`), for which C libraries copy. `mprotect` counts only for mapped files and shared pages |
 | Waiting | `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `pselect6`, `eventfd2`, `signalfd4`, `futex`, `nanosleep`, `clock_nanosleep` | |
 | Pipes and sockets | `pipe2`, `socket`, `socketpair`, `bind`, `listen`, `accept`, `accept4`, `connect`, `getsockname`, `getpeername`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `recvmmsg`, `setsockopt`, `getsockopt`, `shutdown` | Descriptors cannot be sent through a socket (`SCM_RIGHTS`). Options that are not known are refused |
 | Signals | `rt_sigaction`, `rt_sigprocmask`, `rt_sigpending`, `rt_sigsuspend`, `rt_sigtimedwait`, `rt_sigqueueinfo`, `sigaltstack`, `kill`, `tkill`, `tgkill`, `setitimer`, `getitimer` | [Those that the program sends itself](design.md#signals), not those of other processes. `ITIMER_REAL` alone |
 | Processes | `execve`, `execveat`, `wait4`, `waitid`, `getpid`, `getppid`, `getpgid`, `getsid`, `exit`, `exit_group`; `posix_spawn` by a number of the host's own | [Not on Windows](design.md#other-programs). `execveat` with `AT_EMPTY_PATH` alone |
-| Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups` | |
-| Limits and counts | `prlimit64`, `getrusage`, `times`, `sched_getaffinity`, `sched_yield` | Only the number of descriptors can be set. **A program that turns core files off (`RLIMIT_CORE`) gets `EPERM`** |
+| Users | `getuid`, `geteuid`, `getgid`, `getegid`, `getresuid`, `getresgid`, `getgroups` | |
+| Limits and counts | `prlimit64`, `getrusage`, `times`, `sysinfo` | Of the limits the number of descriptors and the size of core files can be set. The others can be set to what they are, else `EPERM` |
+| Scheduling | `getpriority`, `setpriority`, `sched_getscheduler`, `sched_setscheduler`, `sched_getparam`, `sched_setparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval`, `sched_getaffinity`, `getcpu`, `sched_yield`, `membarrier` | [What the system has of it](#by-system). musl uses those of `sched_setscheduler` for threads (`pthread_setschedparam`) and has the functions of their name fail, on Linux too |
 | Clocks and the rest | `clock_gettime`, `clock_getres`, `getrandom`, `uname`, `gettid`, `set_tid_address`, `prctl` | `prctl` has the thread's name alone |
 
 ### Not there
 
 All are `ENOSYS`. The last column says whether the compiler warns of the C library's function; where it does not, one
-learns of it when the program runs. Of the 183 those are named that programs may ask for, and one of each family.
+learns of it when the program runs. Of the 158 those are named that programs may ask for, and one of each family.
 
 | | Calls | Warned of |
 |---|---|---|
 | **Copies of the process** (not planned) | `clone`, `clone3` | `fork`, `vfork`, `daemon` |
-| **Files** | `statfs`, `fstatfs`, `fchdir`, `mknodat`, `copy_file_range` | `statfs`, `statvfs`, `fchdir`, `mkfifo`, `copy_file_range`; not `mknod` |
-| | `memfd_create`, `splice`, `tee`, `vmsplice`, `preadv2`, `pwritev2`, `readahead`, `sync`, `syncfs`, `openat2`, `close_range` | No. `sync` has no result, so that its program does not learn of it |
+| **Files** | `splice`, `tee`, `vmsplice`, `name_to_handle_at`, `open_by_handle_at` | Yes |
+| | `openat2`, `close_range` | musl has no functions for them |
 | | `statx`, `faccessat2`, `sendmmsg` | They need not be: musl goes another way |
-| **Events** | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime` | Yes |
-| | `epoll_pwait2`, `fanotify_init`, `fanotify_mark`, `io_uring_*`, `io_*`, `pidfd_*` | No |
-| **Timers and clocks** | `timer_create` and its like, `clock_settime`, `settimeofday`, `adjtimex` | Yes, but for `adjtimex` |
-| **Users and sessions** | `setuid`, `setgid`, `setreuid`, `setregid`, `setsid`, `setpgid` | Yes |
-| | `setresuid`, `setresgid`, `getresuid`, `getresgid`, `setgroups`, `chroot`, `capget`, `capset` | No |
-| **Scheduling** | `getpriority`, `setpriority`, `sched_setaffinity`, `getcpu` | Yes |
-| | `sched_setscheduler`, `sched_getscheduler`, `sched_setparam`, `sched_getparam`, `sched_get_priority_max`, `sched_get_priority_min`, `sched_rr_get_interval` | No. `pthread_getschedparam` and `pthread_setschedparam` fail by them |
-| **Memory** | `sysinfo`, `mlock`, `mlockall` | Yes, but not of `sysconf(_SC_PHYS_PAGES)` and `_SC_AVPHYS_PAGES`, which [make up a number](#different-without-a-word) by the first |
-| | `mlock2`, `munlock`, `mincore`, `membarrier`, `memfd_secret`, `pkey_*`, `process_madvise` | No |
-| **Between processes** | `semget`, `msgget`, `mq_open` and what goes with them | Yes |
+| **Events** | `inotify_init1`, `inotify_add_watch`, `inotify_rm_watch`, `fanotify_init`, `fanotify_mark`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime` | Yes |
+| | `epoll_pwait2`, `io_uring_*`, `io_*`, `pidfd_*` | musl has no functions for them |
+| **Timers and clocks** | `timer_create` and its like, `clock_settime`, `settimeofday`, `adjtimex`, `clock_adjtime` | Yes |
+| **Users and sessions** | `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `setgroups`, `setsid`, `setpgid` | Yes |
+| | `capget`, `capset` | No: no header of musl's has them, and libcap makes the calls itself |
+| **Scheduling** | `sched_setaffinity` | Yes |
+| | `sched_setattr`, `sched_getattr`, `ioprio_set`, `ioprio_get` | musl has no functions for them |
+| **Memory** | `mlock`, `mlock2`, `mlockall`, `mincore`, `remap_file_pages` | Yes |
+| | `memfd_secret`, `pkey_*`, `process_madvise` | musl has no functions for them |
+| **Between processes** | `semget`, `msgget`, `mq_open` and what goes with them, `process_vm_readv`, `process_vm_writev` | Yes |
 | | `get_robust_list`, `futex_waitv` | No. `pthread_mutexattr_setrobust` and `setprotocol` fail |
-| **The system** | `mount`, `umount2`, `pivot_root`, `unshare`, `setns`, `ptrace`, `seccomp`, `bpf`, `perf_event_open`, `personality`, `sethostname`, `reboot`, `init_module`, `swapon`, `quotactl`, `landlock_*`, `userfaultfd`, `process_vm_readv`, `add_key`, `mbind` and the others for NUMA | No |
+| **The system** | `mount`, `umount2`, `chroot`, `unshare`, `setns`, `ptrace`, `personality`, `sethostname`, `setdomainname`, `reboot`, `swapon`, `swapoff`, `quotactl`, `acct`, `vhangup`, `syslog` (`klogctl`) | Yes |
+| | `pivot_root`, `seccomp`, `bpf`, `perf_event_open`, `init_module`, `landlock_*`, `userfaultfd`, `add_key`, `mbind` and the others for NUMA | musl has no functions for them |
+
+Where a family has a call to begin with (`inotify_init`, `mq_open`), that one is warned of and not the others, which no
+program comes to without it. What musl has no function for a program calls by its number (`syscall`), which nothing sees
+before it runs.
 
 `eng/musl/unsupported.txt` is the list of what is warned of. `sem_open` is on it too. On Linux it works within the process.
 On Windows and macOS it always fails, and so does `shm_open`, of which nothing warns: musl has both as files in
@@ -237,6 +243,14 @@ On Windows and macOS it always fails, and so does `shm_open`, of which nothing w
 | Sockets, `epoll` | The system's | [By `poll`](design.md#where-the-system-is-not-linux) | By `poll` | By `WSAPoll` |
 | Interfaces of the network, `AF_NETLINK`, `AF_PACKET`, `cmsg` | Yes | No | No | No |
 | Modes and owners of files | Yes | Yes | Yes | Only whether a file can be written |
+| Pipes with a name (`mkfifo`) | Yes | Yes | Yes | No: `EPERM` |
+| The room of a file system (`statfs`) | Yes | Yes | No: `ENOSYS` | Yes, but for the number of files |
+| Files without a name in memory (`memfd_create`) | Yes, with seals | A temporary file, without seals (`EINVAL`) | As on Arm64 | The same |
+| Copies without the bytes passing the process (`copy_file_range`) | Where the file system can | No: they are copied | No | No |
+| Priorities (`nice`, `setpriority`) | A thread's | The process's, of a program that is all of it | No: remembered | The process's, of a program that is all of it, by the five classes of Windows |
+| Ways to be scheduled (`pthread_setschedparam`) | What the user may do | Only the ordinary one, else `EPERM` | The same | The same |
+| Core files (`RLIMIT_CORE`) | The process's limit, of a program that is all of it | The same | No: remembered | Remembered |
+| Memory, load and processes (`sysinfo`) | Yes | Yes | Memory alone | But for the load |
 | Symbolic links | Yes | Yes | Yes | Where the user may make them |
 
 ### WASI
@@ -253,7 +267,6 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 |---|---|---|
 | Machine code for Armv8.4 or later that loads or stores an `_Atomic __int128` | clang writes a plain `ldp` for it, which such a processor does in one step. Here it is two of 8 bytes: with one thread that writes and one that reads, 11,081 of 20,000,000 reads had a half of each value | The instruction is that of any two registers, so that nothing tells it from others. As bitcode, or for an older processor, it is an error |
 | `fesetround` | Returns 0, for success, and changes nothing. Round numbers come out as to the nearest | |
-| `sysconf(_SC_PHYS_PAGES)`, `sysconf(_SC_AVPHYS_PAGES)` | A number without sense (8,958,047,845,961 pages): musl computes it of what `sysinfo` should have written, and does not look whether it failed. Only the line of `ENOSYS` tells of it | A fault |
 | `fetestexcept` | Always 0: no division by zero, no overflow is told | |
 | `mprotect` of memory without a file | Returns 0, and the memory stays as it was. A guard page guards nothing | On purpose ([why](design.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)) |
 | A handler for `SIGSEGV` | Is taken and never called: an access near null ends the program with an exception of .NET | |
@@ -306,27 +319,21 @@ another way. The second is what was found with some 25 large programs that were 
 | Settings of a terminal | 128 (15%) | None tried: editors, shells that are typed into, `less` |
 | `dlopen` | 120 (14%) | PostgreSQL's PL/pgSQL, Valkey's Lua (goes when linked into it), extension modules of CPython |
 | **C++ exceptions** | 98 (11%), all but 8 of the 106 with C++; 77 throw or catch themselves | llama.cpp (needed a pass that makes ends of the program of them), Node.js; Rust programs that catch a panic |
-| `setrlimit` | 77 (9%) | CPython's tests |
-| `statfs`, `statvfs` | 72 (8%) | CPython's tests, libuv's |
-| `mkfifo`, `mknod` | 53 (6%) | CPython's tests |
-| `getpriority`, `setpriority`, `nice` | 48 (5%) | libuv's tests |
-| `fchdir` | 36 (4%) | CPython's tests |
+| `setrlimit`, of which the descriptors and core files are there | 77 (9%) | CPython's tests |
 | `inotify` | 33 (4%) | libuv's tests |
 | `mlock` | 28 (3%) | None |
-| Ways of scheduling | 25 (3%) | None |
 | `sched_setaffinity` | 19 (2%) | libuv's tests |
-| `sysinfo` | 19 (2%) | None |
 | `timerfd` | 15 (2%) | None |
 | `timer_create` | 13 (1%) | None |
 | `splice`, `tee` | 12 (1%) | None |
-| `copy_file_range` | 6 (1%) | CPython's tests |
-| `memfd_create` | 6 (1%) | None |
+| `sched_setscheduler`, `sched_setparam`, which musl itself refuses | 12 (1%) | None |
 | `fetestexcept` and its like; `fesetround` | 3; 0 | None |
 | Handlers for signals, of other processes or its own | 384 (44%) | None tried: servers that close what they have open by `SIGTERM` |
 
-But for the handlers, 394 of the 876 (45%) refer to nothing of all this. Of the others, some need one thing alone: 39
-C++ exceptions, 27 `dlopen`, 20 the settings of a terminal, and 37 something among the small system calls (those from
-`setrlimit` on, and those for the administration of a system).
+But for the handlers, 412 of the 876 (47%) refer to nothing of all this. Of the others, some need one thing alone: 47
+C++ exceptions, 31 `dlopen`, 21 the settings of a terminal, and 20 something among the small system calls (those from
+`setrlimit` on, and those for the administration of a system). Before `statfs`, `mkfifo`, `getpriority`, `fchdir`,
+`sysinfo` and the others beside them were there, 394 referred to nothing that was missing.
 
 Alpine's `community` has more C++ than its `main`: 1,523 of 4,425 projects with machine code (34%) need libstdc++, by
 what their packages depend on.
@@ -338,21 +345,17 @@ Nothing of this is decided. It goes by the counts above, and by what the work is
 1. **C++ exceptions and Rust's unwinding.** The largest gap that nothing went around. The compiler has them now
    ([how](design.md#exceptions-of-the-programs-language)). What is missing is a libc++ in the sysroot, Rust's `std` with
    `panic=unwind`, and a look at what it costs.
-2. **The small system calls in one go**: `statfs`, `fchdir`, `mkfifo`, `getpriority`, `sysinfo`, `getresuid`, the
-   questions of scheduling, `memfd_create`, `copy_file_range`, `RLIMIT_CORE`, and marks for the functions that are not
-   warned of. Each is a call of the system's on Linux; what macOS and Windows have for it differs. With `sysinfo` the
-   numbers of `sysconf` that are made up today are right.
-3. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
+2. **Signals of other processes**: `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGCHLD`, `SIGWINCH`. .NET tells of them
    (`PosixSignalRegistration`), and the handlers of a program are called already for those that it sends itself. What
    is missing is the way from the one to the other, in a program that is all of its process. Servers would end in
    order.
-4. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
+3. **Settings of a terminal** (`tcgetattr`, `tcsetattr`), without which no program reads keys as they are pressed. On
    Windows the console has them in another shape.
-5. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
+4. **`dlopen` of what was compiled with the program**: a module that is in the same assembly, found by its name. It
    would do for PostgreSQL's and Valkey's modules. A module compiled by itself is a larger question: its functions, its
    memory and the symbols that it shares with the program.
-6. **Small things**: `is.fpclass` of vectors, which plain C comes to; `sem_open` and `shm_open` on Windows and macOS.
-7. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
+5. **Small things**: `is.fpclass` of vectors, which plain C comes to; `sem_open` and `shm_open` on Windows and macOS.
+6. **`inotify` and `timerfd`**, other programs on Windows, and the rest of `arm_neon.h`: each when a program asks for
    it.
 
 ## How this was found
