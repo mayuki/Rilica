@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Rilica.IR;
@@ -642,9 +643,10 @@ public sealed class Linker
 
     /// <summary>
     /// Makes <see cref="CallConstructorsSymbol"/>: a function that calls what the modules list in
-    /// <c>llvm.global_ctors</c> (C's <c>constructor</c> attribute, the initializers of C++'s static objects), by
-    /// priority and then in the order of the link. A linker of objects makes this function too, since only it sees
-    /// every module's list; nothing calls it but the program (its C library's start) or the host.
+    /// <c>llvm.global_ctors</c> (C's <c>constructor</c> attribute, the initializers of C++'s static objects) or put into the
+    /// section that these become in an object (<see cref="PriorityOfSection"/>), by priority and then in the order of the
+    /// link. A linker of objects makes this function too, since only it sees every module's list; nothing calls it but the
+    /// program (its C library's start) or the host.
     /// </summary>
     private void AddConstructors()
     {
@@ -654,6 +656,29 @@ public sealed class Linker
         {
             foreach (var variable in module.Globals)
             {
+                if (PriorityOfSection(variable) is { } priorityOfSection)
+                {
+                    // (linkonce data that lost to another of its name is dropped)
+                    if (variable.Linkage is Linkage.LinkOnceAny or Linkage.LinkOnceODR && _symbols[variable.Name!].Definition != variable)
+                    {
+                        continue;
+                    }
+
+                    foreach (var entry in variable.Initializer is ConstantAggregate several ? several.Elements : [variable.Initializer!])
+                    {
+                        if (entry is Function function)
+                        {
+                            constructors.Add((priorityOfSection, function));
+                        }
+                        else if (entry is not (ConstantNull or ConstantZero))
+                        {
+                            throw new LinkException($"{module.Name}: '{variable.Name}' is in the section {variable.Section} and names no function that is to run at the start");
+                        }
+                    }
+
+                    continue;
+                }
+
                 if (variable.Linkage != Linkage.Appending || variable.Initializer is not ConstantAggregate list)
                 {
                     continue;
@@ -742,6 +767,25 @@ public sealed class Linker
         block.Instructions.Add(new Instruction { Type = nothing, Op = Opcode.Ret, Parent = block });
         made.Add(caller);
         Add(made);
+    }
+
+    /// <summary>
+    /// The priority of the functions whose addresses are in a variable of <c>.init_array</c>, or null for another variable. The
+    /// start of a program of machine code calls what is there, and Rust has no other way to name a constructor.
+    /// </summary>
+    /// <remarks>With a linker script the program finds the section by names that the script gives, and calls them itself.</remarks>
+    private ulong? PriorityOfSection(GlobalVariable variable)
+    {
+        const string Section = ".init_array";
+        const ulong Usual = 65535;
+        if (_options.Script is not null || variable is not { IsDeclaration: false, Linkage: not Linkage.AvailableExternally, Section: { } section } || !section.StartsWith(Section, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return section.Length == Section.Length ? Usual
+            : section[Section.Length] == '.' && ulong.TryParse(section.AsSpan(Section.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong priority) ? priority
+            : null;
     }
 
     // ---- Jumps ----

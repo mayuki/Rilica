@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Rilica.Linker;
+using Rilica.Linker.Script;
 using Rilica.TestSupport;
 using Rilica.Wasm;
 
@@ -65,6 +66,77 @@ public class ConstructorTests
 
         Assert.Equal(4, program.Call<int>("start"));
         Assert.Equal([1, 2, 3, 4], Enumerable.Range(0, 4).Select(i => program.Call<int>("at", i)));
+    }
+
+    /// <summary>Those that a program lists itself, by the section whose pointers a start of machine code calls: Rust has no other way to name one.</summary>
+    [Theory]
+    [InlineData(Clang.Triple)]
+    [InlineData(Clang.TripleAArch64)]
+    public void CallsWhatASectionLists(string triple)
+    {
+        const string Listed =
+            """
+            extern int order[8];
+            extern volatile int count;
+            static void early_too(void) { order[count++] = 2; }
+            static void between(void) { order[count++] = 20; }
+            static void between_too(void) { order[count++] = 21; }
+            static void usual_too(void) { order[count++] = 5; }
+            #define LISTED(name) __attribute__((used, section(name))) static void (*const
+            LISTED(".init_array.150") second[])(void) = { between, 0, between_too };
+            LISTED(".init_array") third)(void) = usual_too;
+            LISTED(".init_array.00101") first)(void) = early_too;
+            """;
+        using var program = CompiledProgram.Build([First, Listed], new CompiledProgram.Options { Triple = triple });
+        Assert.Equal(7, program.Call<int>("start"));
+        Assert.Equal([1, 2, 20, 21, 3, 4, 5], Enumerable.Range(0, 7).Select(i => program.Call<int>("at", i)));
+    }
+
+    [Fact]
+    public void AnEntryThatSeveralFilesHaveIsCalledOnce()
+    {
+        // (a variable of a template is in each file that uses it, and a program has one of them)
+        const string Listed =
+            """
+            extern "C" int start(void);
+            extern "C" void __wasm_call_ctors(void);
+            template <class T> struct Counter { static int count; static void counts() { count++; } static void (*const listed)(); };
+            template <class T> int Counter<T>::count;
+            template <class T> __attribute__((used, section(".init_array"))) void (*const Counter<T>::listed)() = counts;
+            """;
+        using var program = CompiledProgram.Build(
+            [
+                .. ((string[])["int start(void) { __wasm_call_ctors(); return Counter<int>::count; }", ""])
+                    .Select(static (rest, i) => Clang.CompileToModule($"{Listed}\n{rest}\nvoid (*const *use{i}())() {{ return &Counter<int>::listed; }}", "-x", "c++")),
+            ]);
+        Assert.Equal(1, program.Call<int>("start"));
+    }
+
+    [Fact]
+    public void AProgramThatIsLaidOutByAScriptCallsWhatASectionListsItself()
+    {
+        const string Source =
+            """
+            static volatile int count;
+            static void prepare(void) { count++; }
+            __attribute__((used, section(".init_array"))) static void (*const listed)(void) = prepare;
+            extern void (*const begin[])(void), (*const end[])(void);
+            extern void __wasm_call_ctors(void);
+            int start(void) { __wasm_call_ctors(); for (void (*const *f)(void) = begin; f < end; f++) (*f)(); return count; }
+            """;
+        const string Script = "SECTIONS { . = 0x10000; .data : { *(.data*) begin = .; KEEP(*(.init_array)) end = .; } .rodata : { *(.rodata*) } .bss : { *(.bss*) } }";
+        using var program = CompiledProgram.Build(Source, new CompiledProgram.Options { Link = static options => options.Script = ScriptParser.Parse(Script, "the script of a test") });
+        Assert.Equal(1, program.Call<int>("start"));
+    }
+
+    [Theory]
+    [InlineData("LISTED int number = 7;")]
+    [InlineData("static void takes(int value) { } LISTED void (*const listed)(int) = takes;")]
+    public void AnEntryThatIsNoConstructorIsAnError(string source)
+    {
+        var linker = new Linker.Linker(new LinkOptions { ExportAllFunctions = true }, new ListLogger());
+        linker.Add(Clang.CompileToModule("#define LISTED __attribute__((used, section(\".init_array\")))\n" + source));
+        Assert.Throws<LinkException>(linker.Link);
     }
 
     [Fact]
