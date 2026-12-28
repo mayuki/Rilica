@@ -171,9 +171,8 @@ dotnet program.dll ARGUMENTS
     always reads `argv[0]` from there. On Windows, arguments come from .NET. Host filesystem calls still treat filenames
     as text, so files with non-UTF-8 names cannot be found through them.
   - ANSI escape sequences (colors, bold text) work on the Windows console, which is restored to its prior mode on exit
-    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)).
-  - On Linux, the user, groups, PID, file ownership
-    ([The host of Linux system calls](linux-syscalls.md#the-host-of-linux-system-calls-rilicalinuxsyscalls)), and
+    ([Windows paths and console](linux-syscalls.md#windows-paths-and-console)).
+  - On Linux, the user, groups, PID, file ownership ([Process information](linux-syscalls.md#process-information)), and
     terminal size come from the OS.
 - **Address model.** Linux executables default to host addressing
   ([Addresses of the host](compiler-memory-and-calls.md#addresses-of-the-host)) unless `--address-model isolated` is
@@ -187,25 +186,10 @@ dotnet program.dll ARGUMENTS
   native, and 15 times what it uses of the 8 MiB linear-memory stack. Unused stack pages consume no memory.
   `getrlimit(RLIMIT_STACK)` reports 256 MiB in host-addressed mode (since the program measures stack usage via host
   addresses), and 8 MiB in linear-memory mode regardless of `--stack-size`.
-- **Custom host.** `--main TYPE,ASSEMBLY` specifies an alternate type whose `Run` method is called instead. It takes the
-  same parameters as above and can delegate to `ProgramStart.Run`, which accepts a configuration callback as an extra
-  argument:
-
-  ```csharp
-  namespace Own;
-
-  public static unsafe class Host
-  {
-      public static int Run(string[] arguments, delegate*<void*, void> start) =>
-          Rilica.LinuxSyscalls.ProgramStart.Run(arguments, start, static host => host.RootDirectory = "/srv/data");
-  }
-  ```
-
-  ```sh
-  rilica compile program.bc $MUSL/lib/crt1.o $MUSL/lib/libc.a --main Own.Host,Own --reference Own.dll -o program.dll
-  ```
-
-  That host assembly is also merged into the output assembly.
+- **Custom host.** `--main TYPE,ASSEMBLY` specifies an alternate type whose `Run` method is called instead
+  ([example](../usage.md#custom-entry-point---main)). It takes the same parameters as above and can delegate to
+  `ProgramStart.Run`, which accepts a configuration callback as an extra argument. That host assembly is also merged
+  into the output assembly.
 - **Rejected configurations**: programs without their C library's entry point, self-initializing libraries (`--start`),
   programs with instance state, and programs for Rulidot's host (which launches them itself).
 
