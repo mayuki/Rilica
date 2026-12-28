@@ -43,6 +43,12 @@ public sealed unsafe partial class LinuxSyscallHost
         TakeSurroundings();
         _processId = FirstHostedProcess + (Interlocked.Increment(ref s_hosted) & (FirstHostedProcess - 1));
         (HasNetwork, StartsProcesses) = (options.HasNetwork, options.StartsProcesses);
+        if (options.Network is { } network)
+        {
+            Network = network;
+            SystemDescriptors = new EmulatedDescriptors(options.SystemSockets, network) { RefuseSystem = HasNetwork ? null : RefuseNetwork };
+        }
+
         EnvironmentVariables.Clear();
         foreach (var (variable, value) in options.EnvironmentVariables)
         {

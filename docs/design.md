@@ -3988,7 +3988,8 @@ exception that says so. An access to an address that is not there stays an excep
 
 Sockets, pipes, counters (`eventfd`), `poll`, `select` and `epoll` are there on Linux, on Windows and on macOS (Arm64),
 in both address models. On Linux they are the system's own; on the other two the host makes Linux's out of what the
-system has ([Where the system is not Linux](#where-the-system-is-not-linux)).
+system has ([Where the system is not Linux](#where-the-system-is-not-linux)). A program inside of an application can have
+[a network that is not the system's](#a-network-inside-of-an-application).
 
 **On Linux** (x64 and Arm64) a call is passed on. Where the host has one object of .NET's for all numbers of an open
 file, each number that the program has of a socket, a pipe, a counter or an epoll is a descriptor of the system's, also
@@ -4206,7 +4207,8 @@ runs](#a-program-that-an-application-runs)) in the process of the application. `
 and is like one that is run by `LinuxSyscallHost.Run` but for the following.
 
 - **What it has** is what a child process would have: the files of the process by their own paths, its environment
-  variables, its current directory, its network. `ProgramOptions` says otherwise. Its variables and its directory are
+  variables, its current directory, its network. `ProgramOptions` says otherwise, and may give it [a network
+  inside of the application](#a-network-inside-of-an-application). Its variables and its directory are
   its own, whatever it does to them. Two things are not as with a child: its standard input is empty unless one is
   given, since the console's is the application's to read, and it may start no other programs unless `StartsProcesses`
   says so.
@@ -4274,11 +4276,105 @@ What is not as with a process:
   thread that is cancelled there (`pthread_cancel`) ends only then. Natively the write to a full pipe ends at once. The
   end of the program does end the wait.
 
+### A network inside of an application
+
+A server that an application runs should not be open to others only because it listens, two of them should be able to
+listen at port 80, and the application needs no port of the system's to reach what is in its own process. With a
+`ProgramNetwork` (`ProgramOptions.Network`) a program has a machine of its own, as in a container without published ports:
+
+```csharp
+var network = new ProgramNetwork();
+await using var nginx = Nginx.Server.Start(new ProgramOptions { Arguments = [...], Network = network });
+using var client = new HttpClient(new SocketsHttpHandler
+{
+    ConnectCallback = (context, cancellationToken) => nginx.ConnectAsync(context.DnsEndPoint.Port, cancellationToken),
+});
+string page = await client.GetStringAsync("http://localhost/");
+```
+
+| Who | Connects how |
+|---|---|
+| The application to a program | `RunningProgram.ConnectAsync(port)`, or `ProgramNetwork.ConnectAsync(port)` for whoever listens there. Both answer a `Stream`, and wait until somebody listens, so that nothing has to be tried again while a server starts |
+| A program to another one | As ever (`connect` to `localhost`), where both have the same `ProgramNetwork`. It is refused where nobody listens yet: `WaitForListenerAsync` tells when somebody does |
+| A program to the application | The same. The application listens by `ProgramNetwork.Listen(port)`, whose `AcceptAsync` answers a `Stream` |
+
+- **What a program listens at is no port of the system's**, unless `ProgramNetwork.SystemPorts` names it: to forget
+  that keeps a server closed, and does not open it. A named port is wholly the system's, for who listens there and for
+  who connects to it at this machine's addresses.
+- **The addresses of this machine are the network's alone** (`127.0.0.0/8`, `::1`, `0.0.0.0`, `localhost`). A program that
+  connects to one where nobody listens is refused, also where another process listens there in the system. Any other
+  address is reached over the system, if `ProgramOptions.HasNetwork` lets it. Without that the program has what is
+  inside of the application and nothing else.
+- **A socket is made of nothing at first.** Whether it is one of the system's shows at `bind` or at `connect`, and a
+  program has set options, asked for its name and given it to an epoll before that. So `NetworkSocket` keeps what it was
+  told, and becomes one end of a connection inside of the application or a socket of the system's then, which is told all of it.
+- **A connection is the two ends of a `socketpair`**, but for what a program sees of its end: with TCP `POLLHUP` comes
+  when both sides have ended, and not with the end of the other one while there is something to read yet; `shutdown` for
+  reading is told to nobody; what was not read when it is closed, and `SO_LINGER` without a time, break the connection
+  (`ECONNRESET`). 212,992 bytes are under way at most in each direction, and take memory only while they are.
+- **Nobody is kept waiting for room in the queue of a server** (`listen`), whatever number it has given: 4,096 connections can
+  be there that it has not taken yet, as many as Linux has at most (`net.core.somaxconn`), and the next one is refused. Each keeps
+  what was sent (at most 212,992 bytes), also when who has made it is gone, so that a server that takes nobody can cost the application
+  about 1 GB. Of several that share a port (`SO_REUSEPORT`) each has its turn.
+- **Options are kept and told again**, and change nothing: there is no network whose packets `TCP_NODELAY` could send
+  earlier. What would promise something is refused (`ENOPROTOOPT`): that the system encrypts (`TCP_ULP`), or tells when it
+  is done with a buffer (`SO_ZEROCOPY`).
+
+**All descriptors of such a program are the host's own objects, on Linux too** ([Where the system is not
+Linux](#where-the-system-is-not-linux)), with what is said there of them. An epoll of Linux's knows nothing of an object of
+.NET's. The other way was tried first: to put an `eventfd` in the place of the socket that listens, and ends of a real
+`socketpair` in that of the connections, by `dup3`. It works, but for Linux alone. Every epoll has to be told again of a
+socket that is exchanged while it watches it, and it would be a second implementation beside this one. All programs of
+a network have one lock for their descriptors, as what one does with its end is what another one waits for.
+
+Measured with nginx 1.30 and `HttpClient` in one process (Linux x64, 4 processors), for a page of 17 bytes, and for a file of
+24 MB:
+
+| | Inside of the application | By a port of the system's, without a `ProgramNetwork` | By one of `SystemPorts` |
+|---|---|---|---|
+| 1 request at a time | 40 to 47 µs | 89 µs | 90 µs |
+| 16 at a time | 11 to 13 µs a request | 28 µs | 28 to 30 µs |
+| 256 at a time | 11 to 12 µs a request | 24 µs | 22 µs |
+| 1 at a time, beside 1,000 connections that do nothing | 116 to 121 µs | 91 µs | 464 µs |
+| The same beside 3,000 | 488 to 497 µs | 103 µs | 1,152 µs |
+| The file | 2.1 to 2.3 GB/s | 2.4 GB/s | 2.3 to 2.5 GB/s |
+
+So a server with thousands of connections that are open to others is better off with the system's network alone: an epoll of
+the host's own objects looks at all of them for each wait.
+
+What is not as on a machine of its own:
+
+- **Messages (UDP) are the system's.** The names of machines are asked for by them, also at `127.0.0.53`. A `bind` to a port that is
+  not one of `SystemPorts` is refused (`EACCES`, told to `ProgramOptions.Log`), since it would be open to others. One to any
+  port (0) is not: the system chooses it, as it does for a socket that sends without a `bind`. Without
+  `HasNetwork` a program has no messages at all, but for what a C library asks to know whether there is IPv4 or IPv6
+  (`AI_ADDRCONFIG`).
+- **What this machine has besides its loopback addresses is the system's**: who connects to `192.168.1.5` from inside reaches
+  what listens there in the system, unless a program has bound a socket to just that address.
+- **A connection is there or refused at once**, also for a socket that does not wait: no `EINPROGRESS`.
+- **The port of a socket can change once**: one that a program has bound to any port (0), and has asked for its number, has
+  another when it connects to an address outside, since the system chooses that one.
+- **A socket that has tried an address outside is the system's from then on**, also where nobody was there. It does not reach what is
+  inside after that (`ECONNREFUSED`), and does not listen there (`EINVAL`). On Linux it can do both. Who tries one address after
+  another with a new socket for each, as programs mostly do, does not see it.
+- **Two threads that have one socket be bound to a port of `SystemPorts` and listen at the same time**: the `listen` is refused
+  (`EINVAL`) while the `bind` asks the system. On Linux one waits for the other.
+- **On Windows and macOS a port of `SystemPorts` stays open in the system after a `shutdown`** of who listens there, until that is closed:
+  only Linux closes the port of a socket that is still there. Who connects from outside meanwhile waits for an answer.
+- **The port that a socket gets as it connects is its own only by name**: another one can be bound to it (Linux: `EADDRINUSE`).
+- **The application's `Stream` closes both ways at once.** A program that reads to the end before it answers cannot be given that
+  end alone. (The type behind that `Stream` can be made public with a method for it, and what there is stays as it is.)
+- Sockets under a path (`AF_UNIX`) are files of the program's, as ever.
+
+The tests are one C program of what sockets do (`ProgramNetworkTests`), which runs with Linux's own sockets and with these, and
+finds the same.
+
 ### Where the system is not Linux
 
 Windows and macOS have sockets, but not Linux's ways to wait for them, and no `eventfd`; the pipes of Windows cannot be
 waited for beside its sockets at all. There the host has objects of its own for the descriptors (`EmulatedDescriptors`),
-and they do what Linux does:
+and they do what Linux does. On Linux a program has them that is given [a network inside of the
+application](#a-network-inside-of-an-application).
 
 - **Counters, both ends of a `socketpair` and the pipes of Windows are objects of .NET alone.** The system knows nothing
   of them, and no other process can have one. The pipes of macOS are the system's, since [other
@@ -4314,10 +4410,14 @@ What is not as on Linux there:
   only.
 - **The interfaces of the network** cannot be asked for (`SIOCGIFADDR` and so on: `ENODEV`), and neither `AF_NETLINK`
   nor `AF_PACKET` is there.
+- **A socket whose connection was refused** connects to nothing else on macOS (`EISCONN`), as in any program there. On Linux it
+  does; most programs make a new one.
 - **What is beside a message** (`cmsg`: `IP_PKTINFO`, timestamps) is refused where it is sent and not there where it is
   received.
 - **Options** that only say how fast something is to be (`TCP_CORK`, `TCP_QUICKACK`, `TCP_DEFER_ACCEPT`) are taken and do
   nothing; others that the system does not have are refused (`ENOPROTOOPT`), so that a program does not rely on them.
+- **A `close` does not wait** for what is to be sent yet, also where the program has given it a time for that (`SO_LINGER`): the
+  system sends it afterwards.
 - **The standard input on Windows** is none of what `WSAPoll` knows, and nothing tells of what comes to it. The host
   looks at it itself (`WatchedInputStream`), every 10 ms while a program waits for it. A console has something to read
   when Enter was typed, since it gives whole lines (`PeekConsoleInputW`); a pipe when it has bytes, and `POLLHUP` when it

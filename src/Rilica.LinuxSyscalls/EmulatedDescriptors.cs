@@ -5,7 +5,8 @@ namespace Rilica.LinuxSyscalls;
 /// <summary>
 /// The sockets, the pipes, the counters and the epolls of a program where the system is not Linux. Counters and the two
 /// ends of a <c>socketpair</c> are objects of .NET alone, and on Windows pipes are too; any other socket is one of the
-/// system's (<see cref="SystemSockets"/>); an epoll, and <c>poll</c>, asks the system for what it has and looks at the rest.
+/// system's (<see cref="SystemSockets"/>), but for those that a <see cref="ProgramNetwork"/> connects; an epoll, and
+/// <c>poll</c>, asks the system for what it has and looks at the rest.
 /// </summary>
 /// <remarks>
 /// One lock is for all that is here, and nobody waits with it. All who wait do so in <see cref="Wait"/>, a program that
@@ -13,11 +14,13 @@ namespace Rilica.LinuxSyscalls;
 /// thread changes that another waits for ends its wait (<see cref="OpenFile.Changed"/>).
 /// </remarks>
 /// <param name="sockets">The system's sockets, or null where it has none that are known: a program has no other then.</param>
-internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets) : HostDescriptors
+/// <param name="network">What the program has in place of the system's for connections of the internet, or null.</param>
+internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets, ProgramNetwork? network = null) : HostDescriptors
 {
     private const int NonBlocking = 0x800;
 
-    private readonly Lock _lock = new();
+    // (all that have one network have one lock)
+    private readonly Lock _lock = network?.Lock ?? new();
 
     /// <summary>What descriptors are of: all that are of the same (<c>dup</c>) are one object.</summary>
     private abstract class OpenFile(EmulatedDescriptors owner, SystemKind kind) : HostDescriptor(kind)
@@ -33,7 +36,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         protected Lock Lock => Owner._lock;
 
         /// <summary>The epolls that watch it, one of which is that of each who waits for it alone.</summary>
-        public List<Watch> Watches { get; } = [];
+        public List<Watch> Watches { get; set; } = [];
 
         /// <summary>Whether no descriptor of it is left.</summary>
         public bool IsClosed => _descriptors == 0;
@@ -89,7 +92,7 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         /// it, or it was made to be otherwise.
         /// </summary>
         /// <param name="what">What there may be now.</param>
-        public void Changed(short what)
+        public virtual void Changed(short what)
         {
             what = Expand(what);
             foreach (var watch in Watches)
@@ -125,6 +128,14 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
         {
         }
 
+        /// <summary>
+        /// Gives back what the system has for it, after that and without the lock: a socket that still has something to send may take its
+        /// time (<c>SO_LINGER</c>), and all who have the lock are others then.
+        /// </summary>
+        protected virtual void Release()
+        {
+        }
+
         // ---- What all have in common ----
 
         public override void Close()
@@ -145,6 +156,8 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets)
                 Watches.Clear();
                 End();
             }
+
+            Release();
         }
 
         public override long Duplicate(out HostDescriptor another)

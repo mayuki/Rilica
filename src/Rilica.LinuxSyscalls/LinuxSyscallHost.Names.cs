@@ -68,7 +68,8 @@ public sealed partial class LinuxSyscallHost
     private long FindAddresses(long name, long family, long addresses, long count, long canonicalName)
     {
         string text = _memory.ReadCString(name, LongestName + 1);
-        bool isOwn = !HasSurroundings && text.Equals(OwnName, StringComparison.OrdinalIgnoreCase);
+        bool isOwn = (!HasSurroundings && text.Equals(OwnName, StringComparison.OrdinalIgnoreCase))
+            || (Network is not null && text.Equals("localhost", StringComparison.OrdinalIgnoreCase));
         if (!isOwn && RefuseNames() is not 0 and var refusal)
         {
             return refusal;
