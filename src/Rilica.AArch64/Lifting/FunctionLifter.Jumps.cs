@@ -558,7 +558,8 @@ internal sealed partial class FunctionLifter
 
     private Value? FindStoredBefore(LoadInst load, bool isCertain)
     {
-        if (OffsetInFrame(load.Operands[0]) is not { } offset)
+        // (another thread may write what is loaded in one step, of which nothing is seen here)
+        if ((isCertain && load.Ordering != AtomicOrdering.NotAtomic) || OffsetInFrame(load.Operands[0]) is not { } offset)
         {
             return null;
         }
@@ -1253,6 +1254,7 @@ internal sealed partial class FunctionLifter
     private (Value? Number, Address Start, int Step)? FindNumber(Value address)
     {
         Value? number = null;
+        var numbers = new HashSet<Value>(ReferenceEqualityComparer.Instance);
         var pending = new Stack<Value>([address]);
         while (pending.TryPop(out var next))
         {
@@ -1304,23 +1306,41 @@ internal sealed partial class FunctionLifter
         return AddressOf(address, number) is { } start ? (number, start, step) : null;
 
         // Whether a value is a number that is not computed from an address, as far as it shows
-        bool IsNumber(Value value) => Known(value) switch
+        bool IsNumber(Value value)
         {
-            ConstantInt => true,
-            Instruction { Op: Opcode.Add, Operands: [var left, var right] } => IsNumber(left) && IsNumber(right),
-            GetElementPtrInst or Instruction { Op: Opcode.Shl or Opcode.IntToPtr or Opcode.PtrToInt } => false,
-            var other => other is Instruction or Argument && !MayBeAddress(other, []),
-        };
+            value = Known(value);
+            if (numbers.Contains(value))
+            {
+                return true;
+            }
 
-        bool MayBeAddress(Value value, HashSet<Value> seen) => Known(value) switch
+            bool isNumber = value switch
+            {
+                ConstantInt => true,
+                Instruction { Op: Opcode.Add, Operands: [var left, var right] } => IsNumber(left) && IsNumber(right),
+                GetElementPtrInst or Instruction { Op: Opcode.Shl or Opcode.IntToPtr or Opcode.PtrToInt } => false,
+                _ => value is Instruction or Argument && !MayBeAddress(value, new HashSet<Value>(ReferenceEqualityComparer.Instance)),
+            };
+            return isNumber && numbers.Add(value);
+        }
+
+        bool MayBeAddress(Value value, HashSet<Value> seen)
         {
-            PhiInst phi => seen.Add(phi) && Array.Exists(phi.Operands, operand => MayBeAddress(operand, seen)),
-            Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeAddress(one, seen) || MayBeAddress(other, seen),
-            var only => AddressOf(only) is { In: not null },
-        };
+            value = Known(value);
+            return seen.Add(value) && value switch
+            {
+                PhiInst phi => Array.Exists(phi.Operands, operand => MayBeAddress(operand, seen)),
+                Instruction { Op: Opcode.Select, Operands: [_, var one, var other] } => MayBeAddress(one, seen) || MayBeAddress(other, seen),
+                _ => AddressOf(value) is { In: not null },
+            };
+        }
     }
 
     /// <summary>Computes a value, with a number or an address in place of one of those that it is computed from; null where there is more that is not known.</summary>
+    /// <remarks>
+    /// Nothing more is looked at then: what is computed from two values, each of them from the same two and so on, would take
+    /// twice as long with each step.
+    /// </remarks>
     private Address? AddressOf(Value value, Value? unknown = null, Address known = default)
     {
         value = Known(value);
@@ -1341,12 +1361,12 @@ internal sealed partial class FunctionLifter
                 return AddressOf(same, unknown, known);
 
             case GetElementPtrInst { SourceElementType: IntType { Bits: 8 }, Operands: [var pointer, var offset] }:
-                return Sum(AddressOf(pointer, unknown, known), AddressOf(offset, unknown, known), IRTypes.I64);
+                return SumOf(pointer, offset, IRTypes.I64);
 
             // (the start of a page may be from before a call, and so be known only here)
             case Instruction { Op: Opcode.Add, Operands: [var left, var right] }:
                 return AddressOfParts(left, right) is { } whole ? AddressOf(whole)
-                    : Sum(AddressOf(left, unknown, known), AddressOf(right, unknown, known), value.Type);
+                    : SumOf(left, right, value.Type);
 
             case Instruction { Op: Opcode.Sub, Operands: [var left, var right] }:
                 return AddressOf(right, unknown, known) is var (positive, negative, subtracted)
@@ -1372,6 +1392,8 @@ internal sealed partial class FunctionLifter
             default:
                 return null;
         }
+
+        Address? SumOf(Value left, Value right, IRType type) => AddressOf(left, unknown, known) is { } one ? Sum(one, AddressOf(right, unknown, known), type) : null;
 
         Value? AddressOfParts(Value page, Value low) =>
             _parts.TryGetValue(Known(page), out var part) && part.Quarters == 0 &&
