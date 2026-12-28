@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Building Rulidot's kernel
 
 The kernel is Linux with unkernel's `arch/wasm` port: [pithings/unkernel](https://github.com/pithings/unkernel) at the

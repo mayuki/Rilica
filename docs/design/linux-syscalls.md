@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # musl and the host of Linux system calls (`eng/musl`, `Rilica.LinuxSyscalls`)
 
 *Part of the [Rilica design documentation](../design.md).*

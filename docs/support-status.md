@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # What is supported
 
 What Rilica compiles and what its hosts answer, what they do not, and how one finds out. It is to tell whether a

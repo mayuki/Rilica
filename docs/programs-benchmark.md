@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # The benchmark of programs
 
 [eng/bench/programs.sh](../eng/bench/programs.sh) measures how fast a program of C is as an assembly that Rilica

@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # The compiler: memory, host interop, calls, and exceptions (`Rilica.Compiler`)
 
 *Part of the [Rilica design documentation](../design.md).*

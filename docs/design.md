@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Design
 
 Rilica compiles LLVM IR into a .NET assembly. This documentation explains how it works and why it is designed this way.

@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # IR model, WebAssembly objects, and linker
 
 *Part of the [Rilica design documentation](../design.md).*

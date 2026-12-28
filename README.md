@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Rilica
 
 Rilica (**A**ssorted tools for **CIL** and **IR**, spelled backwards) links and compiles LLVM IR directly to CIL

@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Machine code for AArch64 (`Rilica.AArch64`)
 
 *Part of the [Rilica design documentation](../design.md).*

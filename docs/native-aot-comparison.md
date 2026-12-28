@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # Native AOT and clang on the same x86-64 host
 
 The [program benchmark](programs-benchmark.md) took **1.32 times as long under Native AOT** as the C built

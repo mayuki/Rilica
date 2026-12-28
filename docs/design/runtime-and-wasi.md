@@ -1,3 +1,5 @@
+<!-- Documentation style guide: see docs/Guidelines.md (Documentation / Writing style). -->
+
 # The runtime and WASI host (`Rilica.Runtime`, `Rilica.Wasi`)
 
 *Part of the [Rilica design documentation](../design.md).*
