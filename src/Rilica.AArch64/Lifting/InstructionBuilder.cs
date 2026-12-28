@@ -490,7 +490,8 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
     }
 
     /// <summary>A call of a function, or of what a pointer points to.</summary>
-    public Value Call(Value callee, FunctionType type, ParameterAttributes[] attributes, Value[] arguments) => Append(new CallInst
+    /// <param name="hasList">Whether the last argument is all the variable ones (<see cref="CallInst.HasList"/>).</param>
+    public Value Call(Value callee, FunctionType type, ParameterAttributes[] attributes, Value[] arguments, bool hasList = false) => Append(new CallInst
     {
         Op = Opcode.Call,
         Type = type.Return,
@@ -498,6 +499,7 @@ internal sealed partial class InstructionBuilder(Func<string, FunctionType, Func
         ArgumentAttributes = attributes,
         Callee = callee,
         Operands = arguments,
+        HasList = hasList,
     });
 
     /// <summary>The number of leading zeros; that of zero is the width.</summary>

@@ -190,6 +190,15 @@ internal sealed partial class ModuleCompiler
     /// </summary>
     public bool UsesHostAddresses => Program.AddressModel == AddressModel.Host;
 
+    /// <summary>
+    /// Whether machine code of the program calls functions of C with variable arguments, so that <c>va_start</c> has to see
+    /// what it was given (<see cref="MachineCodeFunctions.List"/>).
+    /// </summary>
+    public bool HasListsOfMachineCode => _hasListsOfMachineCode ??=
+        Program.Modules.Any(static module => module.Functions.Exists(static function => function.Name == MachineCodeFunctions.List));
+
+    private bool? _hasListsOfMachineCode;
+
     /// <summary>The C library's function that looks for signals, and the variable that says whether there is one (<see cref="SignalLooks"/>).</summary>
     public (Function Look, GlobalVariable Number)? SignalLook { get; private set; }
 

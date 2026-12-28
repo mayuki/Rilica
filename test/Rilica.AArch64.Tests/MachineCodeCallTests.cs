@@ -979,7 +979,7 @@ public sealed class MachineCodeCallTests
             void variadic(void), twice(void), data(void), nowhere(void), coroutine(void *), own(void *), by_table(long), inside(void), around(void), either(void *), kept(void), others(void);
             void run(u64 *b) { printf("%d", number); setjmp(b); variadic(); twice(); data(); nowhere(); coroutine(b); own(b); by_table(1); inside(); around(); either(b); kept(); others(); }
             """);
-        Assert.Contains("a call from machine code of a function that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
+        Assert.Contains("a call from machine code of a function of the host that takes any number of arguments\n      in variadic (test.o, variadic+0x4: of printf)", error.Message);
         Assert.Contains("a call from machine code of a function that returns twice\n      in twice (test.o, twice+0x4: of setjmp)", error.Message);
         Assert.Contains("a call from machine code of what is no function\n      in data (test.o, data+0x4: of number), nowhere (test.o, nowhere+0x4: at after_the_end), inside (test.o, inside+0x4: of sine)", error.Message);
         Assert.Contains("a switch of machine code to another stack\n      in coroutine (test.o, coroutine+0x4)", error.Message);
