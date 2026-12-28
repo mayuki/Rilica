@@ -60,9 +60,10 @@ internal sealed class MethodPlan
 
     /// <summary>
     /// What a method costs besides its calls, in runs of the function's most frequent block. A larger number makes fewer and larger
-    /// parts, more of them where the function runs often.
+    /// parts, more of them where the function runs often. (With 0.001 whole instructions of an interpreter were parts where only their less likely
+    /// ways had to be: PCRE2 ran up to 15% more instructions.)
     /// </summary>
-    private const double MethodCost = 0.001;
+    private const double MethodCost = 0.0002;
 
     // What the call of a part adds to the function's method, and what a part has besides its blocks: an estimate,
     // since the methods are measured once they are made

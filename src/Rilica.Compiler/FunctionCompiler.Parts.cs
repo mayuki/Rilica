@@ -565,7 +565,7 @@ internal sealed partial class FunctionCompiler
             {
                 Name = $"{method.Name}${number}",
                 Attributes = MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
-                ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed | MethodImplAttributes.NoInlining,
+                ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed,
                 Signature = Signature.Method(SigType.Int32, types),
             });
         }
@@ -573,7 +573,7 @@ internal sealed partial class FunctionCompiler
         EnterPart(0);
         var end = _il.DefineLabel();
         bool returns = false;
-        for (int number = 1; number < _parts.Length; number++)
+        foreach (int number in InlineParts())
         {
             var part = _parts[number];
             _il.MarkLabel(part.Call);
@@ -689,6 +689,27 @@ internal sealed partial class FunctionCompiler
         {
             _frameSize = AlignUp(_handedBase + _handedSize, 16);
         }
+    }
+
+    /// <summary>
+    /// Tells the JIT which parts to inline into the function's method again: those that run most often, as many as the function may have in one
+    /// method (<see cref="MethodLimits.InlinedParts"/>). Returns the parts in the order in which they are to be called. The JIT inlines the calls in
+    /// the order of the code until the method has as many locals as it tracks, so those that run most often come first.
+    /// </summary>
+    private int[] InlineParts()
+    {
+        var limits = _module.Options.MethodLimits;
+        int[] order = [.. Enumerable.Range(1, _parts.Length - 1).OrderByDescending(number => _plan!.Frequencies[_parts[number].Entry!.Index])];
+        var together = _il.Measure();
+        foreach (int number in order)
+        {
+            var with = together + _parts[number].Il.Measure();
+            bool isInlined = MethodPlan.ShareOf(limits, with, with.Instructions * _plan!.BytesPerInstruction) <= limits.InlinedParts;
+            _parts[number].Method!.ImplAttributes |= isInlined ? MethodImplAttributes.AggressiveInlining : MethodImplAttributes.NoInlining;
+            together = isInlined ? with : together;
+        }
+
+        return order;
     }
 
     /// <summary>

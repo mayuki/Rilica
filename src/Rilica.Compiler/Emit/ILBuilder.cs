@@ -185,7 +185,7 @@ internal sealed class ILBuilder
     {
         var instruction = _instructions[position];
         return instruction.Kind is Kind.Mark or Kind.Label
-            ? default
+            ? (null, false, false)
             : instruction.Op switch
             {
                 >= ILOpCode.Ldloc_0 and <= ILOpCode.Ldloc_3 => (instruction.Op - ILOpCode.Ldloc_0, false, false),
@@ -193,7 +193,9 @@ internal sealed class ILBuilder
                 ILOpCode.Ldloc_s or ILOpCode.Ldloc => ((int)instruction.Operand, false, false),
                 ILOpCode.Stloc_s or ILOpCode.Stloc => ((int)instruction.Operand, true, false),
                 ILOpCode.Ldloca_s or ILOpCode.Ldloca => ((int)instruction.Operand, false, true),
-                _ => default,
+
+                // (a "default" would be of the type of the others: local 0, and none)
+                _ => ((int?)null, false, false),
             };
     }
 
@@ -236,6 +238,50 @@ internal sealed class ILBuilder
                 ILOpCode.Ldarg_s or ILOpCode.Ldarg or ILOpCode.Starg_s or ILOpCode.Starg => (int)instruction.Operand,
                 _ => null,
             };
+    }
+
+    /// <summary>The locals that the code names, in order.</summary>
+    public SortedSet<int> Locals()
+    {
+        var locals = new SortedSet<int>();
+        for (int i = 0; i < _instructions.Count; i++)
+        {
+            if (LocalOf(i).Local is { } local)
+            {
+                locals.Add(local);
+            }
+        }
+
+        return locals;
+    }
+
+    /// <summary>Gives each local that the code names its place among some, in order, as its number.</summary>
+    public void RenumberLocals(int[] locals)
+    {
+        var code = _instructions.ToArray();
+        var named = Enumerable.Range(0, code.Length).Select(LocalOf).ToArray();
+        _instructions.Clear();
+        for (int i = 0; i < code.Length; i++)
+        {
+            switch (named[i])
+            {
+                case ({ } local, false, false):
+                    LoadLocal(Array.BinarySearch(locals, local));
+                    break;
+
+                case ({ } local, true, _):
+                    StoreLocal(Array.BinarySearch(locals, local));
+                    break;
+
+                case ({ } local, _, true):
+                    LoadLocalAddress(Array.BinarySearch(locals, local));
+                    break;
+
+                default:
+                    _instructions.Add(code[i]);
+                    break;
+            }
+        }
     }
 
     /// <summary>What the JIT counts of all the code.</summary>
