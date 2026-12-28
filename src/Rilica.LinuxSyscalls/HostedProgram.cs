@@ -82,11 +82,13 @@ public sealed class RunningProgram : IAsyncDisposable
     private readonly ProgramSignal _stopSignal;
     private readonly TimeSpan _stopTimeout, _killTimeout;
     private readonly Lock _lock = new();
+    private readonly ProgramNetwork? _network;
     private Task<int>? _stopping;
 
     internal unsafe RunningProgram(string name, delegate*<ProgramInstance> create, ProgramOptions options)
     {
-        (Name, _stopSignal, _stopTimeout, _killTimeout) = (name, options.StopSignal, options.StopTimeout, options.KillTimeout);
+        (Name, _network) = (name, options.Network);
+        (_stopSignal, _stopTimeout, _killTimeout) = (options.StopSignal, options.StopTimeout, options.KillTimeout);
         try
         {
             _host.StartHosted(name, create, options, End);
@@ -109,6 +111,27 @@ public sealed class RunningProgram : IAsyncDisposable
     /// </summary>
     /// <exception cref="ProgramFailedException">The program did what ends a process.</exception>
     public Task<int> Completion => _completion.Task;
+
+    internal HostDescriptors Descriptors => _host.SystemDescriptors;
+
+    /// <summary>
+    /// Connects to the program at a port that it listens at in its <see cref="ProgramOptions.Network"/>, and waits until it does. It
+    /// can be the whole of a <see cref="System.Net.Http.SocketsHttpHandler.ConnectCallback"/>.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait for the program to listen.</param>
+    /// <returns><inheritdoc cref="ProgramNetwork.ConnectAsync(int, CancellationToken)" path="/returns/node()"/></returns>
+    /// <exception cref="InvalidOperationException">The program was started without a <see cref="ProgramOptions.Network"/>.</exception>
+    /// <exception cref="System.Net.Sockets.SocketException">The program has ended, or the system could not connect to it.</exception>
+    public ValueTask<Stream> ConnectAsync(int port, CancellationToken cancellationToken = default) =>
+        NetworkOfProgram.ConnectAsync(port, this, cancellationToken);
+
+    /// <summary>Waits until the program listens at a port in its <see cref="ProgramOptions.Network"/>.</summary>
+    /// <inheritdoc cref="ConnectAsync" path="/exception"/>
+    public async Task WaitForListenerAsync(int port, CancellationToken cancellationToken = default) =>
+        await NetworkOfProgram.FindListenerAsync(port, this, cancellationToken).ConfigureAwait(false);
+
+    private ProgramNetwork NetworkOfProgram => _network
+        ?? throw new InvalidOperationException($"The program {Name} has no network of its own: {nameof(ProgramOptions)}.{nameof(ProgramOptions.Network)} gives it one.");
 
     /// <summary>
     /// Sends the program a signal, which does what the program has said that it does, or what it does to a process of Linux. It

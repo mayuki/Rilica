@@ -47,21 +47,46 @@ internal sealed unsafe partial class EmulatedDescriptors
     {
         socket = null;
         var errno = CheckKind(family, type, protocol, out int kind);
-        if (errno != LinuxErrno.None || sockets is null)
+        if (errno != LinuxErrno.None)
         {
-            return -(long)(errno != LinuxErrno.None ? errno : LinuxErrno.FamilyNotSupported);
+            return -(long)errno;
         }
 
-        if (kind == SystemSockets.Records)
+        bool nonBlocking = (type & NonBlocking) != 0;
+        if (_network is { } network && family != SystemSockets.FamilyUnix)
         {
-            return -(long)LinuxErrno.SocketTypeNotSupported;
+            if (kind == SystemSockets.Stream)
+            {
+                socket = new NetworkSocket(this, network, family, protocol) { IsNonBlocking = nonBlocking };
+                return 0;
+            }
+
+            if (RefuseSystem is { } refuse)
+            {
+                socket = kind == SystemSockets.Datagram ? new SilentSocket(this, refuse, family, protocol) { IsNonBlocking = nonBlocking } : null;
+                return socket is null ? refuse() : 0;
+            }
         }
 
-        // (the system knows none for the sockets of files)
+        long result = OpenSystemSocket(family, kind, protocol, out var made);
+        socket = made;
+        made?.IsNonBlocking = nonBlocking;
+        return result;
+    }
+
+    private long OpenSystemSocket(int family, int kind, int protocol, out SystemSocket? socket)
+    {
+        socket = null;
+        if (sockets is null || kind == SystemSockets.Records)
+        {
+            return -(long)(sockets is null ? LinuxErrno.FamilyNotSupported : LinuxErrno.SocketTypeNotSupported);
+        }
+
+        // (the system knows no protocol for the sockets of files)
         long result = sockets.Open(family, kind, family == SystemSockets.FamilyUnix ? 0 : protocol, out var made);
         if (result >= 0)
         {
-            socket = new SystemSocket(this, sockets, made, family, kind, protocol) { IsNonBlocking = (type & NonBlocking) != 0 };
+            socket = new SystemSocket(this, sockets, made, family, kind, protocol);
         }
 
         return result;
@@ -73,23 +98,39 @@ internal sealed unsafe partial class EmulatedDescriptors
         private const int SocketLevel = 1, OfType = 3, OfError = 4, ReceiveTimeout = 20, SendTimeout = 21, OfListening = 30, OfProtocol = 38, OfFamily = 39;
 
         /// <summary>What was set and changes nothing here, for who asks what it is.</summary>
-        private readonly Dictionary<(int Level, int Name), byte[]> _remembered = [];
+        protected Dictionary<(int Level, int Name), byte[]> Remembered { get; init; } = [];
 
         protected int Family => family;
         protected int Type => type;
         protected int Protocol => protocol;
 
         /// <summary>How long a call waits at most, or null for one that waits as long as it takes.</summary>
-        protected TimeSpan? ReceiveTime { get; private set; }
-        protected TimeSpan? SendTime { get; private set; }
+        public TimeSpan? ReceiveTime { get; set; }
+        public TimeSpan? SendTime { get; set; }
 
         protected virtual bool IsListening => false;
 
         /// <summary>Why the socket is broken, which is told once.</summary>
-        protected abstract LinuxErrno TakeError();
+        public abstract LinuxErrno TakeError();
 
         public override short Expand(short found) =>
             (short)((ushort)base.Expand(found) | ((found & HostKernel.PollOutput) != 0 && (family == SystemSockets.FamilyUnix || type != SystemSockets.Stream) ? HostKernel.PollBandOutput : 0));
+
+        /// <summary>What is wrong with an address that the program names, as far as its length and its family tell.</summary>
+        protected LinuxErrno CheckAddress(ReadOnlySpan<byte> address)
+        {
+            // (an address of IPv6 may end before the interface that it is of)
+            const int InternetSize = 16, LeastInternet6Size = 24;
+            int least = family switch
+            {
+                SystemSockets.FamilyInternet => InternetSize,
+                SystemSockets.FamilyInternet6 => LeastInternet6Size,
+                _ => sizeof(ushort),
+            };
+            return address.Length < least ? LinuxErrno.Invalid
+                : BinaryPrimitives.ReadUInt16LittleEndian(address) == family ? LinuxErrno.None
+                : family == SystemSockets.FamilyUnix ? LinuxErrno.Invalid : LinuxErrno.FamilyNotSupported;
+        }
 
         /// <summary>Writes the address of a socket that has none, which is its family.</summary>
         protected long GiveNone(Span<byte> address, out int length)
@@ -154,7 +195,7 @@ internal sealed unsafe partial class EmulatedDescriptors
 
             lock (Lock)
             {
-                if (_remembered.TryGetValue((level, name), out byte[]? remembered))
+                if (Remembered.TryGetValue((level, name), out byte[]? remembered))
                 {
                     return Give(remembered, room, ref length);
                 }
@@ -176,7 +217,7 @@ internal sealed unsafe partial class EmulatedDescriptors
             }
         }
 
-        private static long GiveNumber(int number, Span<byte> room, ref int length)
+        protected static long GiveNumber(int number, Span<byte> room, ref int length)
         {
             length = Math.Min(length, sizeof(int));
             MemoryMarshal.AsBytes(new ReadOnlySpan<int>(in number))[..length].CopyTo(room);
@@ -228,7 +269,7 @@ internal sealed unsafe partial class EmulatedDescriptors
 
                 lock (Lock)
                 {
-                    _remembered[(level, name)] = given[..Math.Min(length, 2 * sizeof(int))].ToArray();
+                    Remembered[(level, name)] = given[..Math.Min(length, 2 * sizeof(int))].ToArray();
                 }
             }
 
@@ -291,7 +332,7 @@ internal sealed unsafe partial class EmulatedDescriptors
         private bool _wasBroken;
 
         private bool IsStream => Type == SystemSockets.Stream;
-        private bool IsConnected => _connection is Connection.Made or Connection.MadeUntold;
+        public bool IsConnected => _connection is Connection.Made or Connection.MadeUntold;
 
         protected override bool IsListening => _isListening;
 
@@ -348,7 +389,7 @@ internal sealed unsafe partial class EmulatedDescriptors
             }
         }
 
-        protected override LinuxErrno TakeError()
+        public override LinuxErrno TakeError()
         {
             if (IsStream && SystemNumber is >= 0 and var number)
             {
@@ -365,22 +406,6 @@ internal sealed unsafe partial class EmulatedDescriptors
         }
 
         // ---- Addresses and connections ----
-
-        /// <summary>What is wrong with an address that the program names, as far as its length and its family tell.</summary>
-        private LinuxErrno CheckAddress(ReadOnlySpan<byte> address)
-        {
-            // (an address of IPv6 may end before the interface that it is of)
-            const int InternetSize = 16, LeastInternet6Size = 24;
-            int least = Family switch
-            {
-                SystemSockets.FamilyInternet => InternetSize,
-                SystemSockets.FamilyInternet6 => LeastInternet6Size,
-                _ => sizeof(ushort),
-            };
-            return address.Length < least ? LinuxErrno.Invalid
-                : BinaryPrimitives.ReadUInt16LittleEndian(address) == Family ? LinuxErrno.None
-                : Family == SystemSockets.FamilyUnix ? LinuxErrno.Invalid : LinuxErrno.FamilyNotSupported;
-        }
 
         /// <summary>Has a socket have a name that the system chooses, which Linux gives where one is needed.</summary>
         private bool BindToAny()
