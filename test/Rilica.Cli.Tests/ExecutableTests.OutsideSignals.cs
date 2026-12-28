@@ -225,6 +225,9 @@ public sealed partial class ExecutableTests
                 printf("%d", epoll_wait(waiting, &event, 1, -1));
                 printf(" %d", read(signals, &info, sizeof info) == sizeof info);
                 printf(" %d\n", info.ssi_signo);
+
+                /* (each directory without the program is an attempt that fails, whose end is not that of the program) */
+                setenv("PATH", "/0:/1:/2:/3:/4:/5:/6:/7:/8:/9:/10:/11:/12:/13:/14:/15:/usr/bin:/bin", 1);
                 pid_t child = start_script("exit 7");
                 read(signals, &info, sizeof info);
                 printf("%d %d %d\n", info.ssi_signo, info.ssi_pid == child, info.ssi_status);

@@ -22,8 +22,11 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private readonly Dictionary<int, Child> _children = [];
 
-    /// <summary>Whether there was ever one.</summary>
-    private bool _hasStarted;
+    /// <summary>
+    /// Whether the program has ever tried to start one. An attempt that comes to nothing is a process too, whose end the system
+    /// tells of: each directory that a program is looked for in and not found is one.
+    /// </summary>
+    private bool _hasTriedToStart;
 
     /// <summary>What is known of a process that the program has started.</summary>
     /// <param name="group">The group that it is in.</param>
@@ -223,6 +226,7 @@ public sealed partial class LinuxSyscallHost
     {
         lock (_children)
         {
+            _hasTriedToStart = true;
             long result = process.Start(path, arguments, variables);
             if (result > 0)
             {
@@ -230,7 +234,6 @@ public sealed partial class LinuxSyscallHost
                 bool leads = (flags & HostKernel.NewProgram.HasSession) != 0 || ((flags & HostKernel.NewProgram.HasGroup) != 0 && (int)asked.Group == 0);
 
                 // (the number may be there: nobody asks for the end of those that a program ignores the end of)
-                _hasStarted = true;
                 _children[(int)result] = new(leads ? result
                     : (flags & HostKernel.NewProgram.HasGroup) != 0 ? (int)asked.Group
                     : HostKernel.GetGroup(0));

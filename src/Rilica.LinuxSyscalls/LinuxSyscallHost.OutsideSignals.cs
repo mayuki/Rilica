@@ -228,7 +228,7 @@ public sealed partial class LinuxSyscallHost
                 {
                     news.Add(NewsOf(in found));
                 }
-                else if (!_hasStarted)
+                else if (!_hasTriedToStart)
                 {
                     news.Add(new(SignalSet.Child, SignalInfo.ByUser, User: _user.User));
                 }
