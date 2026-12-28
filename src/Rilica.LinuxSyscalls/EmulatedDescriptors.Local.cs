@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -7,7 +8,10 @@ namespace Rilica.LinuxSyscalls;
 // What needs no system, a counter, a pipe, and the two sockets of a socketpair; and a pipe of the system's.
 internal sealed unsafe partial class EmulatedDescriptors
 {
-    /// <summary>Bytes that one end has written and the other has not read, first come first served.</summary>
+    /// <summary>
+    /// Bytes that one end has written and the other has not read, first come first served. It has memory only as long as there are
+    /// some: many connections have nothing under way most of the time.
+    /// </summary>
     /// <param name="capacity">How many there should be at most.</param>
     private sealed class ByteQueue(int capacity)
     {
@@ -23,9 +27,11 @@ internal sealed unsafe partial class EmulatedDescriptors
         {
             if (Count + bytes.Length > _bytes.Length)
             {
-                byte[] larger = new byte[Math.Max(Math.Min(_bytes.Length * 2, capacity), Math.Max(Count + bytes.Length, 1024))];
+                byte[] smaller = _bytes;
+                byte[] larger = ArrayPool<byte>.Shared.Rent(Math.Max(Math.Min(smaller.Length * 2, capacity), Math.Max(Count + bytes.Length, 1024)));
                 Peek(larger.AsSpan(0, Count), 0);
                 (_bytes, _start) = (larger, 0);
+                ArrayPool<byte>.Shared.Return(smaller);
             }
 
             int end = (_start + Count) % Math.Max(_bytes.Length, 1), first = Math.Min(bytes.Length, _bytes.Length - end);
@@ -50,7 +56,15 @@ internal sealed unsafe partial class EmulatedDescriptors
         public void Skip(int count)
         {
             Count -= count;
-            _start = Count == 0 ? 0 : (_start + count) % _bytes.Length;
+            if (Count > 0)
+            {
+                _start = (_start + count) % _bytes.Length;
+                return;
+            }
+
+            byte[] empty = _bytes;
+            (_bytes, _start) = ([], 0);
+            ArrayPool<byte>.Shared.Return(empty);
         }
 
         /// <summary>Writes the first <paramref name="count"/> bytes of some buffers.</summary>
@@ -346,7 +360,7 @@ internal sealed unsafe partial class EmulatedDescriptors
                 : HostKernel.PollHangUp;
         }
 
-        protected override void End() => handle.Dispose();
+        protected override void Release() => handle.Dispose();
 
         public override long GetFlags()
         {
@@ -396,7 +410,8 @@ internal sealed unsafe partial class EmulatedDescriptors
     }
 
     /// <summary>One of two sockets that are connected with each other from the beginning, and with nothing else.</summary>
-    private sealed class LocalSocket(EmulatedDescriptors owner, int type) : SocketFile(owner, SystemSockets.FamilyUnix, type, 0)
+    /// <param name="isOfNetwork">Whether the two are the ends of a connection of the internet, which differs in how it ends.</param>
+    private class LocalSocket(EmulatedDescriptors owner, int type, bool isOfNetwork = false) : SocketFile(owner, SystemSockets.FamilyUnix, type, 0)
     {
         private readonly ByteQueue _bytes = new(UnixCapacity);
 
@@ -404,10 +419,13 @@ internal sealed unsafe partial class EmulatedDescriptors
         private readonly Queue<int> _messages = [];
 
         private LinuxErrno _error;
-        private bool _endedReading, _endedWriting;
+        private bool _endedReading, _endedWriting, _wasReset;
 
         /// <summary>The other one, until it is closed.</summary>
         public LocalSocket? Peer { get; set; }
+
+        /// <summary>Whether to close it is an error for the other one, and no end (<c>SO_LINGER</c> with no time).</summary>
+        public bool EndsWithReset { get; set; }
 
         private bool HasMessages => Type != SystemSockets.Stream;
 
@@ -421,11 +439,12 @@ internal sealed unsafe partial class EmulatedDescriptors
 
         public override short Look()
         {
+            // (who is told that a connection hangs may not read what is there yet: TCP says so when both sides have ended)
             bool isOver = _endedReading || (IsConnection && Peer is null);
             return (short)((HasInput || isOver ? HostKernel.PollInput : 0)
                 | (Peer is null || _endedWriting || Peer.HasRoom ? HostKernel.PollOutput : 0)
                 | (isOver ? SystemSockets.PollEnd : 0)
-                | ((_endedReading && _endedWriting) || (IsConnection && Peer is null) ? HostKernel.PollHangUp : 0)
+                | ((isOver && _endedWriting) || (IsConnection && Peer is null && (!isOfNetwork || _wasReset)) ? HostKernel.PollHangUp : 0)
                 | (_error != LinuxErrno.None ? HostKernel.PollError : 0));
         }
 
@@ -437,16 +456,16 @@ internal sealed unsafe partial class EmulatedDescriptors
             }
 
             peer.Peer = null;
-            if (IsConnection && HasInput)
+            if (IsConnection && (HasInput || EndsWithReset))
             {
                 // (what was not read is lost, which who sent it is told)
-                peer._error = LinuxErrno.ConnectionReset;
+                (peer._error, peer._wasReset) = (LinuxErrno.ConnectionReset, true);
             }
 
             peer.Changed(All);
         }
 
-        protected override LinuxErrno TakeError()
+        public override LinuxErrno TakeError()
         {
             var error = _error;
             _error = LinuxErrno.None;
@@ -504,7 +523,8 @@ internal sealed unsafe partial class EmulatedDescriptors
                 Changed(All);
                 if (IsConnection && Peer is { } peer)
                 {
-                    peer._endedWriting |= how != Writing;
+                    // (over a network the other side is not told that nobody reads)
+                    peer._endedWriting |= how != Writing && !isOfNetwork;
                     peer._endedReading |= how != Reading;
                     peer.Changed(All);
                 }
@@ -543,17 +563,19 @@ internal sealed unsafe partial class EmulatedDescriptors
             {
                 lock (Lock)
                 {
-                    var error = LinuxErrno.None;
                     if (_endedWriting || Peer is null)
                     {
-                        // (who sends messages is told once that nobody is there any more)
-                        error = _endedWriting || IsConnection ? LinuxErrno.BrokenPipe : _wasRefused ? LinuxErrno.NotConnected : LinuxErrno.ConnectionRefused;
-                        _wasRefused = true;
-                    }
+                        if (sent > 0)
+                        {
+                            // (what is wrong is told to the next call)
+                            return sent;
+                        }
 
-                    if (error != LinuxErrno.None)
-                    {
-                        return sent > 0 ? sent : -(long)error;
+                        // (who sends messages is told once that nobody is there any more)
+                        bool wasRefused = _wasRefused;
+                        _wasRefused = true;
+                        return -(long)(isOfNetwork && _error != LinuxErrno.None ? TakeError()
+                            : _endedWriting || IsConnection ? LinuxErrno.BrokenPipe : wasRefused ? LinuxErrno.NotConnected : LinuxErrno.ConnectionRefused);
                     }
 
                     if (HasMessages && Peer!.HasRoom)
@@ -634,8 +656,13 @@ internal sealed unsafe partial class EmulatedDescriptors
                         _bytes.Peek(rest, count);
                         if (!peeks)
                         {
+                            // (over a network the other side hears of room only if there was too little)
+                            bool hadRoom = isOfNetwork && HasRoom;
                             _bytes.Skip(count);
-                            Peer?.Changed(HostKernel.PollOutput);
+                            if (!hadRoom && HasRoom)
+                            {
+                                Peer?.Changed(HostKernel.PollOutput);
+                            }
                         }
 
                         rest = Skip(rest, count);

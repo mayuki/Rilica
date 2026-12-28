@@ -3006,19 +3006,22 @@ public sealed class SignalTests : IDisposable
         }
 
         var wait = new LastingWait();
+        bool isInCall = false;
         long result = 0;
         byte[] address = at.Serialize().Buffer[..at.Serialize().Size].ToArray();
         var thread = new Thread(() =>
         {
             using (wait.Enter())
             {
+                Volatile.Write(ref isInCall, true);
                 result = HostKernel.Connect(waiting, address);
             }
         }) { IsBackground = true };
         thread.Start();
 
-        // (the last of them early enough that the time is over soon after)
-        Assert.True(SpinWait.SpinUntil(() => wait.IsWaiting, 10_000));
+        // (IsWaiting comes too early: a thread that enters its first call cannot be woken before it is known which one it is.
+        // The host looks for requests after that. Here nothing does, so that each of them interrupts the call)
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref isInCall), 10_000));
         for (int i = 1; i <= 3; i++)
         {
             wait.Waits.Request();
