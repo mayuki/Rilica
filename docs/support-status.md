@@ -256,6 +256,7 @@ Nothing tells of these, neither when the program is compiled nor when it runs.
 | `__builtin_return_address(0)` | 0 | |
 | A program that makes machine code (`mmap` with `PROT_EXEC`) | The pages are there, and the first call of what is in them is a trap | A JIT has to be switched off, as PCRE2's |
 | A garbage collector that looks through the stack | Misses what is only in a variable of CIL, in a program with a memory of its own. MicroPython loses objects so. With addresses of the host it finds them | |
+| A constant that is a signalling NaN (`__builtin_nansf("5")`) of a `float` or a `half` | Is a quiet one, 0x7fc00005 for 0x7f800005, in code and in the program's data. One of a `double` stays as it is | A fault: a constant is a `double` on its way through the compiler |
 | `a * b + c` | Is rounded twice, where native code for AArch64 has `fmadd`. `-ffp-contract=off` makes native code do the same | On purpose |
 | `expl`, `logl`, `powl` | Have the 53 bits of a `double`. `sinl` and `sqrtl` have all | As in wasi-libc |
 
