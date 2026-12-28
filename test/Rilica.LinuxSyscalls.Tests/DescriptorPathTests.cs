@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Rilica.Linker;
 
 namespace Rilica.LinuxSyscalls.Tests;
@@ -83,6 +84,13 @@ public sealed class DescriptorPathTests : IDisposable
             }
             printf("\n%s\n", faccessat(dirfd(list), "2", W_OK, 0) ? "none" : "2");
             closedir(list);
+
+            // What a file is does not depend on what it is open for
+            int reads = open("file", O_RDONLY);
+            printf("%d", is(path(directory, reads), reads));
+            close(reads);
+            int cut = truncate(path(directory, file), 3);
+            printf(" %d %d\n", cut, (int)lseek(file, 0, SEEK_END));
             close(file), close(folder), close(before);
         }
 
@@ -108,6 +116,7 @@ public sealed class DescriptorPathTests : IDisposable
         1 1 /folder /file
         0 1 2 3 4 5 6 
         2
+        1 0 3
 
         """;
 
@@ -129,6 +138,58 @@ public sealed class DescriptorPathTests : IDisposable
 
         int code = program.Run();
         Assert.Equal((string.Concat(names.Select(static _ => Output)), "", 0), (program.Output, program.Error, code));
+    }
+
+    /// <summary>
+    /// macOS answers for <c>/dev/fd/5</c> now and then with the kind of another process's 5, or with an error, if both ask
+    /// at the same time.
+    /// </summary>
+    [Fact]
+    public void AreOfThisProcessWhileOthersAskForTheirs()
+    {
+        const string Perl = "/usr/bin/perl";
+        Assert.SkipUnless(!OperatingSystem.IsWindows() && File.Exists(Perl), "The other processes are Perl's.");
+        using var file = File.OpenHandle(Path.Combine(_directory, "file"), FileMode.Create, FileAccess.ReadWrite);
+        string path = HostKernel.PathsOfDescriptors + file.DangerousGetHandle();
+
+        // (each has a pipe by the file's number, and does not outlive the test by much whatever becomes of it)
+        const string Others = """
+            use POSIX; my ($number, $path) = @ARGV; $| = 1; my $end = time + 60;
+            (fileno(STDIN) == $number or POSIX::dup2(fileno(STDIN), $number)) and print "ready\n";
+            while (time < $end) { stat $path for 1..1000; }
+            """;
+        var others = new List<Process>();
+        try
+        {
+            for (int i = 0; i < Math.Max(8, Environment.ProcessorCount); i++)
+            {
+                others.Add(Process.Start(new ProcessStartInfo(Perl, ["-e", Others, $"{file.DangerousGetHandle()}", path])
+                {
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                })!);
+            }
+
+            Assert.All(others, static other => Assert.Equal("ready", other.StandardOutput.ReadLine()));
+            Assert.Equal(0, HostKernel.GetStatus(file, out var own));
+            int wrong = 0;
+            for (int i = 0; i < 20_000; i++)
+            {
+                bool isRight = HostKernel.GetStatus(path, 0, out var found) == 0 && (found.Number, found.Mode) == (own.Number, own.Mode)
+                    && HostKernel.IsFile(path) && !HostKernel.IsDirectory(path) && HostKernel.Access(path, 0) == 0;
+                wrong += isRight ? 0 : 1;
+            }
+
+            Assert.Equal(0, wrong);
+        }
+        finally
+        {
+            foreach (var other in others)
+            {
+                other.Kill();
+                other.Dispose();
+            }
+        }
     }
 
     [Theory]
