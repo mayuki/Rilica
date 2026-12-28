@@ -5,7 +5,7 @@ using System.Runtime.InteropServices;
 
 namespace Rilica.LinuxSyscalls;
 
-// What a program has that is no file, a socket, a pipe, a counter (eventfd) or an epoll, and the calls
+// What a program has that is no file, a socket, a pipe, a counter (eventfd), an epoll or a terminal, and the calls
 // that wait for descriptors (poll, select, epoll_wait). The calls of sockets alone are in LinuxSyscallHost.Sockets.cs.
 public sealed partial class LinuxSyscallHost
 {
@@ -133,7 +133,7 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private unsafe long Read(StreamDescriptor standard, ReadOnlySpan<HostKernel.Buffer> buffers)
     {
-        if (!standard.Stream.CanRead)
+        if (!standard.CanRead)
         {
             return Error(LinuxErrno.BadDescriptor);
         }
@@ -159,6 +159,7 @@ public sealed partial class LinuxSyscallHost
 
         var thread = CurrentSignals;
         var wait = thread.Enter();
+        var use = TerminalOf(standard) is { } terminal ? new TerminalUse(this, thread, terminal, SignalSet.ReadsInBackground) : null;
         try
         {
             SystemWait.LookBeforeCall();
@@ -194,6 +195,7 @@ public sealed partial class LinuxSyscallHost
         }
         finally
         {
+            use?.Dispose();
             wait.Dispose();
             if (isAlone)
             {
@@ -240,11 +242,14 @@ public sealed partial class LinuxSyscallHost
     }
 
     /// <summary>Reads or writes what may wait for another thread or for the other end.</summary>
-    private long Transfer(HostDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
+    private long Transfer(SystemDescriptor open, ReadOnlySpan<HostKernel.Buffer> buffers, bool write)
     {
-        using var wait = CurrentSignals.Enter();
+        var thread = CurrentSignals;
+        using var wait = thread.Enter();
         SystemWait.LookBeforeCall();
-        return write ? open.Write(buffers) : open.Read(buffers);
+        using var use = TerminalOf(open) is { } terminal
+            ? new TerminalUse(this, thread, terminal, write ? SignalSet.WritesInBackground : SignalSet.ReadsInBackground) : null;
+        return write ? open.Underlying.Write(buffers) : open.Underlying.Read(buffers);
     }
 
     /// <summary>The most buffers that one call takes (<c>IOV_MAX</c>).</summary>

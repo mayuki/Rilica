@@ -242,6 +242,11 @@ internal static unsafe partial class HostKernel
                 // another one TakesTheSignalsThatItWasStartedToLeave fails)
                 byte[] handler = GetAction(number);
                 used.Handler = IsHandler(handler) ? handler : GetAction(SystemNumberOf(SignalSet.Continue));
+                if (signal is SignalSet.ReadsInBackground or SignalSet.WritesInBackground)
+                {
+                    // The system would make the call again at once that gave the signal, and give it again: the program is told first
+                    EndCalls(used.Handler);
+                }
             }
 
             SetAction(number, use switch
@@ -349,6 +354,14 @@ internal static unsafe partial class HostKernel
         {
             _ = sigaction(number, set, null);
         }
+    }
+
+    /// <summary>Has a signal end the call that it interrupts (without <c>SA_RESTART</c>).</summary>
+    private static void EndCalls(byte[] action)
+    {
+        // (sa_flags, behind sa_mask)
+        var (at, restarts) = s_isMacOS ? (12, 2) : (136, 0x10000000);
+        MemoryMarshal.Write(action.AsSpan(at), MemoryMarshal.Read<int>(action.AsSpan(at)) & ~restarts);
     }
 
     private static bool IsIgnored(byte[] action) => MemoryMarshal.Read<nint>(action) == Ignores;

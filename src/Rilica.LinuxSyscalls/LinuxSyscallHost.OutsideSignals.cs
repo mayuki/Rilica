@@ -107,7 +107,21 @@ public sealed partial class LinuxSyscallHost
     /// </summary>
     private bool TakeFromOutside(int number)
     {
-        var program = _program!;
+        try
+        {
+            return TakeFromOutside(number, _program!);
+        }
+        finally
+        {
+            if (number is SignalSet.ReadsInBackground or SignalSet.WritesInBackground)
+            {
+                Interlocked.Increment(ref _toldOfTerminal);
+            }
+        }
+    }
+
+    private bool TakeFromOutside(int number, ThreadGroup program)
+    {
         if (number == SignalSet.Child)
         {
             HearOfChildren();

@@ -119,8 +119,8 @@ public sealed partial class LinuxSyscallHost : IDisposable
         _signalsOfCallers = new ThreadLocal<ThreadSignals>(MakeSignalsOfCaller);
         _started = _time.GetTimestamp();
         _descriptors = [null, null, null];
-        _descriptors[1] = OpenProcessFile(1) ?? new StreamDescriptor(1, StandardStreams.OpenOutput(1), !Console.IsOutputRedirected, isOfTheSystem: true);
-        _descriptors[2] = OpenProcessFile(2) ?? new StreamDescriptor(2, StandardStreams.OpenOutput(2), !Console.IsErrorRedirected, isOfTheSystem: true);
+        _descriptors[1] = OpenProcessFile(1) ?? ProcessOutput(1, !Console.IsOutputRedirected);
+        _descriptors[2] = OpenProcessFile(2) ?? ProcessOutput(2, !Console.IsErrorRedirected);
         _descriptors[0] = readsProcessInput ? OpenProcessFile(0) : null;
         if (_descriptors[0] is null && readsProcessInput)
         {
@@ -155,6 +155,12 @@ public sealed partial class LinuxSyscallHost : IDisposable
     /// </summary>
     private Descriptor? OpenProcessFile(int number) => HostKernel.OpenStandardFile(number) is not { } file ? null
         : ProcessFile(file, number == 0 ? StandardStreams.OpenInput() : StandardStreams.OpenOutput(number));
+
+    /// <summary>What the program writes to where the process does: by the system's descriptor where that is a terminal, which can be read as well.</summary>
+    private static StreamDescriptor ProcessOutput(int number, bool isTerminal) => new(number, StandardStreams.OpenOutput(number), isTerminal, isOfTheSystem: true)
+    {
+        Handle = isTerminal && HostKernel.HasTerminals ? new SafeFileHandle(number, ownsHandle: false) : null,
+    };
 
     /// <summary>
     /// What the program has for a file of the process's. Two descriptors of one open file (<c>&gt; out 2&gt;&amp;1</c>) are one

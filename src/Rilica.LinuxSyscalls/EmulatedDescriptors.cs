@@ -1,9 +1,10 @@
+using Microsoft.Win32.SafeHandles;
 using Rilica.Runtime;
 
 namespace Rilica.LinuxSyscalls;
 
 /// <summary>
-/// The sockets, the pipes, the counters and the epolls of a program where the system is not Linux. Counters and the two
+/// The sockets, the pipes, the counters, the epolls and the terminals of a program where the system is not Linux. Counters and the two
 /// ends of a <c>socketpair</c> are objects of .NET alone, and on Windows pipes are too; any other socket is one of the
 /// system's (<see cref="SystemSockets"/>), but for those that a <see cref="ProgramNetwork"/> connects; an epoll, and
 /// <c>poll</c>, asks the system for what it has and looks at the rest.
@@ -123,6 +124,17 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
             }
         }
 
+        /// <summary>The same after a call that has read or written, and what that answers.</summary>
+        protected long HasUsed(short what, long result)
+        {
+            lock (Lock)
+            {
+                HasUsed(what);
+            }
+
+            return result;
+        }
+
         /// <summary>What is to be done when no descriptor is left, with the lock.</summary>
         protected virtual void End()
         {
@@ -199,18 +211,20 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
     /// <summary>A standard stream of the process's, which is waited for here and read by others.</summary>
     private sealed class StandardStream(EmulatedDescriptors owner, int number) : OpenFile(owner, SystemKind.Pipe)
     {
-        public override int SystemNumber => Owner.Sockets is { WaitsForOthers: true } ? number : -1;
+        private readonly bool _isOnlyLookedAt = HostKernel.IsNotWaitedFor(number);
+
+        public override int SystemNumber => !_isOnlyLookedAt && Owner.Sockets is { WaitsForOthers: true } ? number : -1;
         public override bool IsUsedHereAlone => false;
 
         // (as a file has, unless it is an input that knows better)
-        public override short Look() => (short)(HostKernel.PollOutput | Input?.State switch
+        public override short Look() => _isOnlyLookedAt ? LookAtTerminal(new SafeFileHandle(number, ownsHandle: false)) : (short)(HostKernel.PollOutput | Input?.State switch
         {
             InputState.Nothing => 0,
             InputState.End => HostKernel.PollHangUp,
             _ => HostKernel.PollInput,
         });
 
-        public override bool TellsWhenAsked => Input is not null;
+        public override bool TellsWhenAsked => _isOnlyLookedAt || Input is not null;
 
         private WatchedInputStream? Input => number == 0 ? Owner.StandardInput as WatchedInputStream : null;
 
@@ -221,6 +235,10 @@ internal sealed unsafe partial class EmulatedDescriptors(SystemSockets? sockets,
 
         public override long Write(ReadOnlySpan<HostKernel.Buffer> buffers) => -(long)LinuxErrno.BadDescriptor;
     }
+
+    /// <summary>What a terminal has that the system does not wait for (<see cref="HostKernel.IsNotWaitedFor"/>).</summary>
+    private static short LookAtTerminal(SafeFileHandle terminal) =>
+        (short)(HostKernel.PollOutput | (HostKernel.CountOf(terminal, out int count) < 0 || count > 0 ? HostKernel.PollInput : 0));
 
     private readonly StandardStream?[] _standardStreams = new StandardStream?[3];
 

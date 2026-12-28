@@ -133,8 +133,10 @@ internal static unsafe partial class HostKernel
     /// </param>
     /// <param name="followsLink">Whether a link is what it leads to, and no error (<c>ELOOP</c>).</param>
     /// <param name="permissions">Those of a file that is made.</param>
+    /// <param name="takesTerminal">Whether a terminal becomes that of the process, if this begins a session and has none (what <c>O_NOCTTY</c> forbids).</param>
     public static long Open(
-        string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, bool followsLink, int permissions, out SafeFileHandle file)
+        string path, FileMode mode, FileAccess access, bool append, bool nonBlocking, bool followsLink, int permissions, out SafeFileHandle file,
+        bool takesTerminal = true)
     {
         var (create, exclusive, truncate, closeOnExecute) = s_isMacOS ? (0x200, 0x800, 0x400, 0x1000000) : (0x40, 0x80, 0x200, 0x80000);
         int flags = closeOnExecute
@@ -152,7 +154,8 @@ internal static unsafe partial class HostKernel
                 FileMode.Truncate => truncate,
                 _ => 0,
             }
-            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow);
+            | (append ? s_fileFlags.Append : 0) | (nonBlocking ? s_fileFlags.NonBlocking : 0) | (followsLink ? 0 : s_noFollow)
+            | (takesTerminal ? 0 : s_isMacOS ? 0x20000 : 0x100);
 
         // (where another thread deletes the file just then, macOS rarely says that there is none, though it is to make one)
         const int Tries = 10;
