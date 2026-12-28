@@ -304,10 +304,10 @@ public sealed partial class LinuxSyscallHost
         return !HasDrives && _root == FileSystemRoot && (parts is ["dev", "fd"] || (OperatingSystem.IsLinux()
             && (parts is ["proc", var process, "fd"] ? process is "self" or "thread-self" || IsThread(process)
                 : parts is ["proc", var one, "task", var thread, "fd"] && (one is "self" or "thread-self" || IsThread(one)) && IsThread(thread))));
-
-        // (one of this process, whose own number is that of its first)
-        static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
     }
+
+    /// <summary>Whether the system has a thread of this process by a number, which is the process's own for the first.</summary>
+    private static bool IsThread(string number) => char.IsAsciiDigit(number[0]) && Directory.Exists("/proc/self/task/" + number);
 
     /// <summary>
     /// Finds the names by which a link has a descriptor of the program's (<c>access.log</c> that leads to
@@ -752,14 +752,16 @@ public sealed partial class LinuxSyscallHost
         var errno = (flags & OpenCreate) != 0
             ? ResolveName(directory, path, out parts, out hostPath, out end, follows: true)
             : Resolve(directory, path, out parts, out hostPath, follows: (flags & OpenNoFollow) == 0);
+
+        // (where the program's root has none, nothing else is there either)
+        if (errno is LinuxErrno.None or LinuxErrno.NoEntry && IsAuxiliaryVector(parts))
+        {
+            return OpenAuxiliaryVector(flags, EndsAsDirectory(path), out opened);
+        }
+
         if (errno != LinuxErrno.None)
         {
             return Error(errno);
-        }
-
-        if (IsAuxiliaryVector(parts))
-        {
-            return OpenAuxiliaryVector(flags, out opened);
         }
 
         if (end == PathEnd.Slash)
@@ -857,10 +859,18 @@ public sealed partial class LinuxSyscallHost
     /// out by themselves what the processor has. The system's file there, where it has one, tells of the process that the program
     /// is in, and of the bits of another processor.
     /// </summary>
-    private bool IsAuxiliaryVector(string[] parts) =>
-        parts is ["proc", var process, "auxv"] && (process is "self" or "thread-self" || process == _processId.ToString(CultureInfo.InvariantCulture));
+    private bool IsAuxiliaryVector(string[] parts)
+    {
+        return parts is ["proc", var process, "auxv"] ? process is "self" or "thread-self" || IsOwn(process)
+            : parts is ["proc", var one, "task", var thread, "auxv"] && (one is "self" or "thread-self" || IsOwn(one)) && IsOwn(thread);
 
-    private long OpenAuxiliaryVector(long flags, out Descriptor? opened)
+        // (the program's numbers, and where it has the system's files also those that it finds there)
+        bool IsOwn(string number) => number == _processId.ToString(CultureInfo.InvariantCulture) || number == ThreadId.ToString(CultureInfo.InvariantCulture)
+            || (OperatingSystem.IsLinux() && _root == FileSystemRoot && IsThread(number));
+    }
+
+    /// <param name="isDirectory">Whether the path is written as only a directory's may be.</param>
+    private long OpenAuxiliaryVector(long flags, bool isDirectory, out Descriptor? opened)
     {
         opened = null;
         if ((flags & (OpenCreate | OpenExclusive)) == (OpenCreate | OpenExclusive))
@@ -868,7 +878,7 @@ public sealed partial class LinuxSyscallHost
             return Error(LinuxErrno.Exists);
         }
 
-        if ((flags & OpenDirectory) != 0)
+        if (isDirectory || (flags & OpenDirectory) != 0)
         {
             return Error(LinuxErrno.NotDirectory);
         }

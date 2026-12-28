@@ -207,9 +207,18 @@ internal static unsafe partial class HostKernel
             }
         }
 
-        // (at a place that the call names: the file's own stays at the beginning)
-        RandomAccess.Write(file, content, fileOffset: 0);
-        return file;
+        try
+        {
+            // (a file of Windows' is behind what was written then, wherever that was)
+            RandomAccess.Write(file, content, fileOffset: 0);
+            Seek(file, 0, FromStart);
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
     }
 
 #pragma warning disable IDE1006 // The names are the C library's

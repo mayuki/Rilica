@@ -343,6 +343,8 @@ public sealed class DescriptorPathTests : IDisposable
             #include <fcntl.h>
             #include <stdio.h>
             #include <sys/auxv.h>
+            #include <sys/mman.h>
+            #include <sys/syscall.h>
             #include <unistd.h>
 
             static int look(const char *path)
@@ -360,11 +362,19 @@ public sealed class DescriptorPathTests : IDisposable
 
             static int fails(const char *path, int flags) { int file = open(path, flags, 0600); return file < 0 ? errno : -1; }
 
-            int main(void)
+            int main(int argc, char **argv)
             {
-                char path[64];
+                char path[64], thread[64];
                 sprintf(path, "/proc/%d/auxv", getpid());
-                printf("%d %d %d", look("/proc/self/auxv"), look("/proc/../proc/self/auxv"), look(path));
+                sprintf(thread, "/proc/self/task/%ld/auxv", syscall(SYS_gettid));
+                printf("%d %d %d %d", look("/proc/self/auxv"), look("/proc/../proc/self/auxv"), look(path), look(thread));
+                printf(" %d", argc > 1 ? look(argv[1]) : 1);
+                printf(" %d", fails("/proc/self/auxv/", O_RDONLY));
+
+                int file = open("/proc/self/auxv", O_RDONLY);
+                void *writable = mmap(0, 16, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+                printf(" %d", writable == MAP_FAILED ? errno : -1);
+                close(file);
                 printf(" %d %d", fails("/proc/self/auxv", O_RDWR), fails("/proc/self/auxv", O_RDONLY | O_DIRECTORY));
                 printf(" %d\n", fails("/proc/self/auxv", O_WRONLY | O_CREAT | O_EXCL));
                 return 0;
@@ -372,8 +382,14 @@ public sealed class DescriptorPathTests : IDisposable
             """,
             model);
         program.Host.RootDirectory = hasAllFiles ? LinuxSyscallHost.FileSystemRoot : _directory;
+        if (hasAllFiles && !OperatingSystem.IsWindows())
+        {
+            string link = Path.Join(_directory, "link");
+            File.CreateSymbolicLink(link, "/proc/self/auxv");
+            program.Host.Arguments.Add(link);
+        }
 
         int code = program.Run();
-        Assert.Equal(("1 1 1 13 20 17\n", "", 0), (program.Output, program.Error, code));
+        Assert.Equal(("1 1 1 1 1 20 13 13 20 17\n", "", 0), (program.Output, program.Error, code));
     }
 }
